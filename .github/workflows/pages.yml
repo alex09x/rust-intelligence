@@ -9,7 +9,7 @@ name: Site
 on:
   push:
     branches: [main]
-    paths: ['site/**', 'docs/ARCHITECTURE.md', '.github/workflows/pages.yml']
+    paths: ['site/**', 'docs/ARCHITECTURE.md', 'tools/site/**', '.github/workflows/pages.yml']
   workflow_dispatch:
 
 permissions:
@@ -33,6 +33,11 @@ jobs:
       - uses: actions/configure-pages@v5
       - name: Copy the architecture document next to docs.html
         run: cp docs/ARCHITECTURE.md site/architecture.md
+      # Search engines get the document in the HTML instead of a page that renders it with JavaScript.
+      - name: Render the architecture document into docs.html
+        run: |
+          npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/md" marked@12.0.2
+          NODE_PATH="$RUNNER_TEMP/md/node_modules" node tools/site/render_docs.cjs docs/ARCHITECTURE.md site/docs.html
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

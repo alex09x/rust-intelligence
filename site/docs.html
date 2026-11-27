@@ -27,11 +27,26 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=JetBrains+Mono:wght@400;600;800&display=swap">
   <link rel="stylesheet" href="styles.css">
+  <meta name="author" content="Alexander Panasenko">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "@id": "https://rust-intelligence.com/docs.html#article",
+    "headline": "ridx architecture",
+    "description": "How ridx works: a rustc driver writes a compact on-disk index during cargo check, and the language server answers from memory-mapped shards.",
+    "url": "https://rust-intelligence.com/docs.html",
+    "inLanguage": "en",
+    "author": {"@type": "Person", "@id": "https://prod.codes/about/#person", "name": "Alexander Panasenko", "url": "https://prod.codes/about/"},
+    "about": {"@id": "https://rust-intelligence.com/#software"},
+    "isPartOf": {"@type": "WebSite", "name": "Rust Intelligence", "url": "https://rust-intelligence.com/"}
+  }
+  </script>
 </head>
 <body>
 <header class="nav">
   <a class="lockup" href="./" style="gap:10px"><img src="assets/logo-minimal.svg" width="32" height="32" alt=""><span class="wm" style="font-size:22px">ridx<span class="rust">.</span></span></a>
-  <nav><a href="./#why">Why</a><a href="./#resources">Numbers</a><a href="./#start">Quickstart</a><a href="docs.html" class="cur">Docs</a><a href="https://github.com/alex09x/rust-intelligence">GitHub</a></nav>
+  <nav><a href="./#why">Why</a><a href="./#resources">Numbers</a><a href="./#start">Quickstart</a><a href="docs.html" class="cur">Docs</a><a href="rust-analyzer-memory.html">Guides</a><a href="https://github.com/alex09x/rust-intelligence">GitHub</a></nav>
 </header>
 
 <main class="wrap docs">
@@ -57,6 +72,7 @@
     <div class="lockup" style="gap:12px"><img src="assets/logo-minimal.svg" width="40" height="40" alt=""><span class="wm" style="font-size:28px">ridx<span class="rust">.</span></span></div>
     <div class="meta">
       <span>Source of this page: <a href="https://github.com/alex09x/rust-intelligence/blob/main/docs/ARCHITECTURE.md">docs/ARCHITECTURE.md</a></span>
+      <span>Built by <a href="https://prod.codes/about/" rel="author">Alexander Panasenko</a> · <a href="https://github.com/alex09x">GitHub</a> · © 2026</span>
       <span>MIT / Apache-2.0 · <a href="https://github.com/alex09x/rust-intelligence">GitHub</a> · <a href="https://doi.org/10.5281/zenodo.24379816">DOI 10.5281/zenodo.24379816</a></span>
       <span>Not affiliated with the Rust Project or the Rust Foundation.</span>
     </div>

@@ -42,6 +42,11 @@ function buildToc(root) {
 
 async function main() {
   const article = document.getElementById("top");
+  // Rendered at deploy by tools/site/render_docs.cjs; render here only when the page is opened without it.
+  if (article.dataset.rendered) {
+    if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
+    return;
+  }
   try {
     const res = await fetch("architecture.md", { cache: "no-cache" });
     if (!res.ok) throw new Error(String(res.status));

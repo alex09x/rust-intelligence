@@ -13,8 +13,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>Rust Intelligence (ridx) — a Rust language server at a tenth of the memory</title>
-  <meta name="description" content="ridx is a language server for Rust that answers from what rustc already worked out: an index recorded during cargo check and read from disk. Measured against rust-analyzer on serde, tokio, rust-analyzer and bevy.">
+  <title>Rust Intelligence (ridx) — a Rust language server that reads rustc's answers</title>
+  <meta name="description" content="Rust Intelligence (ridx) is an open-source Rust language server by Alexander Panasenko. It records definitions, references and types during cargo check and answers from that index on disk. Measured against rust-analyzer on serde, tokio, rust-analyzer and bevy.">
+  <meta name="author" content="Alexander Panasenko">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Rust Intelligence (ridx)">
   <meta property="og:description" content="A Rust language server at a tenth of rust-analyzer's memory, answering from what rustc already worked out.">
@@ -30,11 +31,57 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=JetBrains+Mono:wght@400;600;800&display=swap">
   <link rel="stylesheet" href="styles.css">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "Person",
+        "@id": "https://prod.codes/about/#person",
+        "name": "Alexander Panasenko",
+        "url": "https://prod.codes/about/",
+        "sameAs": ["https://github.com/alex09x"]
+      },
+      {
+        "@type": "SoftwareApplication",
+        "@id": "https://rust-intelligence.com/#software",
+        "name": "Rust Intelligence",
+        "alternateName": "ridx",
+        "description": "A language server for Rust that answers from what rustc already worked out: definitions, references and types recorded during cargo check and read from an index on disk.",
+        "url": "https://rust-intelligence.com/",
+        "applicationCategory": "DeveloperApplication",
+        "applicationSubCategory": "Language server (LSP) for Rust",
+        "operatingSystem": "Linux, macOS, Windows",
+        "downloadUrl": "https://github.com/alex09x/rust-intelligence/releases/latest",
+        "license": ["https://opensource.org/licenses/MIT", "https://www.apache.org/licenses/LICENSE-2.0"],
+        "isAccessibleForFree": true,
+        "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+        "author": {"@id": "https://prod.codes/about/#person"},
+        "sameAs": [
+          "https://github.com/alex09x/rust-intelligence",
+          "https://crates.io/crates/ridx",
+          "https://doi.org/10.5281/zenodo.24379816",
+          "https://prod.codes/projects/rust-intelligence/"
+        ]
+      },
+      {
+        "@type": "SoftwareSourceCode",
+        "@id": "https://rust-intelligence.com/#source",
+        "name": "rust-intelligence",
+        "codeRepository": "https://github.com/alex09x/rust-intelligence",
+        "programmingLanguage": "Rust",
+        "license": ["https://opensource.org/licenses/MIT", "https://www.apache.org/licenses/LICENSE-2.0"],
+        "author": {"@id": "https://prod.codes/about/#person"},
+        "targetProduct": {"@id": "https://rust-intelligence.com/#software"}
+      }
+    ]
+  }
+  </script>
 </head>
 <body>
 <header class="nav">
   <a class="lockup" href="#top" style="gap:10px"><img src="assets/logo-minimal.svg" width="32" height="32" alt=""><span class="wm" style="font-size:22px">ridx<span class="rust">.</span></span></a>
-  <nav><a href="#why">Why</a><a href="#resources">Numbers</a><a href="#arch">Architecture</a><a href="#limits">Trade-offs</a><a href="#lsp">LSP</a><a href="#start">Quickstart</a><a href="docs.html">Docs</a><a href="https://github.com/alex09x/rust-intelligence">GitHub</a></nav>
+  <nav><a href="#why">Why</a><a href="#resources">Numbers</a><a href="#arch">Architecture</a><a href="#limits">Trade-offs</a><a href="#lsp">LSP</a><a href="#start">Quickstart</a><a href="docs.html">Docs</a><a href="#read">Guides</a><a href="https://github.com/alex09x/rust-intelligence">GitHub</a></nav>
 </header>
 
 <main id="top">
@@ -123,7 +170,7 @@
     <div class="card prob"><b>Answers come from the last build</b><span>Navigation, references and types come from what rustc recorded. Code typed since then is answered from the open buffer and catches up when the project builds again; a crate that fails to build keeps its last good index.</span></div>
     <div class="card prob"><b>The active cfg only</b><span>Like <span class="mono">cargo check</span>, the index sees one target and one feature set. Code behind other <span class="mono">#[cfg]</span>s or features is not indexed.</span></div>
     <div class="card prob"><b>First index takes a build</b><span>The first time, ridx runs <span class="mono">cargo check</span> with its driver: minutes on a large workspace. Dependencies are indexed once and shared by every project on the machine.</span></div>
-    <div class="card prob"><b>Linux and macOS</b><span>Windows is not supported yet. ridx-driver links to the Rust 1.98.1 compiler, so keep that toolchain installed; your own projects can use any toolchain.</span></div>
+    <div class="card prob"><b>One compiler version for the driver</b><span>ridx-driver links to the Rust 1.98.1 compiler, so keep that toolchain installed; your own projects can use any toolchain.</span></div>
   </div>
 </section>
 
@@ -134,11 +181,23 @@
 
 <section id="start" class="wrap sec">
   <div class="head"><span class="eye">Quickstart</span><h2 class="h2">One command, then point your editor at it</h2>
-    <p class="lead">Linux (x86_64, arm64) and macOS on Apple Silicon, with <a href="https://rustup.rs">rustup</a>. The installer adds Rust 1.98.1, the compiler ridx-driver runs on (your projects keep their own toolchain), checks the release archive's SHA-256 and puts <span class="mono">ridx</span> and <span class="mono">ridx-driver</span> into <span class="mono">~/.local/bin</span>. Open a Cargo workspace and ridx indexes it on first use; your editor shows the progress.</p></div>
+    <p class="lead">Linux (x86_64, arm64), macOS (Apple Silicon, Intel) and Windows (x86_64), with <a href="https://rustup.rs">rustup</a>. The installer adds Rust 1.98.1, the compiler ridx-driver runs on (your projects keep their own toolchain), checks the release archive's SHA-256 and puts <span class="mono">ridx</span> and <span class="mono">ridx-driver</span> into <span class="mono">~/.local/bin</span>. Open a Cargo workspace and ridx indexes it on first use; your editor shows the progress.</p></div>
   <div class="card code"><button class="chip copy" data-copy="install">Copy</button><pre id="install">curl -fsSL https://rust-intelligence.com/install.sh | sh</pre></div>
+  <div class="card code"><button class="chip copy" data-copy="install-win">Copy</button><pre id="install-win"><span class="mute"># Windows, in PowerShell</span>
+powershell -ExecutionPolicy Bypass -c "irm https://rust-intelligence.com/install.ps1 | iex"</pre></div>
   <p class="mute" style="margin:0;font-size:14px;line-height:1.6">Prefer to build it? From <a href="https://crates.io/crates/ridx">crates.io</a>: <span class="mono">rustup toolchain install 1.98.1 --profile minimal --component rustc-dev,rust-src</span>, then <span class="mono">cargo +1.98.1 install ridx</span> and <span class="mono">RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.98.1 install ridx-driver</span> (the driver links the compiler's own libraries). If a desktop editor cannot find <span class="mono">ridx</span>, give it the full path from <span class="mono">which ridx</span>.</p>
   <div class="chips" id="ed-tabs"></div>
   <div class="card code"><button class="chip copy" data-copy="ed-code">Copy</button><pre id="ed-code"></pre></div>
+</section>
+
+<section id="read" class="wrap sec">
+  <div class="head"><span class="eye">Read more</span><h2 class="h2">Guides and articles</h2></div>
+  <div class="row-wrap">
+    <a class="card prob" href="rust-analyzer-memory.html"><b>Why rust-analyzer uses so much memory, and what to do about it</b><span>Where the memory goes, the rust-analyzer settings that reduce it and what each costs, and when an index built by the compiler is the better fit.</span></a>
+    <a class="card prob" href="https://prod.codes/blog/rust-intelligence-a-rust-language-server-that-reads-the-compilers-answers/"><b>A Rust language server that reads the compiler's answers</b><span>The design of ridx and how it was measured, on prod.codes.</span></a>
+    <a class="card prob" href="https://prod.codes/blog/every-agent-its-own-worktree-and-its-own-rust-analyzer/"><b>Every agent its own worktree, and its own rust-analyzer</b><span>What one language server per Git worktree costs on one machine, on prod.codes.</span></a>
+    <a class="card prob" href="https://hackernoon.com/i-built-a-rust-language-server-that-uses-a-fraction-of-rust-analyzers-memory"><b>I built a Rust language server that uses a fraction of rust-analyzer's memory</b><span>The story of the project, on HackerNoon.</span></a>
+  </div>
 </section>
 </main>
 
@@ -146,7 +205,7 @@
   <div class="wrap foot">
     <div class="lockup" style="gap:12px"><img src="assets/logo-minimal.svg" width="40" height="40" alt=""><span class="wm" style="font-size:28px">ridx<span class="rust">.</span></span></div>
     <div class="meta">
-      <span>© 2026 Alexander Panasenko · <a href="mailto:alex@prod.codes">alex@prod.codes</a></span>
+      <span>Built by <a href="https://prod.codes/about/" rel="author">Alexander Panasenko</a> · <a href="https://github.com/alex09x">GitHub</a> · <a href="mailto:alex@prod.codes">alex@prod.codes</a> · © 2026</span>
       <span>MIT / Apache-2.0 · <a href="docs.html">Docs</a> · <a href="https://github.com/alex09x/rust-intelligence">GitHub</a> · <a href="https://doi.org/10.5281/zenodo.24379816">DOI 10.5281/zenodo.24379816</a></span>
       <span>Not affiliated with the Rust Project or the Rust Foundation.</span>
     </div>

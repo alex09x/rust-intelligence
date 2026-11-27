@@ -1,0 +1,175 @@
+<!doctype html>
+<!--
+  rust-intelligence — guide: why rust-analyzer uses so much memory and what to do about it
+  Copyright (c) 2026 Alexander Panasenko
+
+  Contact: alex@prod.codes
+  Author: https://prod.codes/about/
+  Project: https://github.com/alex09x/rust-intelligence
+  SPDX-License-Identifier: MIT OR Apache-2.0
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Why rust-analyzer uses so much memory, and how to reduce it</title>
+  <meta name="description" content="Where rust-analyzer's memory goes, the settings that reduce it (cachePriming, lru.capacity, procMacro, buildScripts, linkedProjects, files.exclude) and what each costs, why many Git worktrees multiply it, and when a compiler-built index is the better fit.">
+  <meta name="author" content="Alexander Panasenko">
+  <link rel="canonical" href="https://rust-intelligence.com/rust-analyzer-memory.html">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Why rust-analyzer uses so much memory, and how to reduce it">
+  <meta property="og:url" content="https://rust-intelligence.com/rust-analyzer-memory.html">
+  <meta property="og:image" content="https://rust-intelligence.com/assets/social.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="assets/favicon-32.png" type="image/png" sizes="32x32">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=JetBrains+Mono:wght@400;600;800&display=swap">
+  <link rel="stylesheet" href="styles.css">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "@id": "https://rust-intelligence.com/rust-analyzer-memory.html#article",
+    "headline": "Why rust-analyzer uses so much memory, and what to do about it",
+    "description": "Where rust-analyzer's memory goes, the settings that reduce it and what each costs, why many Git worktrees multiply it, and when a compiler-built index is the better fit.",
+    "url": "https://rust-intelligence.com/rust-analyzer-memory.html",
+    "datePublished": "2026-11-27",
+    "dateModified": "2026-11-27",
+    "inLanguage": "en",
+    "author": {"@type": "Person", "@id": "https://prod.codes/about/#person", "name": "Alexander Panasenko", "url": "https://prod.codes/about/"},
+    "about": [{"@type": "SoftwareApplication", "name": "rust-analyzer", "url": "https://rust-analyzer.github.io/"}, {"@id": "https://rust-intelligence.com/#software"}],
+    "isPartOf": {"@type": "WebSite", "name": "Rust Intelligence", "url": "https://rust-intelligence.com/"}
+  }
+  </script>
+</head>
+<body>
+<header class="nav">
+  <a class="lockup" href="./" style="gap:10px"><img src="assets/logo-minimal.svg" width="32" height="32" alt=""><span class="wm" style="font-size:22px">ridx<span class="rust">.</span></span></a>
+  <nav><a href="./#why">Why</a><a href="./#resources">Numbers</a><a href="./#start">Quickstart</a><a href="docs.html">Docs</a><a href="rust-analyzer-memory.html" class="cur">Guides</a><a href="https://github.com/alex09x/rust-intelligence">GitHub</a></nav>
+</header>
+
+<main class="wrap docs">
+  <aside class="doc-side">
+    <span class="eye">Guide</span>
+    <a class="doc-cur" href="#top">rust-analyzer memory</a>
+    <nav>
+      <a href="#short-answer">Short answer</a>
+      <a href="#where">Where the memory goes</a>
+      <a href="#settings">Settings that reduce it</a>
+      <a href="#worktrees">Many worktrees</a>
+      <a href="#index">An index from the compiler</a>
+      <a href="#limits">Limits of that approach</a>
+    </nav>
+    <span class="eye" style="margin-top:20px">More</span>
+    <a href="docs.html">How ridx works</a>
+    <a href="./#resources">Measured numbers</a>
+    <a href="https://rust-analyzer.github.io/book/configuration.html">rust-analyzer configuration</a>
+  </aside>
+  <article class="doc" id="top">
+    <h1>Why rust-analyzer uses so much memory, and what to do about it</h1>
+    <p class="mute">By <a href="https://prod.codes/about/" rel="author">Alexander Panasenko</a>, the author of ridx · 27 November 2026</p>
+
+    <h2 id="short-answer">Short answer</h2>
+    <p>rust-analyzer is a compiler front end of its own. To answer go-to-definition, hover and completion it parses,
+      expands macros, resolves names and infers types for your workspace <strong>and every crate it depends on</strong>,
+      and keeps the results in memory. Its memory therefore grows with the dependency graph, not with the number of files
+      you have open. Every editor window starts its own rust-analyzer, so each Git worktree of the same project holds
+      another copy.</p>
+    <p>You can lower it with settings, each of which trades away some answers or some speed (below). If you work in many
+      worktrees at once, or on a machine where gigabytes per window are too much, a language server that reads an index
+      built by <code>rustc</code> during <code>cargo check</code> keeps very little in memory; it has limits of its own.</p>
+
+    <h2 id="where">Where the memory goes</h2>
+    <ul>
+      <li><strong>Dependencies and the standard library.</strong> Most of what rust-analyzer analyzes is code you never
+        edit: crates.io dependencies and <code>std</code>. A workspace with a few hundred dependencies is a large program
+        to hold.</li>
+      <li><strong>Cache priming.</strong> On load rust-analyzer warms its caches for the whole workspace
+        (<code>rust-analyzer.cachePriming.enable</code>, on by default), so memory rises right after opening a project.</li>
+      <li><strong>Procedural macros and build scripts.</strong> They run in a separate proc-macro server process, and
+        what they generate is analyzed like any other code.</li>
+      <li><strong>Diagnostics on save.</strong> <code>rust-analyzer.checkOnSave</code> runs <code>cargo check</code>,
+        a separate process whose memory comes on top while it runs.</li>
+    </ul>
+    <p>For scale: in our run of 14 November 2026 (40 files opened and the same requests sent to each server; script and
+      raw results linked from <a href="./#resources">the numbers section</a>), rust-analyzer's peak memory was 1.5 GB on
+      serde and 11.3 GB on Bevy, child processes included. One run, one machine; your numbers will differ.</p>
+
+    <h2 id="settings">Settings that reduce it, and what each costs</h2>
+    <p>All of these are documented in the
+      <a href="https://rust-analyzer.github.io/book/configuration.html">rust-analyzer configuration reference</a>. In
+      VS Code they go into <code>settings.json</code>; other editors pass the same keys as the server's initialization
+      options.</p>
+    <div class="tbl"><table>
+      <thead><tr><th>Setting</th><th>What it changes</th><th>What it costs</th></tr></thead>
+      <tbody>
+        <tr><td><code>rust-analyzer.cachePriming.enable: false</code></td><td>No warm-up of the whole workspace on load; memory grows as you visit code instead of all at once.</td><td>The first requests in a new area are slower. The total can still grow to the same size over a long session.</td></tr>
+        <tr><td><code>rust-analyzer.lru.capacity</code></td><td>The number of syntax trees kept in memory (128 by default). A lower number keeps fewer.</td><td>Files dropped from the cache are parsed again when needed.</td></tr>
+        <tr><td><code>rust-analyzer.procMacro.enable: false</code></td><td>No proc-macro server and no expansion of procedural macros.</td><td>Code generated by derives and attribute macros (serde, tokio, clap…) is not resolved: missing completions, false errors.</td></tr>
+        <tr><td><code>rust-analyzer.cargo.buildScripts.enable: false</code></td><td>Build scripts are not run.</td><td>Code included from <code>OUT_DIR</code> and <code>cfg</code>s set by build scripts are missing. Disabling proc macros does not require this, but enabling them requires build scripts.</td></tr>
+        <tr><td><code>rust-analyzer.linkedProjects</code></td><td>Loads only the listed <code>Cargo.toml</code> files instead of every project found in the folder.</td><td>Code in projects not listed is not analyzed.</td></tr>
+        <tr><td><code>rust-analyzer.files.exclude</code></td><td>Directories rust-analyzer ignores (relative to the workspace root; globs are not supported).</td><td>Nothing in them is analyzed.</td></tr>
+        <tr><td><code>rust-analyzer.checkOnSave: false</code></td><td>No <code>cargo check</code> process on save.</td><td>No compiler errors in the editor until you run the check yourself.</td></tr>
+      </tbody>
+    </table></div>
+    <p>A starting point that keeps proc macros (most real projects need them) and only stops the up-front warm-up:</p>
+    <pre><code>{
+  "rust-analyzer.cachePriming.enable": false,
+  "rust-analyzer.lru.capacity": 64
+}</code></pre>
+
+    <h2 id="worktrees">Many Git worktrees of one project</h2>
+    <p>Each worktree opened in its own editor window runs its own rust-analyzer, and those processes share nothing: the
+      same dependencies are parsed and analyzed once per window. Ten worktrees of one project cost roughly ten times the
+      memory of one. Settings above shrink each copy; they do not remove the duplication. What does: keep open only the
+      worktrees you are editing, or use a server whose analysis of dependencies is shared between processes.</p>
+
+    <h2 id="index">A different approach: an index written by the compiler</h2>
+    <p><code>rustc</code> already resolves every name, expands every macro and infers every type on each
+      <code>cargo check</code>. <a href="./">ridx</a> keeps those answers instead of computing them again: a rustc driver
+      writes definitions, references and types of each crate into a binary file during <code>cargo check</code>, and the
+      language server answers from those files, mapped from disk.</p>
+    <ul>
+      <li>A dependency is indexed once per machine, into <code>~/.cache/ridx</code>. A second worktree of the same
+        project indexes only its own crates.</li>
+      <li>The index files are memory-mapped, not loaded into the heap. Servers in several worktrees that map the same
+        dependency files share those pages through the operating system's page cache, and the kernel can drop them under
+        memory pressure and read them again later.</li>
+      <li>Code you type before the next build is answered by a small analyzer of its own over the index.</li>
+    </ul>
+    <p>Install it and open a Cargo workspace; the first use builds the index with progress:</p>
+    <pre><code>curl -fsSL https://rust-intelligence.com/install.sh | sh
+ridx lsp        # as the language server of Zed, VS Code, Neovim or Helix
+ridx index .    # or build the index from the shell</code></pre>
+    <p>Editor setup: <a href="./#start">Quickstart</a>. How it works in detail: <a href="docs.html">Architecture</a>.</p>
+
+    <h2 id="limits">Limits of that approach</h2>
+    <ul>
+      <li><strong>Answers come from the last build.</strong> Code typed since then is answered by a narrower analysis
+        until the project builds again; a crate that fails to build keeps its last good index.</li>
+      <li><strong>The first index is a <code>cargo check</code>.</strong> Minutes on a large workspace the first time;
+        later builds redo only what changed.</li>
+      <li><strong>One configuration.</strong> Like <code>cargo check</code>, the index sees one target and one feature
+        set; code behind other <code>#[cfg]</code>s is not indexed.</li>
+      <li><strong>A pinned compiler for the driver.</strong> The driver links to the Rust 1.98.1 compiler, which the
+        installer adds; your projects keep their own toolchain.</li>
+    </ul>
+    <p>If those limits matter more to you than memory, the rust-analyzer settings above are the better route.</p>
+  </article>
+</main>
+
+<footer>
+  <div class="wrap foot">
+    <div class="lockup" style="gap:12px"><img src="assets/logo-minimal.svg" width="40" height="40" alt=""><span class="wm" style="font-size:28px">ridx<span class="rust">.</span></span></div>
+    <div class="meta">
+      <span>Built by <a href="https://prod.codes/about/" rel="author">Alexander Panasenko</a> · <a href="https://github.com/alex09x">GitHub</a> · <a href="mailto:alex@prod.codes">alex@prod.codes</a> · © 2026</span>
+      <span>MIT / Apache-2.0 · <a href="https://github.com/alex09x/rust-intelligence">GitHub</a> · <a href="https://doi.org/10.5281/zenodo.24379816">DOI 10.5281/zenodo.24379816</a></span>
+      <span>Not affiliated with the Rust Project, the Rust Foundation or the rust-analyzer project.</span>
+    </div>
+  </div>
+</footer>
+</body>
+</html>
