@@ -82,17 +82,18 @@ def render(code, t):
 
 {t['measured']}
 
-| {t['th'][0]} | {t['th'][1]} | {t['th'][2]} | {t['th'][3]} |
-|---|---:|---:|---:|
-| serde | 72 MB / 1.5 GB | 2.34 s / 6.97 s | 0.06 s / 3.27 s |
-| tokio | 221 MB / 3.2 GB | 1.90 s / 35.9 s | 0.24 s / 4.77 s |
-| rust-analyzer | 434 MB / 4.6 GB | 4.44 s / 66.7 s | 0.64 s / 5.22 s |
-| bevy | 917 MB / 11.3 GB | 5.38 s / 170.5 s | 1.26 s / 15.5 s |
+| {t['th'][0]} | {t['th'][1]} | {t['th'][2]} | {t['th'][3]} | {t['th'][4]} |
+|---|---:|---:|---:|---:|
+| serde | 82 MB / 1.4 GB | 507 MB / 1.4 GB | 4.10 s / 7.18 s | 0.12 s / 3.32 s |
+| tokio | 225 MB / 3.2 GB | 225 MB / 3.3 GB | 2.58 s / 38.1 s | 0.41 s / 5.97 s |
+| rust-analyzer | 468 MB / 4.3 GB | 3.0 GB / 4.4 GB | 36.4 s / 57.5 s | 0.91 s / 5.53 s |
+| bevy | 940 MB / 10.8 GB | 7.4 GB / 11.0 GB | 72.8 s / 215.9 s | 1.42 s / 16.4 s |
 
 - {t['run']}
 - {t['not_counted']}
 - {t['ready']}
 - {t['memory']}
+- {t['children']}
 - {t['errors']}
 
 {t['agreement']}

@@ -5,7 +5,7 @@
 <h1 align="center">Rust Intelligence (<code>ridx</code>)</h1>
 
 <p align="center">
-  <b>Rust code intelligence at a tenth of the memory.</b><br>
+  <b>Rust code intelligence without a second compiler in memory.</b><br>
   A language server for Rust that answers from what rustc already worked out.
 </p>
 
@@ -40,8 +40,8 @@ Linux, macOS and Windows. Not affiliated with the Rust Project or the Rust Found
 
 ## Why
 
-- **rust-analyzer keeps its own analysis of the whole workspace in memory**: 1.5 GB on serde and
-  11.3 GB on Bevy in the run below. It repeats name resolution, macro expansion and type inference that
+- **rust-analyzer keeps its own analysis of the whole workspace in memory**: 1.4 GB on serde and
+  11.0 GB on Bevy in the run below. It repeats name resolution, macro expansion and type inference that
   rustc performs anyway on every `cargo check`.
 - **Most of what is analyzed is dependencies and std**, code nobody edits. `ridx` indexes each
   dependency once and shares it between every project and worktree on the machine.
@@ -53,19 +53,21 @@ Linux, macOS and Windows. Not affiliated with the Rust Project or the Rust Found
 
 The same editor session against both servers: 40 files of each repository opened one by one, with
 document symbols, semantic tokens, folding, inlay hints, then hover, definition, type definition, document
-highlight, references and completion at sampled positions, and an edit. Memory includes child processes.
+highlight, references and completion at sampled positions, and an edit. The peak includes child processes;
+the server process is also shown alone.
 
-| Repository | Peak memory, ridx / rust-analyzer | CPU for the session | Start until ready |
-|---|---:|---:|---:|
-| serde | 72 MB / 1.5 GB | 2.34 s / 6.97 s | 0.06 s / 3.27 s |
-| tokio | 221 MB / 3.2 GB | 1.90 s / 35.9 s | 0.24 s / 4.77 s |
-| rust-analyzer | 434 MB / 4.6 GB | 4.44 s / 66.7 s | 0.64 s / 5.22 s |
-| bevy | 917 MB / 11.3 GB | 5.38 s / 170.5 s | 1.26 s / 15.5 s |
+| Repository | Server process, ridx / rust-analyzer | Peak with child processes | CPU for the session | Start until ready |
+|---|---:|---:|---:|---:|
+| serde | 82 MB / 1.4 GB | 507 MB / 1.4 GB | 4.10 s / 7.18 s | 0.12 s / 3.32 s |
+| tokio | 225 MB / 3.2 GB | 225 MB / 3.3 GB | 2.58 s / 38.1 s | 0.41 s / 5.97 s |
+| rust-analyzer | 468 MB / 4.3 GB | 3.0 GB / 4.4 GB | 36.4 s / 57.5 s | 0.91 s / 5.53 s |
+| bevy | 940 MB / 10.8 GB | 7.4 GB / 11.0 GB | 72.8 s / 215.9 s | 1.42 s / 16.4 s |
 
-- ridx `f7105fcc`, 2026-11-14; one run (n = 1) on Linux 6.8, AMD Ryzen 9 7950X, 64 GB. Raw results:
-  [`bench/published/resources_f7105fcc.jsonl`](bench/published/resources_f7105fcc.jsonl), script:
-  [`bench/measure_resources.py`](bench/measure_resources.py); per-method latency is in the raw results and
-  on the site.
+- ridx 0.3.16 and rust-analyzer 1.98.1, 2026-11-27; two runs on Linux 6.8, AMD Ryzen 9 7950X, 64 GB, the servers one after the other.
+  Shown is the second, which records the server process apart from its children. Raw results:
+  [`bench/published/resources_v0.3.16_ram9_pass2.jsonl`](bench/published/resources_v0.3.16_ram9_pass2.jsonl),
+  the first run: [`…_pass1.jsonl`](bench/published/resources_v0.3.16_ram9_pass1.jsonl), script:
+  [`bench/measure_resources.py`](bench/measure_resources.py); per-method latency is in the raw results and on the site.
 - **Not counted**: ridx answers from an index built beforehand (`ridx index`, a `cargo check` with the
   ridx driver), which takes minutes on a large workspace the first time. rust-analyzer analyzes the
   workspace each time it starts, and that time is in its numbers.
@@ -73,6 +75,10 @@ highlight, references and completion at sampled positions, and an edit. Memory i
   for rust-analyzer, the end of its analysis plus 0.5 s without messages.
 - **Memory**: ridx's figure includes index pages mapped from disk, which the kernel can drop under
   pressure and read again. rust-analyzer's is its own heap.
+- **Compiler runs are in ridx's peak, not in rust-analyzer's**: ridx starts `cargo check` for diagnostics
+  and compiles the edited crate after each edit, and the session edits all 40 files, so its peak includes
+  those processes; they end a few seconds after the last edit. rust-analyzer runs `cargo check` only on
+  save, and the session saves nothing.
 - rust-analyzer replied with an error to 26–31 requests per repository, ridx to none; the kinds were not
   recorded. Errored requests are included in the latency figures.
 

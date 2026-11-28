@@ -89,8 +89,8 @@
   <div class="wrap hero">
     <div class="hero-text rise">
       <div class="lockup"><img src="assets/logo-minimal.svg" width="64" height="64" alt="ridx"><span class="wm" style="font-size:52px">ridx<span class="rust">.</span></span><span class="eye">v0.3.18</span></div>
-      <h1 class="h1">Rust code intelligence at a <span class="rust">tenth of the memory</span>.</h1>
-      <p class="lead">ridx is a language server for Rust that answers from what rustc already worked out. It records definitions, references and types once during <span class="mono">cargo check</span> and reads them straight from disk, so your editor gets navigation, hover and completion without a second compiler in RAM.</p>
+      <h1 class="h1">Rust code intelligence <span class="rust">without a second compiler</span> in memory.</h1>
+      <p class="lead">ridx is a language server for Rust that answers from what rustc already worked out. It records definitions, references and types once during <span class="mono">cargo check</span> and reads them straight from disk, so your editor gets navigation, hover and completion from the compiler's own answers.</p>
       <div class="cta"><a class="btnp" href="#start">Get Started</a><a class="btns" href="#resources">See the numbers</a></div>
     </div>
     <div class="term rise d2">
@@ -111,7 +111,7 @@
 <section id="why" class="wrap sec">
   <div class="head"><span class="eye">The idea</span><h2 class="h2">The compiler already knows the answers</h2></div>
   <div class="row-wrap">
-    <div class="card prob"><span class="big rust">GBs</span>rust-analyzer keeps its own analysis of the whole workspace in memory: 1.5 to 11.3 GB in our run, from serde to Bevy.</div>
+    <div class="card prob"><span class="big rust">GBs</span>rust-analyzer keeps its own analysis of the whole workspace in memory: 1.4 to 11.0 GB in our runs, from serde to Bevy.</div>
     <div class="card prob"><span class="big amber">Twice</span>That analysis repeats work rustc does anyway on every <span class="mono">cargo check</span>: name resolution, macro expansion, type inference.</div>
     <div class="card prob"><span class="big cyan">Deps</span>Most of what is analyzed is crates.io dependencies and std, code nobody edits. ridx indexes each dependency once and shares it between projects.</div>
     <div class="card prob"><span class="big violet">Live</span>Unsaved edits are answered from an in-memory overlay on top of the index, so code you are typing still navigates, hovers and completes.</div>
@@ -135,8 +135,9 @@
   <div class="row-wrap">
     <div class="card prob"><b class="amber">What is not counted</b><span>ridx answers from an index built beforehand by <span class="mono">ridx index</span> (a <span class="mono">cargo check</span> with the ridx driver). That build takes minutes on a large workspace the first time; dependencies are then shared by every project on the machine. rust-analyzer analyzes the workspace each time it starts, and that time is in its numbers.</span></div>
     <div class="card prob"><b class="amber">What “ready” means</b><span>For ridx: the reply to <span class="mono">initialize</span>; caches keep warming in the background after it. For rust-analyzer: the moment it reports that analysis is done, plus 0.5 s without messages to be sure.</span></div>
-    <div class="card prob"><b class="amber">How to read memory</b><span>ridx's memory includes index pages mapped from disk. The kernel can drop them under pressure and read them again later. rust-analyzer's memory is its own heap.</span></div>
-    <div class="card prob"><b class="amber">Reproduce it</b><span>Script: <a class="mono" href="https://github.com/alex09x/rust-intelligence/blob/main/bench/measure_resources.py">bench/measure_resources.py</a>. Raw results: <a class="mono" id="res-raw" href="#">jsonl</a>. One run (n = 1) on Linux 6.8, AMD Ryzen 9 7950X, 64 GB, the two servers one after another. The harness counts a request as an error when the server replies with one; their kinds were not recorded.</span></div>
+    <div class="card prob"><b class="amber">Compiler runs are in ridx's peak, not in rust-analyzer's</b><span>ridx starts <span class="mono">cargo check</span> for diagnostics and compiles the edited crate after each edit; the session edits all 40 files, so its peak includes those processes. rust-analyzer runs <span class="mono">cargo check</span> only on save, and the session saves nothing, so its peak has none. The server process alone is the first row.</span></div>
+    <div class="card prob"><b class="amber">How to read memory</b><span>ridx's memory includes index pages mapped from disk. The kernel can drop them under pressure and read them again later. rust-analyzer's memory is its own heap. The compiler processes ridx starts end a few seconds after the last edit.</span></div>
+    <div class="card prob"><b class="amber">Reproduce it</b><span>Script: <a class="mono" href="https://github.com/alex09x/rust-intelligence/blob/main/bench/measure_resources.py">bench/measure_resources.py</a>. Raw results: <a class="mono" id="res-raw" href="#">jsonl</a>, and the first run: <a class="mono" href="https://github.com/alex09x/rust-intelligence/blob/main/bench/published/resources_v0.3.16_ram9_pass1.jsonl">pass 1</a>. Two runs on Linux 6.8, AMD Ryzen 9 7950X, 64 GB, ridx 0.3.16 and rust-analyzer 1.98.1 one after another; shown is the second, which records the server process apart from its children. The harness counts a request as an error when the server replies with one; their kinds were not recorded.</span></div>
   </div>
 </section>
 

@@ -96,7 +96,8 @@ const sec = (v) => `${v < 10 ? v.toFixed(2) : v.toFixed(1)} s`;
 // Rounded down, so a shown multiple never exceeds the measured one.
 const times = (r) => `${r < 10 ? (Math.floor(r * 10) / 10).toFixed(1) : Math.floor(r)}×`;
 const METRICS = [
-  ["Peak memory", "peak_rss_mb", mb, "less memory"],
+  ["Memory of the server process", "peak_rss_server_mb", mb, "less server memory"],
+  ["Peak memory with child processes", "peak_rss_mb", mb, "lower peak"],
   ["CPU time for the session", "cpu_work_s", sec, "less CPU"],
   ["From start until ready to answer", "ready_s", sec, "faster start"],
 ];
@@ -106,12 +107,11 @@ function renderHero(repos) {
   const box = document.getElementById("hero-stats");
   // The repository where the advantage is smallest, named with its own figures.
   const least = (k) => repos.reduce((a, r) => (r.ra[k] / r.ridx[k] < a.ra[k] / a.ridx[k] ? r : a));
-  const tones = ["rust", "amber", "cyan"];
+  const tones = ["rust", "violet", "amber", "cyan"];
   box.replaceChildren(...METRICS.map(([, k, f, word], i) => {
     const r = least(k);
     return el("div", "stat", `<span class="big ${tones[i]}">${times(r.ra[k] / r.ridx[k])}</span>${word} than rust-analyzer, at least<br>smallest gap, ${esc(r.name)}: ${f(r.ridx[k])} vs ${f(r.ra[k])}`);
-  }),
-    el("div", "stat", `<span class="big violet">${repos.length}</span>open-source repositories<br>${repos.map((r) => esc(r.name)).join(" · ")}`));
+  }));
 }
 
 function renderRepo(r) {
@@ -138,7 +138,7 @@ function renderResources(data) {
     return;
   }
   renderHero(data.repos);
-  document.getElementById("res-src").textContent = `ridx ${data.commit} · ${data.date}`;
+  document.getElementById("res-src").textContent = `ridx ${data.commit} · ${data.date} · ${data.repos.map((r) => r.name).join(" · ")}`;
   const raw = document.getElementById("res-raw");
   raw.href = `https://github.com/alex09x/rust-intelligence/blob/main/${data.source}`;
   raw.textContent = data.source;
