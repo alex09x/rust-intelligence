@@ -80,7 +80,7 @@
       another copy.</p>
     <p>You can lower it with settings, each of which trades away some answers or some speed (below). If you work in many
       worktrees at once, or on a machine where gigabytes per window are too much, a language server that reads an index
-      built by <code>rustc</code> during <code>cargo check</code> keeps very little in memory; it has limits of its own.</p>
+      built by <code>rustc</code> during <code>cargo check</code> keeps the server itself small; it has limits of its own.</p>
 
     <h2 id="where">Where the memory goes</h2>
     <ul>
@@ -94,9 +94,10 @@
       <li><strong>Diagnostics on save.</strong> <code>rust-analyzer.checkOnSave</code> runs <code>cargo check</code>,
         a separate process whose memory comes on top while it runs.</li>
     </ul>
-    <p>For scale: in our run of 14 November 2026 (40 files opened and the same requests sent to each server; script and
-      raw results linked from <a href="./#resources">the numbers section</a>), rust-analyzer's peak memory was 1.5 GB on
-      serde and 11.3 GB on Bevy, child processes included. One run, one machine; your numbers will differ.</p>
+    <p>For scale: in our runs of 27 November 2026 (rust-analyzer 1.98.1, 40 files opened and the same requests sent;
+      script and raw results linked from <a href="./#resources">the numbers section</a>), rust-analyzer's peak memory
+      was 1.5 GB on serde and 10.3 to 11.3 GB on Bevy, child processes included. Two runs on one machine; your numbers
+      will differ.</p>
 
     <h2 id="settings">Settings that reduce it, and what each costs</h2>
     <p>All of these are documented in the
@@ -138,7 +139,8 @@
       <li>The index files are memory-mapped, not loaded into the heap. Servers in several worktrees that map the same
         dependency files share those pages through the operating system's page cache, and the kernel can drop them under
         memory pressure and read them again later.</li>
-      <li>Code you type before the next build is answered by a small analyzer of its own over the index.</li>
+      <li>Code you type is answered at once by a small analyzer of its own over the index, and then from the compiler:
+        after an edit the server compiles the edited crate with your unsaved text.</li>
     </ul>
     <p>Install it and open a Cargo workspace; the first use builds the index with progress:</p>
     <pre><code>curl -fsSL https://rust-intelligence.com/install.sh | sh
@@ -148,8 +150,11 @@ ridx index .    # or build the index from the shell</code></pre>
 
     <h2 id="limits">Limits of that approach</h2>
     <ul>
-      <li><strong>Answers come from the last build.</strong> Code typed since then is answered by a narrower analysis
-        until the project builds again; a crate that fails to build keeps its last good index.</li>
+      <li><strong>Compiler runs take memory while they run.</strong> The server process itself stays small, but it
+        starts <code>cargo check</code> for diagnostics and compiles a crate after an edit. Those processes take memory
+        of their own until they finish: on large workspaces, gigabytes for a few seconds after an edit.</li>
+      <li><strong>Answers come from the last build.</strong> Until the compiler has run on an edit, code typed is
+        answered by a narrower analysis; a crate that fails to build keeps its last good index.</li>
       <li><strong>The first index is a <code>cargo check</code>.</strong> Minutes on a large workspace the first time;
         later builds redo only what changed.</li>
       <li><strong>One configuration.</strong> Like <code>cargo check</code>, the index sees one target and one feature
