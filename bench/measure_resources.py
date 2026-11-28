@@ -49,17 +49,20 @@ def tree(pid):
 
 
 def sample(pid):
-    rss, cpu = 0, 0.0
+    """RSS of the server with its child processes (MB), their CPU seconds, and the RSS of the server process alone."""
+    rss, cpu, own = 0, 0.0, 0
     for p in tree(pid):
         try:
             for line in open(f"/proc/{p}/status"):
                 if line.startswith("VmRSS:"):
                     rss += int(line.split()[1])
+                    if p == pid:
+                        own = int(line.split()[1])
             f = open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()
             cpu += (int(f[11]) + int(f[12]) + int(f[13]) + int(f[14])) / TICK
         except (OSError, IndexError, ValueError):
             pass
-    return rss / 1024.0, cpu
+    return rss / 1024.0, cpu, own / 1024.0
 
 
 t0 = time.perf_counter()
@@ -71,15 +74,15 @@ samples, stop = [], threading.Event()
 
 def sampler():
     while not stop.is_set():
-        r, c = sample(pid)
-        samples.append((time.perf_counter() - t0, r, c))
+        r, c, o = sample(pid)
+        samples.append((time.perf_counter() - t0, r, c, o))
         time.sleep(0.05)
 
 
 threading.Thread(target=sampler, daemon=True).start()
 ready_s = time.perf_counter() - t0
 time.sleep(1.0)
-rss_ready, cpu_ready = sample(pid)
+rss_ready, cpu_ready, _ = sample(pid)
 
 files = sorted(p for p in repo.rglob("*.rs") if "target" not in p.parts and p.stat().st_size < 200_000)
 random.Random(7).shuffle(files)
@@ -131,9 +134,9 @@ for f in files:
         ask("textDocument/hover", {"textDocument": td, "position": {"line": pos[0][0] + 1, "character": pos[0][1]}})
     srv.notify("textDocument/didClose", {"textDocument": td})
 work_s = time.perf_counter() - tw0
-rss_after, cpu_after = sample(pid)
+rss_after, cpu_after, _ = sample(pid)
 time.sleep(10.0)
-rss_idle, cpu_idle = sample(pid)
+rss_idle, cpu_idle, _ = sample(pid)
 stop.set()
 srv.close()
 
@@ -146,7 +149,8 @@ def pct(v, q):
 res = {
     "kind": kind, "repo": repo.name, "files": len(files), "requests": sum(counts.values()), "errors": errors,
     "ready_s": round(ready_s, 2), "rss_ready_mb": round(rss_ready), "cpu_startup_s": round(cpu_ready, 2),
-    "peak_rss_mb": round(max(s[1] for s in samples)), "rss_after_work_mb": round(rss_after),
+    "peak_rss_mb": round(max(s[1] for s in samples)), "peak_rss_server_mb": round(max(s[3] for s in samples)),
+    "peak_rss_children_mb": round(max(s[1] - s[3] for s in samples)), "rss_after_work_mb": round(rss_after),
     "rss_idle_10s_mb": round(rss_idle), "work_wall_s": round(work_s, 2), "cpu_work_s": round(cpu_after - cpu_w0, 2),
     "cpu_idle_10s_s": round(cpu_idle - cpu_after, 2),
     "lat_ms_p50_p95": {m: (pct(v, 0.5), pct(v, 0.95)) for m, v in lat.items()},
