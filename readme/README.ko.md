@@ -1,7 +1,7 @@
-<!-- translation-source: 3a757ac3df60b8439714a03b681f78f8140db555 -->
+<!-- translation-source: 5f0681d257692f70799f0b3fd92f03056c70018f -->
 
 > [!NOTE]
-> 이 문서는 커밋 [3a757ac](https://github.com/alex09x/rust-intelligence/blob/3a757ac3df60b8439714a03b681f78f8140db555/README.md) 시점의 영어 README 번역입니다. 공식적이고 가장 최신인 버전은 [영어 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)입니다.
+> 이 문서는 커밋 [5f0681d](https://github.com/alex09x/rust-intelligence/blob/5f0681d257692f70799f0b3fd92f03056c70018f/README.md) 시점의 영어 README 번역입니다. 공식적이고 가장 최신인 버전은 [영어 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)입니다.
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -10,7 +10,7 @@
 <h1 align="center">Rust Intelligence (<code>ridx</code>)</h1>
 
 <p align="center">
-  <b>10분의 1 메모리로 동작하는 Rust 코드 인텔리전스.</b><br>
+  <b>메모리에 두 번째 컴파일러를 두지 않는 Rust 코드 인텔리전스.</b><br>
   rustc가 이미 계산한 결과로 답하는 Rust 언어 서버.
 </p>
 
@@ -45,8 +45,8 @@ Linux, macOS, Windows를 지원합니다. Rust Project 및 Rust Foundation과 �
 
 ## 왜 ridx인가
 
-- **rust-analyzer는 워크스페이스 전체에 대한 자체 분석을 메모리에 유지합니다**: 아래 측정에서 serde는 1.5 GB,
-  Bevy는 11.3 GB였습니다. rustc가 `cargo check` 때마다 어차피 수행하는 이름 해석, 매크로 확장, 타입 추론을 반복합니다.
+- **rust-analyzer는 워크스페이스 전체에 대한 자체 분석을 메모리에 유지합니다**: 아래 측정에서 serde는 1.4 GB,
+  Bevy는 11.0 GB였습니다. rustc가 `cargo check` 때마다 어차피 수행하는 이름 해석, 매크로 확장, 타입 추론을 반복합니다.
 - **분석 대상의 대부분은 의존성과 std**로, 아무도 편집하지 않는 코드입니다. `ridx`는 의존성마다 한 번만
   인덱싱하고 머신의 모든 프로젝트와 worktree에서 공유합니다.
 - **입력 중인 코드도 동작합니다**: 저장하지 않은 편집에는 인덱스 위의 메모리 계층이 바로 답하고, 마지막 편집 후
@@ -56,18 +56,18 @@ Linux, macOS, Windows를 지원합니다. Rust Project 및 Rust Foundation과 �
 
 두 서버에 같은 에디터 세션을 실행했습니다. 각 저장소의 파일 40개를 하나씩 열어 문서 심볼, 시맨틱 토큰, 접기,
 인레이 힌트를 요청하고, 샘플링한 위치에서 호버, 정의, 타입 정의, 하이라이트, 참조, 자동 완성을 요청한 뒤
-한 번 편집합니다. 메모리에는 자식 프로세스가 포함됩니다.
+한 번 편집합니다. 최대치에는 자식 프로세스가 포함되며, 서버 프로세스만의 값도 따로 표시합니다.
 
-| 저장소 | 최대 메모리, ridx / rust-analyzer | 세션 CPU 시간 | 시작부터 준비까지 |
-|---|---:|---:|---:|
-| serde | 72 MB / 1.5 GB | 2.34 s / 6.97 s | 0.06 s / 3.27 s |
-| tokio | 221 MB / 3.2 GB | 1.90 s / 35.9 s | 0.24 s / 4.77 s |
-| rust-analyzer | 434 MB / 4.6 GB | 4.44 s / 66.7 s | 0.64 s / 5.22 s |
-| bevy | 917 MB / 11.3 GB | 5.38 s / 170.5 s | 1.26 s / 15.5 s |
+| 저장소 | 서버 프로세스, ridx / rust-analyzer | 자식 프로세스 포함 최대치 | 세션 CPU 시간 | 시작부터 준비까지 |
+|---|---:|---:|---:|---:|
+| serde | 82 MB / 1.4 GB | 507 MB / 1.4 GB | 4.10 s / 7.18 s | 0.12 s / 3.32 s |
+| tokio | 225 MB / 3.2 GB | 225 MB / 3.3 GB | 2.58 s / 38.1 s | 0.41 s / 5.97 s |
+| rust-analyzer | 468 MB / 4.3 GB | 3.0 GB / 4.4 GB | 36.4 s / 57.5 s | 0.91 s / 5.53 s |
+| bevy | 940 MB / 10.8 GB | 7.4 GB / 11.0 GB | 72.8 s / 215.9 s | 1.42 s / 16.4 s |
 
-- ridx `f7105fcc`, 2026-11-14; Linux 6.8, AMD Ryzen 9 7950X, 64 GB에서 1회 실행(n = 1). 원시 결과:
-  [`bench/published/resources_f7105fcc.jsonl`](../bench/published/resources_f7105fcc.jsonl), 스크립트:
-  [`bench/measure_resources.py`](../bench/measure_resources.py). 메서드별 지연 시간은 원시 결과와 사이트에 있습니다.
+- ridx 0.3.16과 rust-analyzer 1.98.1, 2026-11-27; Linux 6.8, AMD Ryzen 9 7950X, 64 GB에서 2회 실행했고 서버는 하나씩 실행했습니다.
+  표는 서버 프로세스를 자식 프로세스와 따로 기록한 두 번째 실행입니다. 원시 결과: [`bench/published/resources_v0.3.16_ram9_pass2.jsonl`](../bench/published/resources_v0.3.16_ram9_pass2.jsonl),
+  첫 번째 실행: [`…_pass1.jsonl`](../bench/published/resources_v0.3.16_ram9_pass1.jsonl), 스크립트: [`bench/measure_resources.py`](../bench/measure_resources.py); 메서드별 지연 시간은 원시 결과와 사이트에 있습니다.
 - **포함되지 않은 것**: ridx는 미리 만든 인덱스(`ridx index`, ridx 드라이버를 쓰는 `cargo check`)에서
   답하며, 큰 워크스페이스에서는 처음에 몇 분이 걸립니다. rust-analyzer는 시작할 때마다 워크스페이스를 분석하고,
   그 시간은 rust-analyzer의 수치에 포함됩니다.
@@ -75,6 +75,10 @@ Linux, macOS, Windows를 지원합니다. Rust Project 및 Rust Foundation과 �
   rust-analyzer의 경우 분석 종료 후 메시지가 없는 0.5 s까지입니다.
 - **메모리**: ridx의 수치에는 디스크에서 매핑한 인덱스 페이지가 포함되며, 커널은 메모리가 부족하면 이를
   버리고 다시 읽을 수 있습니다. rust-analyzer의 수치는 자체 힙입니다.
+- **컴파일러 실행은 ridx의 최대치에 들어가고 rust-analyzer의 최대치에는 들어가지 않습니다**: ridx는 진단을 위해
+  `cargo check`를 시작하고 편집할 때마다 편집된 crate를 컴파일하며, 세션은 40개 파일을 모두 편집하므로 이
+  프로세스들이 최대치에 포함됩니다. 마지막 편집 후 몇 초 안에 끝납니다. rust-analyzer는 저장할 때만
+  `cargo check`를 실행하고, 세션은 아무것도 저장하지 않습니다.
 - rust-analyzer는 저장소마다 26–31개의 요청에 오류로 응답했고 ridx는 하나도 없었습니다. 오류 종류는 기록하지
   않았습니다. 오류가 난 요청도 지연 시간 수치에 포함됩니다.
 

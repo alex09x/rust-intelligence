@@ -1,7 +1,7 @@
-<!-- translation-source: 3a757ac3df60b8439714a03b681f78f8140db555 -->
+<!-- translation-source: 5f0681d257692f70799f0b3fd92f03056c70018f -->
 
 > [!NOTE]
-> Ceci est une traduction du README anglais au commit [3a757ac](https://github.com/alex09x/rust-intelligence/blob/3a757ac3df60b8439714a03b681f78f8140db555/README.md). La version de référence, et la plus à jour, est le [README en anglais](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Ceci est une traduction du README anglais au commit [5f0681d](https://github.com/alex09x/rust-intelligence/blob/5f0681d257692f70799f0b3fd92f03056c70018f/README.md). La version de référence, et la plus à jour, est le [README en anglais](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -10,7 +10,7 @@
 <h1 align="center">Rust Intelligence (<code>ridx</code>)</h1>
 
 <p align="center">
-  <b>L'intelligence de code Rust pour un dixième de la mémoire.</b><br>
+  <b>L'intelligence de code Rust sans second compilateur en mémoire.</b><br>
   Un serveur de langage pour Rust qui répond avec ce que rustc a déjà calculé.
 </p>
 
@@ -45,8 +45,8 @@ Linux, macOS et Windows. Sans lien avec le Rust Project ni la Rust Foundation.
 
 ## Pourquoi
 
-- **rust-analyzer garde en mémoire sa propre analyse de tout le workspace** : 1.5 GB sur serde et
-  11.3 GB sur Bevy dans la mesure ci-dessous. Il refait la résolution de noms, l'expansion des macros et
+- **rust-analyzer garde en mémoire sa propre analyse de tout le workspace** : 1.4 GB sur serde et
+  11.0 GB sur Bevy dans la mesure ci-dessous. Il refait la résolution de noms, l'expansion des macros et
   l'inférence de types que rustc effectue de toute façon à chaque `cargo check`.
 - **L'essentiel de ce qui est analysé, ce sont les dépendances et std**, du code que personne ne modifie. `ridx`
   indexe chaque dépendance une seule fois et la partage entre tous les projets et worktrees de la machine.
@@ -59,19 +59,18 @@ Linux, macOS et Windows. Sans lien avec le Rust Project ni la Rust Foundation.
 
 La même session d'éditeur contre les deux serveurs : 40 fichiers de chaque dépôt ouverts un à un, avec symboles du
 document, jetons sémantiques, repliage et inlay hints, puis survol, définition, définition de type, surlignage,
-références et complétion à des positions échantillonnées, et une modification. La mémoire inclut les processus enfants.
+références et complétion à des positions échantillonnées, et une modification. Le pic inclut les processus enfants ; le processus du serveur est aussi donné seul.
 
-| Dépôt | Mémoire maximale, ridx / rust-analyzer | CPU de la session | Du démarrage à prêt |
-|---|---:|---:|---:|
-| serde | 72 MB / 1.5 GB | 2.34 s / 6.97 s | 0.06 s / 3.27 s |
-| tokio | 221 MB / 3.2 GB | 1.90 s / 35.9 s | 0.24 s / 4.77 s |
-| rust-analyzer | 434 MB / 4.6 GB | 4.44 s / 66.7 s | 0.64 s / 5.22 s |
-| bevy | 917 MB / 11.3 GB | 5.38 s / 170.5 s | 1.26 s / 15.5 s |
+| Dépôt | Processus du serveur, ridx / rust-analyzer | Pic avec les processus enfants | CPU de la session | Du démarrage à prêt |
+|---|---:|---:|---:|---:|
+| serde | 82 MB / 1.4 GB | 507 MB / 1.4 GB | 4.10 s / 7.18 s | 0.12 s / 3.32 s |
+| tokio | 225 MB / 3.2 GB | 225 MB / 3.3 GB | 2.58 s / 38.1 s | 0.41 s / 5.97 s |
+| rust-analyzer | 468 MB / 4.3 GB | 3.0 GB / 4.4 GB | 36.4 s / 57.5 s | 0.91 s / 5.53 s |
+| bevy | 940 MB / 10.8 GB | 7.4 GB / 11.0 GB | 72.8 s / 215.9 s | 1.42 s / 16.4 s |
 
-- ridx `f7105fcc`, 2026-11-14 ; une exécution (n = 1) sur Linux 6.8, AMD Ryzen 9 7950X, 64 GB. Résultats bruts :
-  [`bench/published/resources_f7105fcc.jsonl`](../bench/published/resources_f7105fcc.jsonl), script :
-  [`bench/measure_resources.py`](../bench/measure_resources.py) ; la latence par méthode figure dans les résultats
-  bruts et sur le site.
+- ridx 0.3.16 et rust-analyzer 1.98.1, 2026-11-27 ; deux exécutions sur Linux 6.8, AMD Ryzen 9 7950X, 64 GB, un serveur après l'autre.
+  Le tableau montre la seconde, qui enregistre le processus du serveur à part de ses enfants. Résultats bruts : [`bench/published/resources_v0.3.16_ram9_pass2.jsonl`](../bench/published/resources_v0.3.16_ram9_pass2.jsonl),
+  la première : [`…_pass1.jsonl`](../bench/published/resources_v0.3.16_ram9_pass1.jsonl), script : [`bench/measure_resources.py`](../bench/measure_resources.py) ; la latence par méthode est dans les résultats bruts et sur le site.
 - **Non compté** : ridx répond à partir d'un index construit au préalable (`ridx index`, un `cargo check` avec le
   driver ridx), ce qui prend quelques minutes la première fois sur un gros workspace. rust-analyzer analyse le
   workspace à chaque démarrage, et ce temps figure dans ses chiffres.
@@ -79,6 +78,10 @@ références et complétion à des positions échantillonnées, et une modificat
   ensuite) et, pour rust-analyzer, la fin de son analyse plus 0.5 s sans message.
 - **Mémoire** : le chiffre de ridx inclut des pages de l'index mappées depuis le disque, que le noyau peut libérer
   sous pression et relire. Celui de rust-analyzer est son propre tas.
+- **Les exécutions du compilateur sont dans le pic de ridx, pas dans celui de rust-analyzer** : ridx lance `cargo check`
+  pour les diagnostics et compile la crate modifiée après chaque modification, et la session modifie les 40 fichiers,
+  donc son pic inclut ces processus ; ils se terminent quelques secondes après la dernière modification. rust-analyzer
+  ne lance `cargo check` qu'à l'enregistrement, et la session n'enregistre rien.
 - rust-analyzer a répondu par une erreur à 26–31 requêtes par dépôt, ridx à aucune ; la nature des erreurs n'a pas
   été enregistrée. Les requêtes en erreur sont incluses dans les chiffres de latence.
 

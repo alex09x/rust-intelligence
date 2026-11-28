@@ -1,7 +1,7 @@
-<!-- translation-source: 3a757ac3df60b8439714a03b681f78f8140db555 -->
+<!-- translation-source: 5f0681d257692f70799f0b3fd92f03056c70018f -->
 
 > [!NOTE]
-> これはコミット [3a757ac](https://github.com/alex09x/rust-intelligence/blob/3a757ac3df60b8439714a03b681f78f8140db555/README.md) 時点の英語版 README の翻訳です。正式かつ最新の版は[英語版 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)です。
+> これはコミット [5f0681d](https://github.com/alex09x/rust-intelligence/blob/5f0681d257692f70799f0b3fd92f03056c70018f/README.md) 時点の英語版 README の翻訳です。正式かつ最新の版は[英語版 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)です。
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -10,7 +10,7 @@
 <h1 align="center">Rust Intelligence (<code>ridx</code>)</h1>
 
 <p align="center">
-  <b>10 分の 1 のメモリで動く Rust コードインテリジェンス。</b><br>
+  <b>メモリに 2 つ目のコンパイラを置かない Rust コードインテリジェンス。</b><br>
   rustc がすでに解析した結果を使って答える Rust 用の言語サーバー。
 </p>
 
@@ -45,8 +45,8 @@ Linux、macOS、Windows に対応。Rust Project および Rust Foundation と�
 
 ## なぜ ridx か
 
-- **rust-analyzer はワークスペース全体の独自の解析結果をメモリに保持します**：下の計測では serde で 1.5 GB、
-  Bevy で 11.3 GB。名前解決、マクロ展開、型推論を、rustc が `cargo check` のたびに行っているのと同じように繰り返します。
+- **rust-analyzer はワークスペース全体の独自の解析結果をメモリに保持します**：下の計測では serde で 1.4 GB、
+  Bevy で 11.0 GB。名前解決、マクロ展開、型推論を、rustc が `cargo check` のたびに行っているのと同じように繰り返します。
 - **解析対象の大半は依存クレートと std**で、誰も編集しないコードです。`ridx` は依存クレートごとに一度だけ
   インデックスを作り、マシン上のすべてのプロジェクトと worktree で共有します。
 - **入力中のコードにも対応**：未保存の編集には、インデックスの上に重ねたメモリ上のオーバーレイがすぐに答えます。最後の
@@ -57,18 +57,18 @@ Linux、macOS、Windows に対応。Rust Project および Rust Foundation と�
 
 両方のサーバーに同じエディタセッションを実行：各リポジトリの 40 ファイルを 1 つずつ開き、ドキュメントシンボル、
 セマンティックトークン、折りたたみ、インレイヒントを要求し、続いてサンプリングした位置でホバー、定義、型定義、
-ハイライト、参照、補完を要求し、1 回編集します。メモリには子プロセスを含みます。
+ハイライト、参照、補完を要求し、1 回編集します。ピークには子プロセスを含み、サーバープロセスだけの値も示します。
 
-| リポジトリ | ピークメモリ、ridx / rust-analyzer | セッションの CPU 時間 | 起動から準備完了まで |
-|---|---:|---:|---:|
-| serde | 72 MB / 1.5 GB | 2.34 s / 6.97 s | 0.06 s / 3.27 s |
-| tokio | 221 MB / 3.2 GB | 1.90 s / 35.9 s | 0.24 s / 4.77 s |
-| rust-analyzer | 434 MB / 4.6 GB | 4.44 s / 66.7 s | 0.64 s / 5.22 s |
-| bevy | 917 MB / 11.3 GB | 5.38 s / 170.5 s | 1.26 s / 15.5 s |
+| リポジトリ | サーバープロセス、ridx / rust-analyzer | 子プロセス込みのピーク | セッションの CPU 時間 | 起動から準備完了まで |
+|---|---:|---:|---:|---:|
+| serde | 82 MB / 1.4 GB | 507 MB / 1.4 GB | 4.10 s / 7.18 s | 0.12 s / 3.32 s |
+| tokio | 225 MB / 3.2 GB | 225 MB / 3.3 GB | 2.58 s / 38.1 s | 0.41 s / 5.97 s |
+| rust-analyzer | 468 MB / 4.3 GB | 3.0 GB / 4.4 GB | 36.4 s / 57.5 s | 0.91 s / 5.53 s |
+| bevy | 940 MB / 10.8 GB | 7.4 GB / 11.0 GB | 72.8 s / 215.9 s | 1.42 s / 16.4 s |
 
-- ridx `f7105fcc`、2026-11-14。Linux 6.8、AMD Ryzen 9 7950X、64 GB で 1 回実行（n = 1）。生の結果：
-  [`bench/published/resources_f7105fcc.jsonl`](../bench/published/resources_f7105fcc.jsonl)、スクリプト：
-  [`bench/measure_resources.py`](../bench/measure_resources.py)。メソッドごとのレイテンシは生の結果とサイトにあります。
+- ridx 0.3.16 と rust-analyzer 1.98.1、2026-11-27。Linux 6.8、AMD Ryzen 9 7950X、64 GB で 2 回実行し、サーバーは 1 つずつ動かしました。
+  表は 2 回目で、サーバープロセスを子プロセスと分けて記録しています。生の結果：[`bench/published/resources_v0.3.16_ram9_pass2.jsonl`](../bench/published/resources_v0.3.16_ram9_pass2.jsonl)、
+  1 回目：[`…_pass1.jsonl`](../bench/published/resources_v0.3.16_ram9_pass1.jsonl)、スクリプト：[`bench/measure_resources.py`](../bench/measure_resources.py)。メソッドごとのレイテンシは生の結果とサイトにあります。
 - **含まれないもの**：ridx は事前に作ったインデックス（`ridx index`、ridx ドライバー付きの `cargo check`）から
   答えます。大きなワークスペースでは初回に数分かかります。rust-analyzer は起動のたびにワークスペースを解析し、
   その時間は rust-analyzer の数値に含まれています。
@@ -76,6 +76,10 @@ Linux、macOS、Windows に対応。Rust Project および Rust Foundation と�
   rust-analyzer では解析の終了に加えてメッセージのない 0.5 s です。
 - **メモリ**：ridx の数値にはディスクからマップされたインデックスのページが含まれ、カーネルはメモリ不足時に
   それを破棄して再読み込みできます。rust-analyzer の数値は自身のヒープです。
+- **コンパイラの実行は ridx のピークに含まれ、rust-analyzer のピークには含まれません**：ridx は診断のために
+  `cargo check` を起動し、編集のたびに編集された crate をコンパイルします。セッションは 40 ファイルすべてを編集する
+  ので、これらのプロセスがピークに入ります。最後の編集から数秒で終わります。rust-analyzer は保存時にしか
+  `cargo check` を実行せず、セッションは何も保存しません。
 - rust-analyzer はリポジトリごとに 26–31 件のリクエストにエラーを返し、ridx は 0 件でした。エラーの種類は
   記録していません。エラーになったリクエストもレイテンシの数値に含まれます。
 

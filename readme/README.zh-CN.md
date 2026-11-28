@@ -1,7 +1,7 @@
-<!-- translation-source: 3a757ac3df60b8439714a03b681f78f8140db555 -->
+<!-- translation-source: 5f0681d257692f70799f0b3fd92f03056c70018f -->
 
 > [!NOTE]
-> 本文是英文 README 在提交 [3a757ac](https://github.com/alex09x/rust-intelligence/blob/3a757ac3df60b8439714a03b681f78f8140db555/README.md) 时的翻译。权威且最新的版本是[英文 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)。
+> 本文是英文 README 在提交 [5f0681d](https://github.com/alex09x/rust-intelligence/blob/5f0681d257692f70799f0b3fd92f03056c70018f/README.md) 时的翻译。权威且最新的版本是[英文 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)。
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -10,7 +10,7 @@
 <h1 align="center">Rust Intelligence (<code>ridx</code>)</h1>
 
 <p align="center">
-  <b>只用十分之一内存的 Rust 代码智能。</b><br>
+  <b>无需在内存中再放一个编译器的 Rust 代码智能。</b><br>
   一个 Rust 语言服务器，直接使用 rustc 已经算出的结果来回答。
 </p>
 
@@ -44,8 +44,8 @@
 
 ## 为什么
 
-- **rust-analyzer 在内存中保存它对整个工作区的分析**：在下面的测量中，serde 为 1.5 GB，
-  Bevy 为 11.3 GB。它重复了 rustc 在每次 `cargo check` 时本来就会做的名称解析、宏展开和类型推断。
+- **rust-analyzer 在内存中保存它对整个工作区的分析**：在下面的测量中，serde 为 1.4 GB，
+  Bevy 为 11.0 GB。它重复了 rustc 在每次 `cargo check` 时本来就会做的名称解析、宏展开和类型推断。
 - **被分析的大部分代码是依赖和 std**，没有人会去编辑。`ridx` 每个依赖只索引一次，
   并在本机所有项目和 worktree 之间共享。
 - **正在输入的代码同样可用**：未保存的修改由索引之上的内存覆盖层立即回答；最后一次修改 250 ms 后，被修改的
@@ -55,24 +55,27 @@
 
 对两个服务器运行同一个编辑器会话：逐个打开每个仓库的 40 个文件，请求文档符号、语义高亮、折叠、
 inlay 提示，然后在抽样位置请求悬停、跳转到定义、跳转到类型定义、文档高亮、引用和补全，并进行一次编辑。
-内存包含子进程。
+峰值包含子进程；服务器进程也单独列出。
 
-| 仓库 | 峰值内存，ridx / rust-analyzer | 会话 CPU 时间 | 从启动到就绪 |
-|---|---:|---:|---:|
-| serde | 72 MB / 1.5 GB | 2.34 s / 6.97 s | 0.06 s / 3.27 s |
-| tokio | 221 MB / 3.2 GB | 1.90 s / 35.9 s | 0.24 s / 4.77 s |
-| rust-analyzer | 434 MB / 4.6 GB | 4.44 s / 66.7 s | 0.64 s / 5.22 s |
-| bevy | 917 MB / 11.3 GB | 5.38 s / 170.5 s | 1.26 s / 15.5 s |
+| 仓库 | 服务器进程，ridx / rust-analyzer | 含子进程的峰值 | 会话 CPU 时间 | 从启动到就绪 |
+|---|---:|---:|---:|---:|
+| serde | 82 MB / 1.4 GB | 507 MB / 1.4 GB | 4.10 s / 7.18 s | 0.12 s / 3.32 s |
+| tokio | 225 MB / 3.2 GB | 225 MB / 3.3 GB | 2.58 s / 38.1 s | 0.41 s / 5.97 s |
+| rust-analyzer | 468 MB / 4.3 GB | 3.0 GB / 4.4 GB | 36.4 s / 57.5 s | 0.91 s / 5.53 s |
+| bevy | 940 MB / 10.8 GB | 7.4 GB / 11.0 GB | 72.8 s / 215.9 s | 1.42 s / 16.4 s |
 
-- ridx `f7105fcc`，2026-11-14；在 Linux 6.8、AMD Ryzen 9 7950X、64 GB 上运行一次（n = 1）。原始结果：
-  [`bench/published/resources_f7105fcc.jsonl`](../bench/published/resources_f7105fcc.jsonl)，脚本：
-  [`bench/measure_resources.py`](../bench/measure_resources.py)；各方法的延迟见原始结果和网站。
+- ridx 0.3.16 与 rust-analyzer 1.98.1，2026-11-27；在 Linux 6.8、AMD Ryzen 9 7950X、64 GB 上运行两次，两个服务器依次运行。
+  表中是第二次，它把服务器进程与子进程分开记录。原始结果：[`bench/published/resources_v0.3.16_ram9_pass2.jsonl`](../bench/published/resources_v0.3.16_ram9_pass2.jsonl)，
+  第一次：[`…_pass1.jsonl`](../bench/published/resources_v0.3.16_ram9_pass1.jsonl)，脚本：[`bench/measure_resources.py`](../bench/measure_resources.py)；各方法的延迟见原始结果和网站。
 - **未计入**：ridx 从预先构建的索引回答（`ridx index`，即带 ridx 驱动的 `cargo check`），
   在大型工作区上首次构建需要几分钟。rust-analyzer 每次启动都会分析工作区，这段时间计入了它的数字。
 - **“就绪”** 对 ridx 指对 `initialize` 的回复（之后缓存在后台继续预热），对 rust-analyzer
   指其分析结束再加 0.5 s 无消息。
 - **内存**：ridx 的数字包含从磁盘映射的索引页，内核在内存紧张时可以丢弃并重新读取。
   rust-analyzer 的数字是它自己的堆。
+- **编译器运行计入 ridx 的峰值，不计入 rust-analyzer 的**：ridx 为诊断启动 `cargo check`，并在每次编辑后编译
+  被编辑的 crate；本次会话编辑了全部 40 个文件，因此这些进程计入它的峰值，它们在最后一次编辑后几秒内结束。
+  rust-analyzer 只在保存时运行 `cargo check`，而本次会话没有保存任何文件。
 - rust-analyzer 在每个仓库对 26–31 个请求返回了错误，ridx 一个也没有；错误类型未记录。
   出错的请求计入了延迟数字。
 
