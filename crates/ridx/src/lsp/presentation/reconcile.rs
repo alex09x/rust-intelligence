@@ -226,13 +226,9 @@ pub fn handle_internal_diagnostic<W: Write>(
     lifecycle.flycheck.set_latest_diagnostics_with_baseline(uri, diags, baseline);
     if lifecycle.client_pull_diagnostics() {
         if lifecycle.client_refresh_diagnostics() {
-            let refresh = json!({
-                "jsonrpc": "2.0",
-                "method": "workspace/diagnostic/refresh",
-                "id": lifecycle.next_refresh_id(),
-                "params": {}
-            });
-            send_response(writer, &refresh)?;
+            if let Some(id) = lifecycle.diag_refresh.request(|| lifecycle.next_refresh_id()) {
+                send_response(writer, &crate::lsp::diag_refresh::message(id))?;
+            }
         }
     } else {
         super::session_diag::publish_check(uri, lifecycle, overlay_mgr, writer)?;

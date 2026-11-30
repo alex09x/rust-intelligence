@@ -39,6 +39,8 @@ pub struct LifecycleManager {
     client_refresh_methods: Vec<&'static str>,
     ra_client_commands: crate::lsp::presentation::lens::RaClientCommands,
     refresh_counter: AtomicU64,
+    /// The diagnostics refresh outstanding, so that a burst of reports asks the client once.
+    pub diag_refresh: crate::lsp::diag_refresh::DiagRefresh,
     pub apply_registry: ApplyEditRegistry,
 }
 
@@ -63,6 +65,7 @@ impl LifecycleManager {
             client_refresh_methods: Vec::new(),
             ra_client_commands: Default::default(),
             refresh_counter: AtomicU64::new(0),
+            diag_refresh: Default::default(),
             apply_registry: ApplyEditRegistry::new(),
         }
     }

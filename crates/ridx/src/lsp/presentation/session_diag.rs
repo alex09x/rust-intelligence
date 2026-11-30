@@ -322,8 +322,9 @@ pub fn publish_session_files<W: Write>(
     }
     if lifecycle.client_pull_diagnostics() {
         if lifecycle.client_refresh_diagnostics() {
-            let refresh = json!({ "jsonrpc": "2.0", "method": "workspace/diagnostic/refresh", "id": lifecycle.next_refresh_id(), "params": {} });
-            crate::lsp::protocol::send_response(writer, &refresh)?;
+            if let Some(id) = lifecycle.diag_refresh.request(|| lifecycle.next_refresh_id()) {
+                crate::lsp::protocol::send_response(writer, &crate::lsp::diag_refresh::message(id))?;
+            }
         }
         return Ok(());
     }

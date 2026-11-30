@@ -121,6 +121,12 @@ pub fn dispatch_lsp_message<W: Write>(
     };
 
     if msg.get("method").is_none() {
+        // The answer to a diagnostics refresh lets the one asked for meanwhile go.
+        if let Some(answered) = msg.get("id").and_then(Value::as_str) {
+            if let Some(id) = lifecycle.diag_refresh.answered(answered, || lifecycle.next_refresh_id()) {
+                send_response(writer, &super::diag_refresh::message(id))?;
+            }
+        }
         if let Some((Some(ref cmd_id), resp)) = lifecycle.handle_apply_edit_response(&msg) {
             send_response(writer, &json!({ "jsonrpc": "2.0", "id": cmd_id, "result": resp }))?;
         }
