@@ -55,6 +55,20 @@ impl DiagRefresh {
         Some(id)
     }
 
+    /// The id of the refresh asked for while one went unanswered for [`UNANSWERED`], checked on every pass of the
+    /// server loop, so it goes though nothing else is reported (review of PR #15).
+    pub fn due(&self, next_id: impl FnOnce() -> String) -> Option<String> {
+        self.due_at(Instant::now(), next_id)
+    }
+
+    pub(crate) fn due_at(&self, now: Instant, next_id: impl FnOnce() -> String) -> Option<String> {
+        let wanted = self.state.lock().unwrap_or_else(|e| e.into_inner()).wanted;
+        if !wanted {
+            return None;
+        }
+        self.request_at(now, next_id)
+    }
+
     /// The client answered `id`: the id of the refresh asked for meanwhile, if one was.
     pub fn answered(&self, id: &str, next_id: impl FnOnce() -> String) -> Option<String> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -109,6 +123,20 @@ mod tests {
         assert!(r.request_at(now, &mut next).is_none());
         assert_eq!(r.answered("ridx-refresh-77", &mut next), None);
         assert!(r.request_at(now, &mut next).is_none(), "r1 is still outstanding");
+    }
+
+    #[test]
+    fn test_a_refresh_held_back_goes_after_the_wait_with_nothing_more_reported() {
+        let r = DiagRefresh::default();
+        let mut next = ids();
+        let now = Instant::now();
+        assert_eq!(r.due_at(now, &mut next), None, "nothing asked for");
+        assert_eq!(r.request_at(now, &mut next).as_deref(), Some("r1"));
+        assert_eq!(r.due_at(now + UNANSWERED, &mut next), None, "nothing was held back");
+        assert!(r.request_at(now, &mut next).is_none());
+        assert_eq!(r.due_at(now + UNANSWERED / 2, &mut next), None, "r1 may still be answered");
+        assert_eq!(r.due_at(now + UNANSWERED, &mut next).as_deref(), Some("r2"));
+        assert_eq!(r.due_at(now + UNANSWERED * 3, &mut next), None, "sent once");
     }
 
     #[test]
