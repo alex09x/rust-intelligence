@@ -14,6 +14,7 @@
 //! a heavy background daemon or consuming persistent background RAM.
 
 mod cargo_root;
+pub mod diag_refresh;
 pub mod dispatch;
 pub mod editing;
 pub mod error;
@@ -173,6 +174,12 @@ pub fn run_lsp_server_stream<R: BufRead + Send + 'static, W: Write>(mut reader: 
                 &cancelled_requests,
                 index_path.as_ref(),
             )?;
+        }
+        // A refresh held back behind one the client never answered goes once that one has waited long enough.
+        if lifecycle.client_refresh_diagnostics() && !lifecycle.is_shutdown() {
+            if let Some(id) = lifecycle.diag_refresh.due(|| lifecycle.next_refresh_id()) {
+                protocol::send_response(&mut writer, &diag_refresh::message(id))?;
+            }
         }
 
         // Requests waiting for an index that covers their document (`minVersion`): the ones covered now go first.

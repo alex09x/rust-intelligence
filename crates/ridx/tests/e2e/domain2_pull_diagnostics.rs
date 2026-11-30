@@ -223,3 +223,63 @@ fn test_e2e_pull_client_without_refresh_support_no_server_refresh_request() {
     let refresh_msgs = extract_messages_by_method(&out, "workspace/diagnostic/refresh");
     assert!(refresh_msgs.is_empty(), "Must NOT send workspace/diagnostic/refresh if client lacks refreshSupport");
 }
+
+/// A check reports file by file: twenty reports in a row ask the client once, and once more after it answers, so its
+/// pull follows the last report. Zed got some twenty refreshes in the same millisecond, every two seconds, before.
+#[test]
+fn test_e2e_a_burst_of_check_reports_sends_one_refresh_until_it_is_answered() {
+    let mut multi_root = MultiRootWorkspace::new();
+    let mut overlay_mgr = OverlayManager::new();
+    let mut lifecycle = LifecycleManager::new();
+    let cancelled = Arc::new(Mutex::new(HashSet::new()));
+    let init_req = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {
+            "rootUri": "file:///tmp/dummy_workspace",
+            "capabilities": { "textDocument": { "diagnostic": { "dynamicRegistration": true } }, "workspace": { "diagnostics": { "refreshSupport": true } } }
+        }
+    });
+    let mut out = Vec::new();
+    dispatch_lsp_message(LspMessage::Client(init_req), &mut out, &mut lifecycle, &mut multi_root, &mut overlay_mgr, &cancelled, None).unwrap();
+
+    out.clear();
+    let gen = lifecycle.flycheck.current_generation();
+    for n in 0..20 {
+        let report = json!({
+            "jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+            "params": { "uri": format!("file:///tmp/dummy_workspace/src/m{n}.rs"), "diagnostics": [] }
+        });
+        dispatch_lsp_message(LspMessage::InternalDiagnostic(gen, report), &mut out, &mut lifecycle, &mut multi_root, &mut overlay_mgr, &cancelled, None).unwrap();
+    }
+    let sent = extract_messages_by_method(&out, "workspace/diagnostic/refresh");
+    assert_eq!(sent.len(), 1, "twenty reports in a row ask the client once");
+    let first = sent[0]["id"].clone();
+
+    out.clear();
+    dispatch_lsp_message(
+        LspMessage::Client(json!({ "jsonrpc": "2.0", "id": first, "result": null })),
+        &mut out,
+        &mut lifecycle,
+        &mut multi_root,
+        &mut overlay_mgr,
+        &cancelled,
+        None,
+    )
+    .unwrap();
+    let after = extract_messages_by_method(&out, "workspace/diagnostic/refresh");
+    assert_eq!(after.len(), 1, "the reports that came after the first refresh get one more once it is answered");
+    assert_ne!(after[0]["id"], first);
+
+    out.clear();
+    dispatch_lsp_message(
+        LspMessage::Client(json!({ "jsonrpc": "2.0", "id": after[0]["id"].clone(), "result": null })),
+        &mut out,
+        &mut lifecycle,
+        &mut multi_root,
+        &mut overlay_mgr,
+        &cancelled,
+        None,
+    )
+    .unwrap();
+    assert!(extract_messages_by_method(&out, "workspace/diagnostic/refresh").is_empty(), "nothing was reported since");
+}
