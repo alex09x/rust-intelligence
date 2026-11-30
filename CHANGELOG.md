@@ -4,6 +4,10 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.19] - 2026-11-29
+
+Verified by the workspace test suite, by unit tests of the refresh (twenty reports at once, an answer to another request, a client that does not answer, a refresh held back with nothing more reported) and by an e2e test of twenty check reports in a row. The index format is unchanged.
+
 ### Fixed
 - **A check's diagnostics ask the editor to pull them once, not once per file.** For an editor that pulls diagnostics and takes `workspace/diagnostic/refresh` (Zed), every file a check reported and every session index sent its own refresh: Zed got some twenty in the same millisecond, every two seconds while files were changing (about 1,240 in seven minutes on a workspace an agent was editing), and pulled the diagnostics of the whole workspace for each. A refresh now goes only when the editor has answered the last one; one asked for meanwhile goes on that answer, so the pull still follows the last report, and an editor that never answers is asked again after 5 s.
 
