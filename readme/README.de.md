@@ -1,7 +1,7 @@
-<!-- translation-source: 5f0681d257692f70799f0b3fd92f03056c70018f -->
+<!-- translation-source: 9d681e3b8405d754be3feb9db68df4391210a67a -->
 
 > [!NOTE]
-> Dies ist eine Übersetzung der englischen README im Commit [5f0681d](https://github.com/alex09x/rust-intelligence/blob/5f0681d257692f70799f0b3fd92f03056c70018f/README.md). Maßgeblich und aktuell ist die [englische README](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Dies ist eine Übersetzung der englischen README im Commit [9d681e3](https://github.com/alex09x/rust-intelligence/blob/9d681e3b8405d754be3feb9db68df4391210a67a/README.md). Maßgeblich und aktuell ist die [englische README](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -241,19 +241,19 @@ cargo test --workspace
 ## Zitieren
 
 Wenn Sie ridx in Forschung oder Dokumentation verwenden, zitieren Sie bitte das archivierte Release auf Zenodo:
-[10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) für das Projekt (verweist auf die neueste Version), [10.5281/zenodo.24624961](https://doi.org/10.5281/zenodo.24624961) für genau 0.3.18.
+[10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) für das Projekt (verweist auf die neueste Version), [10.5281/zenodo.24673934](https://doi.org/10.5281/zenodo.24673934) für genau 0.3.19.
 [`CITATION.cff`](../CITATION.cff) enthält die Metadaten, die GitHubs „Cite this repository“ verwendet.
 
 ```bibtex
-@software{panasenko_2026_24624961,
+@software{panasenko_2026_24673934,
   author    = {Panasenko, Alexander},
   title     = {Rust Intelligence (ridx) — a Rust language server answering from a compiler-built on-disk index},
   month     = nov,
   year      = 2026,
   publisher = {Zenodo},
-  version   = {0.3.18},
-  doi       = {10.5281/zenodo.24624961},
-  url       = {https://doi.org/10.5281/zenodo.24624961},
+  version   = {0.3.19},
+  doi       = {10.5281/zenodo.24673934},
+  url       = {https://doi.org/10.5281/zenodo.24673934},
 }
 ```
 
