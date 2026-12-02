@@ -4,6 +4,13 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.20] - 2026-12-01
+
+Verified by the workspace test suite, by unit tests of the keywords at each kind of place (written from rust-analyzer 1.98.1's answers for the same sources), by a `textDocument/completion` test of the edit, and in Zed on BTCR, where `ret` in `async fn main() -> Result<(), DynError>` lists `return` first and accepting it gives `return ;` with the cursor before the `;`. The index format is unchanged.
+
+### Fixed
+- **Completion offers the keywords the place allows.** Typing `ret` in a function body did not offer `return`: ridx sent no keyword except `await` after a dot. Keywords now come as rust-analyzer offers them, in its order and with its snippets. Where a statement starts, that is `match`, `while`, `loop`, `if`, `for`, `let`, `return` (with `;`, and with a value when the function, closure or async block returns one), `else` after an `if`, `break` and `continue` in a loop body, and the items (`fn`, `struct`, `impl`, …). Where a value goes, `unsafe` and `const` blocks and `if` with its `else`. A condition gets `let`, the spot after `&` gets `raw` and `mut`, a type `dyn`, `impl`, `fn` and `for`, a binding `ref` and `mut`. An item list gets the items its container (module, impl, trait, extern block) and the modifiers before the name allow, and a path's first segment `self::`, `crate::` and `super::`. Where rust-analyzer offers code that does not compile, ridx does not: no `break` or `continue` inside an async block in a loop, and without snippet support `letm` inserts `let mut` and `impl for` inserts `impl` (rust-analyzer inserts the label; the other keywords insert themselves). In an extern block `pub` goes on with `unsafe`, `fn` and `static`, and after `pub extern "C"` comes `fn`. Keywords rank after the names in scope and before the names that come with an import.
+
 ## [0.3.19] - 2026-11-29
 
 Verified by the workspace test suite, by unit tests of the refresh (twenty reports at once, an answer to another request, a client that does not answer, a refresh held back with nothing more reported) and by an e2e test of twenty check reports in a row. The index format is unchanged.
