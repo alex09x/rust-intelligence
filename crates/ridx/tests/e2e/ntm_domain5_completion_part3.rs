@@ -148,8 +148,16 @@ fn test_completion_for_loop_variable_scoped() {
         "position": { "line": 3, "character": 12 }
     });
     let res = send_completion_req(params, &mut mr, &mut ov, &mut lc, &can);
-    let labels: Vec<&str> = res["result"]["items"].as_array().unwrap().iter().map(|it| it["label"].as_str().unwrap()).collect();
-    assert_eq!(labels, vec!["loop_item_index"]);
+    let (names, keywords) = names_and_keywords(&res);
+    assert_eq!(names, vec!["loop_item_index"]);
+    assert_eq!(keywords, vec!["loop"]);
+}
+
+/// The labels of the names offered, then of the keywords (kind 14).
+fn names_and_keywords(res: &serde_json::Value) -> (Vec<&str>, Vec<&str>) {
+    let items = res["result"]["items"].as_array().unwrap();
+    let labels = |keyword: bool| items.iter().filter(|it| (it["kind"] == 14) == keyword).map(|it| it["label"].as_str().unwrap()).collect();
+    (labels(false), labels(true))
 }
 
 #[test]
@@ -164,8 +172,9 @@ fn test_completion_while_let_binding_scoped() {
     });
     let res = send_completion_req(params, &mut mr, &mut ov, &mut lc, &can);
     assert!(res["error"].is_null());
-    let labels: Vec<&str> = res["result"]["items"].as_array().unwrap().iter().map(|it| it["label"].as_str().unwrap()).collect();
-    assert_eq!(labels, vec!["while_elem"]);
+    let (names, keywords) = names_and_keywords(&res);
+    assert_eq!(names, vec!["while_elem"]);
+    assert_eq!(keywords, vec!["while", "while let"]);
 }
 
 #[test]
@@ -180,8 +189,9 @@ fn test_completion_if_let_binding_scoped() {
     });
     let res = send_completion_req(params, &mut mr, &mut ov, &mut lc, &can);
     assert!(res["error"].is_null());
-    let labels: Vec<&str> = res["result"]["items"].as_array().unwrap().iter().map(|it| it["label"].as_str().unwrap()).collect();
-    assert_eq!(labels, vec!["matched_val"]);
+    let (names, keywords) = names_and_keywords(&res);
+    assert_eq!(names, vec!["matched_val"]);
+    assert_eq!(keywords, vec!["match"]);
 }
 
 #[test]

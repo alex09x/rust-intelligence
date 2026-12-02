@@ -132,8 +132,19 @@ fn test_completion_at_exact_file_boundary_start() {
     });
     let res = send_completion_req(params, &mut mr, &mut ov, &mut lc, &can);
     assert!(res["error"].is_null());
-    let labels: Vec<&str> = res["result"]["items"].as_array().unwrap().iter().map(|it| it["label"].as_str().unwrap()).collect();
-    assert_eq!(labels, vec!["start"]);
+    let (names, keywords) = names_and_keywords(&res);
+    assert_eq!(names, vec!["start"]);
+    assert_eq!(keywords.join(","), ITEM_KEYWORDS);
+}
+
+/// The keywords where an item of a crate's root file goes, joined by `,`.
+const ITEM_KEYWORDS: &str = "pub(crate),pub(super),pub,enum,mod,static,struct,trait,union,use,impl,impl for,extern,type,fn,unsafe,const,async,self::,crate::";
+
+/// The labels of the names offered, then of the keywords (kind 14).
+fn names_and_keywords(res: &serde_json::Value) -> (Vec<&str>, Vec<&str>) {
+    let items = res["result"]["items"].as_array().unwrap();
+    let labels = |keyword: bool| items.iter().filter(|it| (it["kind"] == 14) == keyword).map(|it| it["label"].as_str().unwrap()).collect();
+    (labels(false), labels(true))
 }
 
 #[test]
@@ -148,8 +159,9 @@ fn test_completion_at_exact_file_boundary_end() {
     });
     let res = send_completion_req(params, &mut mr, &mut ov, &mut lc, &can);
     assert!(res["error"].is_null());
-    let labels: Vec<&str> = res["result"]["items"].as_array().unwrap().iter().map(|it| it["label"].as_str().unwrap()).collect();
-    assert_eq!(labels, vec!["finish", "done"]);
+    let (names, keywords) = names_and_keywords(&res);
+    assert_eq!(names, vec!["finish", "done"]);
+    assert_eq!(keywords.join(","), ITEM_KEYWORDS);
 }
 
 #[test]
@@ -200,8 +212,11 @@ fn test_completion_whitespace_only_line() {
     });
     let res = send_completion_req(params, &mut mr, &mut ov, &mut lc, &can);
     assert!(res["error"].is_null());
-    let labels: Vec<&str> = res["result"]["items"].as_array().unwrap().iter().map(|it| it["label"].as_str().unwrap()).collect();
-    assert_eq!(labels, vec!["run", "val"]);
+    let (names, keywords) = names_and_keywords(&res);
+    assert_eq!(names, vec!["run", "val"]);
+    // A statement starts there.
+    assert_eq!(keywords[..3], ["self::", "crate::", "match"]);
+    assert!(keywords.contains(&"let") && keywords.contains(&"return") && keywords.contains(&"fn"), "{keywords:?}");
 }
 
 #[test]

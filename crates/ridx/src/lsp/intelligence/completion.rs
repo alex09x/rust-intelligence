@@ -341,6 +341,21 @@ fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr:
         }
     }
 
+    // The keywords the place of the name allows (`return`, `let`, `fn`, `dyn`, …), as rust-analyzer offers them. Not
+    // in a number being typed.
+    if !prefix.starts_with(|c: char| c.is_ascii_digit()) {
+        let scopes = if overlay_opt.is_none() { super::scope_cache::get_or_parse_file_scopes(&file, None) } else { None };
+        let doc = match (overlay_opt, scopes.as_ref()) {
+            (Some(o), _) => Some((o.text.as_str(), o.line_char_col_to_byte(line_1based, col_1based))),
+            (None, Some(s)) => s.line_starts.get(line_0based as usize).map(|&start| (&*s.text, start + line_slice.len())),
+            _ => None,
+        };
+        if let Some((text, cursor)) = doc {
+            let path = std::path::Path::new(&file);
+            items.extend(super::completion_keywords::keyword_items(text, cursor, type_position, || super::completion_import::is_crate_root(path)));
+        }
+    }
+
     // Among the names that come with an import, the standard library's first.
     let import_rank = |i: &Value| match i["labelDetails"]["detail"].as_str() {
         None => 0,

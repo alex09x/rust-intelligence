@@ -24,6 +24,7 @@ use std::path::Path;
 const METHOD_KIND: u64 = 2;
 const FUNCTION_KIND: u64 = 3;
 const SNIPPET_KIND: u64 = 15;
+const KEYWORD_KIND: u64 = super::completion_keywords::KEYWORD_KIND;
 pub(crate) const DECL_KEY: &str = "ridxDecl";
 
 /// Marks `item` as declared from the 1-based `line` of `file`: a function's parameters name the placeholders of its
@@ -98,6 +99,13 @@ pub fn apply(response: &mut Value, site: &EditSite<'_>) {
                 if let Some(recv) = receiver.as_ref() {
                     postfix_edit(it, site, &word, recv, snippets);
                 }
+            }
+            // A keyword's snippet replaces the word; without snippets the keyword alone.
+            Some(KEYWORD_KIND) if it["insertText"].is_string() => {
+                let snippet = it["insertText"].as_str().unwrap_or_default();
+                let text = if snippets { snippet } else { super::completion_keywords::plain_text(it["label"].as_str().unwrap_or_default(), snippet) };
+                let (text, is_snippet) = (text.to_string(), snippets && text.contains('$'));
+                set_main_edit(it, site, &word, text, is_snippet);
             }
             _ => {}
         }

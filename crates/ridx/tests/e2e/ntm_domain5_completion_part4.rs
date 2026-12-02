@@ -183,8 +183,13 @@ fn test_completion_items_have_sort_text_or_label() {
     let res = send_completion_req(params, &mut mr, &mut ov, &mut lc, &can);
     assert!(res["error"].is_null());
     let items = res["result"]["items"].as_array().expect("items array");
-    let labels: Vec<&str> = items.iter().map(|it| it["label"].as_str().unwrap()).collect();
+    let labels: Vec<&str> = items.iter().filter(|it| it["kind"] != 14).map(|it| it["label"].as_str().unwrap()).collect();
     assert_eq!(labels, vec!["foo", "var_one", "var_two"]);
+    // The keywords of the statement (kind 14) rank after the names in scope.
+    let sort = |it: &serde_json::Value| it["sortText"].as_str().unwrap().to_string();
+    let last_name = items.iter().filter(|it| it["kind"] != 14).map(sort).max().unwrap();
+    assert!(items.iter().filter(|it| it["kind"] == 14).all(|it| sort(it) > last_name), "{items:?}");
+    assert!(items.iter().any(|it| it["label"] == "return"), "{items:?}");
 }
 
 #[test]

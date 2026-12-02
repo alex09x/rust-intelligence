@@ -127,7 +127,7 @@ fn test_completion_out_of_bounds_line_is_invalid_params() {
 }
 
 #[test]
-fn test_completion_empty_document_returns_empty_items() {
+fn test_completion_empty_document_offers_only_the_item_keywords() {
     let (mut mr, mut ov, mut lc, can) = setup_initialized_server();
     let uri = "file:///tmp/bench_empty_doc.rs";
     open_test_file(&mut ov, uri, 1, "");
@@ -139,7 +139,9 @@ fn test_completion_empty_document_returns_empty_items() {
     let res = send_completion_req(params, &mut mr, &mut ov, &mut lc, &can);
     assert!(res["error"].is_null());
     let items = res["result"]["items"].as_array().expect("items array");
-    assert_eq!(items.len(), 0);
+    // No name: an item may start there, with a visibility or a keyword.
+    assert!(items.iter().all(|it| it["kind"] == 14), "{items:?}");
+    assert!(items.iter().any(|it| it["label"] == "fn") && items.iter().any(|it| it["label"] == "pub"), "{items:?}");
 }
 
 #[test]
