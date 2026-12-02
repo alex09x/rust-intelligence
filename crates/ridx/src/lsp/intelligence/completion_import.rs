@@ -116,6 +116,17 @@ fn is_no_std(file: &Path) -> bool {
     crate_root(file).and_then(|r| std::fs::read_to_string(r).ok()).is_some_and(|t| t.contains("#![no_std]"))
 }
 
+/// Whether `file` is the root of a crate, so that `super` names no module from it: of one of its package's crates (a
+/// library, a binary, an example, a test, a bench or the build script), or a file of no package (`rustc file.rs`).
+pub(super) fn is_crate_root(file: &Path) -> bool {
+    let Some(dir) = package_dir(file) else { return true };
+    let conventional = file.strip_prefix(dir).is_ok_and(|rel| {
+        let parts: Vec<_> = rel.iter().filter_map(|p| p.to_str()).collect();
+        matches!(parts.as_slice(), ["build.rs"] | ["examples" | "tests" | "benches", _] | ["examples" | "tests" | "benches", _, "main.rs"])
+    });
+    conventional || lib_root(file).as_deref() == Some(file) || bin_root_of(file).is_some()
+}
+
 /// The root file of the package above `file`: its library's, else `src/main.rs`.
 fn crate_root(file: &Path) -> Option<PathBuf> {
     lib_root(file).or_else(|| Some(package_dir(file)?.join("src/main.rs")).filter(|p| p.is_file()))

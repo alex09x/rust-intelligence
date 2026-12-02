@@ -76,7 +76,9 @@ fn test_completion_null_workspace() {
         }
     });
     let res = handle_completion(&req, None, &overlay_mgr, &mut conv).unwrap();
-    assert!(res["items"].as_array().unwrap().is_empty());
+    // Without an index no name is offered; the keywords of the place need none.
+    let items = res["items"].as_array().unwrap();
+    assert!(items.iter().all(|i| i["kind"] == 14), "{items:?}");
 }
 
 #[test]
@@ -332,4 +334,36 @@ fn test_completion_builtin_types_after_a_long_comment() {
     let res = handle_completion(&req, None, &overlay_mgr, &mut conv).unwrap();
     let labels: Vec<&str> = res["items"].as_array().unwrap().iter().filter_map(|i| i["label"].as_str()).collect();
     assert!(labels.contains(&"u8") && labels.contains(&"usize"), "{labels:?}");
+}
+
+/// `ret` typed where a statement starts: `return` comes, its snippet replacing the word (`;` and a value, the function
+/// returning one); without snippets the keyword alone. Words that do not match leave the keywords out.
+#[test]
+fn test_completion_offers_the_keywords_of_the_place() {
+    let (temp_dir, ws, mut overlay_mgr, mut conv) = setup_test_intelligence();
+    let file = temp_dir.join("src/main.rs");
+    let uri = format!("file://{}", file.to_str().unwrap());
+    let doc = "fn main() -> Result<(), String> {\n    // a comment\n    ret\n    Ok(())\n}\n";
+    overlay_mgr.open_document(&uri, file.to_str().unwrap(), 1, doc.to_string());
+    let req = json!({ "params": { "textDocument": { "uri": &uri }, "position": { "line": 2, "character": 7 } } });
+    let returns = |snippets: bool, conv: &mut crate::lsp::protocol::PositionConverter| {
+        let capabilities = json!({ "textDocument": { "completion": { "completionItem": { "snippetSupport": snippets } } } });
+        crate::lsp::intelligence::completion_call::set_client(&json!({ "capabilities": capabilities }));
+        let res = handle_completion(&req, Some(&ws), &overlay_mgr, conv).unwrap();
+        res["items"].as_array().unwrap().iter().find(|i| i["label"] == "return").cloned()
+    };
+    let item = returns(true, &mut conv).expect("return is offered");
+    assert_eq!(item["kind"], 14);
+    assert_eq!(item["textEdit"], json!({ "range": { "start": { "line": 2, "character": 4 }, "end": { "line": 2, "character": 7 } }, "newText": "return $0;" }));
+    assert_eq!(item["insertTextFormat"], 2);
+    assert!(item.get("insertText").is_none());
+    let plain = returns(false, &mut conv).expect("return is offered");
+    assert_eq!(plain["textEdit"]["newText"], "return");
+    assert!(plain.get("insertTextFormat").is_none());
+
+    let doc = "fn main() {\n    xyz\n}\n";
+    overlay_mgr.open_document(&uri, file.to_str().unwrap(), 2, doc.to_string());
+    let req = json!({ "params": { "textDocument": { "uri": &uri }, "position": { "line": 1, "character": 7 } } });
+    let res = handle_completion(&req, Some(&ws), &overlay_mgr, &mut conv).unwrap();
+    assert!(!res["items"].as_array().unwrap().iter().any(|i| i["kind"] == 14), "{res}");
 }
