@@ -63,6 +63,17 @@ pub(super) fn keyword_items(text: &str, cursor: usize, type_certain: bool, is_cr
         .collect()
 }
 
+/// What a keyword inserts without snippet support: its snippet when it has no placeholder (`break;`, `self::`), else
+/// the keyword. rust-analyzer inserts the label there, which for `letm` and `impl for` is no Rust.
+pub(super) fn plain_text<'a>(label: &'a str, snippet: &'a str) -> &'a str {
+    match label {
+        _ if !snippet.contains('$') => snippet,
+        "letm" => "let mut",
+        "impl for" => "impl",
+        keyword => keyword,
+    }
+}
+
 pub(super) fn keywords(text: &str, cursor: usize, type_certain: bool, is_crate_root: &dyn Fn() -> bool) -> Keywords {
     if cursor > text.len() || !text.is_char_boundary(cursor) {
         return Vec::new();
@@ -203,12 +214,14 @@ fn place_of(tree: &SyntaxTree<'_>, expr: NodeId, macro_arg: bool) -> Place {
     }
 }
 
-/// Whether `node` is in the body of a loop, not past a function or a closure (rust-analyzer's `is_in_breakable`).
+/// Whether `node` is in the body of a loop, not past a function, a closure or an async block, which `break` cannot
+/// leave (rust-analyzer's `is_in_breakable` goes past the async block).
 fn in_loop(tree: &SyntaxTree<'_>, node: NodeId) -> bool {
     let mut child = node;
     while let Some(a) = tree.parent(child) {
         match tree.kind(a) {
             K::Fn | K::ClosureExpr => return false,
+            K::BlockExpr if tree.own_tokens(a).any(|(_, t)| t.kind == TokenKind::Async) => return false,
             K::LoopExpr | K::WhileExpr | K::ForExpr if tree.children(a).last() == Some(child) && tree.kind(child) == K::BlockExpr => return true,
             k if k.is_item() => return false,
             _ => {}
@@ -389,14 +402,34 @@ fn item_list(container: Container, m: &Modifiers, out: &mut Keywords, paths: imp
     // The item keywords named in `labels`, in that order.
     let named = |labels: &[&str]| -> Keywords { labels.iter().filter_map(|&l| ITEMS.iter().find(|i| i.0 == l)).map(|&(l, s)| (l, s.to_string())).collect() };
     let vis = || VISIBILITIES.iter().map(|&(l, s)| (l, s.to_string()));
-    if m.other || (m.vis && matches!(container, Container::Trait | Container::TraitImpl | Container::Extern)) {
+    if m.other || (m.vis && matches!(container, Container::Trait | Container::TraitImpl)) {
         return;
     }
-    // rust-analyzer goes on with the items of a module after `extern "C"`, `extern` itself excepted.
+    // An extern block declares functions and statics, with a visibility or `unsafe` before them.
+    if container == Container::Extern {
+        if !(m.is_async || m.is_extern) {
+            let bare = !(m.vis || m.is_unsafe);
+            if bare {
+                out.extend(vis());
+            }
+            if !m.is_unsafe {
+                out.push(("unsafe", "unsafe $0".into()));
+            }
+            out.extend([("fn", "fn $1($2);"), ("static", "static $1: $2;")].map(|(l, s)| (l, s.to_string())));
+            if bare {
+                paths(out);
+            }
+        }
+        return;
+    }
+    // After `extern "C"` a function follows; rust-analyzer goes on with the items of a module there, `extern` itself
+    // excepted, which is kept where nothing comes before `extern`.
     if m.is_extern {
         if container == Container::Module && !(m.vis || m.is_async || m.is_unsafe) {
             out.extend(vis());
             out.extend(ITEMS.iter().filter(|(l, _)| *l != "extern").map(|&(l, s)| (l, s.to_string())));
+        } else {
+            out.extend(named(&["fn"]));
         }
         return;
     }
@@ -424,11 +457,7 @@ fn item_list(container: Container, m: &Modifiers, out: &mut Keywords, paths: imp
             out.extend(named(&["fn", "unsafe", "const", "async"]));
         }
         Container::Trait => out.extend(named(&["type", "fn", "unsafe", "const", "async"])),
-        Container::Extern => {
-            out.extend(vis());
-            out.extend([("unsafe", "unsafe $0"), ("fn", "fn $1($2);"), ("static", "static $1: $2;")].map(|(l, s)| (l, s.to_string())));
-        }
-        Container::TraitImpl => {}
+        Container::Extern | Container::TraitImpl => {}
     }
     if !m.vis {
         paths(out);

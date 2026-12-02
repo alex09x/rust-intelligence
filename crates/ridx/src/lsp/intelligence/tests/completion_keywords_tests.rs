@@ -174,6 +174,11 @@ fn test_break_and_continue_in_a_loop_body() {
     // A closure's body is not the loop's, nor is a loop's header.
     assert_eq!(labels("fn f() {\n    loop {\n        let c = || $$;\n    }\n}\n"), value(&["return"]));
     assert_eq!(labels("fn f() {\n    for x in $$ {}\n}\n"), value(&["return"]));
+    // `break` cannot leave an async block (E0267), where rust-analyzer offers it; a loop inside the block it can.
+    let in_async = labels("fn f() {\n    loop {\n        let t = async {\n            $$\n        };\n    }\n}\n");
+    assert!(!in_async.contains(&"break") && !in_async.contains(&"continue"), "{in_async:?}");
+    let loop_in_async = labels("fn f() {\n    let t = async {\n        loop {\n            $$\n        }\n    };\n}\n");
+    assert!(loop_in_async.contains(&"break") && loop_in_async.contains(&"continue"), "{loop_in_async:?}");
 }
 
 #[test]
@@ -232,6 +237,10 @@ fn test_an_item_list_takes_the_items_its_container_allows() {
     assert_eq!(labels("extern \"C\" {\n    $$\n}\n"), list(&[&VIS, &["unsafe", "fn", "static"], &PATHS]));
     assert_eq!(snippet("extern \"C\" {\n    $$\n}\n", "fn").as_deref(), Some("fn $1($2);"));
     assert_eq!(snippet("extern \"C\" {\n    $$\n}\n", "static").as_deref(), Some("static $1: $2;"));
+    // A foreign item may have a visibility and `unsafe`.
+    assert_eq!(labels("extern \"C\" {\n    pub $$\n}\n"), ["unsafe", "fn", "static"]);
+    assert_eq!(labels("unsafe extern \"C\" {\n    pub unsafe $$\n}\n"), ["fn", "static"]);
+    assert_eq!(snippet("extern \"C\" {\n    pub $$\n}\n", "fn").as_deref(), Some("fn $1($2);"));
 }
 
 #[test]
@@ -248,6 +257,10 @@ fn test_modifiers_leave_the_items_they_may_start() {
     // rust-analyzer goes on with a module's items after an ABI, `extern` excepted.
     let after_abi = list(&[&VIS, &["enum", "mod", "static", "struct", "trait", "union", "use", "impl", "impl for", "type", "fn", "unsafe", "const", "async"]]);
     assert_eq!(labels("extern \"C\" $$\n"), after_abi);
+    // With anything before `extern`, a function follows.
+    for src in ["pub extern \"C\" $$\n", "unsafe extern \"C\" $$\n", "pub(crate) unsafe extern \"C\" f$$\n", "impl S {\n    pub extern \"C\" $$\n}\n"] {
+        assert_eq!(labels(src), ["fn"], "{src}");
+    }
     // A block declares items too.
     assert_eq!(labels("fn f() {\n    pub $$\n}\n"), after_pub);
     assert_eq!(labels("fn f() {\n    async $$\n}\n"), ["unsafe", "fn"]);

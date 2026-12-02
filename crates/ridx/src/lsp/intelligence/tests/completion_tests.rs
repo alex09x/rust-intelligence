@@ -366,4 +366,14 @@ fn test_completion_offers_the_keywords_of_the_place() {
     let req = json!({ "params": { "textDocument": { "uri": &uri }, "position": { "line": 1, "character": 7 } } });
     let res = handle_completion(&req, Some(&ws), &overlay_mgr, &mut conv).unwrap();
     assert!(!res["items"].as_array().unwrap().iter().any(|i| i["kind"] == 14), "{res}");
+
+    // Without snippets `letm` inserts `let mut` (rust-analyzer inserts `letm`).
+    let doc = "fn main() {\n    le\n}\n";
+    overlay_mgr.open_document(&uri, file.to_str().unwrap(), 3, doc.to_string());
+    let req = json!({ "params": { "textDocument": { "uri": &uri }, "position": { "line": 1, "character": 6 } } });
+    crate::lsp::intelligence::completion_call::set_client(&json!({ "capabilities": {} }));
+    let res = handle_completion(&req, Some(&ws), &overlay_mgr, &mut conv).unwrap();
+    let edit = |label: &str| res["items"].as_array().unwrap().iter().find(|i| i["label"] == label).map(|i| i["textEdit"]["newText"].clone());
+    assert_eq!(edit("letm"), Some(json!("let mut")));
+    assert_eq!(edit("let"), Some(json!("let")));
 }

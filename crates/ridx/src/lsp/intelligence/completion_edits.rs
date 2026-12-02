@@ -100,11 +100,11 @@ pub fn apply(response: &mut Value, site: &EditSite<'_>) {
                     postfix_edit(it, site, &word, recv, snippets);
                 }
             }
-            // A keyword's snippet replaces the word; without snippets the keyword alone, as rust-analyzer does.
+            // A keyword's snippet replaces the word; without snippets the keyword alone.
             Some(KEYWORD_KIND) if it["insertText"].is_string() => {
                 let snippet = it["insertText"].as_str().unwrap_or_default();
-                let text = if snippets || !snippet.contains('$') { snippet } else { it["label"].as_str().unwrap_or_default() }.to_string();
-                let is_snippet = snippets && text.contains('$');
+                let text = if snippets { snippet } else { super::completion_keywords::plain_text(it["label"].as_str().unwrap_or_default(), snippet) };
+                let (text, is_snippet) = (text.to_string(), snippets && text.contains('$'));
                 set_main_edit(it, site, &word, text, is_snippet);
             }
             _ => {}
