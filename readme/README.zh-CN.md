@@ -223,19 +223,19 @@ cargo test --workspace
 ## 引用
 
 如果你在研究或文档中使用 ridx，请引用 Zenodo 上的归档版本：
-[10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) 用于引用整个项目（指向最新版本），[10.5281/zenodo.24673934](https://doi.org/10.5281/zenodo.24673934) 用于精确引用 0.3.19。
+[10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) 用于引用整个项目（指向最新版本），[10.5281/zenodo.24741377](https://doi.org/10.5281/zenodo.24741377) 用于精确引用 0.3.20。
 [`CITATION.cff`](../CITATION.cff) 包含 GitHub “Cite this repository” 所使用的元数据。
 
 ```bibtex
-@software{panasenko_2026_24673934,
+@software{panasenko_2026_24741377,
   author    = {Panasenko, Alexander},
   title     = {Rust Intelligence (ridx) — a Rust language server answering from a compiler-built on-disk index},
-  month     = nov,
+  month     = dec,
   year      = 2026,
   publisher = {Zenodo},
-  version   = {0.3.19},
-  doi       = {10.5281/zenodo.24673934},
-  url       = {https://doi.org/10.5281/zenodo.24673934},
+  version   = {0.3.20},
+  doi       = {10.5281/zenodo.24741377},
+  url       = {https://doi.org/10.5281/zenodo.24741377},
 }
 ```
 
