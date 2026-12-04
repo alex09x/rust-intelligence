@@ -1,7 +1,7 @@
-<!-- translation-source: 9d681e3b8405d754be3feb9db68df4391210a67a -->
+<!-- translation-source: 4c7a462ddfd430bf27dc6acefc60956729f7cd71 -->
 
 > [!NOTE]
-> 本文是英文 README 在提交 [9d681e3](https://github.com/alex09x/rust-intelligence/blob/9d681e3b8405d754be3feb9db68df4391210a67a/README.md) 时的翻译。权威且最新的版本是[英文 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)。
+> 本文是英文 README 在提交 [4c7a462](https://github.com/alex09x/rust-intelligence/blob/4c7a462ddfd430bf27dc6acefc60956729f7cd71/README.md) 时的翻译。权威且最新的版本是[英文 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)。
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -223,19 +223,19 @@ cargo test --workspace
 ## 引用
 
 如果你在研究或文档中使用 ridx，请引用 Zenodo 上的归档版本：
-[10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) 用于引用整个项目（指向最新版本），[10.5281/zenodo.24741377](https://doi.org/10.5281/zenodo.24741377) 用于精确引用 0.3.20。
+[10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) 用于引用整个项目（指向最新版本），[10.5281/zenodo.24848900](https://doi.org/10.5281/zenodo.24848900) 用于精确引用 0.3.21。
 [`CITATION.cff`](../CITATION.cff) 包含 GitHub “Cite this repository” 所使用的元数据。
 
 ```bibtex
-@software{panasenko_2026_24741377,
+@software{panasenko_2026_24848900,
   author    = {Panasenko, Alexander},
   title     = {Rust Intelligence (ridx) — a Rust language server answering from a compiler-built on-disk index},
   month     = dec,
   year      = 2026,
   publisher = {Zenodo},
-  version   = {0.3.20},
-  doi       = {10.5281/zenodo.24741377},
-  url       = {https://doi.org/10.5281/zenodo.24741377},
+  version   = {0.3.21},
+  doi       = {10.5281/zenodo.24848900},
+  url       = {https://doi.org/10.5281/zenodo.24848900},
 }
 ```
 
