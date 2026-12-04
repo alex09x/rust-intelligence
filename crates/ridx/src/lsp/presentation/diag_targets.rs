@@ -85,13 +85,15 @@ impl ByTarget {
         }
     }
 
-    /// The sources (canonical) `target` compiled.
+    /// The sources (canonical) `target` compiled to the end: it reported every diagnostic it has in them.
     pub(crate) fn compiled(&mut self, target: &Target, sources: impl IntoIterator<Item = PathBuf>) {
         self.compiled.entry(target.clone()).or_default().extend(sources);
     }
 
-    /// The diagnostics by file, in the order first reported. One that a target known to compile the file does not
-    /// report names the targets that do; a target whose sources are not known says nothing either way.
+    /// The diagnostics by file, in the order first reported. One that a target known to have compiled the file does
+    /// not report names the targets that do (each reported on the file, so compiles it, whatever else is known of
+    /// it). A target whose sources are not known shows nothing missing, and a report whose target is not told names
+    /// nothing: the targets it holds in are not all known.
     pub(crate) fn finish(self) -> HashMap<PathBuf, Vec<Value>> {
         let compiled = self.compiled;
         let mut out = HashMap::with_capacity(self.files.len());

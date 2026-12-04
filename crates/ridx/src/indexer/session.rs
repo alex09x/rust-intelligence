@@ -130,7 +130,9 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
             let out = staged.finish(unit);
             // Which unit said what, and which files it compiled: what holds in one target only says so (issue #17).
             let told = unit.crate_root(root).map(|crate_root| {
-                let sources = out.checked.clone().or_else(|| out.owned.clone());
+                // Only a unit that ran to the end says what it does not report; one that stopped early lacks warnings
+                // it never reached.
+                let sources = out.checked.clone();
                 report.units.push(super::session_report::ReportUnit { root: crate_root, crate_name: unit.name.clone(), sources });
                 report.units.len() - 1
             });
