@@ -244,3 +244,25 @@ fn test_status_names_the_files_no_loaded_index_covers_yet() {
     assert_eq!(files, [PathBuf::from("/w/src/a.rs")], "a failed run covers nothing");
     assert_eq!(running, None, "idle");
 }
+
+/// prod-code (m=24266): a crate nested in a workspace that does not list it failed with "Error: cargo check exited with
+/// status exit status: 101" as its reason; Cargo's own reason was the line that says what to fix.
+#[test]
+fn test_a_failed_run_gives_the_first_error_cargo_wrote() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("reindex.log");
+    let reason = |text: &str| {
+        std::fs::write(&log, text).unwrap();
+        failure_reason(&log)
+    };
+    let nested = "  Action         : cargo check with RUSTC_WRAPPER...\nerror: current package believes it's in a workspace when it's not:\ncurrent:   /w/cts/Cargo.toml\nworkspace: /w/Cargo.toml\n\nthis may be fixable by adding `cts` to the `workspace.members` array\nError: cargo check exited with status 101\n";
+    let r = reason(nested);
+    assert!(r.starts_with("ridx index failed: error: current package believes it's in a workspace when it's not (output in "), "{r}");
+    assert!(!r.contains("exited with"), "{r}");
+    let compile = "    Checking bad v0.1.0 (/w/bad)\nerror[E0425]: cannot find function `undefined_fn` in this scope\n --> src/main.rs:3:5\n  |\n3 |     undefined_fn();\n\nerror: could not compile `bad` (bin \"bad\") due to 1 previous error\nError: cargo check exited with status 101\n";
+    let r = reason(compile);
+    assert!(r.starts_with("ridx index failed: error[E0425]: cannot find function `undefined_fn` in this scope (src/main.rs:3:5) (output in "), "{r}");
+    let killed = "    Checking big v0.1.0 (/w/big)\nError: cargo check exited with signal: 9 (SIGKILL)\n";
+    assert!(reason(killed).starts_with("ridx index failed: Error: cargo check exited with signal: 9 (SIGKILL) (output in "), "nothing from Cargo: the run's own line");
+    assert!(reason("    Checking big v0.1.0 (/w/big)\n").starts_with("ridx index failed: Checking big v0.1.0 (/w/big) (output in "), "no error at all: the last line");
+}

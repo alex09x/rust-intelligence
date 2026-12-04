@@ -305,13 +305,28 @@ impl Reindexer {
     }
 }
 
-/// Why a run failed: the last `error` line of its output (a missing `ridx-driver`, a manifest that does not parse), and
-/// where the rest is (prod-code, m=19837: the reason showed only as "ridx index failed").
+/// Why a run failed, and where the rest of its output is (prod-code, m=19837: the reason showed only as "ridx index
+/// failed"). The reason is the first error Cargo, rustc or ridx wrote (`error: ...`, `error[E0425]: ...` with the place
+/// on its next line): the run's own last line, "Error: cargo check exited with status 101", only says that it failed,
+/// and an agent reading the status often cannot read the log (prod-code, m=24266: "current package believes it's in a
+/// workspace when it's not" was above it). Without one, the last line saying `error`, else the last line written.
 pub(crate) fn failure_reason(log: &Path) -> String {
     let text = std::fs::read_to_string(log).unwrap_or_default();
-    let line = text.lines().rev().find(|l| l.trim_start().to_ascii_lowercase().starts_with("error")).or_else(|| text.lines().rev().find(|l| !l.trim().is_empty()));
+    let lines: Vec<&str> = text.lines().collect();
+    let reported = lines.iter().position(|l| l.trim_start().starts_with("error:") || l.trim_start().starts_with("error[")).map(|i| {
+        // Cargo's line ends with `:` when the details follow on the lines after it.
+        let first = lines[i].trim().trim_end_matches(':');
+        match lines.get(i + 1).and_then(|l| l.trim_start().strip_prefix("--> ")) {
+            Some(place) => format!("{first} ({})", place.trim()),
+            None => first.to_string(),
+        }
+    });
+    let line = reported.or_else(|| {
+        let said = lines.iter().rev().find(|l| l.trim_start().to_ascii_lowercase().starts_with("error"));
+        said.or_else(|| lines.iter().rev().find(|l| !l.trim().is_empty())).map(|l| l.trim().to_string())
+    });
     match line {
-        Some(l) => format!("ridx index failed: {} (output in {})", l.trim().chars().take(300).collect::<String>(), log.display()),
+        Some(l) => format!("ridx index failed: {} (output in {})", l.chars().take(300).collect::<String>(), log.display()),
         None => format!("ridx index failed; its output is in {}", log.display()),
     }
 }

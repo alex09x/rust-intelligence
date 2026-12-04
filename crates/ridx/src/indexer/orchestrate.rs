@@ -219,10 +219,10 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
             let output = cmd.output().map_err(failed)?;
             let stderr_str = String::from_utf8_lossy(&output.stderr);
             let tail: Vec<&str> = stderr_str.lines().rev().take(20).collect();
-            Ok((output.status.success(), output.status.to_string(), tail.into_iter().rev().collect::<Vec<_>>().join("\n"), output.status.code()))
+            Ok((output.status.success(), exit_text(&output.status), tail.into_iter().rev().collect::<Vec<_>>().join("\n"), output.status.code()))
         } else {
             let status = cmd.status().map_err(failed)?;
-            Ok((status.success(), status.to_string(), String::new(), status.code()))
+            Ok((status.success(), exit_text(&status), String::new(), status.code()))
         }
     };
 
@@ -232,10 +232,10 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
     if !ok && builder == IndexBuilder::Mitts && code == Some(2) {
         (ok, status, stderr_tail, _) = run_check(&super::builder::without_keep_going(&args))?;
         if !ok {
-            eprintln!("  warning: mitts check exited with status {status}; indexing libraries and binaries without the other targets");
+            eprintln!("  warning: mitts check exited with {status}; indexing libraries and binaries without the other targets");
             let (lib_ok, lib_status, _, _) = run_check(&super::builder::lib_and_bin_fallback_args(&args))?;
             if !lib_ok {
-                eprintln!("  warning: mitts check of libraries and binaries exited with status {lib_status}");
+                eprintln!("  warning: mitts check of libraries and binaries exited with {lib_status}");
             }
         }
     }
@@ -253,12 +253,12 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
         );
     }
     if !ok && variant_has_shards(&variant_out_dir) {
-        eprintln!("  warning: {} check exited with status {status}; publishing the crates that built", builder.as_str());
+        eprintln!("  warning: {} check exited with {status}; publishing the crates that built", builder.as_str());
     } else if !ok {
         if stderr_tail.is_empty() {
-            return Err(format!("{} check exited with status {status}", builder.as_str()));
+            return Err(format!("{} check exited with {status}", builder.as_str()));
         }
-        return Err(format!("{} check exited with status {status}\n{stderr_tail}", builder.as_str()));
+        return Err(format!("{} check exited with {status}\n{stderr_tail}", builder.as_str()));
     }
 
     if !all_features {
@@ -347,6 +347,12 @@ pub(crate) fn lock_index_dir(base_out_dir: &Path) -> Result<fs::File, String> {
         Err(fs::TryLockError::Error(e)) => return Err(format!("failed to lock {path:?}: {e}")),
     }
     Ok(file)
+}
+
+/// How a check ended, for "cargo check exited with ...": `status 101`, or the signal that stopped it. `ExitStatus`'s own
+/// text says "exit status: 101", which made "exited with status exit status: 101" (prod-code, m=24266).
+fn exit_text(status: &std::process::ExitStatus) -> String {
+    status.code().map_or_else(|| status.to_string(), |code| format!("status {code}"))
 }
 
 /// Whether the variant directory holds any shard.
