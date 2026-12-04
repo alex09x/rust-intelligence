@@ -4,6 +4,13 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.21] - 2026-12-04
+
+Verified by the workspace test suite, by unit tests of the naming (two binaries sharing a module, targets sharing a root file, dep-info parsing, targets from `cargo metadata`) and by an e2e test that runs `cargo check` on the crate of issue #17 and fails without the change. The index format is unchanged.
+
+### Fixed
+- **A warning that holds in only some of the targets compiling a file names them** (issue #17, from prod-code). A module declared by two binaries got the `dead_code` warnings of the binary that includes it without using it, worded as if nothing used the items, while `cargo check --bins` heads those warnings `(bin "other")`. Such a diagnostic now ends its first line with the targets that report it: ``trait `Shape` is never used (in bin `other`)``. A diagnostic reported by every target compiling the file stays as it was, and a library and its unit tests count as one target. The check reads each workspace target's sources from the dep-info rustc writes beside its metadata. A session compile of unsaved buffers takes each unit's target from `cargo metadata`, so a binary example is an example and a `[[test]]` declared at another path keeps its name. Only a target known to have compiled the file to the end can show that a diagnostic is missing from it. Pushed and pulled diagnostics both carry the name.
+
 ## [0.3.20] - 2026-12-01
 
 Verified by the workspace test suite, by unit tests of the keywords at each kind of place (written from rust-analyzer 1.98.1's answers for the same sources), by a `textDocument/completion` test of the edit, and in Zed on BTCR, where `ret` in `async fn main() -> Result<(), DynError>` lists `return` first and accepting it gives `return ;` with the cursor before the `;`. The index format is unchanged.
