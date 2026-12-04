@@ -238,19 +238,19 @@ cargo test --workspace
 
 If you use ridx in research or documentation, please cite the archived release on Zenodo:
 [10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) for the project (it resolves to the latest
-version), [10.5281/zenodo.24741377](https://doi.org/10.5281/zenodo.24741377) for exactly 0.3.20.
+version), [10.5281/zenodo.24848900](https://doi.org/10.5281/zenodo.24848900) for exactly 0.3.21.
 [`CITATION.cff`](CITATION.cff) holds the metadata GitHub's "Cite this repository" uses.
 
 ```bibtex
-@software{panasenko_2026_24741377,
+@software{panasenko_2026_24848900,
   author    = {Panasenko, Alexander},
   title     = {Rust Intelligence (ridx) — a Rust language server answering from a compiler-built on-disk index},
   month     = dec,
   year      = 2026,
   publisher = {Zenodo},
-  version   = {0.3.20},
-  doi       = {10.5281/zenodo.24741377},
-  url       = {https://doi.org/10.5281/zenodo.24741377},
+  version   = {0.3.21},
+  doi       = {10.5281/zenodo.24848900},
+  url       = {https://doi.org/10.5281/zenodo.24848900},
 }
 ```
 
