@@ -275,7 +275,7 @@ fn test_try_run_indexing_syntax_error() {
     });
     let err_msg = res.expect_err("indexing crate with syntax error must fail");
     assert!(
-        err_msg.contains("cargo check exited with status") && err_msg.contains("unclosed delimiter"),
+        err_msg.contains("cargo check exited with status 101") && err_msg.contains("unclosed delimiter"),
         "expected cargo check failure with captured rustc stderr in err_msg, got: {err_msg}"
     );
 }
