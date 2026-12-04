@@ -4,6 +4,13 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.22] - 2026-12-04
+
+Verified by the workspace test suite, by a test of the reason on three logs (a crate nested in a workspace that does not list it, a compile error, a run killed by a signal), and by the built binary on such a nested crate. The index format is unchanged.
+
+### Fixed
+- **A failed index says what Cargo reported** (from prod-code). `ridx/status` and the end of the indexing progress gave the run's own last line as the reason, "cargo check exited with status exit status: 101". Cargo's reason ("current package believes it's in a workspace when it's not") was above it, in a log that an agent reading the status usually cannot reach. The reason is now the first error Cargo, rustc or ridx wrote, with the place for a compile error (`error[E0425]: cannot find function ... (src/main.rs:3:5)`), and a check's exit reads "status 101".
+
 ## [0.3.21] - 2026-12-04
 
 Verified by the workspace test suite, by unit tests of the naming (two binaries sharing a module, targets sharing a root file, dep-info parsing, targets from `cargo metadata`) and by an e2e test that runs `cargo check` on the crate of issue #17 and fails without the change. The index format is unchanged.
