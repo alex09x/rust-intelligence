@@ -262,15 +262,19 @@ pub fn session_files(root: &Path, report: &CompilerReport, buffers: &[(PathBuf, 
     // A file two units compile (a library and its unit tests) reports its error twice; it is one. One that a unit
     // compiling the file does not report (`dead_code` of what only another binary uses) names the units' targets that
     // do (issue #17).
-    let targets: Vec<super::diag_targets::Target> = report.units.iter().map(|u| super::diag_targets::Target { root: u.root.clone(), label: u.label.clone() }).collect();
+    // With nothing reported there is nothing to name, and no manifest to read.
+    let targets: Vec<Option<super::diag_targets::Target>> =
+        if report.messages.is_empty() { Vec::new() } else { report.units.iter().map(super::diag_targets::Target::of_unit).collect() };
     let mut by_target = super::diag_targets::ByTarget::default();
     for (unit, target) in report.units.iter().zip(&targets) {
-        by_target.compiled(&target.root, unit.sources.iter().flatten().cloned());
+        if let Some(target) = target {
+            by_target.compiled(target, unit.sources.iter().flatten().cloned());
+        }
     }
     for (i, m) in report.messages.iter().enumerate() {
         let Some((path, diag)) = parse_compiler_message_at(m, root) else { continue };
         if buffers.contains_key(&path) {
-            let target = report.message_units.get(i).copied().flatten().and_then(|u| targets.get(u));
+            let target = report.message_units.get(i).copied().flatten().and_then(|u| targets.get(u)).and_then(Option::as_ref);
             by_target.add(target, path, diag);
         }
     }

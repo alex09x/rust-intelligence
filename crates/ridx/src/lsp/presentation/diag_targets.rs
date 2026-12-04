@@ -13,14 +13,14 @@
 //! `dead_code` in the other. A diagnostic that a target compiling the file does not report names the targets that do,
 //! as `cargo check` heads their warnings (issue #17): "trait `Shape` is never used (in bin `other`)".
 
-use crate::indexer::session_report::target_label;
+use crate::indexer::session_report::ReportUnit;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// A target as diagnostics name it: its crate root (canonical), which a library and its unit tests share, and its
-/// label.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A target as diagnostics name it: its crate root file (canonical) and its label. Targets sharing a root file (a
+/// library and a `[[test]]` declared at its path) differ by label; a library and its unit tests are the one target.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Target {
     pub root: PathBuf,
     pub label: String,
@@ -30,8 +30,25 @@ impl Target {
     /// The target of a message or an artifact of Cargo's JSON (its `"target"`).
     pub(crate) fn of_cargo(target: &Value) -> Option<Target> {
         let root = ridx_format::canonicalize_best_effort(Path::new(target["src_path"].as_str()?));
-        let kind = target["kind"].as_array().and_then(|k| k.first()).and_then(Value::as_str).unwrap_or("lib");
-        Some(Target { root, label: target_label(kind, target["name"].as_str().unwrap_or_default()) })
+        let kind = target["kind"].as_array().and_then(|k| k.first()).and_then(Value::as_str)?;
+        Some(Target { root, label: label(kind, target["name"].as_str()?) })
+    }
+
+    /// The target of a unit a session compiled, as its package's manifest declares it (`cargo metadata`); `None` where
+    /// Cargo gives no answer or no target has the unit's root and crate name.
+    pub(crate) fn of_unit(unit: &ReportUnit) -> Option<Target> {
+        let (kind, name) = crate::lsp::editing::cargo_meta::target_of(&unit.root, &unit.crate_name)?;
+        Some(Target { root: unit.root.clone(), label: label(&kind, &name) })
+    }
+}
+
+/// How a target of Cargo's `kind` (`bin`, `lib`, `rlib`, `proc-macro`, `test`, `example`, `bench`, `custom-build`)
+/// named `name` is named, as Cargo heads its warnings: `bin `other``.
+fn label(kind: &str, name: &str) -> String {
+    match kind {
+        "bin" | "test" | "example" | "bench" => format!("{kind} `{name}`"),
+        "custom-build" => "build script".to_string(),
+        _ => format!("lib `{name}`"),
     }
 }
 
@@ -47,7 +64,7 @@ struct Reported {
 pub(crate) struct ByTarget {
     files: HashMap<PathBuf, Vec<Reported>>,
     index: HashMap<(PathBuf, String), usize>,
-    compiled: HashMap<PathBuf, HashSet<PathBuf>>,
+    compiled: HashMap<Target, HashSet<PathBuf>>,
 }
 
 impl ByTarget {
@@ -68,9 +85,9 @@ impl ByTarget {
         }
     }
 
-    /// The sources (canonical) the target with crate root `root` compiled.
-    pub(crate) fn compiled(&mut self, root: &Path, sources: impl IntoIterator<Item = PathBuf>) {
-        self.compiled.entry(root.to_path_buf()).or_default().extend(sources);
+    /// The sources (canonical) `target` compiled.
+    pub(crate) fn compiled(&mut self, target: &Target, sources: impl IntoIterator<Item = PathBuf>) {
+        self.compiled.entry(target.clone()).or_default().extend(sources);
     }
 
     /// The diagnostics by file, in the order first reported. One that a target known to compile the file does not
@@ -79,11 +96,11 @@ impl ByTarget {
         let compiled = self.compiled;
         let mut out = HashMap::with_capacity(self.files.len());
         for (file, diags) in self.files {
-            let compiling: Vec<&PathBuf> = compiled.iter().filter(|(_, sources)| sources.contains(&file)).map(|(root, _)| root).collect();
+            let compiling: Vec<&Target> = compiled.iter().filter(|(_, sources)| sources.contains(&file)).map(|(target, _)| target).collect();
             let diags = diags
                 .into_iter()
                 .map(|mut r| {
-                    let missing = compiling.iter().any(|root| !r.by.iter().any(|t| &t.root == *root));
+                    let missing = compiling.iter().any(|target| !r.by.contains(target));
                     if missing && !r.by.is_empty() && !r.by_untold {
                         name_targets(&mut r.diag, &r.by);
                     }

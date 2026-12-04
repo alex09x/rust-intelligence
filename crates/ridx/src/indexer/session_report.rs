@@ -20,9 +20,9 @@ use std::path::PathBuf;
 pub struct CompilerReport {
     /// rustc's JSON diagnostics, of every unit, in the order the units ran.
     pub messages: Vec<Value>,
-    /// The unit each of `messages` came from (an index into `units`), when its target can be told.
+    /// The unit each of `messages` came from (an index into `units`), when its crate root is known.
     pub message_units: Vec<Option<usize>>,
-    /// The units compiled whose target can be told.
+    /// The units compiled whose crate root is known.
     pub units: Vec<ReportUnit>,
     /// The sources (canonical) of the units that ran their analysis to the end: every error and lint in them is in
     /// `messages`. A unit that stopped first (a parse error, a driver that failed) certifies none of its files.
@@ -40,24 +40,14 @@ pub struct CompilerReport {
     pub unresolved: HashSet<PathBuf>,
 }
 
-/// A unit a session compiled, as diagnostics name its target, with the sources it compiled when they are known.
+/// A unit a session compiled: its crate root and crate name, which tell its target (a library and its unit tests are
+/// one), and the sources it compiled when they are known.
 #[derive(Debug, Clone)]
 pub struct ReportUnit {
-    /// The crate root (canonical): a library and its unit tests share it, and are one target.
+    /// The crate root file (canonical).
     pub root: PathBuf,
-    /// How the target is named: `bin `other``, `lib `name``.
-    pub label: String,
+    pub crate_name: String,
     pub sources: Option<HashSet<PathBuf>>,
-}
-
-/// How a target of Cargo's `kind` (`bin`, `lib`, `rlib`, `proc-macro`, `test`, `example`, `bench`, `custom-build`)
-/// named `name` is named in a diagnostic: as Cargo names it, `bin `other``.
-pub fn target_label(kind: &str, name: &str) -> String {
-    match kind {
-        "bin" | "test" | "example" | "bench" => format!("{kind} `{name}`"),
-        "custom-build" => "build script".to_string(),
-        _ => format!("lib `{name}`"),
-    }
 }
 
 /// `args` reporting in rustc's JSON, and only its diagnostics: the format and colour the unit was recorded with go.

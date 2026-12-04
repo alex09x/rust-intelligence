@@ -128,10 +128,10 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
             .collect::<Result<Vec<_>, _>>()?;
         for (unit, staged) in wave.iter().zip(running) {
             let out = staged.finish(unit);
-            // Which target said what, and which files it compiled: what holds in one target only says so (issue #17).
-            let told = unit.target(root).map(|(crate_root, label)| {
+            // Which unit said what, and which files it compiled: what holds in one target only says so (issue #17).
+            let told = unit.crate_root(root).map(|crate_root| {
                 let sources = out.checked.clone().or_else(|| out.owned.clone());
-                report.units.push(super::session_report::ReportUnit { root: crate_root, label, sources });
+                report.units.push(super::session_report::ReportUnit { root: crate_root, crate_name: unit.name.clone(), sources });
                 report.units.len() - 1
             });
             report.message_units.extend(std::iter::repeat_n(told, out.messages.len()));

@@ -290,7 +290,7 @@ where
                 if let Some(t) = target.filter(|t| t.root.starts_with(&canonical_root)) {
                     let artifacts = val["filenames"].as_array().into_iter().flatten().filter_map(Value::as_str);
                     let sources = artifacts.filter(|f| f.ends_with(".rmeta")).find_map(|f| super::diag_targets::dep_info_sources(Path::new(f), workspace_root));
-                    by_target.compiled(&t.root, sources.into_iter().flatten());
+                    by_target.compiled(&t, sources.into_iter().flatten());
                 }
             }
             _ => {}
