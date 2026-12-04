@@ -259,15 +259,25 @@ pub fn session_files(root: &Path, report: &CompilerReport, buffers: &[(PathBuf, 
             files.insert(path.clone(), SessionFile { diagnostics: Vec::new(), text: (*text).clone() });
         }
     }
-    let mut seen = HashSet::new();
-    for m in &report.messages {
+    // A file two units compile (a library and its unit tests) reports its error twice; it is one. One that a unit
+    // compiling the file does not report (`dead_code` of what only another binary uses) names the units' targets that
+    // do (issue #17).
+    let targets: Vec<super::diag_targets::Target> = report.units.iter().map(|u| super::diag_targets::Target { root: u.root.clone(), label: u.label.clone() }).collect();
+    let mut by_target = super::diag_targets::ByTarget::default();
+    for (unit, target) in report.units.iter().zip(&targets) {
+        by_target.compiled(&target.root, unit.sources.iter().flatten().cloned());
+    }
+    for (i, m) in report.messages.iter().enumerate() {
         let Some((path, diag)) = parse_compiler_message_at(m, root) else { continue };
-        let Some(text) = buffers.get(&path) else { continue };
-        // A file two units compile (a library and its unit tests) reports its error twice; it is one.
-        if !seen.insert((path.clone(), diag["range"].to_string(), diag["severity"].to_string(), diag["message"].to_string())) {
-            continue;
+        if buffers.contains_key(&path) {
+            let target = report.message_units.get(i).copied().flatten().and_then(|u| targets.get(u));
+            by_target.add(target, path, diag);
         }
-        files.entry(path).or_insert_with(|| SessionFile { diagnostics: Vec::new(), text: (*text).clone() }).diagnostics.push(diag);
+    }
+    for (path, diagnostics) in by_target.finish() {
+        if let Some(text) = buffers.get(&path) {
+            files.entry(path).or_insert_with(|| SessionFile { diagnostics: Vec::new(), text: (*text).clone() }).diagnostics.extend(diagnostics);
+        }
     }
     files
 }

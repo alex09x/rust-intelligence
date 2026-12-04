@@ -49,6 +49,27 @@ impl Unit {
         self.own.as_ref().is_none_or(|own| own.contains(source))
     }
 
+    /// The target the unit builds, as diagnostics name it, by its crate root (canonical) under the workspace `root`:
+    /// a binary by `CARGO_BIN_NAME`, a build script, a test, example or bench by where its root lies in the package
+    /// (`tests/name.rs`, `tests/name/main.rs`), else the library, whose unit tests are its target too.
+    pub(super) fn target(&self, root: &Path) -> Option<(PathBuf, String)> {
+        let crate_root = crate_root(self, root)?;
+        let (kind, name) = if let Some(bin) = self.env.get("CARGO_BIN_NAME") {
+            ("bin", bin.clone())
+        } else if self.name == "build_script_build" {
+            ("custom-build", String::new())
+        } else {
+            let in_package = self.env.get("CARGO_MANIFEST_DIR").and_then(|dir| crate_root.strip_prefix(canonical(Path::new(dir))).ok());
+            let parts: Vec<String> = in_package.into_iter().flat_map(Path::iter).map(|c| c.to_string_lossy().into_owned()).collect();
+            match parts.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+                [dir @ ("tests" | "examples" | "benches"), file] => (target_kind(dir), file.trim_end_matches(".rs").to_string()),
+                [dir @ ("tests" | "examples" | "benches"), name, "main.rs"] => (target_kind(dir), name.to_string()),
+                _ => ("lib", self.name.clone()),
+            }
+        };
+        Some((crate_root, super::session_report::target_label(kind, &name)))
+    }
+
     /// A library unit, whose metadata other units read (not a test harness, a binary or a build script).
     pub(super) fn is_lib(&self) -> bool {
         !self.args.iter().any(|a| a == "--test") && crate_types(&self.args).iter().all(|t| matches!(t.as_str(), "lib" | "rlib" | "dylib" | "proc-macro"))
@@ -108,6 +129,15 @@ pub(super) fn rebind_externs(args: &[String], replace: impl Fn(&str) -> Option<P
         }
     }
     out
+}
+
+/// Cargo's kind of the targets of a package directory: `tests` hold tests.
+fn target_kind(dir: &str) -> &'static str {
+    match dir {
+        "tests" => "test",
+        "examples" => "example",
+        _ => "bench",
+    }
 }
 
 fn crate_types(args: &[String]) -> Vec<String> {
@@ -187,4 +217,35 @@ fn crate_root(unit: &Unit, root: &Path) -> Option<PathBuf> {
         .map(|a| if Path::new(a).is_absolute() { PathBuf::from(a) } else { root.join(a) })
         .find(|p| p.is_file())
         .map(|p| canonical(&p))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Issue #17: a session's diagnostic names the target of the unit reporting it, as Cargo names it.
+    #[test]
+    fn test_a_unit_is_named_after_its_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = canonical(dir.path());
+        for f in ["src/lib.rs", "src/other.rs", "build.rs", "tests/api.rs", "tests/flow/main.rs", "examples/demo.rs", "benches/speed.rs"] {
+            fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+            fs::write(root.join(f), "").unwrap();
+        }
+        let label = |name: &str, file: &str, env: &[(&str, &str)]| {
+            let mut env: HashMap<String, String> = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            env.insert("CARGO_MANIFEST_DIR".into(), root.display().to_string());
+            let args = vec!["rustc".into(), "--crate-name".into(), name.into(), file.into()];
+            let unit = Unit { name: name.into(), args, env, object: None, sidecar: PathBuf::new(), aliases: Vec::new(), own: None, synthetic: None };
+            unit.target(&root).map(|(crate_root, label)| (crate_root.strip_prefix(&root).unwrap().to_path_buf(), label))
+        };
+        assert_eq!(label("other", "src/other.rs", &[("CARGO_BIN_NAME", "other")]), Some(("src/other.rs".into(), "bin `other`".into())));
+        assert_eq!(label("twobin", "src/lib.rs", &[]), Some(("src/lib.rs".into(), "lib `twobin`".into())), "the library and its unit tests");
+        assert_eq!(label("build_script_build", "build.rs", &[]).map(|t| t.1), Some("build script".into()));
+        assert_eq!(label("api", "tests/api.rs", &[]).map(|t| t.1), Some("test `api`".into()));
+        assert_eq!(label("flow", "tests/flow/main.rs", &[]).map(|t| t.1), Some("test `flow`".into()));
+        assert_eq!(label("demo", "examples/demo.rs", &[]).map(|t| t.1), Some("example `demo`".into()));
+        assert_eq!(label("speed", "benches/speed.rs", &[]).map(|t| t.1), Some("bench `speed`".into()));
+        assert_eq!(label("gone", "src/gone.rs", &[]), None, "a root that is not a file");
+    }
 }

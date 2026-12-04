@@ -13,6 +13,7 @@
 pub mod color;
 pub mod compiler_merge;
 pub mod compiler_message;
+mod diag_targets;
 pub mod diagnostics;
 pub mod flycheck;
 pub mod folding;
