@@ -259,15 +259,29 @@ pub fn session_files(root: &Path, report: &CompilerReport, buffers: &[(PathBuf, 
             files.insert(path.clone(), SessionFile { diagnostics: Vec::new(), text: (*text).clone() });
         }
     }
-    let mut seen = HashSet::new();
-    for m in &report.messages {
-        let Some((path, diag)) = parse_compiler_message_at(m, root) else { continue };
-        let Some(text) = buffers.get(&path) else { continue };
-        // A file two units compile (a library and its unit tests) reports its error twice; it is one.
-        if !seen.insert((path.clone(), diag["range"].to_string(), diag["severity"].to_string(), diag["message"].to_string())) {
-            continue;
+    // A file two units compile (a library and its unit tests) reports its error twice; it is one. One that a unit
+    // compiling the file does not report (`dead_code` of what only another binary uses) names the units' targets that
+    // do (issue #17).
+    // With nothing reported there is nothing to name, and no manifest to read.
+    let targets: Vec<Option<super::diag_targets::Target>> =
+        if report.messages.is_empty() { Vec::new() } else { report.units.iter().map(super::diag_targets::Target::of_unit).collect() };
+    let mut by_target = super::diag_targets::ByTarget::default();
+    for (unit, target) in report.units.iter().zip(&targets) {
+        if let Some(target) = target {
+            by_target.compiled(target, unit.sources.iter().flatten().cloned());
         }
-        files.entry(path).or_insert_with(|| SessionFile { diagnostics: Vec::new(), text: (*text).clone() }).diagnostics.push(diag);
+    }
+    for (i, m) in report.messages.iter().enumerate() {
+        let Some((path, diag)) = parse_compiler_message_at(m, root) else { continue };
+        if buffers.contains_key(&path) {
+            let target = report.message_units.get(i).copied().flatten().and_then(|u| targets.get(u)).and_then(Option::as_ref);
+            by_target.add(target, path, diag);
+        }
+    }
+    for (path, diagnostics) in by_target.finish() {
+        if let Some(text) = buffers.get(&path) {
+            files.entry(path).or_insert_with(|| SessionFile { diagnostics: Vec::new(), text: (*text).clone() }).diagnostics.extend(diagnostics);
+        }
     }
     files
 }

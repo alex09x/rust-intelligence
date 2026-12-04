@@ -152,6 +152,21 @@ pub(crate) fn target_roots(file: &Path) -> Option<Vec<PathBuf>> {
     Some(package["targets"].as_array()?.iter().filter_map(|t| t["src_path"].as_str().map(PathBuf::from)).collect())
 }
 
+/// Cargo's kind (`lib`, `bin`, `example`, `test`, `bench`, `custom-build`, ..) and name of the target whose root file
+/// is `crate_root`, as the manifest declares it: a binary example is an example, a `[[test]]` at any path has its own
+/// name. Targets sharing the root file are told apart by `crate_name`, the crate's (`-` written `_`).
+pub(crate) fn target_of(crate_root: &Path, crate_name: &str) -> Option<(String, String)> {
+    let j = metadata(crate_root, true)?;
+    let crate_root = ridx_format::canonicalize_best_effort(crate_root);
+    let targets = j["packages"].as_array()?.iter().flat_map(|p| p["targets"].as_array().into_iter().flatten());
+    let rooted: Vec<&Value> = targets.filter(|t| t["src_path"].as_str().is_some_and(|s| ridx_format::canonicalize_best_effort(Path::new(s)) == crate_root)).collect();
+    let target = match rooted.as_slice() {
+        [one] => *one,
+        many => *many.iter().find(|t| t["name"].as_str().is_some_and(|n| n.replace('-', "_") == crate_name))?,
+    };
+    Some((target["kind"].as_array()?.first()?.as_str()?.to_string(), target["name"].as_str()?.to_string()))
+}
+
 /// The edition of the package holding `file`: of the package whose directory holds it most closely.
 pub(crate) fn package_edition(file: &Path) -> Option<String> {
     let j = metadata(file, true)?;

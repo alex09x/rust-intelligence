@@ -49,6 +49,11 @@ impl Unit {
         self.own.as_ref().is_none_or(|own| own.contains(source))
     }
 
+    /// The unit's crate root file (canonical) under the workspace `root`, which with its crate name tells its target.
+    pub(super) fn crate_root(&self, root: &Path) -> Option<PathBuf> {
+        crate_root(self, root)
+    }
+
     /// A library unit, whose metadata other units read (not a test harness, a binary or a build script).
     pub(super) fn is_lib(&self) -> bool {
         !self.args.iter().any(|a| a == "--test") && crate_types(&self.args).iter().all(|t| matches!(t.as_str(), "lib" | "rlib" | "dylib" | "proc-macro"))

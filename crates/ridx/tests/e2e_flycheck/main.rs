@@ -16,3 +16,4 @@ mod ntm_flycheck_all_roots;
 mod ntm_flycheck_changed_file;
 mod ntm_flycheck_nonblocking;
 mod ntm_flycheck_saturation;
+mod ntm_flycheck_targets;

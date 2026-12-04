@@ -265,8 +265,10 @@ where
     }
 
     let reader = BufReader::new(stdout);
-    let mut file_diagnostics: HashMap<String, Vec<Value>> = HashMap::new();
-    let mut seen_diagnostics: HashSet<(String, u64, u64, u64, u64, i64, String)> = HashSet::new();
+    // Each diagnostic once, with the targets reporting it, and the files each workspace target compiled: one a target
+    // compiling the file does not report says which targets it holds in (issue #17).
+    let mut by_target = super::diag_targets::ByTarget::default();
+    let canonical_root = ridx_format::canonicalize_best_effort(workspace_root);
 
     for line_res in reader.lines() {
         if generation.load(Ordering::SeqCst) != my_gen {
@@ -276,24 +278,25 @@ where
             Ok(l) => l,
             Err(_) => break,
         };
-        if let Ok(val) = serde_json::from_str::<Value>(&line) {
-            if val.get("reason").and_then(|r| r.as_str()) == Some("compiler-message") {
-                if let Some((uri, diag)) = val.get("message").and_then(|m| parse_compiler_message(m, workspace_root)) {
-                    let l_start = diag["range"]["start"]["line"].as_u64().unwrap_or(0);
-                    let c_start = diag["range"]["start"]["character"].as_u64().unwrap_or(0);
-                    let l_end = diag["range"]["end"]["line"].as_u64().unwrap_or(0);
-                    let c_end = diag["range"]["end"]["character"].as_u64().unwrap_or(0);
-                    let sev = diag["severity"].as_i64().unwrap_or(1);
-                    let m_text = diag["message"].as_str().unwrap_or("").to_string();
-
-                    let key = (uri.clone(), l_start, c_start, l_end, c_end, sev, m_text);
-                    if seen_diagnostics.insert(key) {
-                        file_diagnostics.entry(uri).or_default().push(diag);
-                    }
+        let Ok(val) = serde_json::from_str::<Value>(&line) else { continue };
+        let target = super::diag_targets::Target::of_cargo(&val["target"]);
+        match val.get("reason").and_then(|r| r.as_str()) {
+            Some("compiler-message") => {
+                if let Some((path, diag)) = val.get("message").and_then(|m| super::compiler_message::parse_compiler_message_at(m, workspace_root)) {
+                    by_target.add(target.as_ref(), path, diag);
                 }
             }
+            Some("compiler-artifact") => {
+                if let Some(t) = target.filter(|t| t.root.starts_with(&canonical_root)) {
+                    let artifacts = val["filenames"].as_array().into_iter().flatten().filter_map(Value::as_str);
+                    let sources = artifacts.filter(|f| f.ends_with(".rmeta")).find_map(|f| super::diag_targets::dep_info_sources(Path::new(f), workspace_root));
+                    by_target.compiled(&t, sources.into_iter().flatten());
+                }
+            }
+            _ => {}
         }
     }
+    let mut file_diagnostics: HashMap<String, Vec<Value>> = by_target.finish().into_iter().map(|(path, diags)| (crate::lsp::uri_windows::raw_file_uri(&path), diags)).collect();
 
     // Wait on child if it belongs to our generation; put back if a newer one was installed
     {
