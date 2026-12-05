@@ -1,7 +1,7 @@
-<!-- translation-source: 63931584743e4d103038e16e0361f20bd40cf088 -->
+<!-- translation-source: 180f5cbea800711b80d3e9f3e051cfa26a0a555e -->
 
 > [!NOTE]
-> Esta é uma tradução do README em inglês no commit [6393158](https://github.com/alex09x/rust-intelligence/blob/63931584743e4d103038e16e0361f20bd40cf088/README.md). A versão canônica e mais atual é o [README em inglês](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Esta é uma tradução do README em inglês no commit [180f5cb](https://github.com/alex09x/rust-intelligence/blob/180f5cbea800711b80d3e9f3e051cfa26a0a555e/README.md). A versão canônica e mais atual é o [README em inglês](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -239,19 +239,19 @@ cargo test --workspace
 ## Como citar
 
 Se você usar o ridx em pesquisa ou documentação, cite a versão arquivada no Zenodo:
-[10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) para o projeto (aponta para a versão mais recente), [10.5281/zenodo.24849577](https://doi.org/10.5281/zenodo.24849577) para exatamente a 0.3.22.
+[10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) para o projeto (aponta para a versão mais recente), [10.5281/zenodo.24854283](https://doi.org/10.5281/zenodo.24854283) para exatamente a 0.3.23.
 [`CITATION.cff`](../CITATION.cff) contém os metadados usados pelo "Cite this repository" do GitHub.
 
 ```bibtex
-@software{panasenko_2026_24849577,
+@software{panasenko_2026_24854283,
   author    = {Panasenko, Alexander},
   title     = {Rust Intelligence (ridx) — a Rust language server answering from a compiler-built on-disk index},
   month     = dec,
   year      = 2026,
   publisher = {Zenodo},
-  version   = {0.3.22},
-  doi       = {10.5281/zenodo.24849577},
-  url       = {https://doi.org/10.5281/zenodo.24849577},
+  version   = {0.3.23},
+  doi       = {10.5281/zenodo.24854283},
+  url       = {https://doi.org/10.5281/zenodo.24854283},
 }
 ```
 
