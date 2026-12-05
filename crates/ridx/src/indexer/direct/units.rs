@@ -93,13 +93,15 @@ pub(crate) fn refresh_aliases(primary: &Path, aliases: &[PathBuf]) {
     }
 }
 
-/// The raw and the normalized hash of a file's text.
+/// The raw and the normalized hash of a file's text. A file that is not UTF-8 (data `include_bytes!` reads) has its raw
+/// one twice: the driver records its bytes' hash, and a `\r` put before a `\n` in it is a change (review of 49a03585).
 pub(super) fn source_hashes(bytes: &[u8]) -> (u64, u64) {
-    (ridx_format::fnv1a_64(bytes), ridx_format::normalized_source_hash(bytes))
+    let raw = ridx_format::fnv1a_64(bytes);
+    (raw, if std::str::from_utf8(bytes).is_ok() { ridx_format::normalized_source_hash(bytes) } else { raw })
 }
 
 /// Stands for the hash of an own source its sidecar did not record (see [`own_file_hashes`]); no text has it.
-const UNRECORDED: u64 = 0;
+pub(super) const UNRECORDED: u64 = 0;
 
 /// Whether a text with the hashes `now` still has the hash recorded for it: the driver records the normalized hash of
 /// the text it read (`normalized_source_hash`), older sidecars the raw one.

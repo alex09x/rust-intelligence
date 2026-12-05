@@ -33,7 +33,11 @@ impl SourceHashes {
             return *h;
         }
         self.reads += 1;
-        let h = fs::read(path).ok().map(|b| (ridx_format::normalized_source_hash(&b), ridx_format::fnv1a_64(&b)));
+        // A file that is not UTF-8 is compared by its bytes alone, as `direct::units::source_hashes` does.
+        let h = fs::read(path).ok().map(|b| {
+            let raw = ridx_format::fnv1a_64(&b);
+            (if std::str::from_utf8(&b).is_ok() { ridx_format::normalized_source_hash(&b) } else { raw }, raw)
+        });
         self.known.insert(path.to_path_buf(), h);
         h
     }

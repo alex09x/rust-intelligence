@@ -80,6 +80,12 @@ pub fn try_direct_crate_indexing(
     for (target_id, _, _, _, file_hashes, _) in &workspace_crates {
         for (file_str, &recorded_hash) in file_hashes {
             all_checked_files.insert(file_str.clone());
+            // An own source without a hash is a change: not read, whatever the path holds now (review of 49a03585).
+            if recorded_hash == units::UNRECORDED {
+                modified_files.insert(file_str.clone());
+                changed_units.insert(target_id.clone());
+                continue;
+            }
             let now = *current.entry(file_str.clone()).or_insert_with(|| fs::read(work_dir.join(file_str)).ok().map(|b| units::source_hashes(&b)));
             if !now.is_some_and(|now| units::hash_matches(now, recorded_hash)) {
                 modified_files.insert(file_str.clone());

@@ -246,6 +246,8 @@ fn test_a_unit_is_compiled_once_and_all_its_names_follow() {
     let now = super::units::source_hashes(crlf);
     assert!(hash_matches(now, ridx_format::normalized_source_hash(crlf)), "the driver records the normalized hash");
     assert!(hash_matches(now, ridx_format::fnv1a_64(crlf)) && !hash_matches(super::units::source_hashes(b"fn b() {}\n"), ridx_format::fnv1a_64(crlf)));
+    // Data that is not UTF-8 (`include_bytes!`) is compared by its bytes: a `\r` put before its `\n` is a change.
+    assert!(!hash_matches(super::units::source_hashes(b"\xff\r\n"), ridx_format::fnv1a_64(b"\xff\n")), "review of 49a03585");
 }
 
 /// On BTCR `bot-core` includes all of `src/` by `#[path]`, and the sidecars drivers up to 0.3.22 wrote hash only its
