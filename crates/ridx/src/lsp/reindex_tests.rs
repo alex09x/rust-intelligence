@@ -168,7 +168,7 @@ fn test_a_run_is_reported_once_by_the_progress() {
     let next = || "r".to_string();
     let (running, ended) = reindex.progress_snapshot();
     assert_eq!((running.clone(), ended.clone()), (vec![a.clone()], vec![]));
-    progress.sync(&mut out, running, ended, next, failed).unwrap();
+    progress.sync(&mut out, running, ended, next, failed, |_| None).unwrap();
     {
         // The worker ends the run as `start` does: under the roots' lock.
         let mut roots = reindex.roots.lock().unwrap();
@@ -179,7 +179,7 @@ fn test_a_run_is_reported_once_by_the_progress() {
     }
     for _ in 0..2 {
         let (running, ended) = reindex.progress_snapshot();
-        progress.sync(&mut out, running, ended, next, failed).unwrap();
+        progress.sync(&mut out, running, ended, next, failed, |_| None).unwrap();
     }
     let text = String::from_utf8_lossy(&out);
     assert_eq!(text.matches("\"kind\":\"end\"").count(), 1, "{text}");
@@ -265,4 +265,10 @@ fn test_a_failed_run_gives_the_first_error_cargo_wrote() {
     let killed = "    Checking big v0.1.0 (/w/big)\nError: cargo check exited with signal: 9 (SIGKILL)\n";
     assert!(reason(killed).starts_with("ridx index failed: Error: cargo check exited with signal: 9 (SIGKILL) (output in "), "nothing from Cargo: the run's own line");
     assert!(reason("    Checking big v0.1.0 (/w/big)\n").starts_with("ridx index failed: Checking big v0.1.0 (/w/big) (output in "), "no error at all: the last line");
+    // Cargo's progress (`index_command`) ends with `\r`, and the next message follows it on the same line.
+    let progress = "    Building [=====>      ] 5/9: bad                    \rerror[E0425]: cannot find function `undefined_fn` in this scope\n --> src/main.rs:3:5\n\nerror: could not compile `bad`\n    Building [======>     ] 6/9: c                      \rError: cargo check exited with status 101\n";
+    let r = reason(progress);
+    assert!(r.starts_with("ridx index failed: error[E0425]: cannot find function `undefined_fn` in this scope (src/main.rs:3:5) (output in "), "{r}");
+    let r = reason("    Checking big v0.1.0 (/w/big)\n    Building [===>        ] 3/9: big                    \r");
+    assert!(r.starts_with("ridx index failed: Checking big v0.1.0 (/w/big) (output in "), "the progress is no line of its own: {r}");
 }

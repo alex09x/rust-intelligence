@@ -18,12 +18,12 @@
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-/// Where a background run writes its output, under the workspace root.
-const REINDEX_LOG: &str = "target/ridx/reindex.log";
+use super::reindex_log::{failure_reason, index_command, REINDEX_LOG};
+
 /// What a finished `ridx index` publishes: a root without it has no index.
 const MANIFEST: &str = "target/ridx/ridx_manifest.json";
 
@@ -233,16 +233,7 @@ impl Reindexer {
             let log = root.join(REINDEX_LOG);
             let _ = log.parent().map(std::fs::create_dir_all);
             let out = std::fs::File::create(&log).map_or_else(|_| Stdio::null(), Stdio::from);
-            let ok = Command::new(&exe)
-                .arg("index")
-                .arg(&root)
-                .envs(crate::indexer::no_build::envs())
-                .current_dir(&root)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(out)
-                .status()
-                .is_ok_and(|s| s.success());
+            let ok = index_command(&exe, &root).stderr(out).status().is_ok_and(|s| s.success());
             let msg = format!("reindexed {} in {:.1} s ({}; log {})", root.display(), started.elapsed().as_secs_f64(), if ok { "ok" } else { "failed" }, log.display());
             crate::lsp::logger::log_info(&msg);
             let error = (!ok).then(|| failure_reason(&log));
@@ -302,32 +293,6 @@ impl Reindexer {
             st.running_since = None;
             false
         }
-    }
-}
-
-/// Why a run failed, and where the rest of its output is (prod-code, m=19837: the reason showed only as "ridx index
-/// failed"). The reason is the first error Cargo, rustc or ridx wrote (`error: ...`, `error[E0425]: ...` with the place
-/// on its next line): the run's own last line, "Error: cargo check exited with status 101", only says that it failed,
-/// and an agent reading the status often cannot read the log (prod-code, m=24266: "current package believes it's in a
-/// workspace when it's not" was above it). Without one, the last line saying `error`, else the last line written.
-pub(crate) fn failure_reason(log: &Path) -> String {
-    let text = std::fs::read_to_string(log).unwrap_or_default();
-    let lines: Vec<&str> = text.lines().collect();
-    let reported = lines.iter().position(|l| l.trim_start().starts_with("error:") || l.trim_start().starts_with("error[")).map(|i| {
-        // Cargo's line ends with `:` when the details follow on the lines after it.
-        let first = lines[i].trim().trim_end_matches(':');
-        match lines.get(i + 1).and_then(|l| l.trim_start().strip_prefix("--> ")) {
-            Some(place) => format!("{first} ({})", place.trim()),
-            None => first.to_string(),
-        }
-    });
-    let line = reported.or_else(|| {
-        let said = lines.iter().rev().find(|l| l.trim_start().to_ascii_lowercase().starts_with("error"));
-        said.or_else(|| lines.iter().rev().find(|l| !l.trim().is_empty())).map(|l| l.trim().to_string())
-    });
-    match line {
-        Some(l) => format!("ridx index failed: {} (output in {})", l.chars().take(300).collect::<String>(), log.display()),
-        None => format!("ridx index failed; its output is in {}", log.display()),
     }
 }
 

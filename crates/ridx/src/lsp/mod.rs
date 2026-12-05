@@ -33,6 +33,7 @@ pub mod params;
 pub mod presentation;
 pub mod protocol;
 pub mod reindex;
+mod reindex_log;
 mod requests;
 mod ridx_methods;
 mod session_index;
@@ -162,7 +163,7 @@ pub fn run_lsp_server_stream<R: BufRead + Send + 'static, W: Write>(mut reader: 
         }
         let (running, ended) = lifecycle.reindex.progress_snapshot();
         if lifecycle.client_work_done_progress && !lifecycle.is_shutdown() {
-            index_progress.sync(&mut writer, running, ended, || lifecycle.next_refresh_id(), |r| lifecycle.reindex.status_of(r).1)?;
+            index_progress.sync(&mut writer, running, ended, || lifecycle.next_refresh_id(), |r| lifecycle.reindex.status_of(r).1, index_progress::units_built)?;
         }
         while let Ok((gen, diag)) = rx_diag.try_recv() {
             dispatch::dispatch_lsp_message(
