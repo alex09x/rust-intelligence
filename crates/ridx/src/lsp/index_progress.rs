@@ -150,7 +150,8 @@ pub(crate) fn units_built(root: &Path) -> Option<Built> {
     let mut read_from = |at: u64| {
         let mut text = Vec::new();
         log.seek(SeekFrom::Start(at)).ok()?;
-        log.read_to_end(&mut text).ok()?;
+        // Up to the length taken above: what Cargo writes meanwhile is read at the next look (review of 9d5cc74c).
+        (&log).take(len - at).read_to_end(&mut text).ok()?;
         last_count(&String::from_utf8_lossy(&text))
     };
     // Cargo writes the line again after each message, but a crate's warnings may run past the tail before it does: the
@@ -159,10 +160,12 @@ pub(crate) fn units_built(root: &Path) -> Option<Built> {
 }
 
 /// The last whole progress line in `text`: Cargo ends one with `\r`, so the line being written, maybe cut in its counts
-/// or names, has none yet.
+/// or names, has none yet. Each line is looked at once, from the end (review of 9d5cc74c: a search from every
+/// `Building` to the next line end was quadratic in a long line holding many).
 fn last_count(text: &str) -> Option<Built> {
-    text.rmatch_indices("Building").find_map(|(at, _)| {
-        let (line, _) = text[at..].split('\n').next()?.split_once('\r')?;
+    text.split_inclusive(['\r', '\n']).rev().find_map(|line| {
+        let line = line.strip_suffix('\r')?;
+        let line = &line[line.find("Building")?..];
         // Past the bar: with colours the header has escapes holding `[`, never `] `.
         let (done, rest) = line[line.find("] ")? + 2..].split_once('/')?;
         let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());

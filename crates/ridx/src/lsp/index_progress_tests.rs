@@ -183,6 +183,9 @@ fn test_the_counts_are_those_of_the_last_whole_line() {
     assert_eq!(last_count("\x1b[1m\x1b[36m    Building\x1b[0m [=>        ] 3/40: libc        \r"), built(3, 40, "libc"), "coloured");
     assert_eq!(last_count("    Building [=>        ] 3/40           \r"), built(3, 40, ""), "nothing named");
     assert_eq!(last_count(" Downloading 2 crates\r   Compiling a v0.1.0\n"), None);
+    // Review of 9d5cc74c: each `Building` searched to the line's end, about 4·10⁹ steps here before; now one pass.
+    let noisy = format!("    Building [=>        ] 3/40: libc        \r{}", "Building ".repeat(100_000));
+    assert_eq!(last_count(&noisy), built(3, 40, "libc"), "a long line holding many");
 }
 
 #[test]
