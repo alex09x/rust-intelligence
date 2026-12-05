@@ -29,6 +29,10 @@ configured for rust-analyzer can start it unchanged.
   loaded: a run that failed (an invalid `Cargo.toml`, a build script that fails) ends it too and leaves the
   index as it was. A successful run's index is normally loaded before its `end` is sent, but this is not
   guaranteed. There is one token for all folders being indexed, not one per folder. **available**
+  While Cargo builds, a root's name in a `report` is followed by the units built out of all of them and the crates
+  being built (`BTCR 464/747 (darling, signatory, …)`), and the report has a `percentage` over all the roots
+  being indexed. There is no count before Cargo starts building, on the fast path, or with Mitts as the builder.
+  **available since 0.3.23**
   To tell a loaded index from a failed run, per folder, ask `ridx/status` (§7) after `end`: each root's
   `generation` changes when a new index loads, and `error` says why its last run failed. **available since
   0.3.9** (there `error` names only the log; the last error line of the run's output in it: **available since 0.3.10**).

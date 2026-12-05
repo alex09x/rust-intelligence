@@ -4,6 +4,10 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.23] - 2026-12-04
+
+Verified by the workspace test suite, by an e2e test that indexes a crate with a `#[path]` module outside its directory through the real driver and edits that module on the fast path and through Cargo, by a test that runs Cargo the way the index runs it, and in Zed 1.28.1 on the BTCR copy of the MacBook stand: go to definition after a function moved 30 lines down, and the progress of a cold BTCR index (87 reports, 2% to 99%). The index format is unchanged.
+
 ### Added
 - **The indexing progress says how far it is.** In Zed, a first index of a large workspace showed "Indexing BTCR" in the status bar for minutes with nothing moving. The background run now has Cargo write its progress line into the run's log, and the server reads that line twice a second. It reports the units built out of all of them, the crates being built, and a percentage over every workspace being indexed. On BTCR, Zed shows `Indexing (62%): BTCR 464/747 (darling, signatory, …`, and for the last 40 seconds `Indexing (99%): BTCR 746/747 (tester_core(test))`. There is no count before Cargo starts building (while it resolves and downloads), on the fast path that does not run Cargo, or with Mitts as the builder, because Mitts writes no progress line. The reason a failed run gives in `ridx/status` skips these lines.
 
