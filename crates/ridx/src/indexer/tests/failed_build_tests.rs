@@ -19,7 +19,7 @@ use crate::indexer::{IndexBuilder, IndexOptions};
 use ridx_format::IndexReader;
 use std::path::Path;
 
-fn shard_defs(variant: &Path, krate: &str) -> Option<Vec<String>> {
+pub(super) fn shard_defs(variant: &Path, krate: &str) -> Option<Vec<String>> {
     let shard = fs::read_dir(variant)
         .ok()?
         .flatten()

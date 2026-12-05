@@ -19,7 +19,7 @@
 //! rewritten since (by Cargo), is none.
 
 use super::interface::{file_interface, Fnv};
-use super::units::{hash_matches, source_hashes};
+use super::units::{hash_matches, source_hashes, UNRECORDED};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -59,6 +59,10 @@ pub(crate) fn sources_digest(own_hashes: &HashMap<String, u64>) -> u64 {
 /// The interface of the sources the unit's sidecar records (`own_hashes`), read from disk; `None` when a file is no
 /// longer that text, or a Rust file does not balance.
 pub(crate) fn read_interface(work_dir: &Path, own_hashes: &HashMap<String, u64>) -> Option<UnitInterface> {
+    // A source without a hash leaves no text to hold the interface to, and is not read (review of 28297b7b).
+    if own_hashes.values().any(|&h| h == UNRECORDED) {
+        return None;
+    }
     let mut names: Vec<&String> = own_hashes.keys().collect();
     names.sort();
     let mut texts = Vec::with_capacity(names.len());
@@ -303,6 +307,19 @@ mod tests {
 
         fs::write(root.join("lib.rs"), "pub fn f() { 1; }\n").unwrap();
         assert!(read_interface(root, &own).is_none(), "the file moved on from the recorded text");
+    }
+
+    /// Review of 28297b7b: an own source an older driver recorded no hash for gives no interface, and is not read.
+    #[test]
+    fn test_a_source_without_a_hash_gives_no_interface() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("lib.rs"), "pub fn a() {}\n").unwrap();
+        let mut own = HashMap::from([("lib.rs".to_string(), ridx_format::normalized_source_hash(b"pub fn a() {}\n"))]);
+        assert!(read_interface(root, &own).is_some());
+        fs::write(root.join("shared.rs"), "pub fn s() {}\n").unwrap();
+        own.insert(root.join("shared.rs").display().to_string(), UNRECORDED);
+        assert!(read_interface(root, &own).is_none());
     }
 
     /// Review of 6b27649c: a Rust file the unit embeds as text is data, and a body edit of it changes the interface.

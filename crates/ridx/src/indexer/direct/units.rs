@@ -93,15 +93,20 @@ pub(crate) fn refresh_aliases(primary: &Path, aliases: &[PathBuf]) {
     }
 }
 
-/// The raw and the normalized hash of a file's text.
+/// The raw and the normalized hash of a file's text. A file that is not UTF-8 (data `include_bytes!` reads) has its raw
+/// one twice: the driver records its bytes' hash, and a `\r` put before a `\n` in it is a change (review of 49a03585).
 pub(super) fn source_hashes(bytes: &[u8]) -> (u64, u64) {
-    (ridx_format::fnv1a_64(bytes), ridx_format::normalized_source_hash(bytes))
+    let raw = ridx_format::fnv1a_64(bytes);
+    (raw, if std::str::from_utf8(bytes).is_ok() { ridx_format::normalized_source_hash(bytes) } else { raw })
 }
+
+/// Stands for the hash of an own source its sidecar did not record (see [`own_file_hashes`]); no text has it.
+pub(super) const UNRECORDED: u64 = 0;
 
 /// Whether a text with the hashes `now` still has the hash recorded for it: the driver records the normalized hash of
 /// the text it read (`normalized_source_hash`), older sidecars the raw one.
 pub(super) fn hash_matches(now: (u64, u64), recorded: u64) -> bool {
-    now.0 == recorded || now.1 == recorded
+    recorded != UNRECORDED && (now.0 == recorded || now.1 == recorded)
 }
 
 /// The hashes of the unit's own sources as the sidecar at `sidecar` records them now (see [`own_file_hashes`]).
@@ -115,16 +120,30 @@ pub(super) fn recorded_own_hashes(sidecar: &Path, work_dir: &Path) -> Option<Has
 /// of the workspace crates it imports, as they were when it was compiled, and a unit left out behind a dependency with
 /// errors keeps those of the text before. A file that no longer exists stays, as a change. A sidecar without
 /// `own_sources` (older drivers) keeps all.
+///
+/// An own source without a hash is a change too ([`UNRECORDED`]): drivers up to 0.3.22 hashed only the files under the
+/// package's directory, and on BTCR, whose `bot-core` includes all of `src/` by `#[path]`, the index of those files
+/// stayed as it was through every edit.
 pub(super) fn own_file_hashes(file_hashes: HashMap<String, u64>, own_sources: Option<&serde_json::Value>, work_dir: &Path) -> HashMap<String, u64> {
     let own: HashSet<&str> = own_sources.and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str()).collect();
     if own.is_empty() {
         return file_hashes;
     }
-    file_hashes
+    let mut hashed = HashSet::new();
+    let mut kept: HashMap<String, u64> = file_hashes
         .into_iter()
-        .filter(|(file, _)| {
-            let path = work_dir.join(file);
-            path.canonicalize().map_or(true, |canon| own.contains(canon.to_string_lossy().as_ref()))
+        .filter(|(file, _)| match work_dir.join(file).canonicalize() {
+            Ok(canon) => {
+                let canon = canon.to_string_lossy().to_string();
+                let is_own = own.contains(canon.as_str());
+                hashed.insert(canon);
+                is_own
+            }
+            Err(_) => true,
         })
-        .collect()
+        .collect();
+    for file in own.into_iter().filter(|f| !hashed.contains(*f)) {
+        kept.insert(file.to_string(), UNRECORDED);
+    }
+    kept
 }

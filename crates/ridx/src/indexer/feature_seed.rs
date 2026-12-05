@@ -33,7 +33,11 @@ impl SourceHashes {
             return *h;
         }
         self.reads += 1;
-        let h = fs::read(path).ok().map(|b| (ridx_format::normalized_source_hash(&b), ridx_format::fnv1a_64(&b)));
+        // A file that is not UTF-8 is compared by its bytes alone, as `direct::units::source_hashes` does.
+        let h = fs::read(path).ok().map(|b| {
+            let raw = ridx_format::fnv1a_64(&b);
+            (if std::str::from_utf8(&b).is_ok() { ridx_format::normalized_source_hash(&b) } else { raw }, raw)
+        });
         self.known.insert(path.to_path_buf(), h);
         h
     }
@@ -142,6 +146,13 @@ pub(super) fn sidecar_matches_node(val: &serde_json::Value, node: &ResolvedPacka
         if norm_h != expected && raw_h != expected {
             return false;
         }
+    }
+    // An own source without a hash: drivers up to 0.3.22 hashed only the files under the package's directory, and on
+    // BTCR, whose `bot-core` includes all of `src/` by `#[path]`, Cargo rebuilt the crate after an edit there while the
+    // driver kept the shard before; this sidecar then matched, Cargo took the crate for fresh, and the shard stayed.
+    let mut own = val.get("own_sources").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str());
+    if own.any(|f| !tracked_canon.contains(Path::new(f))) {
+        return false;
     }
 
     !crate::indexer::direct::config::has_untracked_rs_files(&node.manifest_dir, &tracked_canon.iter().map(|p| p.display().to_string()).collect(), shard_mtime)

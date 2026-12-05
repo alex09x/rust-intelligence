@@ -83,12 +83,15 @@ pub(crate) fn collect_file_hashes<'tcx>(tcx: TyCtxt<'tcx>, package_root: Option<
             };
             let abs_canon = abs_p.canonicalize().unwrap_or(abs_p);
             let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-            if !abs_canon.starts_with(&root_canon) {
+            // The crate's own files count wherever they are: BTCR's `bot-core` is all `#[path = "../../../src/…"]`, and
+            // with only its `lib.rs` hashed an edit of those files left the index as it was.
+            if file.cnum != rustc_span::def_id::LOCAL_CRATE && !abs_canon.starts_with(&root_canon) {
                 continue;
             }
         }
 
-        let hash_opt = if let Some(ref src) = file.src {
+        // A file `include_bytes!` read that is not UTF-8 is in the source map with an empty text: its bytes are hashed.
+        let hash_opt = if let Some(src) = file.src.as_ref().filter(|src| !src.is_empty()) {
             Some(ridx_format::normalized_source_hash(src.as_bytes()))
         } else {
             let p = Path::new(&name_str);
