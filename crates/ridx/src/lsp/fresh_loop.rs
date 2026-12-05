@@ -379,7 +379,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("reindex.log");
         std::fs::write(&log, "   Compiling w\nerror: could not find `ridx-driver` next to ridx\nnote: install it\n").unwrap();
-        let reason = crate::lsp::reindex::failure_reason(&log);
+        let reason = crate::lsp::reindex_log::failure_reason(&log);
         assert!(reason.contains("error: could not find `ridx-driver` next to ridx"), "{reason}");
         assert!(reason.contains("reindex.log"), "{reason}");
     }
