@@ -4,6 +4,9 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Go to definition finds a function again after an edit of a module the crate includes from outside its directory.** In Zed, F12 on a function of BTCR's `bot-core`, whose modules are all `#[path = "../../../src/…"]`, opened the references panel. The driver hashed only the files under the package's directory, which for `bot-core` is its `lib.rs` alone. An edit anywhere else in `src/` was "up to date" on the fast path, and when Cargo rebuilt the crate, the driver took the shard from before the edit as current. The index kept the function at its old line, the server answered the definition request with nothing, and Zed fell back to finding references. The driver now hashes every file of the crate wherever it lies. An index written by 0.3.22 or earlier lists those files without hashes, so its next reindex compiles such crates once, on the fast path or through Cargo.
+
 ## [0.3.22] - 2026-12-04
 
 Verified by the workspace test suite, by a test of the reason on three logs (a crate nested in a workspace that does not list it, a compile error, a run killed by a signal), and by the built binary on such a nested crate. The index format is unchanged.

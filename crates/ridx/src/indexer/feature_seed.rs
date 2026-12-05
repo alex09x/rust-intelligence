@@ -143,6 +143,13 @@ pub(super) fn sidecar_matches_node(val: &serde_json::Value, node: &ResolvedPacka
             return false;
         }
     }
+    // An own source without a hash: drivers up to 0.3.22 hashed only the files under the package's directory, and on
+    // BTCR, whose `bot-core` includes all of `src/` by `#[path]`, Cargo rebuilt the crate after an edit there while the
+    // driver kept the shard before; this sidecar then matched, Cargo took the crate for fresh, and the shard stayed.
+    let mut own = val.get("own_sources").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str());
+    if own.any(|f| !tracked_canon.contains(Path::new(f))) {
+        return false;
+    }
 
     !crate::indexer::direct::config::has_untracked_rs_files(&node.manifest_dir, &tracked_canon.iter().map(|p| p.display().to_string()).collect(), shard_mtime)
 }

@@ -247,3 +247,24 @@ fn test_a_unit_is_compiled_once_and_all_its_names_follow() {
     assert!(hash_matches(now, ridx_format::normalized_source_hash(crlf)), "the driver records the normalized hash");
     assert!(hash_matches(now, ridx_format::fnv1a_64(crlf)) && !hash_matches(super::units::source_hashes(b"fn b() {}\n"), ridx_format::fnv1a_64(crlf)));
 }
+
+/// On BTCR `bot-core` includes all of `src/` by `#[path]`, and the sidecars drivers up to 0.3.22 wrote hash only its
+/// `lib.rs`: with them every edit of `src/` was "up to date". An own source the sidecar has no hash for is compiled.
+#[test]
+fn test_an_own_source_without_a_recorded_hash_is_compiled() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    indexed_workspace(&root, VARIANT);
+    let (lib, shared) = (root.join("src/lib.rs"), root.join("shared/api.rs"));
+    fs::create_dir_all(shared.parent().unwrap()).unwrap();
+    fs::write(&shared, "pub fn first() {}\n").unwrap();
+    let sidecar = root.join("target/ridx").join(VARIANT).join(".deps/w-1.json");
+    let mut j: serde_json::Value = serde_json::from_slice(&fs::read(&sidecar).unwrap()).unwrap();
+    j["own_sources"] = serde_json::json!([lib.display().to_string(), shared.display().to_string()]);
+    fs::write(&sidecar, serde_json::to_vec(&j).unwrap()).unwrap();
+    assert!(!reindex(&root), "the module's text is not known: compiled");
+
+    j["file_hashes"][shared.display().to_string()] = serde_json::json!(ridx_format::normalized_source_hash(b"pub fn first() {}\n"));
+    fs::write(&sidecar, serde_json::to_vec(&j).unwrap()).unwrap();
+    assert!(reindex(&root), "with its hash recorded and unchanged: up to date");
+}
