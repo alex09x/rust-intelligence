@@ -24,6 +24,10 @@ const LOG_TAIL: u64 = 64 * 1024;
 /// twice a second, and a log of several hundred megabytes would hold every request up (review of 7c295409).
 const LOG_SCAN: u64 = 4 * 1024 * 1024;
 
+/// The most of a progress line's names (`serde_derive, serde`) a root's message carries: at the width the run gives
+/// Cargo (`reindex_log::index_command`), they come cut to fewer.
+const BUILDING_CHARS: usize = 100;
+
 /// How far the check of a run is, as Cargo's progress line says: the units built, all it builds, and those it builds
 /// now (`serde_derive, serde`; cut short by Cargo).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -170,7 +174,9 @@ fn last_count(text: &str) -> Option<Built> {
         let (done, rest) = line[line.find("] ")? + 2..].split_once('/')?;
         let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
         let (done, all) = (done.parse::<u64>().ok()?, rest[..digits].parse::<u64>().ok()?);
-        let building = rest[digits..].strip_prefix(": ").unwrap_or_default().trim_end().to_string();
+        // Cargo cuts the names to its width; a line from elsewhere is cut here, as the message goes to the client twice a
+        // second (review of c4b26cd8).
+        let building = rest[digits..].strip_prefix(": ").unwrap_or_default().trim_end().chars().take(BUILDING_CHARS).collect();
         (all > 0 && done <= all).then_some(Built { done, all, building })
     })
 }

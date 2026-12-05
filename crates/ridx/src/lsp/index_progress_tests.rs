@@ -186,6 +186,8 @@ fn test_the_counts_are_those_of_the_last_whole_line() {
     // Review of 9d5cc74c: each `Building` searched to the line's end, about 4·10⁹ steps here before; now one pass.
     let noisy = format!("    Building [=>        ] 3/40: libc        \r{}", "Building ".repeat(100_000));
     assert_eq!(last_count(&noisy), built(3, 40, "libc"), "a long line holding many");
+    let long = format!("    Building [=>        ] 3/40: {}\r", "crate, ".repeat(10_000));
+    assert_eq!(last_count(&long).map(|b| b.building.chars().count()), Some(BUILDING_CHARS), "names cut short");
 }
 
 #[test]
