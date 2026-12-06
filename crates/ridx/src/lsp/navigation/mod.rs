@@ -28,6 +28,7 @@ pub(crate) mod type_definition_parse;
 mod type_definition_qual;
 mod type_definition_self;
 mod type_definition_walk;
+pub(crate) mod unbuilt;
 
 #[cfg(test)]
 pub mod tests;
@@ -103,6 +104,13 @@ fn definition_at(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &
         if query_line > 0 {
             if let Some(def) = ws.find_definition_at(&file, query_line, query_col) {
                 let resolved_path = type_definition_parse::on_disk(def.resolved_path());
+                // In another version of a crate that does not build here (an older one another dependency built): the
+                // version this code uses answers, from its sources.
+                if ws.workspace_root().is_some_and(|root| unbuilt::in_other_version(root, &resolved_path)) {
+                    if let Some(v) = from_unbuilt(workspace, overlay_opt.map(|o| o.text.as_str()), &file, line_0based, col_1based) {
+                        return v;
+                    }
+                }
                 if matches!(def.kind, DefKind::Mod | DefKind::Use | DefKind::ExternCrate) && !def.name.is_empty() {
                     if let Some(mod_file) = module_file::resolve_backing_module_file(ws, &def, &resolved_path) {
                         if let Some(mod_str) = mod_file.to_str() {
@@ -190,7 +198,18 @@ fn definition_at(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &
 
     // 4. A primitive type (`usize`): its documentation module in `core`, as in rust-analyzer.
     let line_text = overlay_opt.and_then(|o| o.text.lines().nth(line_0based as usize)).map(str::to_string).or_else(|| conv.get_line(&file, line_1based).map(str::to_string));
-    line_text.and_then(|l| primitive::definition(&l, col_1based)).unwrap_or(Value::Null)
+    line_text
+        .and_then(|l| primitive::definition(&l, col_1based))
+        // 5. A name from a crate that does not build here, as its sources define it.
+        .or_else(|| from_unbuilt(workspace, overlay_opt.map(|o| o.text.as_str()), &file, line_0based, col_1based))
+        .unwrap_or(Value::Null)
+}
+
+/// The definition of the name at the cursor in the sources of the crates that stand in empty here (see `unbuilt`).
+fn from_unbuilt(workspace: Option<&WorkspaceIndex>, overlay_text: Option<&str>, file: &str, line_0based: u32, col_1based: u32) -> Option<Value> {
+    let root = workspace?.workspace_root()?;
+    let text = overlay_text.map(str::to_string).or_else(|| std::fs::read_to_string(file).ok())?;
+    unbuilt::definition(root, &text, line_0based as usize, col_1based)
 }
 
 fn is_ident_on_line(text: &str, line_starts: &[usize], line_1based: u32, name: &str) -> bool {
