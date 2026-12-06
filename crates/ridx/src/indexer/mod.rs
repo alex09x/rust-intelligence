@@ -20,6 +20,7 @@ mod last_good;
 pub mod manifest;
 pub mod no_build;
 pub mod orchestrate;
+pub(crate) mod replace_file;
 pub mod required_features;
 pub mod session;
 pub mod session_report;

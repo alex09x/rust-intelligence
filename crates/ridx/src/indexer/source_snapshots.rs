@@ -33,7 +33,8 @@ fn snapshot_name(hash: u64) -> String {
 /// The workspace files and recorded hashes of the active sidecars of `variant_out_dir` (those whose shard exists), in
 /// sidecar name order.
 fn recorded_hashes(variant_out_dir: &Path) -> Vec<(String, Option<u64>)> {
-    let mut sidecars: Vec<PathBuf> = fs::read_dir(variant_out_dir.join(".deps")).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    let mut sidecars: Vec<PathBuf> =
+        fs::read_dir(variant_out_dir.join(".deps")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| super::replace_file::is_sidecar(p)).collect();
     sidecars.sort();
     let mut out = Vec::new();
     for sidecar in sidecars {

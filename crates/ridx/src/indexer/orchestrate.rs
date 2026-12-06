@@ -90,9 +90,12 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
     }
 
     let profile_name = if release { "release" } else { "dev" };
-    let variant_id = compute_variant_id(profile_name, target.as_deref(), package.as_deref(), features.as_deref(), no_default_features, all_features, &manifest_path);
+    let lock_at_start = super::feature_graph::compute_cargo_lock_hash(&work_dir);
     // With no build script run, a variant of its own: its recorded compiles name only stub macros.
-    let variant_id = super::no_build::scoped(&variant_id);
+    let variant_of_now = || {
+        super::no_build::scoped(&compute_variant_id(profile_name, target.as_deref(), package.as_deref(), features.as_deref(), no_default_features, all_features, &manifest_path))
+    };
+    let variant_id = variant_of_now();
 
     let config_target = find_cargo_configs(&work_dir).iter().find_map(|cfg| fs::read_to_string(cfg).ok().and_then(|c| extract_config_target(&c)));
     let effective_target = target.clone().or_else(|| std::env::var("CARGO_BUILD_TARGET").ok()).or(config_target);
@@ -106,11 +109,12 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
 
     // The variant active before this run: unaffected crates are seeded from here on feature switches,
     // and a crate that fails to build now keeps its shards from there.
-    let previous_variant = fs::read(base_out_dir.join("ridx_manifest.json"))
+    let active_before = fs::read(base_out_dir.join("ridx_manifest.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
         .and_then(|m| m["variant_dir"].as_str().map(|d| base_out_dir.join(d)))
-        .filter(|d| d != &variant_out_dir && d.is_dir());
+        .filter(|d| d.is_dir());
+    let previous_variant = active_before.clone().filter(|d| d != &variant_out_dir);
 
     let cargo_cache_id = super::feature_graph::compute_shared_cargo_cache_id(profile_name, effective_target.as_deref());
     let cargo_target_dir = work_dir.join("target/ridx_cargo").join(super::no_build::scoped(&cargo_cache_id));
@@ -177,6 +181,25 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
         all_features,
     );
     let initial_lock_hash = super::feature_graph::compute_cargo_lock_hash(&work_dir);
+    // `cargo metadata` above writes Cargo.lock when an edited manifest changes it, and the variant is named by the lock:
+    // the one named before stood for no state, and the next run computed another and built everything again (the
+    // owner's BTCR: one edit of a member's dependencies made two new variants, a minute of Cargo each).
+    let (variant_id, variant_rel_dir, variant_out_dir, previous_variant) = if initial_lock_hash != lock_at_start {
+        let id = variant_of_now();
+        let rel = format!("variants/{id}");
+        let out = base_out_dir.join(&rel);
+        fs::create_dir_all(&out).map_err(|e| format!("failed to create variant directory {out:?}: {e}"))?;
+        // Created empty for the name before, or one of its own: only an empty one goes.
+        let _ = fs::remove_dir(&variant_out_dir);
+        eprintln!("  Active Variant : {} (Cargo.lock updated by the manifests)", id.cyan().bold());
+        let out = out.canonicalize().unwrap_or(out);
+        // The variant active before, also when it had the name before: a crate that fails now keeps its shards from
+        // there (review of PR #23).
+        let previous = active_before.filter(|d| d != &out);
+        (id, rel, out, previous)
+    } else {
+        (variant_id, variant_rel_dir, variant_out_dir, previous_variant)
+    };
     if let Some(ref fg) = feature_graph {
         let seeded = super::feature_graph::seed_unaffected_and_prune_invalidated(
             fg,
