@@ -84,9 +84,14 @@ impl WorkspaceIndex {
 
     /// `top`, the readers whose source root holds `file_path`, unless none of them compiles it while workspace crates
     /// elsewhere do: they include it from outside their package by `#[path]` (a `crates/core` that takes all of `src/`,
-    /// the root package's directory, from modules the root package's own crates do not compile). Then those crates.
+    /// the root package's directory, from modules the root package's own crates do not compile). Then those crates. A
+    /// reader holds the file by its file table or by the hashes its sidecar records, as a reader with an empty file
+    /// table knows its files (review of PR #22: such a reader lost the file to an includer).
     fn or_includers(&self, top: Vec<usize>, file_path: &str) -> Vec<usize> {
-        let holds = |i: usize| self.target_file_id_for_reader(i, file_path).is_some();
+        let anchored = self.workspace_root.as_deref().filter(|_| Path::new(file_path).is_relative()).map(|ws| ws.join(file_path));
+        let anchored = anchored.as_deref().and_then(Path::to_str);
+        let recorded = |i: usize| self.reader_file_hashes.get(i).is_some_and(|h| h.contains_key(file_path) || anchored.is_some_and(|a| h.contains_key(a)));
+        let holds = |i: usize| self.target_file_id_for_reader(i, file_path).is_some() || recorded(i);
         if top.iter().any(|&i| holds(i)) {
             return top;
         }

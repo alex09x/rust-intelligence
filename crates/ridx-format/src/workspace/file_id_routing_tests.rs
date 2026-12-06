@@ -139,7 +139,7 @@ fn test_a_module_included_from_outside_its_package_is_found_by_its_path() {
     let root = write_shard(dir.path(), "app", &[("src/app/lib.rs", "root_item", 2)]);
     let core = write_shard(dir.path(), "core_lib", &[("crates/core/src/lib.rs", "core_item", 1), ("crates/core/src/../../../src/api/client.rs", "run", 25)]);
     let dep = write_shard(dir.path(), "dep", &[("src/api/client.rs", "dep_item", 25)]);
-    let ws = workspace(&[(root, Some("/ws"), false), (core, Some("/ws/crates/core"), false), (dep, Some("/deps/dep-1.0.0"), true)], "/ws");
+    let ws = workspace(&[(root, Some("/ws"), false), (core.clone(), Some("/ws/crates/core"), false), (dep, Some("/deps/dep-1.0.0"), true)], "/ws");
     let client = "/ws/src/api/client.rs";
 
     assert_eq!(target(&ws, 1, client).as_deref(), Some("src/api/client.rs"), "the workspace-relative form names the stored `..` path");
@@ -149,6 +149,14 @@ fn test_a_module_included_from_outside_its_package_is_found_by_its_path() {
     assert_eq!(ws.reader_index_for_file(client), Some(1));
     assert_eq!(ws.find_definition_at(client, 25, 2).map(|d| d.name), Some("run"));
     assert_eq!(ws.reader_indices_for_file("/ws/src/app/lib.rs"), vec![0], "a file of the root package stays its own");
+
+    // Review of PR #22: a reader that knows the file by the hashes its sidecar records (an empty file table) keeps it.
+    let hash_only = write_shard(dir.path(), "app_bin", &[]);
+    let mut ws = workspace(&[(hash_only, Some("/ws"), false), (core, Some("/ws/crates/core"), false)], "/ws");
+    ws.reader_file_hashes[0].insert(client.to_string(), 1);
+    assert_eq!(ws.reader_indices_for_file(client), vec![0], "the reader recording the file, not the includer");
+    ws.reader_file_hashes[0].clear();
+    assert_eq!(ws.reader_indices_for_file(client), vec![1], "with nothing recorded, the includer");
 }
 
 #[test]
