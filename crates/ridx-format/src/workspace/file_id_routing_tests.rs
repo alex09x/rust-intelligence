@@ -190,8 +190,41 @@ fn test_a_parent_spelling_through_a_symlink_names_the_file_it_resolves_to() {
         let (ws_str, core_root) = (ws_root.to_str().unwrap(), ws_root.join("crates/core"));
         let ws = workspace(&[(root, Some(ws_str), false), (core, core_root.to_str(), false)], ws_str);
         let client = ws_root.join("src/api/client.rs");
-        assert_eq!(ws.reader_indices_for_file(client.to_str().unwrap()), vec![expected], "{layout}: the reader for {}", client.display());
+        let client = client.to_str().unwrap();
+        assert_eq!(ws.reader_indices_for_file(client), vec![expected], "{layout}: the reader for {client}");
+        // Not through the wider candidate list of a lookup either (review of PR #22, round 3).
+        let found = ws.find_definition_at(client, 25, 2).map(|d| d.name);
+        assert_eq!(found, (layout == "plain").then_some("run"), "{layout}: the definition in {client}");
     }
+}
+
+/// Review of PR #22, round 3: a file that is itself a link (`src/client.rs` -> `shared/client.rs`) is known by its target
+/// where the driver resolved it: own sources are recorded resolved, and an includer may store the target's absolute path.
+#[cfg(unix)]
+#[test]
+fn test_a_linked_file_is_matched_by_its_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    for d in ["ws/src", "ws/crates/core/src", "shared", "shards"] {
+        std::fs::create_dir_all(base.join(d)).unwrap();
+    }
+    std::fs::write(base.join("shared/client.rs"), "").unwrap();
+    std::os::unix::fs::symlink(base.join("shared/client.rs"), base.join("ws/src/client.rs")).unwrap();
+    let target = base.join("shared/client.rs");
+    let target = target.to_str().unwrap();
+    let (ws_root, query) = (base.join("ws"), base.join("ws/src/client.rs"));
+    let (ws_str, query) = (ws_root.to_str().unwrap(), query.to_str().unwrap());
+    let core_root = ws_root.join("crates/core");
+    let root = write_shard(&base.join("shards"), "app", &[]);
+    let core = write_shard(&base.join("shards"), "core_lib", &[(target, "run", 3)]);
+    let mut ws = workspace(&[(root, Some(ws_str), false), (core, core_root.to_str(), false)], ws_str);
+
+    assert_eq!(ws.reader_indices_for_file(query), vec![1], "the includer storing the target");
+    assert_eq!(ws.find_definition_at(query, 3, 2).map(|d| d.name), Some("run"));
+    ws.reader_file_hashes[0].insert(query.to_string(), 1);
+    let shard = ws.paths[0].clone();
+    ws.own_sources.insert(shard, [target.to_string()].into());
+    assert_eq!(ws.reader_indices_for_file(query), vec![0], "hashed under the link, own under its target");
 }
 
 #[test]

@@ -99,11 +99,8 @@ impl WorkspaceIndex {
         let root_opt = self.reader_root(reader_idx);
 
         if p.is_absolute() {
-            if let Some(fid) = self.reader_find_file_id(reader_idx, file) {
-                return Some(fid);
-            }
             let p_clean = is_clean_posix_bytes(p.as_os_str().as_encoded_bytes());
-            if let Some(fid) = self.stored_forms_of_absolute(reader_idx, p, p_clean).into_iter().flatten().find_map(|s| self.reader_find_file_id(reader_idx, s)) {
+            if let Some((fid, _)) = self.lexical_file_id(reader_idx, p, p_clean) {
                 return Some(fid);
             }
             return self.canonical_target_for_reader(reader_idx, p, false).and_then(|(_, fid)| fid);
@@ -154,15 +151,12 @@ impl WorkspaceIndex {
         let owned = |s: &str| Some(std::borrow::Cow::Owned(s.to_string()));
 
         if p.is_absolute() {
-            // C. Stored as an absolute path: the reader names this very file, whatever the roots.
-            if stored(file) {
-                return Some(std::borrow::Cow::Borrowed(file));
-            }
-            // A. Relative to the workspace root (workspace crates); B. relative to the source root (dependencies
-            // indexed from their package root).
+            // C. Stored as an absolute path: the reader names this very file, whatever the roots; else A. relative to the
+            // workspace root (workspace crates) or B. relative to the source root (dependencies indexed from their
+            // package root).
             let p_clean = is_clean_posix_bytes(p.as_os_str().as_encoded_bytes());
-            if let Some(s) = self.stored_forms_of_absolute(reader_idx, p, p_clean).into_iter().flatten().find(|s| stored(s)) {
-                return owned(s);
+            if let Some((_, s)) = self.lexical_file_id(reader_idx, p, p_clean) {
+                return if s == file { Some(std::borrow::Cow::Borrowed(file)) } else { owned(s) };
             }
             return self.canonical_target_for_reader(reader_idx, p, false).map(|(s, _)| std::borrow::Cow::Owned(s));
         }

@@ -88,21 +88,35 @@ impl WorkspaceIndex {
     fn or_includers(&self, top: Vec<usize>, file_path: &str) -> Vec<usize> {
         let p = Path::new(file_path);
         let anchored = self.workspace_root.as_deref().filter(|_| p.is_relative()).map(|ws| ws.join(p));
+        let abs = anchored.as_deref().unwrap_or(p);
         let names: Vec<&str> = [Some(file_path), anchored.as_deref().and_then(Path::to_str)].into_iter().flatten().collect();
+        // The file as the file system resolves it, once per request and remembered: own sources are recorded that way, and
+        // an includer may store a linked file by its target (review of PR #22).
+        let resolved = std::cell::OnceCell::new();
+        let canonical = || resolved.get_or_init(|| abs.is_absolute().then(|| crate::paths::canonicalize_cached(abs)).filter(|c| c != abs)).as_deref();
         // A reader also holds a file its sidecar hashes, as a reader with an empty file table knows its files, but only
         // as one of its own sources when it lists them: a unit hashes files it only read spans from too, a dependency's
         // generic or inline item, which another crate compiles (reviews of PR #22).
         let recorded = |i: usize| {
             let hashed = self.reader_file_hashes.get(i).is_some_and(|h| names.iter().any(|n| h.contains_key(*n)));
             let own = self.paths.get(i).and_then(|path| self.own_sources.get(path));
-            hashed && own.is_none_or(|own| names.iter().any(|n| own.contains(*n)))
+            let own_name = |own: &std::collections::HashSet<String>| names.iter().any(|n| own.contains(*n)) || canonical().and_then(Path::to_str).is_some_and(|c| own.contains(c));
+            hashed && own.is_none_or(own_name)
         };
         if top.iter().any(|&i| self.target_file_id_for_reader(i, file_path).is_some() || recorded(i)) {
             return top;
         }
-        let abs = anchored.as_deref().unwrap_or(p);
-        let includers: Vec<usize> =
-            (0..self.readers.len()).filter(|&i| !self.is_reader_dependency(i) && !top.contains(&i) && (self.includes_file(i, abs) || recorded(i))).collect();
+        // Includers by spelling, never resolving paths of every package (`lexical_file_id`): the request's path, and the
+        // path it resolves to when that differs.
+        let spelled = |i: usize, q: &Path| {
+            if q.is_absolute() {
+                self.lexical_file_id(i, q, is_clean_posix_bytes(q.as_os_str().as_encoded_bytes())).is_some()
+            } else {
+                q.to_str().is_some_and(|s| self.reader_find_file_id(i, s).is_some())
+            }
+        };
+        let includes = |i: usize| spelled(i, abs) || canonical().is_some_and(|c| spelled(i, c));
+        let includers: Vec<usize> = (0..self.readers.len()).filter(|&i| !self.is_reader_dependency(i) && !top.contains(&i) && (includes(i) || recorded(i))).collect();
         if includers.is_empty() {
             top
         } else {
