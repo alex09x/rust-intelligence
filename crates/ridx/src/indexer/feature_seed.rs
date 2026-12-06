@@ -331,13 +331,15 @@ pub(super) fn copy_seeded_group(group: &[(PathBuf, PathBuf, serde_json::Value)],
                 val["cargo_lock_hash"] = serde_json::json!(lh);
             }
         }
+        // A sidecar not written leaves the one before beside the shard just replaced: the package is checked again,
+        // which sets its sidecars aside, rather than counted as seeded (review of PR #23).
         if let Some(sfname) = src_sidecar.file_name() {
             let dst_sidecar = dst_deps.join(sfname);
-            if let Ok(bytes) = serde_json::to_vec_pretty(&val) {
-                if super::replace_file::write_replacing(&dst_sidecar, &bytes).is_ok() {
-                    copied_any = true;
-                }
+            let written = serde_json::to_vec_pretty(&val).ok().is_some_and(|bytes| super::replace_file::write_replacing(&dst_sidecar, &bytes).is_ok());
+            if !written {
+                return false;
             }
+            copied_any = true;
         }
     }
     copied_any

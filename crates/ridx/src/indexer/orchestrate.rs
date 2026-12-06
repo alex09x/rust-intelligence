@@ -109,11 +109,12 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
 
     // The variant active before this run: unaffected crates are seeded from here on feature switches,
     // and a crate that fails to build now keeps its shards from there.
-    let previous_variant = fs::read(base_out_dir.join("ridx_manifest.json"))
+    let active_before = fs::read(base_out_dir.join("ridx_manifest.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
         .and_then(|m| m["variant_dir"].as_str().map(|d| base_out_dir.join(d)))
-        .filter(|d| d != &variant_out_dir && d.is_dir());
+        .filter(|d| d.is_dir());
+    let previous_variant = active_before.clone().filter(|d| d != &variant_out_dir);
 
     let cargo_cache_id = super::feature_graph::compute_shared_cargo_cache_id(profile_name, effective_target.as_deref());
     let cargo_target_dir = work_dir.join("target/ridx_cargo").join(super::no_build::scoped(&cargo_cache_id));
@@ -192,7 +193,9 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
         let _ = fs::remove_dir(&variant_out_dir);
         eprintln!("  Active Variant : {} (Cargo.lock updated by the manifests)", id.cyan().bold());
         let out = out.canonicalize().unwrap_or(out);
-        let previous = previous_variant.filter(|d| d != &out);
+        // The variant active before, also when it had the name before: a crate that fails now keeps its shards from
+        // there (review of PR #23).
+        let previous = active_before.filter(|d| d != &out);
         (id, rel, out, previous)
     } else {
         (variant_id, variant_rel_dir, variant_out_dir, previous_variant)
