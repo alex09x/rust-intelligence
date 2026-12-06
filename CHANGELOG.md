@@ -4,6 +4,10 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.26] - 2026-12-06
+
+Comments only: four comments added in 0.3.25 are reworded. The code, the index format and the behavior are those of 0.3.25.
+
 ## [0.3.25] - 2026-12-06
 
 Verified by the workspace test suite and by tests that fail without the change: a seeded shard held open keeps its bytes; after a dependency edit the next run finds the variant it published; a crate that stops parsing after Cargo.lock is rewritten keeps its last good shard. The index format is unchanged.
