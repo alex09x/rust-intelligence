@@ -60,9 +60,10 @@ fn many_targets(name: &str, stale: bool) -> (TestDir, PathBuf, PathBuf, PathBuf,
             fh.insert(pkg.join(f).display().to_string(), h.into());
         }
         fh.insert(pkg.join(&ex).display().to_string(), hash(&ex).into());
+        let own: Vec<String> = fh.keys().cloned().collect();
         let sc = serde_json::json!({
             "name": "pkg", "version": "0.1.0", "source_root": pkg.display().to_string(), "object_path": shard.display().to_string(),
-            "is_dependency": false, "target": TGT, "enabled_features": [], "file_hashes": fh,
+            "is_dependency": false, "target": TGT, "enabled_features": [], "own_sources": own, "file_hashes": fh,
         });
         fs::write(prev.join(format!(".deps/ex{i}.json")), serde_json::to_vec(&sc).unwrap()).unwrap();
     }

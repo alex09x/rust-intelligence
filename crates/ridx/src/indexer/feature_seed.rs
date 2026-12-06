@@ -119,6 +119,12 @@ pub(super) fn sidecar_matches_node(val: &serde_json::Value, node: &ResolvedPacka
     if fh_obj.is_empty() {
         return false;
     }
+    // A sidecar of an older driver lists no own sources, and hashes only the files under the package's directory: a
+    // crate that includes files from elsewhere by `#[path]` matched however those changed, and was seeded into every
+    // new variant next to the unit Cargo builds now, with definitions of a text months old.
+    if !val.get("own_sources").is_some_and(|v| v.is_array()) {
+        return false;
+    }
 
     let mut tracked_canon = HashSet::new();
     for (path_key, hash_val) in fh_obj {

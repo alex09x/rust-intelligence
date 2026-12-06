@@ -34,6 +34,7 @@ fn partly_indexed_workspace(root: &Path, active: &str, complete: bool) {
         "name": "w",
         "compiler_args": ["--crate-name", "w", "src/lib.rs"],
         "env": { "CARGO_MANIFEST_DIR": root.display().to_string(), "CARGO_PKG_NAME": "w" },
+        "own_sources": [lib.display().to_string()],
         "file_hashes": { lib.display().to_string(): ridx_format::fnv1a_64(b"pub fn a() {}\n") },
     });
     fs::write(deps.join("w-1.json"), serde_json::to_vec(&sidecar).unwrap()).unwrap();
@@ -124,6 +125,32 @@ fn test_an_edit_with_errors_is_indexed_without_cargo() {
     assert!(reindex_with(&root, &indexes_with_errors), "a crate with errors indexed by the driver is published");
     let manifest: serde_json::Value = serde_json::from_slice(&fs::read(root.join("target/ridx/ridx_manifest.json")).unwrap()).unwrap();
     assert_eq!(manifest["complete"], true, "the edit fixing it is compiled here too");
+}
+
+/// Review of PR #24: a unit kept from the index of another configuration, behind a crate that did not build after a
+/// manifest edit, has that configuration's arguments, without the `--extern` of a dependency added since. Cargo builds it.
+#[cfg(unix)]
+#[test]
+fn test_a_unit_kept_from_another_configuration_is_not_compiled_from_its_arguments() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let driver = root.join("errors-driver");
+    fs::write(&driver, "#!/bin/sh\ntouch \"$RIDX_OUT_DIR/.deps/w-1.json\"\nexit 1\n").unwrap();
+    fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+    indexed_workspace(&root, VARIANT);
+    let mut shard = ridx_format::IndexWriter::new("w", "0.1.0");
+    shard.write_to(&mut fs::File::create(root.join("target/ridx").join(VARIANT).join("w-1.ridx")).unwrap()).unwrap();
+    fs::write(root.join("src/lib.rs"), "pub fn a() -> u32 { \"x\" }\n").unwrap();
+    let sidecar = root.join("target/ridx").join(VARIANT).join(".deps/w-1.json");
+    let mut j: serde_json::Value = serde_json::from_slice(&fs::read(&sidecar).unwrap()).unwrap();
+    j["kept_from"] = "dev-0".into();
+    fs::write(&sidecar, serde_json::to_vec(&j).unwrap()).unwrap();
+    assert!(!reindex_with(&root, &driver), "Cargo builds it");
+    j.as_object_mut().unwrap().remove("kept_from");
+    fs::write(&sidecar, serde_json::to_vec(&j).unwrap()).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert!(reindex_with(&root, &driver), "a unit of this configuration is compiled here");
 }
 
 /// Found by the live probe of the change above: `mod missing;` indexed with errors, its integration test left out,
@@ -269,4 +296,9 @@ fn test_an_own_source_without_a_recorded_hash_is_compiled() {
     j["file_hashes"][shared.display().to_string()] = serde_json::json!(ridx_format::normalized_source_hash(b"pub fn first() {}\n"));
     fs::write(&sidecar, serde_json::to_vec(&j).unwrap()).unwrap();
     assert!(reindex(&root), "with its hash recorded and unchanged: up to date");
+
+    // An older driver listed no own sources at all: what the crate read is not known, and Cargo indexes it again.
+    j.as_object_mut().unwrap().remove("own_sources");
+    fs::write(&sidecar, serde_json::to_vec(&j).unwrap()).unwrap();
+    assert!(!reindex(&root), "a sidecar of an older driver goes to Cargo");
 }

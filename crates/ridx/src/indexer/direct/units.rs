@@ -42,6 +42,12 @@ pub(super) fn read_units(deps_dir: &Path, work_dir: &Path) -> Option<(Vec<ridx_f
             eprintln!("[ridx-direct] fallback to Cargo: compiler args missing for crate '{crate_name}'");
             return None;
         }
+        // Indexed by an older driver, which listed none of the crate's sources: what it read is not known, and Cargo
+        // indexes it again (see `feature_seed::sidecar_matches_node`).
+        if !val.get("own_sources").is_some_and(|v| v.is_array()) {
+            eprintln!("[ridx-direct] fallback to Cargo: '{crate_name}' was indexed by an older driver, which listed none of its sources");
+            return None;
+        }
         let file_hashes: HashMap<String, u64> =
             val.get("file_hashes").and_then(|v| v.as_object()).map(|obj| obj.iter().filter_map(|(k, v)| v.as_u64().map(|h| (k.clone(), h))).collect()).unwrap_or_default();
         let file_hashes = own_file_hashes(file_hashes, val.get("own_sources"), work_dir);

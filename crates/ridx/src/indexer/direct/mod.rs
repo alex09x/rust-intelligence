@@ -210,6 +210,12 @@ pub fn try_direct_crate_indexing(
     // Execute direct indexing on changed targets, each once its dependencies are built, several at once.
     let compile = |target_id: &str| -> UnitOutcome {
         let Some((crate_name, args, env_vars, _, sidecar)) = crate_map.get(target_id) else { return UnitOutcome::Failed };
+        // Kept from the index of another configuration, behind a crate that did not build after a manifest or lock edit:
+        // its arguments are that configuration's, and Cargo builds it (review of PR #24).
+        if fs::read(sidecar).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).is_some_and(|j| j.get("kept_from").is_some()) {
+            eprintln!("[ridx-direct] fallback to Cargo: '{crate_name}' was kept from the index of another configuration");
+            return UnitOutcome::Failed;
+        }
         // The unit goes on with the cache of its last compile, Cargo's after a Cargo index, which a Cargo run after this
         // one finds updated. rustc locks a session while it uses it and never rewrites a finished one. Starting from an
         // empty cache of the direct path's own, the first edit after a Cargo index recompiled every unit from nothing

@@ -111,6 +111,11 @@ fn adopt_previous(dir: &Path, prev: &Path, kept: &HashSet<Unit>) {
             }
             j["object_path"] = serde_json::json!(copy.display().to_string());
         }
+        // A workspace unit's compiler arguments are of the configuration `prev` was built with (a dependency added since
+        // has no `--extern` there): the fast path does not compile it from them.
+        if !j["is_dependency"].as_bool().unwrap_or(false) {
+            j["kept_from"] = serde_json::json!(prev.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+        }
         if let Ok(b) = serde_json::to_vec(&j) {
             let _ = super::replace_file::write_replacing(&to, &b);
         }

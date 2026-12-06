@@ -64,6 +64,7 @@ fn test_a_failed_check_keeps_each_unit_it_did_not_rebuild() {
     assert_eq!(names(&cur.join(".deps"), ".json"), ["app-bin1.json", "app-lib2.json", "dep.json", "tests-aa.json"], "the dependency's sidecar is back");
     let adopted: serde_json::Value = serde_json::from_slice(&fs::read(cur.join(".deps/tests-aa.json")).unwrap()).unwrap();
     assert_eq!(adopted["object_path"], cur.join("tests-aa.ridx").display().to_string());
+    assert_eq!(adopted["kept_from"], "prev", "its arguments are of another configuration (review of PR #24)");
     assert!(root.join("cas/dep.ridx").is_file(), "a dependency's object is never removed");
     let _ = fs::remove_dir_all(&root);
 }
