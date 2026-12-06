@@ -227,6 +227,30 @@ fn test_a_linked_file_is_matched_by_its_target() {
     assert_eq!(ws.reader_indices_for_file(query), vec![0], "hashed under the link, own under its target");
 }
 
+/// Review of PR #22, round 4: a link whose target lies in the workspace but outside the including crate's package,
+/// stored relative to the workspace root (`shared/client.rs`). Routing and the per-reader lookups agree on that crate.
+#[cfg(unix)]
+#[test]
+fn test_a_linked_file_with_its_target_elsewhere_in_the_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    for d in ["ws/src", "ws/shared", "ws/crates/core/src", "shards"] {
+        std::fs::create_dir_all(base.join(d)).unwrap();
+    }
+    std::fs::write(base.join("ws/shared/client.rs"), "").unwrap();
+    std::os::unix::fs::symlink(base.join("ws/shared/client.rs"), base.join("ws/src/client.rs")).unwrap();
+    let (ws_root, query) = (base.join("ws"), base.join("ws/src/client.rs"));
+    let (ws_str, query) = (ws_root.to_str().unwrap(), query.to_str().unwrap());
+    let core_root = ws_root.join("crates/core");
+    let root = write_shard(&base.join("shards"), "app", &[("src/app.rs", "root_item", 1)]);
+    let core = write_shard(&base.join("shards"), "core_lib", &[("shared/client.rs", "run", 3)]);
+    let ws = workspace(&[(root, Some(ws_str), false), (core, core_root.to_str(), false)], ws_str);
+
+    assert_eq!(ws.reader_indices_for_file(query), vec![1]);
+    assert_eq!(target(&ws, 1, query).as_deref(), Some("shared/client.rs"), "the stored spelling of the target");
+    assert_eq!(ws.find_definition_at(query, 3, 2).map(|d| d.name), Some("run"));
+}
+
 #[test]
 fn test_file_outside_every_root_has_no_reader() {
     let dir = tempfile::tempdir().unwrap();

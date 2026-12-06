@@ -8,14 +8,74 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! An absolute path in the coordinates a reader stores its files in, looked up by spelling.
+//! An absolute path in the coordinates a reader stores its files in, looked up by spelling, and the workspace crates
+//! that compile a file from outside their package.
 
-use super::fast_path_starts_with;
+use super::{fast_path_starts_with, is_clean_posix_bytes};
 use crate::paths::canonicalize_cached;
 use crate::workspace::WorkspaceIndex;
+use std::collections::HashSet;
 use std::path::{Component, Path};
 
 impl WorkspaceIndex {
+    /// `top`, the readers whose source root holds `file_path`, unless none of them compiles it while workspace crates
+    /// elsewhere do: they include it from outside their package by `#[path]` (a `crates/core` that takes all of `src/`,
+    /// the root package's directory, from modules the root package's own crates do not compile). Then those crates.
+    pub(super) fn or_includers(&self, top: Vec<usize>, file_path: &str) -> Vec<usize> {
+        let p = Path::new(file_path);
+        let ws = self.workspace_root.as_deref();
+        let anchored = ws.filter(|_| p.is_relative()).map(|ws| ws.join(p));
+        let abs = anchored.as_deref().unwrap_or(p);
+        let names: Vec<&str> = [Some(file_path), anchored.as_deref().and_then(Path::to_str)].into_iter().flatten().collect();
+        // The file as the file system resolves it, once per request and remembered: own sources are recorded that way, and
+        // an includer may store a linked file by its target (review of PR #22).
+        let resolved = std::cell::OnceCell::new();
+        let canonical = || resolved.get_or_init(|| abs.is_absolute().then(|| canonicalize_cached(abs)).filter(|c| c != abs)).as_deref();
+        // A reader also holds a file its sidecar hashes, as a reader with an empty file table knows its files, but only
+        // as one of its own sources when it lists them: a unit hashes files it only read spans from too, a dependency's
+        // generic or inline item, which another crate compiles (reviews of PR #22).
+        let recorded = |i: usize| {
+            let hashed = self.reader_file_hashes.get(i).is_some_and(|h| names.iter().any(|n| h.contains_key(*n)));
+            let own = self.paths.get(i).and_then(|path| self.own_sources.get(path));
+            let own_name = |own: &HashSet<String>| names.iter().any(|n| own.contains(*n)) || canonical().and_then(Path::to_str).is_some_and(|c| own.contains(c));
+            hashed && own.is_none_or(own_name)
+        };
+        if top.iter().any(|&i| self.target_file_id_for_reader(i, file_path).is_some() || recorded(i)) {
+            return top;
+        }
+        // The candidates come from the tables of stored spellings, under the request's path and the one it resolves to, as
+        // given and relative to the workspace root: proving that no crate includes a new file costs a few hash lookups,
+        // not a scan of every package (review of PR #22). Without valid tables, every reader is a candidate.
+        let mut candidates: Vec<usize> = (0..self.readers.len()).filter(|&i| !self.is_reader_dependency(i) && recorded(i)).collect();
+        let um = &self.unit_match;
+        if um.is_valid_for_readers(&self.readers) {
+            for q in std::iter::once(abs).chain(canonical()) {
+                for key in [q.to_str(), ws.and_then(|w| q.strip_prefix(w).ok()).and_then(|r| r.to_str())].into_iter().flatten() {
+                    candidates.extend(um.file_to_readers.get(key).into_iter().chain(um.dotted_files.get(key)).flatten().map(|&(r, _)| r));
+                }
+            }
+        } else {
+            candidates.extend(0..self.readers.len());
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        // Each one confirmed by spelling, never resolving paths of other packages (`lexical_file_id`).
+        let spelled = |i: usize, q: &Path| {
+            if q.is_absolute() {
+                self.lexical_file_id(i, q, is_clean_posix_bytes(q.as_os_str().as_encoded_bytes())).is_some()
+            } else {
+                q.to_str().is_some_and(|s| self.reader_find_file_id(i, s).is_some())
+            }
+        };
+        let includes = |i: usize| recorded(i) || spelled(i, abs) || canonical().is_some_and(|c| spelled(i, c));
+        let includers: Vec<usize> = candidates.into_iter().filter(|&i| !self.is_reader_dependency(i) && !top.contains(&i) && includes(i)).collect();
+        if includers.is_empty() {
+            top
+        } else {
+            includers
+        }
+    }
+
     /// `p` (absolute) as the reader at `reader_idx` may store it, to try in order: relative to the workspace root, then
     /// relative to the reader's source root, each with the root it is relative to. A file under the reader's source root
     /// (under the workspace root, for a reader that records none) is tried in both forms. A workspace crate stores every

@@ -37,10 +37,10 @@ impl WorkspaceIndex {
             if canon_p == p && canon_ws.as_deref() == self.workspace_root.as_deref() && canon_root.as_deref() == root_abs.as_deref() {
                 return None;
             }
-            if let Some(cs) = canon_p.to_str() {
-                if let Some(found) = lookup_stored(cs) {
-                    return Some(found);
-                }
+            // The resolved path as stored or in a stored form, by the same rules as the path asked for: a workspace crate
+            // may store a linked file's target relative to the workspace root, outside its own package (review of PR #22).
+            if let Some((fid, s)) = self.lexical_file_id(reader_idx, &canon_p, is_clean_posix_bytes(canon_p.as_os_str().as_encoded_bytes())) {
+                return Some((s.to_string(), Some(fid)));
             }
             if let Some(ref cr) = canon_root {
                 if !canon_p.starts_with(cr) {
