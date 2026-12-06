@@ -155,8 +155,43 @@ fn test_a_module_included_from_outside_its_package_is_found_by_its_path() {
     let mut ws = workspace(&[(hash_only, Some("/ws"), false), (core, Some("/ws/crates/core"), false)], "/ws");
     ws.reader_file_hashes[0].insert(client.to_string(), 1);
     assert_eq!(ws.reader_indices_for_file(client), vec![0], "the reader recording the file, not the includer");
+    // A hash alone is no ownership when the sidecar lists its own sources without the file: a unit also hashes a file it
+    // only read spans from, through a dependency's generic or inline item.
+    let shard = ws.paths[0].clone();
+    ws.own_sources.insert(shard.clone(), ["/ws/src/app/main.rs".to_string()].into());
+    assert_eq!(ws.reader_indices_for_file(client), vec![1], "hashed, not its own: the includer");
+    ws.own_sources.insert(shard, [client.to_string()].into());
+    assert_eq!(ws.reader_indices_for_file(client), vec![0], "hashed and its own");
     ws.reader_file_hashes[0].clear();
     assert_eq!(ws.reader_indices_for_file(client), vec![1], "with nothing recorded, the includer");
+}
+
+/// Review of PR #22: a stored `..` spelling gives a file to the crate including it only when the file system agrees.
+/// With `crates/core` a link to a directory elsewhere, `crates/core/src/../../../src/api/client.rs` is a file beside
+/// that directory's parent, not the workspace's `src/api/client.rs`.
+#[cfg(unix)]
+#[test]
+fn test_a_parent_spelling_through_a_symlink_names_the_file_it_resolves_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    for d in ["plain/src/api", "plain/crates/core/src", "link/src/api", "link/crates", "other/core/src", "src/api", "shards"] {
+        std::fs::create_dir_all(base.join(d)).unwrap();
+    }
+    for f in ["plain/src/api/client.rs", "link/src/api/client.rs", "src/api/client.rs"] {
+        std::fs::write(base.join(f), "").unwrap();
+    }
+    std::os::unix::fs::symlink(base.join("other/core"), base.join("link/crates/core")).unwrap();
+    let stored = &[("crates/core/src/../../../src/api/client.rs", "run", 25)];
+    // Each layout under its own root: resolved paths are remembered per spelling for the process.
+    for (layout, expected) in [("plain", 1), ("link", 0)] {
+        let root = write_shard(&base.join("shards"), &format!("app_{layout}"), &[("src/app/lib.rs", "root_item", 2)]);
+        let core = write_shard(&base.join("shards"), &format!("core_{layout}"), stored);
+        let ws_root = base.join(layout);
+        let (ws_str, core_root) = (ws_root.to_str().unwrap(), ws_root.join("crates/core"));
+        let ws = workspace(&[(root, Some(ws_str), false), (core, core_root.to_str(), false)], ws_str);
+        let client = ws_root.join("src/api/client.rs");
+        assert_eq!(ws.reader_indices_for_file(client.to_str().unwrap()), vec![expected], "{layout}: the reader for {}", client.display());
+    }
 }
 
 #[test]

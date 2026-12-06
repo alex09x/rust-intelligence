@@ -84,18 +84,25 @@ impl WorkspaceIndex {
 
     /// `top`, the readers whose source root holds `file_path`, unless none of them compiles it while workspace crates
     /// elsewhere do: they include it from outside their package by `#[path]` (a `crates/core` that takes all of `src/`,
-    /// the root package's directory, from modules the root package's own crates do not compile). Then those crates. A
-    /// reader holds the file by its file table or by the hashes its sidecar records, as a reader with an empty file
-    /// table knows its files (review of PR #22: such a reader lost the file to an includer).
+    /// the root package's directory, from modules the root package's own crates do not compile). Then those crates.
     fn or_includers(&self, top: Vec<usize>, file_path: &str) -> Vec<usize> {
-        let anchored = self.workspace_root.as_deref().filter(|_| Path::new(file_path).is_relative()).map(|ws| ws.join(file_path));
-        let anchored = anchored.as_deref().and_then(Path::to_str);
-        let recorded = |i: usize| self.reader_file_hashes.get(i).is_some_and(|h| h.contains_key(file_path) || anchored.is_some_and(|a| h.contains_key(a)));
-        let holds = |i: usize| self.target_file_id_for_reader(i, file_path).is_some() || recorded(i);
-        if top.iter().any(|&i| holds(i)) {
+        let p = Path::new(file_path);
+        let anchored = self.workspace_root.as_deref().filter(|_| p.is_relative()).map(|ws| ws.join(p));
+        let names: Vec<&str> = [Some(file_path), anchored.as_deref().and_then(Path::to_str)].into_iter().flatten().collect();
+        // A reader also holds a file its sidecar hashes, as a reader with an empty file table knows its files, but only
+        // as one of its own sources when it lists them: a unit hashes files it only read spans from too, a dependency's
+        // generic or inline item, which another crate compiles (reviews of PR #22).
+        let recorded = |i: usize| {
+            let hashed = self.reader_file_hashes.get(i).is_some_and(|h| names.iter().any(|n| h.contains_key(*n)));
+            let own = self.paths.get(i).and_then(|path| self.own_sources.get(path));
+            hashed && own.is_none_or(|own| names.iter().any(|n| own.contains(*n)))
+        };
+        if top.iter().any(|&i| self.target_file_id_for_reader(i, file_path).is_some() || recorded(i)) {
             return top;
         }
-        let includers: Vec<usize> = (0..self.readers.len()).filter(|&i| !self.is_reader_dependency(i) && !top.contains(&i) && holds(i)).collect();
+        let abs = anchored.as_deref().unwrap_or(p);
+        let includers: Vec<usize> =
+            (0..self.readers.len()).filter(|&i| !self.is_reader_dependency(i) && !top.contains(&i) && (self.includes_file(i, abs) || recorded(i))).collect();
         if includers.is_empty() {
             top
         } else {
