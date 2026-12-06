@@ -4,6 +4,10 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.25] - 2026-12-06
+
+Verified by the workspace test suite and by tests that fail without the change: a seeded shard held open keeps its bytes; after a dependency edit the next run finds the variant it published; a crate that stops parsing after Cargo.lock is rewritten keeps its last good shard. The index format is unchanged.
+
 ### Fixed
 - **A reindex no longer crashes the server that reads the index.** When a run seeds a variant that already has shards, which is the case for the published variant being indexed again, it copied shards from earlier variants over them with `fs::copy`. On an existing file that truncates the file and writes it again in place. A server reading that shard through `mmap` got `SIGBUS` on its next read past the new end, and Zed kept showing "Indexing" with no server behind it until the server was restarted. Seeded shards and sidecars are now written to a new file and renamed over the old one, so a reader keeps the file it opened.
 - **An edit of a member's dependencies builds one new variant, not two.** A variant is named by the workspace's manifests and its Cargo.lock. The run read the lock before `cargo metadata` rewrote it for the edited manifest, so it built a variant that no state names, and the next run built another one, about a minute of Cargo each on a large workspace. The variant is now named after `cargo metadata` has updated the lock.
