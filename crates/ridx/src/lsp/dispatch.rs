@@ -285,23 +285,33 @@ pub fn dispatch_lsp_message<W: Write>(
             // The index itself is reloaded before every message (`reload_changed_index`), with the buffers' rebase
             // and the client's refresh; a reload here would take the change from it.
             conv.clear();
-            let mut to_check = Vec::new();
-            for change in msg["params"]["changes"].as_array().into_iter().flatten() {
-                let file = uri_to_path(change["uri"].as_str().unwrap_or(""));
-                let p = Path::new(&file);
-                if let Some(root) = workspace_root_of(mr, &lifecycle.reindex, p) {
-                    lifecycle.reindex.trigger_for_change(&root, p);
-                    if super::reindex::is_checked_source(&root, p) && lifecycle.flycheck.mark_changed_for_check(p) && !to_check.contains(&root) {
+            let changes: Vec<(PathBuf, PathBuf)> = msg["params"]["changes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|change| {
+                    let file = PathBuf::from(uri_to_path(change["uri"].as_str().unwrap_or("")));
+                    Some((workspace_root_of(mr, &lifecycle.reindex, &file)?, file))
+                })
+                .collect();
+            // Each file is read and hashed twice below. After a rescan Zed reports every file of the tree changed, and on
+            // a large workspace that held every request behind it for 0.7 to 1.2 s: it runs off the request loop.
+            let (reindex, flycheck) = (lifecycle.reindex.clone(), lifecycle.flycheck.clone());
+            std::thread::spawn(move || {
+                let mut to_check: Vec<&PathBuf> = Vec::new();
+                for (root, file) in &changes {
+                    reindex.trigger_for_change(root, file);
+                    if super::reindex::is_checked_source(root, file) && flycheck.mark_changed_for_check(file) && !to_check.contains(&root) {
                         to_check.push(root);
                     }
                 }
-            }
-            // A source whose text differs from the one last checked (a checkout, a pull, an edit elsewhere) is checked
-            // again: the compiler's diagnostics of the text before stayed until the next save (in Zed "unused import"
-            // on an import used again).
-            for root in to_check {
-                lifecycle.flycheck.trigger_check(&root);
-            }
+                // A source whose text differs from the one last checked (a checkout, a pull, an edit elsewhere) is
+                // checked again: the compiler's diagnostics of the text before stayed until the next save (in Zed
+                // "unused import" on an import used again).
+                for root in to_check {
+                    flycheck.trigger_check(root);
+                }
+            });
             return Ok(true);
         }
 

@@ -54,8 +54,9 @@ struct RootState {
 
 static REGISTRATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// Background reindexing per workspace root.
-#[derive(Default)]
+/// Background reindexing per workspace root. A clone shares the state (the watched-file events are taken off the
+/// request loop with one).
+#[derive(Default, Clone)]
 pub struct Reindexer {
     roots: Arc<Mutex<HashMap<PathBuf, RootState>>>,
     /// The roots whose run ended successfully since the server last looked, with the run's number.
@@ -64,7 +65,7 @@ pub struct Reindexer {
     /// looks at `running` still shows in the progress (review of b3d0d293).
     ended: Arc<Mutex<Vec<PathBuf>>>,
     /// Workspace folders from `initialize`, indexed once the client is `initialized` (its progress then shows).
-    queued: Mutex<Vec<PathBuf>>,
+    queued: Arc<Mutex<Vec<PathBuf>>>,
 }
 
 impl Reindexer {
