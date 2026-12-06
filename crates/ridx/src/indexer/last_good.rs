@@ -106,13 +106,13 @@ fn adopt_previous(dir: &Path, prev: &Path, kept: &HashSet<Unit>) {
         if obj.parent() == Some(prev) {
             let Some(name) = obj.file_name() else { continue };
             let copy = dir.join(name);
-            if !copy.is_file() && fs::copy(&obj, &copy).is_err() {
+            if !copy.is_file() && super::replace_file::copy_replacing(&obj, &copy).is_err() {
                 continue;
             }
             j["object_path"] = serde_json::json!(copy.display().to_string());
         }
         if let Ok(b) = serde_json::to_vec(&j) {
-            let _ = fs::write(&to, b);
+            let _ = super::replace_file::write_replacing(&to, &b);
         }
     }
 }

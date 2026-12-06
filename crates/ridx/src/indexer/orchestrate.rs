@@ -90,9 +90,12 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
     }
 
     let profile_name = if release { "release" } else { "dev" };
-    let variant_id = compute_variant_id(profile_name, target.as_deref(), package.as_deref(), features.as_deref(), no_default_features, all_features, &manifest_path);
+    let lock_at_start = super::feature_graph::compute_cargo_lock_hash(&work_dir);
     // With no build script run, a variant of its own: its recorded compiles name only stub macros.
-    let variant_id = super::no_build::scoped(&variant_id);
+    let variant_of_now = || {
+        super::no_build::scoped(&compute_variant_id(profile_name, target.as_deref(), package.as_deref(), features.as_deref(), no_default_features, all_features, &manifest_path))
+    };
+    let variant_id = variant_of_now();
 
     let config_target = find_cargo_configs(&work_dir).iter().find_map(|cfg| fs::read_to_string(cfg).ok().and_then(|c| extract_config_target(&c)));
     let effective_target = target.clone().or_else(|| std::env::var("CARGO_BUILD_TARGET").ok()).or(config_target);
@@ -177,6 +180,23 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
         all_features,
     );
     let initial_lock_hash = super::feature_graph::compute_cargo_lock_hash(&work_dir);
+    // `cargo metadata` above writes Cargo.lock when an edited manifest changes it, and the variant is named by the lock:
+    // the one named before stood for no state, and the next run computed another and built everything again (the
+    // owner's BTCR: one edit of a member's dependencies made two new variants, a minute of Cargo each).
+    let (variant_id, variant_rel_dir, variant_out_dir, previous_variant) = if initial_lock_hash != lock_at_start {
+        let id = variant_of_now();
+        let rel = format!("variants/{id}");
+        let out = base_out_dir.join(&rel);
+        fs::create_dir_all(&out).map_err(|e| format!("failed to create variant directory {out:?}: {e}"))?;
+        // Created empty for the name before, or one of its own: only an empty one goes.
+        let _ = fs::remove_dir(&variant_out_dir);
+        eprintln!("  Active Variant : {} (Cargo.lock updated by the manifests)", id.cyan().bold());
+        let out = out.canonicalize().unwrap_or(out);
+        let previous = previous_variant.filter(|d| d != &out);
+        (id, rel, out, previous)
+    } else {
+        (variant_id, variant_rel_dir, variant_out_dir, previous_variant)
+    };
     if let Some(ref fg) = feature_graph {
         let seeded = super::feature_graph::seed_unaffected_and_prune_invalidated(
             fg,

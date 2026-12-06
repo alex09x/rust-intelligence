@@ -103,6 +103,8 @@ pub mod library_symbol_tests;
 pub mod lsp_server;
 pub mod path_module_tests;
 pub mod pipeline_tests;
+pub mod seed_replace_tests;
 pub mod shard_tests;
 pub mod snapshot_tests;
+pub mod variant_lock_tests;
 pub mod variant_tests;

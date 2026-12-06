@@ -321,7 +321,9 @@ pub(super) fn copy_seeded_group(group: &[(PathBuf, PathBuf, serde_json::Value)],
         if !is_dep {
             let Some(fname) = src_obj.file_name() else { continue };
             let dst_obj = variant_out_dir.join(fname);
-            if src_vdir != variant_out_dir && fs::copy(&src_obj, &dst_obj).is_err() {
+            // Replaced, not copied over: the variant seeded into may be the published one, a shard of the same name
+            // mapped by a running server (`replace_file`).
+            if src_vdir != variant_out_dir && super::replace_file::copy_replacing(&src_obj, &dst_obj).is_err() {
                 return false;
             }
             val["object_path"] = serde_json::json!(dst_obj.display().to_string());
@@ -332,7 +334,7 @@ pub(super) fn copy_seeded_group(group: &[(PathBuf, PathBuf, serde_json::Value)],
         if let Some(sfname) = src_sidecar.file_name() {
             let dst_sidecar = dst_deps.join(sfname);
             if let Ok(bytes) = serde_json::to_vec_pretty(&val) {
-                if fs::write(&dst_sidecar, bytes).is_ok() {
+                if super::replace_file::write_replacing(&dst_sidecar, &bytes).is_ok() {
                     copied_any = true;
                 }
             }

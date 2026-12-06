@@ -68,7 +68,10 @@ fn test_indexer_dependency_shards_and_cargo_config() {
     w_dep.write_to(&mut f_dep).unwrap();
     drop(f_dep);
 
-    // Prepopulate .deps directory with DependencyShardInfo (lines 506-548)
+    // Prepopulate .deps directory with DependencyShardInfo (lines 506-548). The variant is named by Cargo.lock, which
+    // the run's `cargo metadata` writes for a workspace without one: written here first, it names this variant.
+    let lockfile = std::process::Command::new("cargo").args(["generate-lockfile", "--manifest-path"]).arg(&manifest_file).status().unwrap();
+    assert!(lockfile.success());
     let variant_id = compute_variant_id("dev", Some(&host_target), None, None, false, false, &manifest_file);
     let variant_out_dir = out_dir.join(format!("variants/{}", variant_id));
     let deps_dir = variant_out_dir.join(".deps");

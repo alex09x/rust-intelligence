@@ -298,7 +298,7 @@ fn adopt_sidecars(from: &Path, to: &Path, variant_out_dir: &Path, moved: &[Strin
             j["object_path"] = serde_json::json!(obj.display().to_string());
         }
         if let Ok(bytes) = serde_json::to_vec(&j) {
-            let _ = fs::write(to.join(entry.file_name()), bytes);
+            let _ = super::replace_file::write_replacing(&to.join(entry.file_name()), &bytes);
         }
     }
 }
