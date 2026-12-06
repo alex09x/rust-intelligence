@@ -10,8 +10,8 @@
 
 //! Files of a published index are replaced, never rewritten in place. A server reads the shards of the active variant
 //! through `mmap`, and `fs::copy` onto an existing file truncates that very file (on macOS, after `fclonefileat` gives
-//! `EEXIST`, the destination is opened with `O_TRUNC`): a read of the mapped pages past the new end is `SIGBUS`. The
-//! owner's Zed lost its server for BTCR that way while a reindex seeded shards into the variant it was reading.
+//! `EEXIST`, the destination is opened with `O_TRUNC`): a read of the mapped pages past the new end is `SIGBUS`. A
+//! server in Zed died that way while a reindex seeded shards into the variant it was reading.
 
 use std::fs;
 use std::io;

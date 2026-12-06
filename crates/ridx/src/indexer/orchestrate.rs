@@ -182,8 +182,8 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
     );
     let initial_lock_hash = super::feature_graph::compute_cargo_lock_hash(&work_dir);
     // `cargo metadata` above writes Cargo.lock when an edited manifest changes it, and the variant is named by the lock:
-    // the one named before stood for no state, and the next run computed another and built everything again (the
-    // owner's BTCR: one edit of a member's dependencies made two new variants, a minute of Cargo each).
+    // the one named before stood for no state, and the next run computed another and built everything again (on a
+    // large workspace, one edit of a member's dependencies made two new variants, a minute of Cargo each).
     let (variant_id, variant_rel_dir, variant_out_dir, previous_variant) = if initial_lock_hash != lock_at_start {
         let id = variant_of_now();
         let rel = format!("variants/{id}");

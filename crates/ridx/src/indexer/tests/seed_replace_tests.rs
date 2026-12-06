@@ -10,7 +10,7 @@
 
 //! Seeding a variant that already has a shard of the same name, as the published variant has when a run indexes it
 //! again. `fs::copy` onto that shard truncated the very file a running server had mapped, and the server's next read of
-//! it was `SIGBUS`: the owner's Zed lost its server for BTCR in the middle of a reindex.
+//! it was `SIGBUS`: a server in Zed died in the middle of a reindex.
 
 use super::*;
 use crate::indexer::feature_seed::copy_seeded_group;

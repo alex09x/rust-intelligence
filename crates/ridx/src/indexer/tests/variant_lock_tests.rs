@@ -10,7 +10,7 @@
 
 //! An edit of a member's dependencies changes Cargo.lock, which names the variant. The run named the variant from the
 //! lock it read before `cargo metadata` rewrote it, so the run after it computed another variant and built everything
-//! again: on the owner's BTCR one edit of `crates/bot-core/Cargo.toml` made two new variants, a minute of Cargo each.
+//! again: on a large workspace one edit of a member's `Cargo.toml` made two new variants, a minute of Cargo each.
 
 use super::failed_build_tests::{index_opts, shard_defs, write};
 use super::*;
