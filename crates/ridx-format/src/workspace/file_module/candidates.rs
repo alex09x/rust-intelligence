@@ -96,41 +96,15 @@ impl WorkspaceIndex {
     pub(crate) fn target_file_id_for_reader(&self, reader_idx: usize, file: &str) -> Option<u32> {
         let _ = self.readers.get(reader_idx)?;
         let p = Path::new(file);
-        let p_clean = is_clean_posix_bytes(p.as_os_str().as_encoded_bytes());
         let root_opt = self.reader_root(reader_idx);
 
         if p.is_absolute() {
             if let Some(fid) = self.reader_find_file_id(reader_idx, file) {
                 return Some(fid);
             }
-            let matches_container = if let Some(root) = root_opt {
-                if root.is_absolute() {
-                    fast_path_starts_with(p, p_clean, root)
-                } else if let Some(ws_root) = &self.workspace_root {
-                    p.starts_with(ws_root.join(root))
-                } else {
-                    false
-                }
-            } else if let Some(ws_root) = &self.workspace_root {
-                fast_path_starts_with(p, p_clean, ws_root)
-            } else {
-                true
-            };
-            if matches_container {
-                if let Some(ws_root) = &self.workspace_root {
-                    if let Some(s) = p.strip_prefix(ws_root).ok().and_then(|r| r.to_str()) {
-                        if let Some(fid) = self.reader_find_file_id(reader_idx, s) {
-                            return Some(fid);
-                        }
-                    }
-                }
-                if let Some(root) = root_opt {
-                    if let Some(s) = p.strip_prefix(root).ok().and_then(|r| r.to_str()) {
-                        if let Some(fid) = self.reader_find_file_id(reader_idx, s) {
-                            return Some(fid);
-                        }
-                    }
-                }
+            let p_clean = is_clean_posix_bytes(p.as_os_str().as_encoded_bytes());
+            if let Some(fid) = self.stored_forms_of_absolute(reader_idx, p, p_clean).into_iter().flatten().find_map(|s| self.reader_find_file_id(reader_idx, s)) {
+                return Some(fid);
             }
             return self.canonical_target_for_reader(reader_idx, p, false).and_then(|(_, fid)| fid);
         }
@@ -175,7 +149,6 @@ impl WorkspaceIndex {
     pub fn target_file_for_reader<'a>(&self, reader_idx: usize, file: &'a str) -> Option<std::borrow::Cow<'a, str>> {
         let _ = self.readers.get(reader_idx)?;
         let p = Path::new(file);
-        let p_clean = is_clean_posix_bytes(p.as_os_str().as_encoded_bytes());
         let root_opt = self.reader_root(reader_idx);
         let stored = |s: &str| self.reader_find_file_id(reader_idx, s).is_some();
         let owned = |s: &str| Some(std::borrow::Cow::Owned(s.to_string()));
@@ -185,38 +158,11 @@ impl WorkspaceIndex {
             if stored(file) {
                 return Some(std::borrow::Cow::Borrowed(file));
             }
-            // Otherwise the file must lie under the reader's source root, else under the
-            // workspace root, before it is re-expressed in the reader's coordinates.
-            let matches_container = if let Some(root) = root_opt {
-                if root.is_absolute() {
-                    fast_path_starts_with(p, p_clean, root)
-                } else if let Some(ws_root) = &self.workspace_root {
-                    p.starts_with(ws_root.join(root))
-                } else {
-                    false
-                }
-            } else if let Some(ws_root) = &self.workspace_root {
-                fast_path_starts_with(p, p_clean, ws_root)
-            } else {
-                true
-            };
-            if matches_container {
-                // A. Relative to the workspace root (workspace crates).
-                if let Some(ws_root) = &self.workspace_root {
-                    if let Some(s) = p.strip_prefix(ws_root).ok().and_then(|r| r.to_str()) {
-                        if stored(s) {
-                            return owned(s);
-                        }
-                    }
-                }
-                // B. Relative to the source root (dependencies indexed from their package root).
-                if let Some(root) = root_opt {
-                    if let Some(s) = p.strip_prefix(root).ok().and_then(|r| r.to_str()) {
-                        if stored(s) {
-                            return owned(s);
-                        }
-                    }
-                }
+            // A. Relative to the workspace root (workspace crates); B. relative to the source root (dependencies
+            // indexed from their package root).
+            let p_clean = is_clean_posix_bytes(p.as_os_str().as_encoded_bytes());
+            if let Some(s) = self.stored_forms_of_absolute(reader_idx, p, p_clean).into_iter().flatten().find(|s| stored(s)) {
+                return owned(s);
             }
             return self.canonical_target_for_reader(reader_idx, p, false).map(|(s, _)| std::borrow::Cow::Owned(s));
         }

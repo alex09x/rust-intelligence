@@ -14,6 +14,7 @@ use super::WorkspaceIndex;
 use std::path::Path;
 
 mod candidates;
+mod stored_forms;
 
 #[inline]
 pub(crate) fn is_clean_posix_bytes(b: &[u8]) -> bool {
@@ -81,6 +82,22 @@ impl WorkspaceIndex {
         self.target_kinds.get(idx).copied().flatten()
     }
 
+    /// `top`, the readers whose source root holds `file_path`, unless none of them compiles it while workspace crates
+    /// elsewhere do: they include it from outside their package by `#[path]` (a `crates/core` that takes all of `src/`,
+    /// the root package's directory, from modules the root package's own crates do not compile). Then those crates.
+    fn or_includers(&self, top: Vec<usize>, file_path: &str) -> Vec<usize> {
+        let holds = |i: usize| self.target_file_id_for_reader(i, file_path).is_some();
+        if top.iter().any(|&i| holds(i)) {
+            return top;
+        }
+        let includers: Vec<usize> = (0..self.readers.len()).filter(|&i| !self.is_reader_dependency(i) && !top.contains(&i) && holds(i)).collect();
+        if includers.is_empty() {
+            top
+        } else {
+            includers
+        }
+    }
+
     /// The root a reader's relative stored paths are resolved against: its recorded source root,
     /// else, for a shard opened without any workspace root (a lone `.ridx` file), the directory
     /// the shard lies in. Readers of a rooted workspace that record no source root (the sysroot
@@ -107,7 +124,7 @@ impl WorkspaceIndex {
 
         // 1. Longest prefix match against source_roots (fast lexical path, then canonical fallback)
         if let Some(top) = self.match_source_roots(p, file_path, p_clean, abs_p.as_deref(), abs_p_clean, self.workspace_root.as_deref(), false) {
-            return top;
+            return self.or_includers(top, file_path);
         }
         let canon_p_opt = if p_is_abs || abs_p.is_some() {
             let candidate = abs_p.as_deref().unwrap_or(p);
@@ -116,7 +133,7 @@ impl WorkspaceIndex {
             if let Some(canon_str) = canon_p.to_str() {
                 let canon_clean = is_clean_posix_bytes(canon_p.as_os_str().as_encoded_bytes());
                 if let Some(top) = self.match_source_roots(&canon_p, canon_str, canon_clean, None, false, canon_ws.as_deref(), true) {
-                    return top;
+                    return self.or_includers(top, file_path);
                 }
             }
             Some(canon_p)

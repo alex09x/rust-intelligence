@@ -129,6 +129,28 @@ fn test_relative_inputs_anchor_to_a_root_and_match_whole_paths() {
     assert_eq!(ws.find_definition_at("serde/src/lib.rs", 2, 2).map(|d| d.name), Some("serde_item"));
 }
 
+/// A workspace crate (`crates/core`) that includes the root package's `src/` by `#[path = "../../../src/…"]`, which
+/// rustc names relative to the workspace root, while the root package's crates, whose source root holds `src/`, do not
+/// compile `src/api/client.rs`. An editor asks with the absolute path, and go to definition there gave nothing.
+#[cfg(unix)]
+#[test]
+fn test_a_module_included_from_outside_its_package_is_found_by_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = write_shard(dir.path(), "app", &[("src/app/lib.rs", "root_item", 2)]);
+    let core = write_shard(dir.path(), "core_lib", &[("crates/core/src/lib.rs", "core_item", 1), ("crates/core/src/../../../src/api/client.rs", "run", 25)]);
+    let dep = write_shard(dir.path(), "dep", &[("src/api/client.rs", "dep_item", 25)]);
+    let ws = workspace(&[(root, Some("/ws"), false), (core, Some("/ws/crates/core"), false), (dep, Some("/deps/dep-1.0.0"), true)], "/ws");
+    let client = "/ws/src/api/client.rs";
+
+    assert_eq!(target(&ws, 1, client).as_deref(), Some("src/api/client.rs"), "the workspace-relative form names the stored `..` path");
+    assert_eq!(target(&ws, 0, client), None);
+    assert_eq!(target(&ws, 2, client), None, "a dependency's own src/api/client.rs is another file");
+    assert_eq!(ws.reader_indices_for_file(client), vec![1], "the crate including it, not the root package whose directory holds it");
+    assert_eq!(ws.reader_index_for_file(client), Some(1));
+    assert_eq!(ws.find_definition_at(client, 25, 2).map(|d| d.name), Some("run"));
+    assert_eq!(ws.reader_indices_for_file("/ws/src/app/lib.rs"), vec![0], "a file of the root package stays its own");
+}
+
 #[test]
 fn test_file_outside_every_root_has_no_reader() {
     let dir = tempfile::tempdir().unwrap();
