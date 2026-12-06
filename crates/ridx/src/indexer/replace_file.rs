@@ -18,30 +18,65 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// A name beside `path` for its next content: hidden, unique within this process, with no `.ridx` or `.json` extension
-/// for a scan of the directory to take it for a shard or a sidecar.
-fn temporary_beside(path: &Path) -> Option<PathBuf> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let name = path.file_name()?.to_string_lossy();
-    Some(path.with_file_name(format!(".{name}.tmp.{}.{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))
+/// The next content of a file, written beside it and not yet in its place: `commit` renames it over the file, and
+/// dropped uncommitted it is removed. The name is hidden and has no `.ridx` or `.json` extension, so a scan of the
+/// directory never takes it for a shard or a sidecar (`is_sidecar`).
+pub(crate) struct Staged {
+    tmp: PathBuf,
+    dst: PathBuf,
+    committed: bool,
 }
 
-/// Puts a copy of `src` at `dst` by renaming a fresh copy over it: whoever has `dst` open or mapped keeps the bytes it had.
+impl Staged {
+    fn beside(dst: &Path) -> io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let name = dst.file_name().ok_or_else(|| io::Error::other(format!("no file name in {}", dst.display())))?.to_string_lossy();
+        let tmp = dst.with_file_name(format!(".{name}.tmp.{}.{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        Ok(Self { tmp, dst: dst.to_path_buf(), committed: false })
+    }
+
+    /// A copy of `src`, to replace `dst`.
+    pub(crate) fn copy(src: &Path, dst: &Path) -> io::Result<Self> {
+        let staged = Self::beside(dst)?;
+        fs::copy(src, &staged.tmp)?;
+        Ok(staged)
+    }
+
+    /// `bytes`, to replace `path`.
+    pub(crate) fn write(path: &Path, bytes: &[u8]) -> io::Result<Self> {
+        let staged = Self::beside(path)?;
+        fs::write(&staged.tmp, bytes)?;
+        Ok(staged)
+    }
+
+    /// Puts the new content in place: whoever has the file before open or mapped keeps the bytes it had.
+    pub(crate) fn commit(mut self) -> io::Result<()> {
+        fs::rename(&self.tmp, &self.dst)?;
+        self.committed = true;
+        Ok(())
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = fs::remove_file(&self.tmp);
+        }
+    }
+}
+
+/// Puts a copy of `src` at `dst` by renaming a fresh copy over it.
 pub(crate) fn copy_replacing(src: &Path, dst: &Path) -> io::Result<()> {
-    let tmp = temporary_beside(dst).ok_or_else(|| io::Error::other(format!("no file name in {}", dst.display())))?;
-    let done = fs::copy(src, &tmp).and_then(|_| fs::rename(&tmp, dst));
-    if done.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    done
+    Staged::copy(src, dst)?.commit()
 }
 
-/// Writes `bytes` to `path` by renaming a fresh file over it, the same way: a reader never sees half of it.
+/// Writes `bytes` to `path` by renaming a fresh file over it: a reader never sees half of it.
 pub(crate) fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let tmp = temporary_beside(path).ok_or_else(|| io::Error::other(format!("no file name in {}", path.display())))?;
-    let done = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, path));
-    if done.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    done
+    Staged::write(path, bytes)?.commit()
+}
+
+/// Whether `path` names a sidecar as published: `*.json`, and not the hidden name of one being written (review of PR
+/// #23: a run stopped between writing and renaming leaves that file behind).
+pub(crate) fn is_sidecar(path: &Path) -> bool {
+    path.extension().is_some_and(|x| x == "json") && !path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))
 }

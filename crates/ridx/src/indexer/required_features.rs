@@ -183,8 +183,14 @@ pub fn index_skipped_targets(
 /// The units of each workspace library in the variant's sidecars, the one the variant's other units link most
 /// first (one library can be built several times, for targets with different features).
 fn variant_lib_units(deps_dir: &Path) -> BTreeMap<String, Vec<String>> {
-    let sidecars: Vec<serde_json::Value> =
-        fs::read_dir(deps_dir).into_iter().flatten().flatten().filter_map(|e| fs::read(e.path()).ok().and_then(|b| serde_json::from_slice(&b).ok())).collect();
+    let sidecars: Vec<serde_json::Value> = fs::read_dir(deps_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| super::replace_file::is_sidecar(p))
+        .filter_map(|p| fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()))
+        .collect();
     let mut links: BTreeMap<&str, usize> = BTreeMap::new();
     for j in &sidecars {
         for u in j["extern_units"].as_object().into_iter().flat_map(|m| m.values()).filter_map(|v| v.as_str()) {
@@ -267,7 +273,7 @@ fn link_transitive(sidecar: &mut serde_json::Value, unit_externs: &BTreeMap<Stri
 /// Each workspace unit's `extern_units` in the variant's sidecars.
 fn variant_unit_externs(deps_dir: &Path) -> BTreeMap<String, BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
-    for entry in fs::read_dir(deps_dir).into_iter().flatten().flatten() {
+    for entry in fs::read_dir(deps_dir).into_iter().flatten().flatten().filter(|e| super::replace_file::is_sidecar(&e.path())) {
         let Some(j) = fs::read(entry.path()).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else { continue };
         if j["is_dependency"] != false {
             continue;

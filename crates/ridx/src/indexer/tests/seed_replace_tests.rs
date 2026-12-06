@@ -41,3 +41,21 @@ fn test_seeding_replaces_a_shard_and_never_rewrites_it_in_place() {
         [current.clone(), current.join(".deps")].iter().flat_map(|d| fs::read_dir(d).unwrap().flatten()).filter(|e| e.file_name().to_string_lossy().contains(".tmp.")).collect();
     assert!(leftovers.is_empty(), "no temporary file is left: {leftovers:?}");
 }
+
+/// Review of PR #23: a run stopped between writing a sidecar and renaming it leaves the hidden file behind, which a scan
+/// of the sidecars must not read; a write never put in place leaves nothing.
+#[test]
+fn test_a_sidecar_being_written_is_not_a_sidecar() {
+    use crate::indexer::replace_file::{is_sidecar, Staged};
+    let dir = new_test_dir("ridx_staged_sidecar");
+    let target = dir.0.join("app-1.json");
+    let staged = Staged::write(&target, b"{}").unwrap();
+    let pending: Vec<_> = fs::read_dir(&dir.0).unwrap().flatten().map(|e| e.path()).collect();
+    assert_eq!(pending.len(), 1);
+    assert!(!is_sidecar(&pending[0]), "{} is being written", pending[0].display());
+    assert!(is_sidecar(&target));
+    drop(staged);
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0, "dropped before commit: nothing left");
+    Staged::write(&target, b"{}").unwrap().commit().unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"{}");
+}

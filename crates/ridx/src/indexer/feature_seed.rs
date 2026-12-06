@@ -11,6 +11,7 @@
 //! Sidecar invariance checks and selective Cargo `.fingerprint` pruning for feature switches.
 
 use super::feature_graph::{ResolvedFeatureGraph, ResolvedPackageNode};
+use super::replace_file::Staged;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -318,25 +319,35 @@ pub(super) fn copy_seeded_group(group: &[(PathBuf, PathBuf, serde_json::Value)],
         if !src_obj.is_file() {
             return false;
         }
+        // Replaced, not copied over: the variant seeded into may be the published one, a shard of the same name mapped by
+        // a running server (`replace_file`). Shard and sidecar are both written before either is put in place, and one
+        // not put in place has the package checked again, which sets its sidecars aside, rather than counted as seeded
+        // (review of PR #23).
+        let mut shard = None;
         if !is_dep {
             let Some(fname) = src_obj.file_name() else { continue };
             let dst_obj = variant_out_dir.join(fname);
-            // Replaced, not copied over: the variant seeded into may be the published one, a shard of the same name
-            // mapped by a running server (`replace_file`).
-            if src_vdir != variant_out_dir && super::replace_file::copy_replacing(&src_obj, &dst_obj).is_err() {
-                return false;
+            if src_vdir != variant_out_dir {
+                let Ok(staged) = Staged::copy(&src_obj, &dst_obj) else { return false };
+                shard = Some(staged);
             }
             val["object_path"] = serde_json::json!(dst_obj.display().to_string());
             if let Some(lh) = cargo_lock_hash {
                 val["cargo_lock_hash"] = serde_json::json!(lh);
             }
         }
-        // A sidecar not written leaves the one before beside the shard just replaced: the package is checked again,
-        // which sets its sidecars aside, rather than counted as seeded (review of PR #23).
-        if let Some(sfname) = src_sidecar.file_name() {
-            let dst_sidecar = dst_deps.join(sfname);
-            let written = serde_json::to_vec_pretty(&val).ok().is_some_and(|bytes| super::replace_file::write_replacing(&dst_sidecar, &bytes).is_ok());
-            if !written {
+        let sidecar = match src_sidecar.file_name() {
+            Some(sfname) => match serde_json::to_vec_pretty(&val).ok().and_then(|bytes| Staged::write(&dst_deps.join(sfname), &bytes).ok()) {
+                Some(staged) => Some(staged),
+                None => return false,
+            },
+            None => None,
+        };
+        if shard.is_some_and(|staged| staged.commit().is_err()) {
+            return false;
+        }
+        if let Some(staged) = sidecar {
+            if staged.commit().is_err() {
                 return false;
             }
             copied_any = true;
