@@ -58,7 +58,7 @@ T = {
     "h_dev": "Développement",
     "dev": "Aucun fichier source ne dépasse 400 lignes.",
     "h_cite": "Citer",
-    "cite": "Si vous utilisez ridx dans un travail de recherche ou une documentation, citez la version archivée sur Zenodo :\n[10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) pour le projet (il pointe vers la dernière version), [10.5281/zenodo.24888217](https://doi.org/10.5281/zenodo.24888217) pour exactement 0.3.24.\n[`CITATION.cff`](../CITATION.cff) contient les métadonnées qu'utilise « Cite this repository » de GitHub.",
+    "cite": "Si vous utilisez ridx dans un travail de recherche ou une documentation, citez la version archivée sur Zenodo :\n[10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) pour le projet (il pointe vers la dernière version), [10.5281/zenodo.24889272](https://doi.org/10.5281/zenodo.24889272) pour exactement 0.3.26.\n[`CITATION.cff`](../CITATION.cff) contient les métadonnées qu'utilise « Cite this repository » de GitHub.",
     "h_license": "Licence",
     "license_intro": "Sous licence, au choix :",
     "apache": "Apache License, Version 2.0 ([LICENSE-APACHE](../LICENSE-APACHE) ou http://www.apache.org/licenses/LICENSE-2.0)",
