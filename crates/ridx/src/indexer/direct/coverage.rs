@@ -15,7 +15,7 @@
 //! about a second.
 
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -30,13 +30,26 @@ pub(crate) struct ExpectedUnit {
     pub(crate) test: Option<bool>,
 }
 
+/// The units indexed for a target, by package, crate name and crate root (two packages may compile one file, review of
+/// PR #24): how many were compiled without `--test` and how many with it.
+pub(crate) type Indexed = HashMap<(String, String, PathBuf), (usize, usize)>;
+
 /// Whether each unit the check of `manifest_path`'s workspace compiles has a sidecar in `deps_dir`; the first ones
 /// without are named. `false` when the targets or the sidecars cannot be read.
 pub(crate) fn every_target_indexed(manifest_path: &Path, deps_dir: &Path, work_dir: &Path) -> bool {
     let output = Command::new("cargo").args(["metadata", "--format-version", "1", "--no-deps", "--manifest-path"]).arg(manifest_path).output();
     let Some(metadata) = output.ok().filter(|o| o.status.success()).and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()) else { return false };
     let Some((_, units, _)) = super::units::read_units(deps_dir, work_dir) else { return false };
-    let indexed: HashSet<(PathBuf, bool)> = units.iter().filter_map(|(_, _, args, ..)| Some((crate_root(args, work_dir)?, args.iter().any(|a| a == "--test")))).collect();
+    let mut indexed = Indexed::new();
+    for (_, name, args, env, ..) in &units {
+        let (Some(root), Some(package)) = (crate_root(args, work_dir), env.get("CARGO_PKG_NAME")) else { continue };
+        let counts = indexed.entry((package.clone(), name.clone(), root)).or_default();
+        if args.iter().any(|a| a == "--test") {
+            counts.1 += 1;
+        } else {
+            counts.0 += 1;
+        }
+    }
     let expected = expected_units(&metadata);
     let missing = missing_units(&expected, &indexed);
     for unit in missing.iter().take(3) {
@@ -73,14 +86,18 @@ pub(crate) fn expected_units(metadata: &Value) -> Vec<ExpectedUnit> {
     units
 }
 
-/// The units of `expected` without a sidecar among `indexed` (crate root, compiled as a test).
-pub(crate) fn missing_units<'a>(expected: &'a [ExpectedUnit], indexed: &HashSet<(PathBuf, bool)>) -> Vec<&'a ExpectedUnit> {
-    let has = |root: &Path, test: bool| indexed.contains(&(root.to_path_buf(), test));
+/// The units of `expected` without a sidecar among `indexed`. A library or binary's test unit under `harness = false` is
+/// compiled without `--test`: a second unit without it stands for one.
+pub(crate) fn missing_units<'a>(expected: &'a [ExpectedUnit], indexed: &Indexed) -> Vec<&'a ExpectedUnit> {
     expected
         .iter()
-        .filter(|u| match u.test {
-            Some(test) => !has(&u.root, test),
-            None => !has(&u.root, true) && !has(&u.root, false),
+        .filter(|u| {
+            let (plain, tests) = indexed.get(&(u.package.clone(), u.target.replace('-', "_"), u.root.clone())).copied().unwrap_or_default();
+            match u.test {
+                Some(false) => plain == 0,
+                Some(true) => tests == 0 && plain < 2,
+                None => plain + tests == 0,
+            }
         })
         .collect()
 }
