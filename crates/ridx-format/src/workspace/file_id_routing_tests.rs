@@ -278,9 +278,17 @@ fn test_includer_spellings_with_dot_and_through_a_missing_directory() {
 
     let gone = &[("crates/gone/src/../../../src/api/client.rs", "run", 3), ("crates/gone/src/../../../src/api/unsaved.rs", "later", 1)];
     let gone = write_shard(&base.join("shards"), "gone", gone);
-    let ws = workspace(&[(root, Some(ws_str), false), (gone, Some(&file("crates/gone")), false)], ws_str);
+    let ws = workspace(&[(root.clone(), Some(ws_str), false), (gone, Some(&file("crates/gone")), false)], ws_str);
     assert_eq!(ws.reader_indices_for_file(&file("src/api/client.rs")), vec![0], "on disk, and the spelling does not resolve");
     assert_eq!(ws.reader_indices_for_file(&file("src/api/unsaved.rs")), vec![1], "not on disk: its lexical reading");
+
+    // Round 6: lexical for a file not on disk means lexical, not through the links of the directories that exist.
+    std::fs::create_dir_all(base.join("other/core/src")).unwrap();
+    std::fs::create_dir_all(base.join("ws/links")).unwrap();
+    std::os::unix::fs::symlink(base.join("other/core"), base.join("ws/links/core")).unwrap();
+    let linked = write_shard(&base.join("shards"), "linked", &[("links/core/src/../../../src/api/unsaved_link.rs", "later", 1)]);
+    let ws = workspace(&[(root, Some(ws_str), false), (linked, Some(&file("links/core")), false)], ws_str);
+    assert_eq!(ws.reader_indices_for_file(&file("src/api/unsaved_link.rs")), vec![1], "not on disk, through a link: its lexical reading");
 }
 
 #[test]

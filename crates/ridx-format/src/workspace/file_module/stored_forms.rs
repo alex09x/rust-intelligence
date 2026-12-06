@@ -12,7 +12,7 @@
 //! that compile a file from outside their package.
 
 use super::{fast_path_starts_with, is_clean_posix_bytes};
-use crate::paths::{canonicalize_cached, resolve_cached};
+use crate::paths::{canonicalize_cached, normalize_path, resolve_cached};
 use crate::workspace::WorkspaceIndex;
 use std::collections::HashSet;
 use std::path::{Component, Path};
@@ -116,7 +116,7 @@ impl WorkspaceIndex {
             let stored_abs = base.filter(|_| stored.is_relative()).map_or_else(|| stored.to_path_buf(), |b| b.join(stored));
             let same = match resolve_cached(p) {
                 Some(on_disk) => resolve_cached(&stored_abs).is_some_and(|s| s == on_disk),
-                None => canonicalize_cached(&stored_abs) == canonicalize_cached(p),
+                None => normalize_path(&stored_abs) == normalize_path(p),
             };
             if !same {
                 return None;
