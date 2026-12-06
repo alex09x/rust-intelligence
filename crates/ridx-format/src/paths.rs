@@ -74,6 +74,26 @@ pub fn canonicalize_cached(path: &Path) -> PathBuf {
     canon
 }
 
+/// [`std::fs::canonicalize`], a resolution remembered per path like [`canonicalize_cached`], and `None` for a path that
+/// does not resolve (a missing file or directory on the way), so that a caller can tell a resolution from a lexical
+/// reading. A miss is not remembered: the path may appear later.
+pub fn resolve_cached(path: &Path) -> Option<PathBuf> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static MEMO: OnceLock<Mutex<HashMap<PathBuf, PathBuf>>> = OnceLock::new();
+    let memo = MEMO.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = memo.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
+        return Some(hit.clone());
+    }
+    let resolved = std::fs::canonicalize(path).ok()?;
+    let mut m = memo.lock().unwrap_or_else(|e| e.into_inner());
+    if m.len() >= 16_384 {
+        m.clear();
+    }
+    m.insert(path.to_path_buf(), resolved.clone());
+    Some(resolved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

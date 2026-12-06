@@ -244,11 +244,43 @@ fn test_a_linked_file_with_its_target_elsewhere_in_the_workspace() {
     let core_root = ws_root.join("crates/core");
     let root = write_shard(&base.join("shards"), "app", &[("src/app.rs", "root_item", 1)]);
     let core = write_shard(&base.join("shards"), "core_lib", &[("shared/client.rs", "run", 3)]);
-    let ws = workspace(&[(root, Some(ws_str), false), (core, core_root.to_str(), false)], ws_str);
+    let mut ws = workspace(&[(root, Some(ws_str), false), (core, core_root.to_str(), false)], ws_str);
 
     assert_eq!(ws.reader_indices_for_file(query), vec![1]);
     assert_eq!(target(&ws, 1, query).as_deref(), Some("shared/client.rs"), "the stored spelling of the target");
     assert_eq!(ws.find_definition_at(query, 3, 2).map(|d| d.name), Some("run"));
+    // Round 5: a reader that hashed only the target, as its own source, keeps the link.
+    let target = ws_root.join("shared/client.rs").to_str().unwrap().to_string();
+    ws.reader_file_hashes[0].insert(target.clone(), 1);
+    let shard = ws.paths[0].clone();
+    ws.own_sources.insert(shard, [target].into());
+    assert_eq!(ws.reader_indices_for_file(query), vec![0], "hashed and own under the target");
+}
+
+/// Review of PR #22, round 5: an includer storing `src/./api/client.rs` is a candidate too, and a `..` spelling through a
+/// directory that is not on disk any more is no proof for a file that is (only a file never saved is read lexically).
+#[cfg(unix)]
+#[test]
+fn test_includer_spellings_with_dot_and_through_a_missing_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    for d in ["ws/src/api", "shards"] {
+        std::fs::create_dir_all(base.join(d)).unwrap();
+    }
+    std::fs::write(base.join("ws/src/api/client.rs"), "").unwrap();
+    let ws_root = base.join("ws");
+    let ws_str = ws_root.to_str().unwrap();
+    let file = |rel: &str| ws_root.join(rel).to_str().unwrap().to_string();
+    let root = write_shard(&base.join("shards"), "app", &[("src/app.rs", "root_item", 1)]);
+    let dotted = write_shard(&base.join("shards"), "dotted", &[("src/./api/client.rs", "run", 3)]);
+    let ws = workspace(&[(root.clone(), Some(ws_str), false), (dotted, Some(&file("crates/dotted")), false)], ws_str);
+    assert_eq!(ws.reader_indices_for_file(&file("src/api/client.rs")), vec![1], "`src/./api/client.rs` is the file");
+
+    let gone = &[("crates/gone/src/../../../src/api/client.rs", "run", 3), ("crates/gone/src/../../../src/api/unsaved.rs", "later", 1)];
+    let gone = write_shard(&base.join("shards"), "gone", gone);
+    let ws = workspace(&[(root, Some(ws_str), false), (gone, Some(&file("crates/gone")), false)], ws_str);
+    assert_eq!(ws.reader_indices_for_file(&file("src/api/client.rs")), vec![0], "on disk, and the spelling does not resolve");
+    assert_eq!(ws.reader_indices_for_file(&file("src/api/unsaved.rs")), vec![1], "not on disk: its lexical reading");
 }
 
 #[test]

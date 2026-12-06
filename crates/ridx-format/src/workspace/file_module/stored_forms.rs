@@ -12,7 +12,7 @@
 //! that compile a file from outside their package.
 
 use super::{fast_path_starts_with, is_clean_posix_bytes};
-use crate::paths::canonicalize_cached;
+use crate::paths::{canonicalize_cached, resolve_cached};
 use crate::workspace::WorkspaceIndex;
 use std::collections::HashSet;
 use std::path::{Component, Path};
@@ -34,11 +34,12 @@ impl WorkspaceIndex {
         // A reader also holds a file its sidecar hashes, as a reader with an empty file table knows its files, but only
         // as one of its own sources when it lists them: a unit hashes files it only read spans from too, a dependency's
         // generic or inline item, which another crate compiles (reviews of PR #22).
+        // Both under the names asked for and under the resolved one (review of PR #22).
+        let named = |set: &dyn Fn(&str) -> bool| names.iter().any(|n| set(n)) || canonical().and_then(Path::to_str).is_some_and(set);
         let recorded = |i: usize| {
-            let hashed = self.reader_file_hashes.get(i).is_some_and(|h| names.iter().any(|n| h.contains_key(*n)));
+            let hashed = self.reader_file_hashes.get(i).is_some_and(|h| named(&|n| h.contains_key(n)));
             let own = self.paths.get(i).and_then(|path| self.own_sources.get(path));
-            let own_name = |own: &HashSet<String>| names.iter().any(|n| own.contains(*n)) || canonical().and_then(Path::to_str).is_some_and(|c| own.contains(c));
-            hashed && own.is_none_or(own_name)
+            hashed && own.is_none_or(|own: &HashSet<String>| named(&|n| own.contains(n)))
         };
         if top.iter().any(|&i| self.target_file_id_for_reader(i, file_path).is_some() || recorded(i)) {
             return top;
@@ -101,9 +102,11 @@ impl WorkspaceIndex {
 
     /// The file id of the absolute `p` in the file table of the reader at `reader_idx`, and the spelling that found it:
     /// `p` as stored, else one of its stored forms, compared without the file system. A stored spelling with `..` (a
-    /// `#[path]` from outside the package) is taken only when the file system resolves it to the same file as `p`:
-    /// through a symlinked directory `..` leads elsewhere than its lexical reading (reviews of PR #22). The resolutions
-    /// are remembered, so that check costs no file system call after the first.
+    /// `#[path]` from outside the package) is taken only when it reaches `p` on the file system: through a symlinked
+    /// directory `..` leads elsewhere than its lexical reading. A `p` on disk needs the spelling to resolve to it, and a
+    /// spelling that does not resolve at all (a directory on the way gone) is no proof; only a `p` not on disk (a buffer
+    /// never saved) is compared by its lexical reading (reviews of PR #22). Resolutions are remembered, so the check
+    /// costs no file system call after the first.
     pub(crate) fn lexical_file_id<'p>(&self, reader_idx: usize, p: &'p Path, p_clean: bool) -> Option<(u32, &'p str)> {
         let (reader, file) = (self.readers.get(reader_idx)?, p.to_str()?);
         let mut forms = std::iter::once((file, None)).chain(self.stored_forms_of_absolute(reader_idx, p, p_clean).into_iter().flatten().map(|(s, base)| (s, Some(base))));
@@ -111,7 +114,11 @@ impl WorkspaceIndex {
         let stored = Path::new(reader.get_file(fid));
         if stored.components().any(|c| c == Component::ParentDir) {
             let stored_abs = base.filter(|_| stored.is_relative()).map_or_else(|| stored.to_path_buf(), |b| b.join(stored));
-            if canonicalize_cached(&stored_abs) != canonicalize_cached(p) {
+            let same = match resolve_cached(p) {
+                Some(on_disk) => resolve_cached(&stored_abs).is_some_and(|s| s == on_disk),
+                None => canonicalize_cached(&stored_abs) == canonicalize_cached(p),
+            };
+            if !same {
                 return None;
             }
         }

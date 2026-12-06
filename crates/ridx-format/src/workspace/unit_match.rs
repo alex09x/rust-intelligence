@@ -35,7 +35,7 @@ pub struct UnitMatchIndex {
     pub(crate) unit_to_readers: HashMap<String, Vec<usize>>,
     crate_to_readers: HashMap<String, Vec<usize>>,
     pub(crate) file_to_readers: HashMap<String, Vec<(usize, u32)>>,
-    /// Stored spellings with `..` by their lexical reading (`crates/core/src/../../../src/a.rs` as `src/a.rs`).
+    /// Stored spellings with `.`, `..` or `//` by their lexical reading (`crates/core/src/../../../src/a.rs` as `src/a.rs`).
     pub(crate) dotted_files: HashMap<String, Vec<(usize, u32)>>,
     reader_has_special_files: Vec<bool>,
     defs_by_pos: Vec<Vec<(u32, u32, u32)>>,
@@ -105,7 +105,7 @@ impl UnitMatchIndex {
                     has_special = true;
                 }
                 let clean = f.strip_prefix("./").unwrap_or(f);
-                if clean.contains("..") {
+                if clean.contains("..") || clean.contains("/.") || clean.contains("//") {
                     dotted_files.entry(crate::paths::normalize_path(std::path::Path::new(clean)).to_string_lossy().into_owned()).or_default().push((j, fid));
                 }
                 let vec = file_to_readers.entry(clean.to_string()).or_default();
