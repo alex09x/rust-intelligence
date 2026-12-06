@@ -14,6 +14,7 @@ use super::WorkspaceIndex;
 use std::path::Path;
 
 mod candidates;
+mod stored_forms;
 
 #[inline]
 pub(crate) fn is_clean_posix_bytes(b: &[u8]) -> bool {
@@ -107,7 +108,7 @@ impl WorkspaceIndex {
 
         // 1. Longest prefix match against source_roots (fast lexical path, then canonical fallback)
         if let Some(top) = self.match_source_roots(p, file_path, p_clean, abs_p.as_deref(), abs_p_clean, self.workspace_root.as_deref(), false) {
-            return top;
+            return self.or_includers(top, file_path);
         }
         let canon_p_opt = if p_is_abs || abs_p.is_some() {
             let candidate = abs_p.as_deref().unwrap_or(p);
@@ -116,7 +117,7 @@ impl WorkspaceIndex {
             if let Some(canon_str) = canon_p.to_str() {
                 let canon_clean = is_clean_posix_bytes(canon_p.as_os_str().as_encoded_bytes());
                 if let Some(top) = self.match_source_roots(&canon_p, canon_str, canon_clean, None, false, canon_ws.as_deref(), true) {
-                    return top;
+                    return self.or_includers(top, file_path);
                 }
             }
             Some(canon_p)

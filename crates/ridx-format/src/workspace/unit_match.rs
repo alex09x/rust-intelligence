@@ -34,7 +34,9 @@ pub struct UnitMatchIndex {
     crate_all_units: HashMap<String, HashSet<String>>,
     pub(crate) unit_to_readers: HashMap<String, Vec<usize>>,
     crate_to_readers: HashMap<String, Vec<usize>>,
-    file_to_readers: HashMap<String, Vec<(usize, u32)>>,
+    pub(crate) file_to_readers: HashMap<String, Vec<(usize, u32)>>,
+    /// Stored spellings with `.`, `..` or `//` by their lexical reading (`crates/core/src/../../../src/a.rs` as `src/a.rs`).
+    pub(crate) dotted_files: HashMap<String, Vec<(usize, u32)>>,
     reader_has_special_files: Vec<bool>,
     defs_by_pos: Vec<Vec<(u32, u32, u32)>>,
     pub(crate) assoc_ty_defs: Arc<Vec<OnceLock<Vec<u32>>>>,
@@ -71,6 +73,7 @@ impl UnitMatchIndex {
         let mut unit_to_readers: HashMap<String, Vec<usize>> = HashMap::new();
         let mut crate_to_readers: HashMap<String, Vec<usize>> = HashMap::new();
         let mut file_to_readers: HashMap<String, Vec<(usize, u32)>> = HashMap::with_capacity(readers.len() * 2);
+        let mut dotted_files: HashMap<String, Vec<(usize, u32)>> = HashMap::new();
         let mut reader_has_special_files: Vec<bool> = Vec::with_capacity(readers.len());
         let mut defs_by_pos: Vec<Vec<(u32, u32, u32)>> = Vec::with_capacity(readers.len());
         let assoc_ty_defs = Arc::new((0..readers.len()).map(|_| OnceLock::new()).collect());
@@ -102,6 +105,9 @@ impl UnitMatchIndex {
                     has_special = true;
                 }
                 let clean = f.strip_prefix("./").unwrap_or(f);
+                if clean.contains("..") || clean.contains("/.") || clean.contains("//") {
+                    dotted_files.entry(crate::paths::normalize_path(std::path::Path::new(clean)).to_string_lossy().into_owned()).or_default().push((j, fid));
+                }
                 let vec = file_to_readers.entry(clean.to_string()).or_default();
                 if vec.last().is_none_or(|&(last_r, _)| last_r != j) {
                     vec.push((j, fid));
@@ -132,6 +138,7 @@ impl UnitMatchIndex {
             unit_to_readers,
             crate_to_readers,
             file_to_readers,
+            dotted_files,
             reader_has_special_files,
             defs_by_pos,
             assoc_ty_defs,

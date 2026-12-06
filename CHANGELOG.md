@@ -4,6 +4,9 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Navigation works in a module that a crate includes from outside its package.** In a workspace where a member crate includes the root package's `src/` by `#[path = "../../../src/…"]`, the files there are compiled only by that crate. Go to definition, hover and references in those files gave nothing in Zed, and Ctrl+click did nothing. rustc names such a file relative to the workspace root, as `crates/core/src/../../../src/api/client.rs`, and the index stores it in that form. An editor asks with the absolute path. The lookup matched it against the root package's crates, whose directory holds `src/`, and in the member crate it only tried the path relative to the crate's own directory. A workspace crate is now also asked for the path relative to the workspace root, and a file that none of the crates under its directory compiles goes to the workspace crates that do. Dependencies are still matched only under their own package. In the one workspace measured, which has this layout, 290 more of 1,267 identifiers over 8 files answer go to definition. 41 that pointed at a fallback (a module's first line, an item of the same name in another crate) now point where the compiler resolved them, and none that answered before is lost. In files inside their own package nothing changed.
+
 ## [0.3.23] - 2026-12-04
 
 Verified by the workspace test suite, by an e2e test that indexes a crate with a `#[path]` module outside its directory through the real driver and edits that module on the fast path and through Cargo, by a test that runs Cargo the way the index runs it, and in Zed 1.28.1 on the BTCR copy of the MacBook stand: go to definition after a function moved 30 lines down, and the progress of a cold BTCR index (87 reports, 2% to 99%). The index format is unchanged.
