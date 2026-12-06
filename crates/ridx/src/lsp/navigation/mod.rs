@@ -209,7 +209,7 @@ fn definition_at(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &
 fn from_unbuilt(workspace: Option<&WorkspaceIndex>, overlay_text: Option<&str>, file: &str, line_0based: u32, col_1based: u32) -> Option<Value> {
     let root = workspace?.workspace_root()?;
     let text = overlay_text.map(str::to_string).or_else(|| std::fs::read_to_string(file).ok())?;
-    unbuilt::definition(root, &text, line_0based as usize, col_1based)
+    unbuilt::definition(root, std::path::Path::new(file), &text, line_0based as usize, col_1based)
 }
 
 fn is_ident_on_line(text: &str, line_starts: &[usize], line_1based: u32, name: &str) -> bool {

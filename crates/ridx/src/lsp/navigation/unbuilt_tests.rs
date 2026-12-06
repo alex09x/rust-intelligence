@@ -43,8 +43,9 @@ fn workspace(root: &Path, home: &Path) -> Vec<Unbuilt> {
     write(&registry.join("ringfire-0.2.0/src/async_ring.rs"), RING);
     let checkout = home.join("git/checkouts/shm-api-5720/1a2b3c4");
     write(&checkout.join("Cargo.toml"), "[package]\nname = \"shm-api\"\nversion = \"0.4.0\"\n");
-    write(&checkout.join("src/lib.rs"), "pub mod private;\npub use ringfire;\n");
-    write(&checkout.join("src/private.rs"), "pub struct Slot;\n");
+    write(&checkout.join("src/lib.rs"), "pub mod private;\npub mod market;\npub use ringfire;\n");
+    write(&checkout.join("src/private.rs"), "pub struct Slot { pub asset_id: u32 }\n");
+    write(&checkout.join("src/market.rs"), "pub struct MarketEvent { pub asset_id: u32 }\n");
     read_unbuilt(root, home)
 }
 
@@ -66,9 +67,10 @@ fn test_a_name_from_a_crate_that_does_not_build_here_is_found_in_its_sources() {
                 }\n\
                 #[serde(default)]\n\
                 fn g() -> u8 { default() }\n";
+    let lib = root.join("src/lib.rs");
     let at = |line: usize, name: &str, nth: usize| {
         let text = file.lines().nth(line).unwrap();
-        answer_for(&crates, file, line, text.match_indices(name).nth(nth).unwrap().0 as u32 + 2)
+        answer_for(&crates, &lib, file, line, text.match_indices(name).nth(nth).unwrap().0 as u32 + 2)
     };
     let target = |v: Option<serde_json::Value>| {
         v.map(|v| (v["uri"].as_str().unwrap_or_default().rsplit("/src/").next().unwrap().to_string(), v["range"]["start"]["line"].as_u64().unwrap()))
@@ -84,7 +86,30 @@ fn test_a_name_from_a_crate_that_does_not_build_here_is_found_in_its_sources() {
     assert!(at(5, "recv_detailed", 0).is_none() && at(5, "recv_detailed", 1).is_none(), "a string, a comment");
     assert!(at(8, "default", 0).is_none(), "an attribute");
     assert!(at(6, "main", 0).is_none() && at(6, "within", 0).is_none(), "a build script, a test of the crate");
-    assert!(answer_for(&crates, "fn f() {\n        slot = orders.recv_detailed() => {\n", 1, 25).is_none(), "a file that names none of these crates");
+    assert!(answer_for(&crates, &lib, "fn f() {\n        slot = orders.recv_detailed() => {\n", 1, 25).is_none(), "a file that names none of these crates");
+
+    // A file of such a crate, gone to from one of its definitions, names its own items without the crate's name.
+    let own = home.join("registry/src/index.example-1/ringfire-0.6.0/src/other.rs");
+    let text = "fn f(c: &AsyncRingConsumer<u8>) -> u8 { c.x }\n";
+    let in_crate = |name: &str| answer_for(&crates, &own, text, 0, text.rfind(name).unwrap() as u32 + 1);
+    assert_eq!(target(in_crate("AsyncRingConsumer")), Some(("async_ring.rs".to_string(), 0)), "a type by its bare name");
+    assert_eq!(target(in_crate("x")), Some(("async_ring.rs".to_string(), 0)), "a field after `.`, not called");
+
+    // Two types with a field of the name: the one the file names.
+    let text = "use shm_api::market::MarketEvent;\nfn f(event: MarketEvent) -> u32 { event.asset_id }\n";
+    let field = answer_for(&crates, &lib, text, 1, text.lines().nth(1).unwrap().find("asset_id").unwrap() as u32 + 2);
+    assert_eq!(target(field), Some(("market.rs".to_string(), 0)));
+    let text = "use shm_api::private;\nfn f(event: &u8) -> u32 { event.asset_id }\n";
+    let both = answer_for(&crates, &lib, text, 1, text.lines().nth(1).unwrap().find("asset_id").unwrap() as u32 + 2);
+    assert_eq!(both.and_then(|v| v.as_array().map(Vec::len)), Some(2), "neither named: both");
+}
+
+#[test]
+fn test_the_type_an_item_is_a_member_of() {
+    use super::member_of;
+    assert_eq!(member_of("impl<T> AsyncRingConsumer<T>"), "AsyncRingConsumer");
+    assert_eq!(member_of("impl<T: Clone> fmt::Display for ring::Ring<T>"), "Ring");
+    assert_eq!(member_of("MarketEvent"), "MarketEvent");
 }
 
 #[test]

@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const METHOD: u64 = 6;
+const FIELD: u64 = 8;
 const FUNCTION: u64 = 12;
 
 /// An item read from the source of a crate that does not build here: its name, LSP symbol kind, the item it is in
@@ -52,15 +53,17 @@ static CACHE: OnceLock<Cache> = OnceLock::new();
 
 /// The definition of the name at 1-based character column `col` of `line`, in a file of the workspace at `root` whose
 /// text is `file_text`, read from the crates that stand in empty there; several when the name does not tell them apart.
-/// Only a file that names one of those crates in a path asks them.
-pub(crate) fn definition(root: &Path, file_text: &str, line: usize, col: u32) -> Option<Value> {
-    answer_for(&unbuilt(root), file_text, line, col)
+/// Only a file that names one of those crates in a path asks them, or a file of one of them (gone to from a definition
+/// there), whose own items come first.
+pub(crate) fn definition(root: &Path, file: &Path, file_text: &str, line: usize, col: u32) -> Option<Value> {
+    answer_for(&unbuilt(root), file, file_text, line, col)
 }
 
-/// The answer at 0-based `line`, 1-based character column `col` of `file_text`. A word in a string, a comment or an
-/// attribute (`"invalid symbol"`, `#[serde(default)]`) names nothing.
-pub(crate) fn answer_for(crates: &[Unbuilt], file_text: &str, line: usize, col: u32) -> Option<Value> {
-    if !crates.iter().any(|c| file_text.contains(&format!("{}::", c.package.replace('-', "_")))) {
+/// The answer at 0-based `line`, 1-based character column `col` of `file_text`, the text of `file`. A word in a string, a
+/// comment or an attribute (`"invalid symbol"`, `#[serde(default)]`) names nothing.
+pub(crate) fn answer_for(crates: &[Unbuilt], file: &Path, file_text: &str, line: usize, col: u32) -> Option<Value> {
+    let home = crates.iter().position(|c| file.starts_with(&c.dir));
+    if home.is_none() && !crates.iter().any(|c| file_text.contains(&format!("{}::", c.package.replace('-', "_")))) {
         return None;
     }
     let start = file_text.split_inclusive('\n').take(line).map(str::len).sum::<usize>();
@@ -69,7 +72,40 @@ pub(crate) fn answer_for(crates: &[Unbuilt], file_text: &str, line: usize, col: 
     if names_nothing_at(file_text, offset) {
         return None;
     }
-    answer(crates, text, col)
+    answer(crates, home, file_text, text, col)
+}
+
+/// The type an item is a member of: `Ring` of `impl<T> Ring<T>` and of `impl Trait for Ring`, else the parent itself.
+fn member_of(parent: &str) -> &str {
+    let Some(rest) = parent.strip_prefix("impl") else { return parent };
+    let rest = rest.rsplit_once(" for ").map_or(rest, |(_, ty)| ty);
+    // Past the impl's own generic parameters: the type is the first name after them.
+    let mut depth = 0i32;
+    let start = rest.char_indices().find(|&(_, c)| {
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            _ => {}
+        }
+        depth == 0 && (c.is_alphabetic() || c == '_')
+    });
+    let rest = start.map_or("", |(i, _)| &rest[i..]);
+    let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':')).unwrap_or(rest.len());
+    rest[..end].rsplit("::").next().unwrap_or_default()
+}
+
+/// Of several members named alike, those of a type `file_text` names: on `event.asset_id` with `MarketEvent` in the
+/// file, its field rather than a field of the same name in a type the file never names.
+fn of_named_types<'a>(items: Vec<&'a Item>, file_text: &str) -> Vec<&'a Item> {
+    if items.len() < 2 {
+        return items;
+    }
+    let named: Vec<&'a Item> = items.iter().copied().filter(|i| names_word(file_text, member_of(&i.parent))).collect();
+    if named.is_empty() {
+        items
+    } else {
+        named
+    }
 }
 
 /// Whether byte `offset` of `text` is in a literal, a comment or an attribute.
@@ -111,11 +147,23 @@ pub(crate) fn other_version(crates: &[Unbuilt], path: &Path) -> bool {
     path.ancestors().filter_map(|a| a.file_name()?.to_str()).any(|dir| crates.iter().any(|c| dir.strip_prefix(&c.package).is_some_and(|rest| rest.starts_with('-'))))
 }
 
-pub(crate) fn answer(crates: &[Unbuilt], line: &str, col: u32) -> Option<Value> {
+/// The items named at `col` of `line` in `crates`; those of crate `home` (the one whose file this is) when it has any.
+pub(crate) fn answer(crates: &[Unbuilt], home: Option<usize>, file_text: &str, line: &str, col: u32) -> Option<Value> {
     let (name, context) = name_at(line, col)?;
+    fn prefer<'a>(items: Vec<&'a Item>, dir: Option<&Path>) -> Vec<&'a Item> {
+        let own: Vec<&'a Item> = items.iter().copied().filter(|i| dir.is_some_and(|d| i.file.starts_with(d))).collect();
+        if own.is_empty() {
+            items
+        } else {
+            own
+        }
+    }
+    let home_dir = home.map(|h| crates[h].dir.as_path());
     let named = crates.iter().flat_map(|c| c.items.iter().map(move |i| (c, i))).filter(|(_, i)| i.name == name);
     let found: Vec<&Item> = match &context {
-        Context::Method => named.map(|(_, i)| i).filter(|i| matches!(i.kind, METHOD | FUNCTION) && !i.parent.is_empty()).collect(),
+        Context::Method => of_named_types(named.map(|(_, i)| i).filter(|i| matches!(i.kind, METHOD | FUNCTION) && !i.parent.is_empty()).collect(), file_text),
+        // `self.inner`: a field of a type, in the crate whose file this is first.
+        Context::Field => of_named_types(prefer(named.map(|(_, i)| i).filter(|i| i.kind == FIELD && !i.parent.is_empty()).collect(), home_dir), file_text),
         // The crate's own name before `::`: an item at the top of that crate; `private::Slot`: one at the top of that module's file;
         // `Ring::<T>::builder`: one in `impl Ring`.
         Context::Of(ty) => named
@@ -126,7 +174,7 @@ pub(crate) fn answer(crates: &[Unbuilt], line: &str, col: u32) -> Option<Value> 
             .map(|(_, i)| i)
             .collect(),
         // An item: a module, type, trait, function, constant or variant, not a field or a local.
-        Context::Bare => named.map(|(_, i)| i).filter(|i| matches!(i.kind, 2 | 5 | 10 | 11 | 12 | 14 | 22 | 23 | 26)).collect(),
+        Context::Bare => prefer(named.map(|(_, i)| i).filter(|i| matches!(i.kind, 2 | 5 | 10 | 11 | 12 | 14 | 22 | 23 | 26)).collect(), home_dir),
     };
     let locations: Vec<Value> = found.iter().take(20).map(|i| json!({ "uri": path_to_uri(&i.file.to_string_lossy()), "range": i.range })).collect();
     match locations.len() {
@@ -138,8 +186,10 @@ pub(crate) fn answer(crates: &[Unbuilt], line: &str, col: u32) -> Option<Value> 
 
 #[derive(Debug, PartialEq)]
 enum Context {
-    /// After a `.`: a method.
+    /// After a `.` and before `(`: a method.
     Method,
+    /// After a `.`, not called: a field.
+    Field,
     /// After `Type::` (generic arguments skipped): an item of that type.
     Of(String),
     Bare,
@@ -164,8 +214,14 @@ fn name_at(line: &str, col: u32) -> Option<(String, Context)> {
     }
     let before: String = chars[..start].iter().collect();
     let before = before.trim_end();
+    let after: String = chars[end..].iter().collect();
+    let called = after.trim_start().starts_with('(') || after.starts_with("::");
     let context = if before.ends_with('.') && !before.ends_with("..") {
-        Context::Method
+        if called {
+            Context::Method
+        } else {
+            Context::Field
+        }
     } else if let Some(path) = before.strip_suffix("::") {
         let ty = last_segment(path);
         if ty.is_empty() {
