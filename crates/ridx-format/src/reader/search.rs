@@ -97,14 +97,23 @@ impl<B: AsRef<[u8]>> IndexReader<B> {
 
     /// Fast ASCII case-insensitive symbol search across definitions using a pre-lowercased query slice.
     pub fn search_symbols_ascii(&self, needle_lower: &[u8]) -> Vec<&DefEntry> {
+        self.search_ascii(needle_lower, true)
+    }
+
+    /// [`Self::search_symbols_ascii`] on the names alone: what a completion's label is filtered by. A path holding the
+    /// query (`p` is in most) matched nearly every definition of the workspace.
+    pub fn search_names_ascii(&self, needle_lower: &[u8]) -> Vec<&DefEntry> {
+        self.search_ascii(needle_lower, false)
+    }
+
+    fn search_ascii(&self, needle_lower: &[u8], paths: bool) -> Vec<&DefEntry> {
         let mut matches = Vec::new();
         for def in self.definitions() {
             if def.kind == DefKind::TyParam as u8 {
                 continue;
             }
             let name = self.get_str(def.name_offset());
-            let path = self.get_str(def.path_offset());
-            if contains_ignore_case_ascii(name, needle_lower) || contains_ignore_case_ascii(path, needle_lower) {
+            if contains_ignore_case_ascii(name, needle_lower) || (paths && contains_ignore_case_ascii(self.get_str(def.path_offset()), needle_lower)) {
                 matches.push(def);
             }
         }

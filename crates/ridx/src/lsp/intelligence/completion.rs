@@ -260,11 +260,12 @@ fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr:
     let mut is_capped = false;
     if let Some(ws) = workspace {
         let current_crate = ws.crate_name_for_file(&file);
-        let ws_symbols = if prefix.is_empty() { ws.search_local_symbols(&prefix) } else { ws.search_symbols(&prefix) };
+        let ws_symbols = if prefix.is_empty() { ws.search_local_symbols(&prefix) } else { ws.search_symbol_names(&prefix) };
         let doc_text = overlay_opt.map(|o| o.text.as_str()).unwrap_or("");
         // The module level the name is typed at: an import goes there (`mod tests { … }` has its own).
         let cursor_byte = overlay_opt.map_or(0, |o| o.line_char_col_to_byte(line_1based, col_1based));
-        let mut public_paths = std::collections::HashMap::new();
+        let mut import_cache = super::completion_import::ImportCache::default();
+        let imported_here = super::completion_import::ImportedAt::new(doc_text, cursor_byte);
         let mut seen_imports = HashSet::new();
 
         for s in ws_symbols {
@@ -294,10 +295,10 @@ fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr:
             let is_same_module = is_same_file || is_symbol_in_current_module(&file, s.file);
             // A name from elsewhere comes with its `use`, by a path that surely reaches it; a name the file already
             // imports (by whatever path) is offered as it is, without a second, clashing import.
-            let import_path = if is_same_module || super::completion_import::name_imported_at(doc_text, cursor_byte, s.name) {
+            let import_path = if is_same_module || imported_here.contains(s.name) {
                 None
             } else {
-                match super::completion_import::import_path(&s, current_crate, &file, ws, &mut public_paths) {
+                match super::completion_import::import_path(&s, current_crate, &file, ws, &mut import_cache) {
                     Some(p) => Some(p),
                     None => continue,
                 }

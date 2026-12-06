@@ -30,14 +30,8 @@ pub(super) fn importable(s: &WorkspaceSymbol<'_>) -> bool {
 }
 
 /// The path a `use` of `s` writes from a file of crate `current_crate`; `None` when no path is known to reach it.
-/// `roots` caches the public path found per definition path.
-pub(super) fn import_path(
-    s: &WorkspaceSymbol<'_>,
-    current_crate: Option<&str>,
-    current_file: &str,
-    ws: &ridx_format::WorkspaceIndex,
-    roots: &mut HashMap<String, Option<String>>,
-) -> Option<String> {
+/// `cache` keeps what was found for the completion's other candidates.
+pub(super) fn import_path(s: &WorkspaceSymbol<'_>, current_crate: Option<&str>, current_file: &str, ws: &ridx_format::WorkspaceIndex, cache: &mut ImportCache) -> Option<String> {
     let first = s.path.split("::").next().unwrap_or("");
     let full = if first == s.crate_name || matches!(first, "std" | "core" | "alloc") { s.path.to_string() } else { format!("{}::{}", s.crate_name, s.path) };
     let (krate, _) = full.split_once("::")?;
@@ -46,11 +40,11 @@ pub(super) fn import_path(
     // A binary (`src/main.rs`, a module of it, a `[[bin]]` path) shares the package's crate name, but its `crate::` is
     // the binary: an item of the package's library is reached through the library, as from another crate, and an
     // item of a binary is seen from nowhere else.
-    let current_in_bin = in_crate && ws.file_in_bin_only(current_file);
+    let current_in_bin = in_crate && cache.in_bin_only(ws, current_file);
     // An item of any binary (this package's or another's) is reached from that binary only.
-    let def_in_bin = ws.file_in_bin_only(&def.to_string_lossy());
+    let def_in_bin = cache.in_bin_only(ws, &def.to_string_lossy());
     let key = format!("{in_crate}:{current_in_bin}:{def_in_bin}:{full}");
-    if let Some(found) = roots.get(&key) {
+    if let Some(found) = cache.roots.get(&key) {
         return found.clone();
     }
     let via_lib = || {
@@ -91,7 +85,7 @@ pub(super) fn import_path(
             path.map(|p| if in_crate { p.replacen(&format!("{krate}::"), "crate::", 1) } else { p })
         }
     };
-    roots.insert(key, found.clone());
+    cache.roots.insert(key, found.clone());
     found
 }
 
@@ -211,11 +205,38 @@ pub(crate) fn name_imported(doc: &str, name: &str) -> bool {
     super::use_tree::level_imports(doc, (0, doc.len()), name)
 }
 
-/// Whether the module level at `cursor` already sees an imported `name`: its own `use`s, and the file's through a
-/// `use super::*;` of an inline module.
-pub(super) fn name_imported_at(doc: &str, cursor: usize, name: &str) -> bool {
-    let level = super::use_tree::level_at(doc, cursor);
-    super::use_tree::level_imports(doc, level, name) || level.0 > 0 && super::use_tree::level_globs_super(doc, level) && name_imported(doc, name)
+/// The names the module level at a cursor already sees imported (its own `use`s, and the file's through a `use super::*;`
+/// of an inline module), read once for a completion: read again for each of
+/// its thousands of candidates, they took about two thirds of a completion of `p` in a 3,000-line file (1.7 s).
+pub(super) struct ImportedAt(std::collections::HashSet<String>);
+
+impl ImportedAt {
+    pub(super) fn new(doc: &str, cursor: usize) -> Self {
+        let level = super::use_tree::level_at(doc, cursor);
+        let mut names = super::use_tree::level_names(doc, level);
+        if level.0 > 0 && super::use_tree::level_globs_super(doc, level) {
+            names.extend(super::use_tree::level_names(doc, (0, doc.len())));
+        }
+        Self(names)
+    }
+
+    pub(super) fn contains(&self, name: &str) -> bool {
+        self.0.contains(name)
+    }
+}
+
+/// What `import_path` learned during one completion: the public path found per definition path, and whether a file
+/// lies in a binary only (asked once per file, not once per candidate).
+#[derive(Default)]
+pub(super) struct ImportCache {
+    roots: HashMap<String, Option<String>>,
+    bin_only: HashMap<String, bool>,
+}
+
+impl ImportCache {
+    fn in_bin_only(&mut self, ws: &ridx_format::WorkspaceIndex, file: &str) -> bool {
+        *self.bin_only.entry(file.to_string()).or_insert_with(|| ws.file_in_bin_only(file))
+    }
 }
 
 /// The byte ranges of the inline modules of `text` (`mod tests { … }`, nested ones too), braces included: what is
@@ -283,8 +304,8 @@ mod tests {
         assert!(name_imported("#[cfg(test)]\nuse a::Foo;\n", "Foo"));
         let tests = "use std::collections::HashSet;\nmod tests {\n    use super::*;\n    use crate::x::Flat;\n    fn t() {}\n}\n";
         let at = tests.find("fn t").unwrap();
-        assert!(name_imported_at(tests, at, "Flat"));
-        assert!(name_imported_at(tests, at, "HashSet"), "the file's import, through `use super::*`");
-        assert!(!name_imported_at(tests, 0, "Flat"));
+        assert!(ImportedAt::new(tests, at).contains("Flat"));
+        assert!(ImportedAt::new(tests, at).contains("HashSet"), "the file's import, through `use super::*`");
+        assert!(!ImportedAt::new(tests, 0).contains("Flat"));
     }
 }
