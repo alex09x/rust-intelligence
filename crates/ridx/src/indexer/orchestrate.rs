@@ -311,6 +311,9 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
     let crate_features = feature_graph.as_ref().map(|fg| &fg.crate_features).unwrap_or(&empty_features);
 
     let sysroot_cas_key = super::manifest::resolve_sysroot_cas_key(&deps_dir, &manifest_file, &driver_bin, effective_target.as_deref());
+    // A check that failed may still have indexed every target: crates with errors as they are, the ones left out behind
+    // them with their last index. The fast path takes the next edit then (`direct::coverage`).
+    let complete = ok || (package.is_none() && super::direct::coverage::every_target_indexed(&manifest_path, &deps_dir, &work_dir));
 
     publish_manifest(ManifestParams {
         variant_id: &variant_id,
@@ -331,9 +334,9 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
         sysroot_cas_key: sysroot_cas_key.as_deref(),
         cargo_lock_hash: final_lock_hash.as_deref(),
         crate_features,
-        complete: ok,
+        complete,
     })?;
-    // What the next edit's dependents are compared with on the fast path (prod-code, issue #7).
+    // What the next edit's dependents are compared with on the fast path (prod-code, issue #7), once every crate was compiled against them.
     if ok {
         super::direct::cutoff::record_after_cargo(&variant_out_dir, &work_dir);
     }

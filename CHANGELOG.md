@@ -4,6 +4,11 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+Verified by the workspace test suite, by two tests that run Cargo on a workspace with a crate that has errors, by the built binary on the workspace where this was found, and on macOS in a workspace built the same way. The index format is unchanged.
+
+### Fixed
+- **A save goes through the fast path after a check that failed but left every crate indexed.** The fast path compiles the edited crates itself and ran only after a Cargo check that exited without an error. In a workspace where a member crate uses a dependency that builds only on Linux, opened on macOS, every check fails, so every save went through Cargo: 21 to 39 s each in the workspace where this was found. A failed check still indexes the crate with errors as it is, and the crates Cargo leaves out behind it keep their last index. The check now counts as complete when every target that `cargo check --workspace --all-targets` compiles has an index, and the fast path takes the next save. Build scripts and targets behind required features are not counted. In that workspace a reindex with nothing changed takes 0.65 s instead of 26 s. In a workspace built the same way, an edit of the module that uses the Linux-only dependency is indexed in 0.16 s, where 0.3.26 ran Cargo again. A target that was never indexed still sends the next save to Cargo, and the run names it on a `Not indexed` line. So does a check limited to one package with `-p`.
+
 ## [0.3.26] - 2026-12-06
 
 Comments only: four comments added in 0.3.25 are reworded. The code, the index format and the behavior are those of 0.3.25.

@@ -12,6 +12,7 @@
 
 pub mod args;
 pub mod config;
+pub(crate) mod coverage;
 pub(crate) mod cutoff;
 pub mod graph;
 pub(crate) mod interface;
@@ -63,11 +64,12 @@ pub fn try_direct_crate_indexing(
 
     // Verify build configuration (Cargo.toml, Cargo.lock, build.rs, options) is unchanged
     let manifest_mtime = verify_build_config_unchanged(work_dir, base_out_dir, opts)?;
-    // A crate that failed in the last check has no sidecar here: neither rebuilt nor seen as changed, it stayed out of
-    // the index for good (review of 3690a98d). Only Cargo builds it.
+    // A crate that failed in the last check without a sidecar here is neither rebuilt nor seen as changed: it would stay
+    // out of the index for good (review of 3690a98d). Only Cargo builds it. A check is complete when it left every
+    // target with its index, built or not (see [`coverage`]).
     let (active_variant, complete) = published_variant(base_out_dir)?;
     if !complete {
-        eprintln!("[ridx-direct] fallback to Cargo: the last check did not build every crate");
+        eprintln!("[ridx-direct] fallback to Cargo: the last check left a target without an index");
         return None;
     }
 
@@ -332,8 +334,8 @@ fn lib_names(target_id: &str, name: &str, env: &HashMap<String, String>) -> Vec<
     names
 }
 
-/// The variant the published manifest names (`variants/<id>`), the index a server reads, and whether its check built
-/// every crate (a manifest from before the flag counts as partial: one Cargo run settles it).
+/// The variant the published manifest names (`variants/<id>`), the index a server reads, and whether its check left
+/// every target indexed (a manifest from before the flag counts as partial: one Cargo run settles it).
 pub(crate) fn published_variant(base_out_dir: &Path) -> Option<(String, bool)> {
     let bytes = fs::read(base_out_dir.join("ridx_manifest.json")).ok()?;
     let m = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
