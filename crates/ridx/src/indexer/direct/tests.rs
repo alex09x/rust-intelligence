@@ -153,6 +153,54 @@ fn test_a_unit_kept_from_another_configuration_is_not_compiled_from_its_argument
     assert!(reindex_with(&root, &driver), "a unit of this configuration is compiled here");
 }
 
+/// Review of PR #24: a bare `name.json` an older driver left, without own sources, beside the current sidecar of the
+/// unit naming the same object is only an alias of it, and sends no save to Cargo.
+#[test]
+fn test_an_old_alias_beside_a_current_sidecar_is_no_unit_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    indexed_workspace(&root, VARIANT);
+    let deps = root.join("target/ridx").join(VARIANT).join(".deps");
+    let mut j: serde_json::Value = serde_json::from_slice(&fs::read(deps.join("w-1.json")).unwrap()).unwrap();
+    j["object_path"] = root.join("target/ridx").join(VARIANT).join("w-1.ridx").display().to_string().into();
+    fs::write(deps.join("w-1.json"), serde_json::to_vec(&j).unwrap()).unwrap();
+    j.as_object_mut().unwrap().remove("own_sources");
+    fs::write(deps.join("w.json"), serde_json::to_vec(&j).unwrap()).unwrap();
+    assert!(reindex(&root), "up to date");
+    fs::remove_file(deps.join("w-1.json")).unwrap();
+    assert!(!reindex(&root), "with the old sidecar alone, Cargo");
+}
+
+/// Review of PR #24: a fallback to Cargo after the fast path compiled a unit leaves that unit's new hashes in place, and a
+/// run stopped before Cargo was done found everything up to date and never came back to the unit that failed.
+#[cfg(unix)]
+#[test]
+fn test_a_fallback_after_a_unit_was_compiled_leaves_the_index_incomplete() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    // `w` builds; `t`, which depends on it, leaves no index.
+    let driver = root.join("half-driver");
+    fs::write(&driver, "#!/bin/sh\ncase \"$*\" in *tests/t.rs*) exit 1;; esac\ntouch \"$RIDX_OUT_DIR/.deps/w-1.json\"\n").unwrap();
+    fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+    indexed_workspace(&root, VARIANT);
+    let test_file = root.join("tests/t.rs");
+    fs::create_dir_all(test_file.parent().unwrap()).unwrap();
+    fs::write(&test_file, "fn t() {}\n").unwrap();
+    let t = serde_json::json!({
+        "name": "t",
+        "compiler_args": ["--crate-name", "t", test_file.display().to_string(), "--test", "--extern", "w=/nowhere/libw.rmeta"],
+        "env": { "CARGO_MANIFEST_DIR": root.display().to_string(), "CARGO_PKG_NAME": "w" },
+        "own_sources": [test_file.display().to_string()],
+        "file_hashes": { test_file.display().to_string(): ridx_format::normalized_source_hash(b"fn t() {}\n") },
+    });
+    fs::write(root.join("target/ridx").join(VARIANT).join(".deps/t-1.json"), serde_json::to_vec(&t).unwrap()).unwrap();
+    fs::write(root.join("src/lib.rs"), "pub fn a() { let _x = 1; }\n").unwrap();
+    assert!(!reindex_with(&root, &driver), "t leaves no index: Cargo");
+    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(root.join("target/ridx/ridx_manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["complete"], false, "the next run goes to Cargo too");
+}
+
 /// Found by the live probe of the change above: `mod missing;` indexed with errors, its integration test left out,
 /// then the line removed again. The test's sidecar lists the lib's file as it imported it, with the hash of the text
 /// before the error, and when it was read first the revert was taken for "up to date" over an index of the broken text.

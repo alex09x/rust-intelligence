@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 pub(super) fn read_units(deps_dir: &Path, work_dir: &Path) -> Option<(Vec<ridx_format::DependencyShardInfo>, Vec<WorkspaceCrateEntry>, HashMap<String, Vec<PathBuf>>)> {
     let mut dep_shards = Vec::new();
     let mut sidecars: Vec<(WorkspaceCrateEntry, Option<String>)> = Vec::new();
+    let mut without_own_sources = HashSet::new();
     for entry in fs::read_dir(deps_dir).ok()?.flatten() {
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("json") {
@@ -42,11 +43,8 @@ pub(super) fn read_units(deps_dir: &Path, work_dir: &Path) -> Option<(Vec<ridx_f
             eprintln!("[ridx-direct] fallback to Cargo: compiler args missing for crate '{crate_name}'");
             return None;
         }
-        // Indexed by an older driver, which listed none of the crate's sources: what it read is not known, and Cargo
-        // indexes it again (see `feature_seed::sidecar_matches_node`).
         if !val.get("own_sources").is_some_and(|v| v.is_array()) {
-            eprintln!("[ridx-direct] fallback to Cargo: '{crate_name}' was indexed by an older driver, which listed none of its sources");
-            return None;
+            without_own_sources.insert(path.clone());
         }
         let file_hashes: HashMap<String, u64> =
             val.get("file_hashes").and_then(|v| v.as_object()).map(|obj| obj.iter().filter_map(|(k, v)| v.as_u64().map(|h| (k.clone(), h))).collect()).unwrap_or_default();
@@ -59,6 +57,13 @@ pub(super) fn read_units(deps_dir: &Path, work_dir: &Path) -> Option<(Vec<ridx_f
     }
     // On BTCR an edit of one file compiled 53 sidecars, each of the ~20 units two or three times over.
     let (units, aliases) = group_by_unit(sidecars);
+    // A unit an older driver indexed listed none of the crate's sources: what it read is not known, and Cargo indexes it
+    // again (see `feature_seed::sidecar_matches_node`). A bare `name.json` such a driver left beside a current unit's
+    // sidecar is only an alias of it (review of PR #24).
+    if let Some(old) = units.iter().find(|u| without_own_sources.contains(&u.5)) {
+        eprintln!("[ridx-direct] fallback to Cargo: '{}' was indexed by an older driver, which listed none of its sources", old.1);
+        return None;
+    }
     Some((dep_shards, units, aliases))
 }
 

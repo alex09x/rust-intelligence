@@ -15,7 +15,8 @@
 //! about a second.
 
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -34,15 +35,29 @@ pub(crate) struct ExpectedUnit {
 /// PR #24): how many were compiled without `--test` and how many with it.
 pub(crate) type Indexed = HashMap<(String, String, PathBuf), (usize, usize)>;
 
+/// The features a check selects (`--features`, `--no-default-features`, `--all-features`).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Selection<'a> {
+    pub(crate) features: Option<&'a str>,
+    pub(crate) no_default: bool,
+    pub(crate) all: bool,
+}
+
 /// Whether each unit the check of `manifest_path`'s workspace compiles has a sidecar in `deps_dir`; the first ones
 /// without are named. `false` when the targets or the sidecars cannot be read.
-pub(crate) fn every_target_indexed(manifest_path: &Path, deps_dir: &Path, work_dir: &Path) -> bool {
+pub(crate) fn every_target_indexed(manifest_path: &Path, deps_dir: &Path, work_dir: &Path, selection: Selection) -> bool {
     let output = Command::new("cargo").args(["metadata", "--format-version", "1", "--no-deps", "--manifest-path"]).arg(manifest_path).output();
     let Some(metadata) = output.ok().filter(|o| o.status.success()).and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()) else { return false };
     let Some((_, units, _)) = super::units::read_units(deps_dir, work_dir) else { return false };
     let mut indexed = Indexed::new();
-    for (_, name, args, env, ..) in &units {
+    for (_, name, args, env, _, sidecar) in &units {
         let (Some(root), Some(package)) = (crate_root(args, work_dir), env.get("CARGO_PKG_NAME")) else { continue };
+        // Kept from another configuration behind a crate that did not build: an edit of a workspace crate its package
+        // depends on now, absent from its `--extern`s, would not reach it on the fast path (review of PR #24).
+        let side = fs::read(sidecar).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or_default();
+        if side.get("kept_from").is_some() && !names_its_workspace_dependencies(&metadata, package, &side, args) {
+            continue;
+        }
         let counts = indexed.entry((package.clone(), name.clone(), root)).or_default();
         if args.iter().any(|a| a == "--test") {
             counts.1 += 1;
@@ -50,7 +65,7 @@ pub(crate) fn every_target_indexed(manifest_path: &Path, deps_dir: &Path, work_d
             counts.0 += 1;
         }
     }
-    let expected = expected_units(&metadata);
+    let expected = expected_units(&metadata, selection);
     let missing = missing_units(&expected, &indexed);
     for unit in missing.iter().take(3) {
         eprintln!("  Not indexed    : `{}` of {}{}", unit.target, unit.package, if unit.test == Some(true) { " as a test" } else { "" });
@@ -58,17 +73,64 @@ pub(crate) fn every_target_indexed(manifest_path: &Path, deps_dir: &Path, work_d
     missing.is_empty()
 }
 
+/// Whether a unit's arguments name an `--extern` for each workspace crate its package depends on now (dev
+/// dependencies for a test, an example or a bench; an optional or platform-specific dependency is not checked).
+pub(crate) fn names_its_workspace_dependencies(metadata: &Value, package: &str, sidecar: &Value, args: &[String]) -> bool {
+    let packages = metadata["packages"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let Some(pkg) = packages.iter().find(|p| p["name"] == package) else { return true };
+    let dev = args.iter().any(|a| a == "--test") || matches!(sidecar["target_kind"].as_str(), Some("test" | "bench" | "example"));
+    fn lib_of(dep: &Value) -> Option<&str> {
+        let not_lib = |k: &Value| matches!(k.as_str(), Some("bin" | "test" | "bench" | "example" | "custom-build"));
+        dep["targets"].as_array().into_iter().flatten().find(|t| !t["kind"].as_array().into_iter().flatten().any(not_lib)).and_then(|t| t["name"].as_str())
+    }
+    let deps = pkg["dependencies"].as_array().into_iter().flatten();
+    deps.filter(|d| (d["kind"].is_null() || (dev && d["kind"] == "dev")) && d["optional"] != true && d["target"].is_null()).all(|d| {
+        let Some(lib) = packages.iter().find(|p| p["name"] == d["name"]).and_then(lib_of) else { return true };
+        let name = d["rename"].as_str().unwrap_or(lib).replace('-', "_");
+        args.iter().any(|a| a.starts_with(&format!("{name}=")))
+    })
+}
+
+/// The features of a workspace `package` a check with `selection` turns on, `None` for every one: `default` unless
+/// turned off, the requested ones, and what each of those enables in turn.
+fn enabled_features(package: &Value, selection: Selection) -> Option<HashSet<String>> {
+    if selection.all {
+        return None;
+    }
+    let (name, table) = (package["name"].as_str().unwrap_or_default(), &package["features"]);
+    let mut on: Vec<String> = Vec::new();
+    if !selection.no_default && table.get("default").is_some() {
+        on.push("default".into());
+    }
+    for f in selection.features.unwrap_or_default().split([',', ' ']).filter(|f| !f.is_empty()) {
+        match f.split_once('/') {
+            Some((pkg, feat)) if pkg == name => on.push(feat.to_string()),
+            Some(_) => {}
+            None => on.push(f.to_string()),
+        }
+    }
+    let mut seen = HashSet::new();
+    while let Some(f) = on.pop() {
+        if seen.insert(f.clone()) {
+            on.extend(table[&f].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|e| !e.starts_with("dep:") && !e.contains('/')).map(str::to_string));
+        }
+    }
+    Some(seen)
+}
+
 /// The units of the workspace's targets, from `cargo metadata --no-deps`. A build script is left out (an edit of one
-/// goes to Cargo), and so is a target with required features, which Cargo checks only when they are on (see
+/// goes to Cargo), and so is a target whose required features the check does not turn on (see
 /// [`crate::indexer::required_features`]).
-pub(crate) fn expected_units(metadata: &Value) -> Vec<ExpectedUnit> {
+pub(crate) fn expected_units(metadata: &Value, selection: Selection) -> Vec<ExpectedUnit> {
     let mut units = Vec::new();
     for package in metadata["packages"].as_array().into_iter().flatten() {
+        let enabled = enabled_features(package, selection);
         for target in package["targets"].as_array().into_iter().flatten() {
             let kinds: Vec<&str> = target["kind"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            let required = target["required-features"].as_array().is_some_and(|f| !f.is_empty());
+            let required = target["required-features"].as_array().into_iter().flatten().filter_map(Value::as_str);
+            let skipped = enabled.as_ref().is_some_and(|on| required.clone().any(|f| !f.contains('/') && !on.contains(f)));
             let (Some(name), Some(src)) = (target["name"].as_str(), target["src_path"].as_str()) else { continue };
-            if required || kinds.contains(&"custom-build") {
+            if skipped || kinds.contains(&"custom-build") {
                 continue;
             }
             let unit = |test| ExpectedUnit { package: package["name"].as_str().unwrap_or_default().to_string(), target: name.to_string(), root: canonical(Path::new(src)), test };
@@ -86,8 +148,9 @@ pub(crate) fn expected_units(metadata: &Value) -> Vec<ExpectedUnit> {
     units
 }
 
-/// The units of `expected` without a sidecar among `indexed`. A library or binary's test unit under `harness = false` is
-/// compiled without `--test`: a second unit without it stands for one.
+/// The units of `expected` without a sidecar among `indexed`. A library or binary's test unit is one compiled with
+/// `--test`: a second unit without it may be the library built again as a build dependency (review of PR #24), so one
+/// under `harness = false` is not told apart, and its next save goes to Cargo.
 pub(crate) fn missing_units<'a>(expected: &'a [ExpectedUnit], indexed: &Indexed) -> Vec<&'a ExpectedUnit> {
     expected
         .iter()
@@ -95,7 +158,7 @@ pub(crate) fn missing_units<'a>(expected: &'a [ExpectedUnit], indexed: &Indexed)
             let (plain, tests) = indexed.get(&(u.package.clone(), u.target.replace('-', "_"), u.root.clone())).copied().unwrap_or_default();
             match u.test {
                 Some(false) => plain == 0,
-                Some(true) => tests == 0 && plain < 2,
+                Some(true) => tests == 0,
                 None => plain + tests == 0,
             }
         })

@@ -274,14 +274,27 @@ pub fn try_direct_crate_indexing(
         outcome
     };
     let cutoff = cutoff::Cutoff::new(&crate_map, &initial_changed, &dependencies_of, &rdeps_of, views::Records::new(&direct_dir), work_dir);
-    let left_out = graph::run_in_parallel(&sorted_target_ids, &dependencies_of, graph::direct_jobs(), |t| cutoff.visit(t, &compile))?;
+    // Units compiled before a fallback have their new hashes: a run stopped before Cargo is done would find them up to
+    // date and never come back to the unit refused here (review of PR #24). The next run goes to Cargo.
+    let fall_back = || {
+        if compiled.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            mark_incomplete(base_out_dir);
+        }
+    };
+    let Some(left_out) = graph::run_in_parallel(&sorted_target_ids, &dependencies_of, graph::direct_jobs(), |t| cutoff.visit(t, &compile)) else {
+        fall_back();
+        return None;
+    };
     if !left_out.is_empty() {
         let mut left_out: Vec<String> = left_out.into_iter().collect();
         left_out.sort();
         eprintln!("[ridx-direct] not compiled, a dependency has errors: {}", left_out.join(", "));
     }
 
-    let ws = WorkspaceIndex::open(variant_out_dir).ok()?;
+    let Ok(ws) = WorkspaceIndex::open(variant_out_dir) else {
+        fall_back();
+        return None;
+    };
     let stats = ws.stats();
     let manifest_file = base_out_dir.join("ridx_manifest.json");
     let deps_dir = variant_out_dir.join(".deps");
@@ -317,7 +330,10 @@ pub fn try_direct_crate_indexing(
         complete: true,
     };
 
-    publish_manifest(params).ok()?;
+    if publish_manifest(params).is_err() {
+        fall_back();
+        return None;
+    }
 
     let dur = start.elapsed().as_secs_f64() * 1000.0;
     let compiled = compiled.into_inner();
@@ -338,6 +354,16 @@ fn lib_names(target_id: &str, name: &str, env: &HashMap<String, String>) -> Vec<
         names.extend([pkg.clone(), pkg.replace('-', "_")]);
     }
     names
+}
+
+/// Marks the published manifest as not complete, so the next run goes to Cargo.
+fn mark_incomplete(base_out_dir: &Path) {
+    let path = base_out_dir.join("ridx_manifest.json");
+    let Some(mut m) = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else { return };
+    m["complete"] = serde_json::Value::Bool(false);
+    if let Ok(bytes) = serde_json::to_vec_pretty(&m) {
+        let _ = super::replace_file::write_replacing(&path, &bytes);
+    }
 }
 
 /// The variant the published manifest names (`variants/<id>`), the index a server reads, and whether its check left
