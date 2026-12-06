@@ -16,6 +16,7 @@ pub(crate) mod coverage;
 pub(crate) mod cutoff;
 pub mod graph;
 pub(crate) mod interface;
+pub(crate) mod unit_plan;
 pub(crate) mod units;
 pub(crate) mod views;
 

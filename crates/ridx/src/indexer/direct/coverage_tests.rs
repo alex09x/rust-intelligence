@@ -8,7 +8,7 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-use super::{expected_units, missing_units, names_its_workspace_dependencies, Indexed, Selection};
+use super::{blocked_packages, expected_units, missing_units, names_its_workspace_dependencies, Indexed, Selection};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -36,6 +36,25 @@ fn test_each_target_is_expected_as_a_check_of_all_targets_compiles_it() {
     assert_eq!(units, expected.map(|(t, test)| (t.to_string(), test)), "no build script, no target behind required features");
 }
 
+/// A package depending on a crate that does not build on this platform, or on such a package, cannot build here: a new
+/// binary of it, never indexed, sent every save to Cargo (26 to 38 s on the workspace where this was found).
+#[test]
+fn test_packages_behind_a_crate_that_does_not_build_here_are_blocked() {
+    let package =
+        |name: &str, deps: &[(&str, Option<&str>)]| json!({ "name": name, "dependencies": deps.iter().map(|(d, k)| json!({ "name": d, "kind": k })).collect::<Vec<_>>() });
+    let metadata = json!({ "packages": [
+        package("server", &[("shm-api", None), ("tokio", None)]),
+        package("archive-tool", &[("server", None)]),
+        package("tool", &[("server", Some("dev"))]),
+        package("util", &[("tokio", None)]),
+        package("app", &[("util", None)]),
+    ]});
+    let mut blocked: Vec<String> = blocked_packages(&metadata, &["shm_api".to_string(), "ringfire".to_string()]).into_iter().collect();
+    blocked.sort();
+    assert_eq!(blocked, ["archive-tool", "server", "tool"]);
+    assert!(blocked_packages(&metadata, &[]).is_empty());
+}
+
 /// Review of PR #24: a target behind required features the check turns on is one Cargo builds.
 #[test]
 fn test_a_target_behind_features_the_check_turns_on_is_expected() {
@@ -44,8 +63,8 @@ fn test_a_target_behind_features_the_check_turns_on_is_expected() {
     let count = |s: Selection| expected_units(&metadata, s).len();
     assert_eq!(count(Selection::default()), 1, "`default` turns on `std`, which turns on `x`");
     assert_eq!(count(Selection { no_default: true, ..Selection::default() }), 0);
-    assert_eq!(count(Selection { no_default: true, features: Some("y,core/x"), all: false }), 1, "asked for by the package's name");
-    assert_eq!(count(Selection { no_default: true, all: true, features: None }), 1);
+    assert_eq!(count(Selection { no_default: true, features: Some("y,core/x"), ..Selection::default() }), 1, "asked for by the package's name");
+    assert_eq!(count(Selection { no_default: true, all: true, ..Selection::default() }), 1);
 }
 
 /// Review of PR #24: a unit kept from another configuration has an `--extern` for each workspace crate its package

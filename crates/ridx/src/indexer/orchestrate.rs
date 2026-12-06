@@ -312,8 +312,8 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
 
     let sysroot_cas_key = super::manifest::resolve_sysroot_cas_key(&deps_dir, &manifest_file, &driver_bin, effective_target.as_deref());
     // A failed check that left every target indexed (some with errors, some with their last index) is complete too.
-    let selection = super::direct::coverage::Selection { features: features.as_deref(), no_default: no_default_features, all: all_features };
-    let complete = ok || (package.is_none() && super::direct::coverage::every_target_indexed(&manifest_path, &deps_dir, &work_dir, selection));
+    let selection = super::direct::coverage::Selection { features: features.as_deref(), no_default: no_default_features, all: all_features, target: target.as_deref() };
+    let complete = ok || (package.is_none() && super::direct::coverage::every_target_indexed(&manifest_path, &deps_dir, &work_dir, selection, &stand_ins));
 
     publish_manifest(ManifestParams {
         variant_id: &variant_id,
