@@ -114,9 +114,12 @@ impl WorkspaceIndex {
         let stored = Path::new(reader.get_file(fid));
         if stored.components().any(|c| c == Component::ParentDir) {
             let stored_abs = base.filter(|_| stored.is_relative()).map_or_else(|| stored.to_path_buf(), |b| b.join(stored));
+            // Not on disk is a missing path; any other failure to resolve `p` (a directory it may not read) proves
+            // nothing (review of PR #22, round 7).
+            let missing = || std::fs::symlink_metadata(p).is_err_and(|e| matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory));
             let same = match resolve_cached(p) {
                 Some(on_disk) => resolve_cached(&stored_abs).is_some_and(|s| s == on_disk),
-                None => normalize_path(&stored_abs) == normalize_path(p),
+                None => missing() && normalize_path(&stored_abs) == normalize_path(p),
             };
             if !same {
                 return None;

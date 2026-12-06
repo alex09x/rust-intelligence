@@ -287,8 +287,23 @@ fn test_includer_spellings_with_dot_and_through_a_missing_directory() {
     std::fs::create_dir_all(base.join("ws/links")).unwrap();
     std::os::unix::fs::symlink(base.join("other/core"), base.join("ws/links/core")).unwrap();
     let linked = write_shard(&base.join("shards"), "linked", &[("links/core/src/../../../src/api/unsaved_link.rs", "later", 1)]);
-    let ws = workspace(&[(root, Some(ws_str), false), (linked, Some(&file("links/core")), false)], ws_str);
+    let ws = workspace(&[(root.clone(), Some(ws_str), false), (linked, Some(&file("links/core")), false)], ws_str);
     assert_eq!(ws.reader_indices_for_file(&file("src/api/unsaved_link.rs")), vec![1], "not on disk, through a link: its lexical reading");
+
+    // Round 7: a file that cannot be resolved for another reason (a directory it may not read) is not "not on disk".
+    use std::os::unix::fs::PermissionsExt;
+    let locked = base.join("ws/locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(locked.join("x.rs"), "").unwrap();
+    let blocked = write_shard(&base.join("shards"), "blocked", &[("crates/c/src/../../../locked/x.rs", "run", 1)]);
+    let ws = workspace(&[(root, Some(ws_str), false), (blocked, Some(&file("crates/c")), false)], ws_str);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let enforced = std::fs::read_dir(&locked).is_err(); // not when the tests run as root
+    let readers = ws.reader_indices_for_file(&file("locked/x.rs"));
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if enforced {
+        assert_eq!(readers, vec![0], "unreadable is no lexical match");
+    }
 }
 
 #[test]
