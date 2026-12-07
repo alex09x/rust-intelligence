@@ -72,7 +72,7 @@ pub(crate) fn step(
             session.note_change(&built.root);
             continue;
         }
-        let Some(ws) = built.index.take().and_then(|ws| mr.replace_index(&built.root, ws)) else {
+        let Some(ws) = built.index.take().and_then(|ws| mr.replace_with_session(&built.root, ws)) else {
             let _ = std::fs::remove_dir_all(&built.dir);
             continue;
         };
@@ -117,7 +117,14 @@ fn still_open(buffers: &[Snapshot], ov: &crate::overlay::OverlayManager) -> bool
 }
 
 fn back_to_published(mr: &mut super::MultiRootWorkspace, ov: &mut crate::overlay::OverlayManager, root: &Path) -> bool {
-    let opened = mr.take_ready(root).map_or_else(|| ridx_format::WorkspaceIndex::open(root), Ok);
+    // The index a run opened for it, else the one kept while the session answered, brought up to date (a look at its
+    // manifest when nothing changed), else one opened here.
+    let kept = mr.take_published(root);
+    let opened = match (mr.take_ready(root), kept) {
+        (Some(ws), _) => Ok(ws),
+        (None, Some(mut ws)) => ws.reload_manifest_if_modified().map(|_| ws).or_else(|_| ridx_format::WorkspaceIndex::open(root)),
+        (None, None) => ridx_format::WorkspaceIndex::open(root),
+    };
     let Some(ws) = opened.ok().and_then(|ws| mr.replace_index(root, ws)) else { return false };
     super::rebase_open_buffers(ws, ov);
     true

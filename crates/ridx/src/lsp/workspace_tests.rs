@@ -154,3 +154,37 @@ fn test_source_hash_for_file_and_new_with_source_hash() {
     assert_eq!((ov3.compiled_text.as_deref(), ov3.disk_text.as_deref()), (None, Some(diverged)));
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+/// In Zed on a workspace of 1,090 crates a save stalled every request for 2.2 s: the session index of the edited buffer
+/// gave way to the published index, opened again on the server loop. It is kept while a session answers instead.
+#[test]
+fn test_the_published_index_is_kept_while_a_session_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("w/src/lib.rs");
+    let file = file.to_str().unwrap();
+    let index = |at: &Path, hash: u64| {
+        std::fs::create_dir_all(at).unwrap();
+        let mut w = ridx_format::IndexWriter::new("demo", "0.1.0");
+        w.get_or_insert_file(file);
+        w.add_file_hash(file, hash);
+        w.write_to(&mut std::fs::File::create(at.join("demo.ridx")).unwrap()).unwrap();
+        WorkspaceIndex::open(at).unwrap()
+    };
+    let root = dir.path().join("w");
+    index(&root.join("target/ridx"), 1);
+    let root = root.canonicalize().unwrap();
+    let mut mr = MultiRootWorkspace::new();
+    mr.open_from_folders(std::slice::from_ref(&root));
+    assert_eq!(mr.source_hash_for_file(file), Some(1));
+
+    assert!(mr.replace_with_session(&root, index(&dir.path().join("s1"), 2)).is_some());
+    assert!(mr.replace_with_session(&root, index(&dir.path().join("s2"), 3)).is_some());
+    assert_eq!(mr.source_hash_for_file(file), Some(3), "the latest session answers");
+    let kept = mr.take_published(&root).expect("the published index is kept");
+    assert_eq!(kept.source_hash_for_file(file), Some(1), "the published one, not the first session's");
+    assert!(mr.take_published(&root).is_none(), "taken once");
+
+    assert!(mr.replace_with_session(&root, index(&dir.path().join("s3"), 4)).is_some());
+    assert!(mr.remove_root(&root));
+    assert!(mr.take_published(&root).is_none(), "a removed root keeps nothing");
+}
