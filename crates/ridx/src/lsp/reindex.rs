@@ -254,6 +254,9 @@ impl Reindexer {
             // The run's output goes to `target/ridx/reindex.log`: why a crate did not build stays readable.
             let log = root.join(REINDEX_LOG);
             let _ = log.parent().map(std::fs::create_dir_all);
+            // The run before keeps its log: saves a few seconds apart start a run as one ends, and why that one was slow
+            // was gone by the time anyone looked.
+            let _ = std::fs::rename(&log, log.with_file_name("reindex.prev.log"));
             let out = std::fs::File::create(&log).map_or_else(|_| Stdio::null(), Stdio::from);
             let ok = index_command(&exe, &root).stderr(out).status().is_ok_and(|s| s.success());
             let msg = format!("reindexed {} in {:.1} s ({}; log {})", root.display(), started.elapsed().as_secs_f64(), if ok { "ok" } else { "failed" }, log.display());
