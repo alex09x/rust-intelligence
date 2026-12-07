@@ -134,3 +134,35 @@ fn test_an_index_opened_off_the_loop_is_loaded_in_place_of_opening_one() {
     reload_changed_index(&mut out, &mut lifecycle, &mut mr, &mut ov).unwrap();
     assert_eq!((mr.len(), refreshes(&out)), (1, 1), "loaded once; one for no root is dropped");
 }
+
+/// On a workspace of 1,090 crates a request stalled 0.5 s after each reindex: the run published its index and, while it
+/// opened it for the server, a request found the manifest changed and reloaded the index on the loop. A root this
+/// server's run is reindexing is not reloaded on a request; its run brings the index.
+#[test]
+fn test_a_root_being_reindexed_is_not_reloaded_on_a_request() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("w/target/ridx")).unwrap();
+    let root = dir.path().join("w").canonicalize().unwrap();
+    let file = root.join("src/lib.rs");
+    let file = file.to_str().unwrap();
+    let idx = root.join("target/ridx/demo.ridx");
+    write_index(&idx, file, 1);
+
+    let mut lifecycle = LifecycleManager::new();
+    let init = json!({ "params": { "capabilities": { "workspace": { "inlayHint": { "refreshSupport": true } } } } });
+    lifecycle.handle_initialize(&init).unwrap();
+    let mut mr = MultiRootWorkspace::new();
+    mr.open_from_folders(std::slice::from_ref(&root));
+    let mut ov = OverlayManager::new();
+
+    lifecycle.reindex.mark_running(&root);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    write_index(&idx, file, 2);
+    let mut out = Vec::new();
+    reload_changed_index(&mut out, &mut lifecycle, &mut mr, &mut ov).unwrap();
+    assert_eq!((mr.source_hash_for_file(file), refreshes(&out)), (Some(1), 0), "its run is going: not reloaded here");
+
+    lifecycle.reindex = crate::lsp::reindex::Reindexer::new();
+    reload_changed_index(&mut out, &mut lifecycle, &mut mr, &mut ov).unwrap();
+    assert_eq!((mr.source_hash_for_file(file), refreshes(&out)), (Some(2), 1), "no run: reloaded");
+}

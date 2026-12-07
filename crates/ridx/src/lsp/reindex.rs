@@ -93,6 +93,18 @@ impl Reindexer {
         taken.into_iter().map(|(r, _)| r).collect()
     }
 
+    /// Whether a run of `root` is going: the index it publishes comes opened with its end (`take_opened`), and reloading
+    /// it on a request meanwhile, once the run published it and while it opened it, read every shard on the loop (0.5 s
+    /// on a workspace of 1,090 crates).
+    pub fn is_running(&self, root: &Path) -> bool {
+        self.roots.lock().unwrap_or_else(|e| e.into_inner()).get(root).is_some_and(|st| st.running_since.is_some())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_running(&self, root: &Path) {
+        self.roots.lock().unwrap_or_else(|e| e.into_inner()).entry(root.to_path_buf()).or_default().running_since = Some(SystemTime::now());
+    }
+
     /// The indexes the runs of `finished` opened, to load in place of opening them on the server loop.
     pub fn take_opened(&self, finished: &[PathBuf]) -> Vec<(PathBuf, ridx_format::WorkspaceIndex)> {
         let mut roots = self.roots.lock().unwrap_or_else(|e| e.into_inner());

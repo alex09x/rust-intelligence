@@ -56,7 +56,8 @@ pub(crate) fn reload_changed_index<W: Write>(
         super::rebase_open_buffers(ws, ov);
         any_reloaded = true;
     }
-    for ws in mr.all_workspaces_mut() {
+    // Not a root this server's run is reindexing: the run brings its index opened.
+    for ws in mr.workspaces_mut_except(|root| lifecycle.reindex.is_running(root)) {
         any_reloaded |= sync_reloaded_index(ws, ov);
     }
     refresh_after_load(writer, lifecycle, any_reloaded)

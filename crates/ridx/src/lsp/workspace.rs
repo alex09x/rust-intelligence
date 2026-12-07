@@ -67,6 +67,11 @@ impl MultiRootWorkspace {
         Some(self.ready.swap_remove(at).1)
     }
 
+    /// The indexes of the roots `held` does not hold back.
+    pub fn workspaces_mut_except(&mut self, held: impl Fn(&Path) -> bool) -> impl Iterator<Item = &mut WorkspaceIndex> {
+        self.roots.iter_mut().filter(move |(r, _)| !held(r)).map(|(_, ws)| ws)
+    }
+
     /// Loads every index opened off the loop for a root it has; returns those it loaded.
     pub fn load_ready(&mut self) -> Vec<&WorkspaceIndex> {
         let ready = std::mem::take(&mut self.ready);
