@@ -69,8 +69,11 @@ pub(crate) fn rebase_open_buffers(ws: &WorkspaceIndex, overlay_mgr: &mut crate::
 }
 
 pub(crate) fn sync_reloaded_index(ws: &mut WorkspaceIndex, overlay_mgr: &mut crate::overlay::OverlayManager) -> bool {
+    let started = std::time::Instant::now();
     if let Ok(true) = ws.reload_manifest_if_modified() {
         rebase_open_buffers(ws, overlay_mgr);
+        let root = ws.workspace_root().map_or_else(|| "?".to_string(), |r| r.display().to_string());
+        logger::log_info(&format!("reloaded the index of {root}, changed on disk, in {} ms", started.elapsed().as_millis()));
         true
     } else {
         false

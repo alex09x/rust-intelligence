@@ -119,14 +119,16 @@ fn still_open(buffers: &[Snapshot], ov: &crate::overlay::OverlayManager) -> bool
 fn back_to_published(mr: &mut super::MultiRootWorkspace, ov: &mut crate::overlay::OverlayManager, root: &Path) -> bool {
     // The index a run opened for it, else the one kept while the session answered, brought up to date (a look at its
     // manifest when nothing changed), else one opened here.
+    let started = std::time::Instant::now();
     let kept = mr.take_published(root);
-    let opened = match (mr.take_ready(root), kept) {
-        (Some(ws), _) => Ok(ws),
-        (None, Some(mut ws)) => ws.reload_manifest_if_modified().map(|_| ws).or_else(|_| ridx_format::WorkspaceIndex::open(root)),
-        (None, None) => ridx_format::WorkspaceIndex::open(root),
+    let (opened, how) = match (mr.take_ready(root), kept) {
+        (Some(ws), _) => (Ok(ws), "the one its run opened"),
+        (None, Some(mut ws)) => (ws.reload_manifest_if_modified().map(|_| ws).or_else(|_| ridx_format::WorkspaceIndex::open(root)), "the one kept"),
+        (None, None) => (ridx_format::WorkspaceIndex::open(root), "opened here"),
     };
     let Some(ws) = opened.ok().and_then(|ws| mr.replace_index(root, ws)) else { return false };
     super::rebase_open_buffers(ws, ov);
+    super::logger::log_info(&format!("back to the published index of {} ({how}) in {} ms", root.display(), started.elapsed().as_millis()));
     true
 }
 
