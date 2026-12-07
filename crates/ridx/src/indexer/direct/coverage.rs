@@ -47,10 +47,12 @@ pub(crate) struct Selection<'a> {
 
 /// Whether each unit the check of `manifest_path`'s workspace compiles has a sidecar in `deps_dir`; the first ones
 /// without are named. `false` when the targets or the sidecars cannot be read. A target of a package that cannot build
-/// here (see [`blocked_packages`]; `stand_ins`, the crates that do not build on this platform) is not waited for.
-pub(crate) fn every_target_indexed(manifest_path: &Path, deps_dir: &Path, work_dir: &Path, selection: Selection, stand_ins: &[String]) -> bool {
+/// here (see [`blocked_packages`]; `stand_ins`, the crates that do not build on this platform) is not waited for, and the
+/// packages whose libraries and binaries cannot are recorded in `record` (see [`NOT_BUILT_HERE`]).
+pub(crate) fn every_target_indexed(manifest_path: &Path, deps_dir: &Path, work_dir: &Path, selection: Selection, stand_ins: &[String], record: &Path) -> bool {
     let output = Command::new("cargo").args(["metadata", "--format-version", "1", "--no-deps", "--manifest-path"]).arg(manifest_path).output();
     let Some(metadata) = output.ok().filter(|o| o.status.success()).and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()) else { return false };
+    record_not_built_here(&metadata, stand_ins, record);
     let Some((_, units, _)) = super::units::read_units(deps_dir, work_dir) else { return false };
     let mut sidecars: Vec<(Key, bool, &[String], Value)> = Vec::new();
     for (_, name, args, env, _, sidecar) in &units {
@@ -100,14 +102,43 @@ pub(crate) fn every_target_indexed(manifest_path: &Path, deps_dir: &Path, work_d
     missing.is_empty()
 }
 
+/// The file beside the manifest that names the directories of the packages whose libraries and binaries cannot build
+/// here, written by a check that left them out. The fast path does not send an edit of theirs to Cargo, which leaves
+/// them out as well: an edit of a binary being written in such a package cost a whole `cargo check` (30 s) each save.
+pub(crate) const NOT_BUILT_HERE: &str = "not_built_here.json";
+
 /// The workspace packages that cannot build here: those depending on a crate in `stand_ins` (it did not build on this
 /// platform, a Linux-only one on macOS, and its uses are unresolved), and those depending on them in turn. Cargo leaves
 /// a target of theirs out on every check here, so one never indexed sent every save to Cargo for nothing.
 pub(crate) fn blocked_packages(metadata: &Value, stand_ins: &[String]) -> HashSet<String> {
+    blocked_by(metadata, stand_ins, true)
+}
+
+/// Records in `record` the directories of the packages whose libraries and binaries cannot build here: their normal
+/// dependencies lead to a crate of `stand_ins` (one led there by a dev-dependency only still builds them).
+fn record_not_built_here(metadata: &Value, stand_ins: &[String], record: &Path) {
+    let blocked = blocked_by(metadata, stand_ins, false);
+    let packages = metadata["packages"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let dirs: Vec<PathBuf> = packages
+        .iter()
+        .filter(|p| p["name"].as_str().is_some_and(|n| blocked.contains(n)))
+        .filter_map(|p| Some(canonical(Path::new(p["manifest_path"].as_str()?).parent()?)))
+        .collect();
+    if !dirs.is_empty() {
+        let _ = fs::write(record, serde_json::to_vec(&dirs).unwrap_or_default());
+    }
+}
+
+/// The package directories `record` names (none without it).
+pub(crate) fn not_built_here(record: &Path) -> Vec<PathBuf> {
+    fs::read(record).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn blocked_by(metadata: &Value, stand_ins: &[String], dev: bool) -> HashSet<String> {
     let packages = metadata["packages"].as_array().map(Vec::as_slice).unwrap_or_default();
     let deps_of = |p: &Value| -> Vec<String> {
         let deps = p["dependencies"].as_array().into_iter().flatten();
-        deps.filter(|d| d["kind"].is_null() || d["kind"] == "dev").filter_map(|d| d["name"].as_str().map(str::to_string)).collect()
+        deps.filter(|d| d["kind"].is_null() || (dev && d["kind"] == "dev")).filter_map(|d| d["name"].as_str().map(str::to_string)).collect()
     };
     let name_of = |p: &Value| p["name"].as_str().unwrap_or_default().to_string();
     let mut blocked: HashSet<String> = packages.iter().filter(|p| deps_of(p).iter().any(|d| stand_ins.contains(&d.replace('-', "_")))).map(name_of).collect();

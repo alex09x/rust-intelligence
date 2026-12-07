@@ -153,6 +153,34 @@ fn test_a_unit_kept_from_another_configuration_is_not_compiled_from_its_argument
     assert!(reindex_with(&root, &driver), "a unit of this configuration is compiled here");
 }
 
+/// A workspace whose packages need a Linux-only crate, opened on macOS: a binary being written in one of them, and a unit
+/// kept from another configuration, sent every save to Cargo (30 s), which leaves them out as well. A package the last
+/// check recorded as not built here keeps its index on the fast path, and no driver runs for it.
+#[test]
+fn test_a_package_that_cannot_build_here_sends_no_edit_to_cargo() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let record = root.join("target/ridx").join(super::coverage::NOT_BUILT_HERE);
+    indexed_workspace(&root, VARIANT);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::create_dir_all(root.join("src/bin")).unwrap();
+    fs::write(root.join("src/bin/new_tool.rs"), "fn main() {}\n").unwrap();
+    assert!(!reindex(&root), "a new file no unit reads goes to Cargo");
+    fs::write(&record, serde_json::to_vec(&[&root]).unwrap()).unwrap();
+    assert!(reindex(&root), "not in a package that cannot build here: up to date");
+
+    let mut shard = ridx_format::IndexWriter::new("w", "0.1.0");
+    shard.write_to(&mut fs::File::create(root.join("target/ridx").join(VARIANT).join("w-1.ridx")).unwrap()).unwrap();
+    let sidecar = root.join("target/ridx").join(VARIANT).join(".deps/w-1.json");
+    let mut j: serde_json::Value = serde_json::from_slice(&fs::read(&sidecar).unwrap()).unwrap();
+    j["kept_from"] = "dev-0".into();
+    fs::write(&sidecar, serde_json::to_vec(&j).unwrap()).unwrap();
+    fs::write(root.join("src/lib.rs"), "pub fn a() -> u32 { 1 }\n").unwrap();
+    assert!(reindex(&root), "a kept unit of such a package keeps its index, without compiling (there is no driver)");
+    fs::remove_file(&record).unwrap();
+    assert!(!reindex(&root), "of any other package, Cargo builds it");
+}
+
 /// Review of PR #24: a bare `name.json` an older driver left, without own sources, beside the current sidecar of the
 /// unit naming the same object is only an alias of it, and sends no save to Cargo.
 #[test]

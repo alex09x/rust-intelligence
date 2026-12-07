@@ -108,11 +108,13 @@ pub fn try_direct_crate_indexing(
         }
     }
 
-    // Check for untracked .rs files in crate target directories (src, tests, benches, examples, build.rs)
+    // Check for untracked .rs files in crate target directories (src, tests, benches, examples, build.rs). Not in a
+    // package that cannot build here: Cargo leaves its new file out as well.
+    let not_built_here = coverage::not_built_here(&base_out_dir.join(coverage::NOT_BUILT_HERE));
     for (_, _, _, env_vars, _, _) in &workspace_crates {
         if let Some(mdir_str) = env_vars.get("CARGO_MANIFEST_DIR") {
             let crate_dir = Path::new(mdir_str);
-            if has_untracked_rs_files(crate_dir, &all_checked_files, manifest_mtime) {
+            if !not_built_here.contains(&coverage::canonical(crate_dir)) && has_untracked_rs_files(crate_dir, &all_checked_files, manifest_mtime) {
                 return None;
             }
         }
@@ -214,6 +216,11 @@ pub fn try_direct_crate_indexing(
         // Kept from the index of another configuration, behind a crate that did not build after a manifest or lock edit:
         // its arguments are that configuration's, and Cargo builds it (review of PR #24).
         if fs::read(sidecar).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).is_some_and(|j| j.get("kept_from").is_some()) {
+            // Unless its package cannot build here: Cargo would leave it out again, and it keeps that index.
+            if env_vars.get("CARGO_MANIFEST_DIR").is_some_and(|d| not_built_here.contains(&coverage::canonical(Path::new(d)))) {
+                eprintln!("[ridx-direct] '{crate_name}' cannot build on this platform: it keeps the index of another configuration");
+                return UnitOutcome::BuiltWithErrors;
+            }
             eprintln!("[ridx-direct] fallback to Cargo: '{crate_name}' was kept from the index of another configuration");
             return UnitOutcome::Failed;
         }

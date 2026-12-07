@@ -55,6 +55,33 @@ fn test_packages_behind_a_crate_that_does_not_build_here_are_blocked() {
     assert!(blocked_packages(&metadata, &[]).is_empty());
 }
 
+/// The packages whose libraries and binaries cannot build here go on record for the fast path; one blocked through a
+/// dev-dependency only builds them.
+#[test]
+fn test_the_packages_that_cannot_build_here_are_recorded_by_their_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().canonicalize().unwrap();
+    let package = |name: &str, deps: &[(&str, Option<&str>)]| {
+        std::fs::create_dir_all(ws.join(name)).unwrap();
+        let deps: Vec<Value> = deps.iter().map(|(d, k)| json!({ "name": d, "kind": k })).collect();
+        json!({ "name": name, "manifest_path": ws.join(name).join("Cargo.toml"), "dependencies": deps })
+    };
+    let metadata = json!({ "packages": [
+        package("server", &[("shm-api", None)]),
+        package("binaries", &[("server", None)]),
+        package("tool", &[("server", Some("dev"))]),
+        package("util", &[]),
+    ]});
+    let record = ws.join("not_built_here.json");
+    super::record_not_built_here(&metadata, &["shm_api".to_string()], &record);
+    let mut dirs = super::not_built_here(&record);
+    dirs.sort();
+    assert_eq!(dirs, [ws.join("binaries"), ws.join("server")]);
+    std::fs::remove_file(&record).unwrap();
+    super::record_not_built_here(&metadata, &[], &record);
+    assert!(!record.exists() && super::not_built_here(&record).is_empty(), "nothing cannot build: no record");
+}
+
 /// Review of PR #24: a target behind required features the check turns on is one Cargo builds.
 #[test]
 fn test_a_target_behind_features_the_check_turns_on_is_expected() {
