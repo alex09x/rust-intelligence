@@ -52,6 +52,10 @@ pub(crate) fn reload_changed_index<W: Write>(
     ov: &mut crate::overlay::OverlayManager,
 ) -> io::Result<()> {
     let mut any_reloaded = false;
+    for ws in mr.load_ready() {
+        super::rebase_open_buffers(ws, ov);
+        any_reloaded = true;
+    }
     for ws in mr.all_workspaces_mut() {
         any_reloaded |= sync_reloaded_index(ws, ov);
     }

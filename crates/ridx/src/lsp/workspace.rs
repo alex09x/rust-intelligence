@@ -19,6 +19,9 @@ pub struct MultiRootWorkspace {
     /// Per root, the path its index was opened by when that is not the root itself (`W/target/ridx`, a variant
     /// directory, an index kept elsewhere): removing that path removes the root, and only it (review of 6b8ee66c).
     opened_as: Vec<(PathBuf, PathBuf)>,
+    /// Per root, an index opened off the server loop (by the run that published it), to load in place of opening it on
+    /// the loop: a workspace of 1,090 crates takes 0.85 s to open.
+    ready: Vec<(PathBuf, WorkspaceIndex)>,
 }
 
 impl Default for MultiRootWorkspace {
@@ -29,7 +32,32 @@ impl Default for MultiRootWorkspace {
 
 impl MultiRootWorkspace {
     pub fn new() -> Self {
-        Self { roots: Vec::new(), opened_as: Vec::new() }
+        Self { roots: Vec::new(), opened_as: Vec::new(), ready: Vec::new() }
+    }
+
+    /// `ws`, opened off the server loop, is the index to load next for `root`.
+    pub fn set_ready(&mut self, root: PathBuf, ws: WorkspaceIndex) {
+        self.ready.retain(|(r, _)| r != &root);
+        self.ready.push((root, ws));
+    }
+
+    /// The index opened off the loop for `root`, if any.
+    pub fn take_ready(&mut self, root: &Path) -> Option<WorkspaceIndex> {
+        let at = self.ready.iter().position(|(r, _)| r == root)?;
+        Some(self.ready.swap_remove(at).1)
+    }
+
+    /// Loads every index opened off the loop for a root it has; returns those it loaded.
+    pub fn load_ready(&mut self) -> Vec<&WorkspaceIndex> {
+        let ready = std::mem::take(&mut self.ready);
+        let mut loaded = Vec::new();
+        for (root, ws) in ready {
+            if let Some(i) = self.roots.iter().position(|(r, _)| r == &root) {
+                self.roots[i].1 = ws;
+                loaded.push(i);
+            }
+        }
+        self.roots.iter().enumerate().filter(|(i, _)| loaded.contains(i)).map(|(_, (_, ws))| ws).collect()
     }
 
     #[allow(dead_code)]
@@ -51,6 +79,7 @@ impl MultiRootWorkspace {
     pub fn clear(&mut self) {
         self.roots.clear();
         self.opened_as.clear();
+        self.ready.clear();
     }
 
     /// Answers for the root `root` (canonical) from `ws` from now on; `None` when there is no such root.

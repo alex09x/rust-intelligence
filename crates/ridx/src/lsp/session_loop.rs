@@ -64,7 +64,7 @@ pub(crate) fn step(
             replaced |= back_to_published(mr, ov, &root);
         }
     }
-    for built in session.take_built() {
+    for mut built in session.take_built() {
         // A build of a buffer closed or opened again since is of a text no buffer holds: its index would answer for it,
         // with the buffer mapped against another (review of 88fe53d0). It goes, and the buffers open now are compiled.
         if !still_open(&built.buffers, ov) {
@@ -72,7 +72,7 @@ pub(crate) fn step(
             session.note_change(&built.root);
             continue;
         }
-        let Some(ws) = ridx_format::WorkspaceIndex::open(&built.dir).ok().and_then(|ws| mr.replace_index(&built.root, ws)) else {
+        let Some(ws) = built.index.take().and_then(|ws| mr.replace_index(&built.root, ws)) else {
             let _ = std::fs::remove_dir_all(&built.dir);
             continue;
         };
@@ -117,7 +117,8 @@ fn still_open(buffers: &[Snapshot], ov: &crate::overlay::OverlayManager) -> bool
 }
 
 fn back_to_published(mr: &mut super::MultiRootWorkspace, ov: &mut crate::overlay::OverlayManager, root: &Path) -> bool {
-    let Some(ws) = ridx_format::WorkspaceIndex::open(root).ok().and_then(|ws| mr.replace_index(root, ws)) else { return false };
+    let opened = mr.take_ready(root).map_or_else(|| ridx_format::WorkspaceIndex::open(root), Ok);
+    let Some(ws) = opened.ok().and_then(|ws| mr.replace_index(root, ws)) else { return false };
     super::rebase_open_buffers(ws, ov);
     true
 }

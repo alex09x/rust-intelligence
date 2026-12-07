@@ -152,6 +152,9 @@ pub fn run_lsp_server_stream<R: BufRead + Send + 'static, W: Write>(mut reader: 
     loop {
         // A background reindex ended: load it now, rather than on the client's next request.
         let finished = lifecycle.reindex.take_finished();
+        for (root, ws) in lifecycle.reindex.take_opened(&finished) {
+            multi_root.set_ready(root, ws);
+        }
         // The index of the edited buffers: it answers once built, until the next published index loads.
         let mut touched = Vec::new();
         if session_loop::step(&session, &finished, &mut multi_root, &mut overlay_mgr, &lifecycle.flycheck, &mut touched) && !lifecycle.is_shutdown() {
