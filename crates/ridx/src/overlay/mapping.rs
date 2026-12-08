@@ -223,8 +223,12 @@ impl DocumentOverlay {
     /// edited since: its own `use` changed, a glob changed, or there is no baseline to compare with. An import of other
     /// names (a `use` added in `mod tests`) changes nothing for it.
     ///
-    /// A name in a path depends on the path's first segment too (`models::Item` after `use v2::models`), and a name
-    /// after `.` is a method or field, which an imported trait (`use a::Trait as _;` too) may provide.
+    /// A name in a path depends on the path's first segment too (`models::Item` after `use v2::models`). A name after
+    /// `.` is a method or field: an import of a name from another path than before may change its receiver's type or
+    /// the trait providing it, and so may an anonymous trait import (`use a::Trait as _;`) that changed. A name only
+    /// added or only removed changes none of the lines the index compiled: those that use an added name are new, and
+    /// those that used a removed one mean what they meant (a `use` removed and another added kept the whole file from
+    /// its index answers while its crate could not build).
     pub fn imports_changed_at(&self, line: u32, col: u32) -> bool {
         if !self.has_modified_imports() {
             return false;
@@ -233,9 +237,9 @@ impl DocumentOverlay {
         let line_text = self.text.lines().nth(line.saturating_sub(1) as usize).unwrap_or("");
         let segments = path_segments_at(line_text, col);
         let after_dot = segments.len() <= 1 && method_position(&self.text, self.line_char_col_to_byte(line, col));
-        let Some(changed) = self.changed_import_names() else { return true };
+        let Some((changed, reaches_methods)) = self.changed_import_names() else { return true };
         let hit = |n: &str| changed.contains(n.trim_start_matches("r#"));
-        hit(&name) || segments.iter().any(|s| hit(s)) || after_dot && !changed.is_empty()
+        hit(&name) || segments.iter().any(|s| hit(s)) || after_dot && reaches_methods
     }
 
     /// Whether an import edited since the index was built may change what `name` resolves to in this file.
@@ -243,18 +247,25 @@ impl DocumentOverlay {
         if !self.has_modified_imports() {
             return false;
         }
-        self.changed_import_names().is_none_or(|changed| changed.contains(name.trim_start_matches("r#")))
+        self.changed_import_names().is_none_or(|(changed, _)| changed.contains(name.trim_start_matches("r#")))
     }
 
-    /// The names whose imports differ between the compiled text and the buffer (`_` for an anonymous trait import);
-    /// `None` when any name may have changed: no baseline, or a glob import changed.
-    fn changed_import_names(&self) -> Option<std::collections::HashSet<String>> {
+    /// The names whose imports differ between the compiled text and the buffer (`_` for an anonymous trait import),
+    /// and whether one of them may change a method or field (`imports_changed_at`): a name imported from another path
+    /// than before, or an anonymous trait import. `None` when any name may have changed: no baseline, or a glob
+    /// import changed.
+    fn changed_import_names(&self) -> Option<(std::collections::HashSet<String>, bool)> {
         let compiled = self.compiled_text.as_deref()?;
         let ((names_before, globs_before), (names_now, globs_now)) = (super::imports::imported_names(compiled), super::imports::imported_names(&self.text));
         if globs_before != globs_now {
             return None;
         }
-        Some(names_before.symmetric_difference(&names_now).map(|(n, _)| n.trim_start_matches("r#").to_string()).collect())
+        let names = |of: &std::collections::HashSet<(String, String)>, not_in: &std::collections::HashSet<(String, String)>| {
+            of.difference(not_in).map(|(n, _)| n.trim_start_matches("r#").to_string()).collect::<std::collections::HashSet<String>>()
+        };
+        let (gone, added) = (names(&names_before, &names_now), names(&names_now, &names_before));
+        let reaches_methods = gone.contains("_") || added.contains("_") || !gone.is_disjoint(&added);
+        Some((&gone | &added, reaches_methods))
     }
 }
 
