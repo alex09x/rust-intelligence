@@ -142,9 +142,19 @@ fn definition_at(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &
                         _ => (0, 0, 0, 0),
                     }
                 } else {
-                    let sc = conv.char_col_to_utf16_col(path_str, def.start_line, def.start_col);
-                    let ec = conv.char_col_to_utf16_col(path_str, def.end_line, def.end_col);
-                    (def.start_line, def.end_line, sc, ec)
+                    // Changed on disk since it was indexed: the lines it has now; a definition on a line changed since is
+                    // not where the index saw it.
+                    let moved = ws.source_hash_for_file(path_str).and_then(|h| crate::indexer::source_snapshots::disk_line_map(path_str, h));
+                    let on_disk = |l: u32| moved.as_ref().map_or(Some(l), |m| m.to_live(l));
+                    match on_disk(def.start_line) {
+                        Some(sl) => {
+                            let (el, end_col) = on_disk(def.end_line).map_or((sl, def.start_col), |el| (el, def.end_col));
+                            let sc = conv.char_col_to_utf16_col(path_str, sl, def.start_col);
+                            let ec = conv.char_col_to_utf16_col(path_str, el, end_col);
+                            (sl, el, sc, ec)
+                        }
+                        None => (0, 0, 0, 0),
+                    }
                 };
 
                 if start_line > 0 {
