@@ -262,7 +262,11 @@ impl Reindexer {
             let msg = format!("reindexed {} in {:.1} s ({}; log {})", root.display(), started.elapsed().as_secs_f64(), if ok { "ok" } else { "failed" }, log.display());
             crate::lsp::logger::log_info(&msg);
             let error = (!ok).then(|| failure_reason(&log));
-            let index = if ok { ridx_format::WorkspaceIndex::open(&root).ok() } else { None };
+            let index = if ok {
+                ridx_format::WorkspaceIndex::open(&root).map_err(|e| crate::lsp::logger::log_info(&format!("the index of {} did not open after its run: {e}", root.display()))).ok()
+            } else {
+                None
+            };
             if !Self::end_run(&roots, &finished, &ended, &root, registration, error, index) {
                 break;
             }
