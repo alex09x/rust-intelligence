@@ -127,6 +127,52 @@ fn test_an_edit_with_errors_is_indexed_without_cargo() {
     assert_eq!(manifest["complete"], true, "the edit fixing it is compiled here too");
 }
 
+/// An edit inside a function of a crate eleven packages use went to Cargo (17 to 21 s): more than 10 packages were
+/// reached. The fast path takes it now; their units compile several at once, and those behind an unchanged interface
+/// not at all.
+#[cfg(unix)]
+#[test]
+fn test_an_edit_reaching_eleven_packages_takes_the_fast_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    // Indexes every unit as with errors: a compile that leaves an index.
+    let driver = root.join("errors-driver");
+    fs::write(&driver, "#!/bin/sh\ntouch \"$RIDX_OUT_DIR\"/.deps/*.json\nexit 1\n").unwrap();
+    fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let variant = root.join("target/ridx").join(VARIANT);
+    let unit = |name: &str, dir: &Path, args: Vec<String>| {
+        let lib = dir.join("src/lib.rs");
+        fs::create_dir_all(lib.parent().unwrap()).unwrap();
+        fs::write(&lib, "pub fn a() {}\n").unwrap();
+        fs::write(dir.join("Cargo.toml"), format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n")).unwrap();
+        let sidecar = serde_json::json!({
+            "name": name,
+            "compiler_args": args,
+            "env": { "CARGO_MANIFEST_DIR": dir.display().to_string(), "CARGO_PKG_NAME": name },
+            "own_sources": [lib.display().to_string()],
+            "file_hashes": { lib.display().to_string(): ridx_format::fnv1a_64(b"pub fn a() {}\n") },
+        });
+        fs::create_dir_all(variant.join(".deps")).unwrap();
+        fs::write(variant.join(".deps").join(format!("{name}-1.json")), serde_json::to_vec(&sidecar).unwrap()).unwrap();
+        let mut shard = ridx_format::IndexWriter::new(name, "0.1.0");
+        shard.write_to(&mut fs::File::create(variant.join(format!("{name}-1.ridx"))).unwrap()).unwrap();
+    };
+    let s = |v: &str| v.to_string();
+    unit("w", &root, vec![s("--crate-name"), s("w"), s("src/lib.rs")]);
+    for i in 1..=11 {
+        let name = format!("p{i}");
+        unit(&name, &root.join(&name), vec![s("--crate-name"), name.clone(), format!("{name}/src/lib.rs"), s("--extern"), s("w=libw.rmeta")]);
+    }
+    let manifest = serde_json::json!({ "variant_dir": VARIANT, "config_hashes": compute_workspace_config_hashes(&root), "complete": true });
+    fs::write(root.join("target/ridx/ridx_manifest.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(root.join("src/lib.rs"), "pub fn a() { let _x = 1; }\n").unwrap();
+    assert!(reindex_with(&root, &driver), "twelve packages reached: compiled here, not sent to Cargo");
+}
+
 /// Review of PR #24: a unit kept from the index of another configuration, behind a crate that did not build after a
 /// manifest edit, has that configuration's arguments, without the `--extern` of a dependency added since. Cargo builds it.
 #[cfg(unix)]

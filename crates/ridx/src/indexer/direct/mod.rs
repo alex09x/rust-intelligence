@@ -35,6 +35,11 @@ use std::time::Instant;
 
 pub type WorkspaceCrateEntry = (String, String, Vec<String>, HashMap<String, String>, HashMap<String, u64>, PathBuf);
 
+/// The most workspace packages an edit may reach through their dependencies for the fast path to take it. Its units
+/// compile several at once, and a dependent whose dependency's interface did not change is not compiled at all
+/// (`cutoff`): an edit inside a function of a crate eleven packages use took 17 to 21 s under Cargo at a limit of 10.
+const MAX_AFFECTED_PACKAGES: usize = 32;
+
 #[allow(clippy::too_many_arguments)]
 pub fn try_direct_crate_indexing(
     deps_dir: &Path,
@@ -171,9 +176,9 @@ pub fn try_direct_crate_indexing(
         }
     }
 
-    // If more than 10 distinct workspace packages changed, let Cargo orchestrate
-    if affected_packages.len() > 10 {
-        eprintln!("[ridx-direct] fallback to Cargo: too many affected packages ({} > 10: {:?})", affected_packages.len(), affected_packages);
+    // Past this many workspace packages, Cargo orchestrates.
+    if affected_packages.len() > MAX_AFFECTED_PACKAGES {
+        eprintln!("[ridx-direct] fallback to Cargo: too many affected packages ({} > {MAX_AFFECTED_PACKAGES}: {:?})", affected_packages.len(), affected_packages);
         return None;
     }
 
