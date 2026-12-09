@@ -57,8 +57,8 @@ pub(crate) fn resolve_span_coords(tcx: TyCtxt<'_>, span: Span, package_root: Opt
         return None;
     }
     let source_map = tcx.sess.source_map();
-    let (lo, hi) = (source_map.lookup_char_pos(actual_span.lo()), source_map.lookup_char_pos(actual_span.hi()));
-    let full_file = source_map.filename_for_diagnostics(&lo.file.name).to_string();
+    let (lo, hi) = (line_and_col(source_map, actual_span.lo()), line_and_col(source_map, actual_span.hi()));
+    let full_file = source_map.filename_for_diagnostics(&lo.0.name).to_string();
     let file = if let Some(root) = package_root {
         let p = Path::new(&full_file);
         if let Ok(rel) = p.strip_prefix(root) {
@@ -69,5 +69,23 @@ pub(crate) fn resolve_span_coords(tcx: TyCtxt<'_>, span: Span, package_root: Opt
     } else {
         full_file
     };
-    Some((file, lo.line as u32, (lo.col.0 + 1) as u32, hi.line as u32, (hi.col.0 + 1) as u32, is_macro))
+    Some((file, lo.1 as u32, (lo.2 + 1) as u32, hi.1 as u32, (hi.2 + 1) as u32, is_macro))
+}
+
+/// The file, 1-based line and 0-based char column of `pos`, as `SourceMap::lookup_char_pos` gives them, counted within
+/// the line. rustc counts every multibyte char of the file before `pos`, twice, and works out a display width on top:
+/// in a crate whose files have comments in Cyrillic, indexing one unit spent 12 s of its 15 in those lookups. A file
+/// whose text is not loaded goes to `lookup_char_pos`.
+pub(crate) fn line_and_col(source_map: &rustc_span::source_map::SourceMap, pos: rustc_span::BytePos) -> (std::sync::Arc<rustc_span::SourceFile>, usize, usize) {
+    let sf = source_map.lookup_source_file(pos);
+    let rel = sf.relative_position(pos);
+    if let (Some(src), Some(idx)) = (sf.src.as_deref(), sf.lookup_line(rel)) {
+        use rustc_span::Pos;
+        if let Some(text) = src.get(sf.lines()[idx].to_usize()..rel.to_usize()) {
+            let col = text.chars().count();
+            return (sf, idx + 1, col);
+        }
+    }
+    let loc = source_map.lookup_char_pos(pos);
+    (loc.file, loc.line, loc.col.0)
 }

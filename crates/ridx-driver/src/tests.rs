@@ -137,6 +137,23 @@ impl TestLock {
     }
 }
 
+/// The line and column of a position counted within its line are those `lookup_char_pos` gives, at every char of a
+/// text with multibyte chars before the line and on it, and at its end.
+#[test]
+fn test_line_and_col_agree_with_lookup_char_pos() {
+    rustc_span::create_default_session_globals_then(|| {
+        let sm = rustc_span::source_map::SourceMap::new(rustc_span::source_map::FilePathMapping::empty());
+        let text = "// комментарий: ё, 😀\nfn f() { let имя = \"é\"; }\n\n  x.push(1); // ещё\nlast".to_string();
+        let sf = sm.new_source_file(rustc_span::FileName::Custom("t.rs".into()), text.clone());
+        for i in text.char_indices().map(|(i, _)| i).chain(std::iter::once(text.len())) {
+            let pos = sf.start_pos + rustc_span::BytePos(i as u32);
+            let loc = sm.lookup_char_pos(pos);
+            let (file, line, col) = crate::span_and_kind::line_and_col(&sm, pos);
+            assert_eq!((&file.name, line, col), (&loc.file.name, loc.line, loc.col.0), "at byte {i}");
+        }
+    });
+}
+
 #[test]
 fn test_run_driver_queries() {
     let _lock = DRIVER_TEST_LOCK.lock().unwrap();
