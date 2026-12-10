@@ -60,30 +60,47 @@ impl super::WorkspaceIndex {
 
     /// Attaches cached sysroot shards for the given `cas_key` to the workspace if not already present.
     pub fn attach_sysroot_shards_for_key(&mut self, cas_key: &str) {
-        if self.has_sysroot() {
-            return;
+        if self.push_sysroot_shards_for_key(cas_key) {
+            self.rebuild_path_index();
         }
-        let shards = discover_sysroot_shards_for_key(cas_key);
+    }
+
+    /// Adds the cached sysroot shards of `cas_key` as readers, without rebuilding the path index: for an open, which
+    /// builds it once with every shard in (or not at all, for `stats_at`). Whether any shard was added.
+    pub(crate) fn push_sysroot_shards_for_key(&mut self, cas_key: &str) -> bool {
+        self.push_sysroot_shards_in(&crate::resolve_cache_dir().join("sysroot"), cas_key)
+    }
+
+    fn push_sysroot_shards_in(&mut self, base_cache: &Path, cas_key: &str) -> bool {
+        if self.has_sysroot() {
+            return false;
+        }
+        let shards = discover_sysroot_shards_for_key_in(base_cache, cas_key);
         if shards.is_empty() {
             static LOGGED_ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !LOGGED_ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 eprintln!("[ridx] Warning: no sysroot shards found for cas_key {:?} in cache", cas_key);
             }
-            return;
+            return false;
         }
-        self.attach_shard_paths(&shards);
+        self.push_shard_paths(&shards);
+        true
     }
 
     /// Attaches cached sysroot shards for the given `cas_key` located in `base_cache`.
     pub fn attach_sysroot_shards_for_key_in(&mut self, base_cache: &Path, cas_key: &str) {
-        if self.has_sysroot() {
-            return;
+        if self.push_sysroot_shards_in(base_cache, cas_key) {
+            self.rebuild_path_index();
         }
-        let shards = discover_sysroot_shards_for_key_in(base_cache, cas_key);
-        self.attach_shard_paths(&shards);
     }
 
     pub fn attach_shard_paths(&mut self, shards: &[PathBuf]) {
+        self.push_shard_paths(shards);
+        self.rebuild_path_index();
+    }
+
+    /// Adds `shards` as readers and matches their units, leaving the path index as it is.
+    fn push_shard_paths(&mut self, shards: &[PathBuf]) {
         for sys_path in shards {
             if let Ok(reader) = IndexReader::open(sys_path) {
                 let mtime = fs::metadata(sys_path).and_then(|m| m.modified()).ok();
@@ -105,7 +122,6 @@ impl super::WorkspaceIndex {
             }
         }
         self.rebuild_unit_match();
-        self.rebuild_path_index();
     }
 }
 
@@ -157,6 +173,39 @@ mod tests {
         ws.attach_sysroot_shards_for_key_in(&base_cache, "test_cas_key");
         assert_eq!(ws.readers.len(), 4);
 
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    /// An open adds the sysroot shards without building the path index, which it builds once after, or not at all for
+    /// `stats_at`; attaching them to an open index builds it again (review of PR #28).
+    #[test]
+    fn test_pushing_sysroot_shards_leaves_the_path_index_to_the_open() {
+        let temp_dir = std::env::temp_dir().join(format!("ridx_sysroot_push_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        let base_cache = temp_dir.join("sysroot");
+        fs::create_dir_all(base_cache.join("k")).unwrap();
+        let mut writer = IndexWriter::new("core", "1.97.1");
+        writer.set_unit_key("core-1.97.1");
+        let mut buf = Vec::new();
+        writer.write_to(&mut std::io::Cursor::new(&mut buf)).unwrap();
+        fs::write(base_cache.join("k/core.ridx"), buf).unwrap();
+        let proj_dir = temp_dir.join("user_crate");
+        fs::create_dir_all(&proj_dir).unwrap();
+        let mut user_buf = Vec::new();
+        IndexWriter::new("user_crate", "0.1.0").write_to(&mut std::io::Cursor::new(&mut user_buf)).unwrap();
+        fs::write(proj_dir.join("user_crate.ridx"), user_buf).unwrap();
+
+        let mut ws = super::super::WorkspaceIndex::open(&proj_dir).unwrap();
+        let generation = ws.generation;
+        assert!(ws.push_sysroot_shards_in(&base_cache, "k"));
+        assert!(ws.has_sysroot());
+        assert_eq!(ws.generation, generation, "no path index built");
+        assert!(!ws.push_sysroot_shards_in(&base_cache, "k"), "already there");
+        assert!(!ws.push_sysroot_shards_in(&base_cache, "missing"));
+
+        let mut attached = super::super::WorkspaceIndex::open(&proj_dir).unwrap();
+        attached.attach_sysroot_shards_for_key_in(&base_cache, "k");
+        assert_eq!(attached.generation, generation + 1, "attaching to an open index builds its path index again");
         let _ = fs::remove_dir_all(&temp_dir);
     }
 }

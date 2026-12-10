@@ -291,9 +291,7 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
 
     let elapsed = start.elapsed();
 
-    let ws = WorkspaceIndex::open(&variant_out_dir).map_err(|e| format!("failed to open generated variant index {:?}: {e}", variant_out_dir))?;
-
-    let stats = ws.stats();
+    let stats = WorkspaceIndex::stats_at(&variant_out_dir).map_err(|e| format!("failed to open generated variant index {:?}: {e}", variant_out_dir))?;
 
     // Record build variant fingerprint manifest atomically in base_out_dir
     let manifest_file = base_out_dir.join("ridx_manifest.json");
