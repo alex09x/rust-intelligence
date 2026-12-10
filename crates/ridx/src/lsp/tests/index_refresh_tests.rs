@@ -166,3 +166,46 @@ fn test_a_root_being_reindexed_is_not_reloaded_on_a_request() {
     reload_changed_index(&mut out, &mut lifecycle, &mut mr, &mut ov).unwrap();
     assert_eq!((mr.source_hash_for_file(file), refreshes(&out)), (Some(2), 1), "no run: reloaded");
 }
+
+/// The run has ended and opened the index it published, and the loop has not taken it yet: a request in between found
+/// the manifest changed and read every shard again on the loop (366 ms on a workspace of 519 crates), just before the
+/// loop loaded the index the run had opened.
+#[test]
+fn test_a_root_whose_run_ended_is_not_reloaded_before_its_index_is_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("w/target/ridx")).unwrap();
+    let root = dir.path().join("w").canonicalize().unwrap();
+    let file = root.join("src/lib.rs");
+    let file = file.to_str().unwrap();
+    let idx = root.join("target/ridx/demo.ridx");
+    write_index(&idx, file, 1);
+
+    let mut lifecycle = LifecycleManager::new();
+    let init = json!({ "params": { "capabilities": { "workspace": { "inlayHint": { "refreshSupport": true } } } } });
+    lifecycle.handle_initialize(&init).unwrap();
+    let mut mr = MultiRootWorkspace::new();
+    mr.open_from_folders(std::slice::from_ref(&root));
+    let mut ov = OverlayManager::new();
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    write_index(&idx, file, 2);
+    lifecycle.reindex.mark_ended_with(&root, ridx_format::WorkspaceIndex::open(&root).unwrap());
+    let mut out = Vec::new();
+    reload_changed_index(&mut out, &mut lifecycle, &mut mr, &mut ov).unwrap();
+    assert_eq!((mr.source_hash_for_file(file), refreshes(&out)), (Some(1), 0), "its run brings the index: not reloaded here");
+
+    // The loop takes the index the run opened and loads it.
+    let taken = lifecycle.reindex.take_opened(std::slice::from_ref(&root));
+    assert_eq!(taken.len(), 1);
+    for (r, ws) in taken {
+        mr.set_ready(r, ws);
+    }
+    reload_changed_index(&mut out, &mut lifecycle, &mut mr, &mut ov).unwrap();
+    assert_eq!((mr.source_hash_for_file(file), refreshes(&out)), (Some(2), 1), "the index the run opened is loaded");
+
+    // A change on disk after that loads on a request as before (review of PR #30).
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    write_index(&idx, file, 3);
+    reload_changed_index(&mut out, &mut lifecycle, &mut mr, &mut ov).unwrap();
+    assert_eq!((mr.source_hash_for_file(file), refreshes(&out)), (Some(3), 2), "a later change on disk loads");
+}
