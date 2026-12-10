@@ -49,15 +49,61 @@ fn recorded_hashes(variant_out_dir: &Path) -> Vec<(String, Option<u64>)> {
     out
 }
 
+/// The file of a variant directory listing the snapshots its active sidecars name, one per line. Pruning reads these
+/// lists instead of every sidecar of every variant, which took seconds of each save in a workspace with tens of
+/// variants and tens of thousands of sidecars.
+fn names_file(variant_out_dir: &Path) -> PathBuf {
+    variant_out_dir.join("source_snapshots.txt")
+}
+
+fn names_list(recorded: &[(String, Option<u64>)]) -> String {
+    let mut names: Vec<String> = recorded.iter().filter_map(|(_, h)| *h).map(snapshot_name).collect();
+    names.sort();
+    names.dedup();
+    names.iter().map(|n| format!("{n}\n")).collect()
+}
+
+fn names_tmp(variant_out_dir: &Path) -> PathBuf {
+    variant_out_dir.join(format!(".source_snapshots.txt.tmp.{}", std::process::id()))
+}
+
+/// The snapshots `variant_out_dir` names. A variant published before the lists were kept has none: its sidecars
+/// give the names, which become its list, unless a run publishing the variant wrote one meanwhile (that one is newer).
+fn named_snapshots(variant_out_dir: &Path) -> Vec<String> {
+    let file = names_file(variant_out_dir);
+    let names = match fs::read_to_string(&file) {
+        Ok(names) => names,
+        Err(_) => {
+            let names = names_list(&recorded_hashes(variant_out_dir));
+            let tmp = names_tmp(variant_out_dir);
+            // A hard link is never made over an existing file, so the list appears whole or not at all.
+            if fs::write(&tmp, &names).is_ok() {
+                let _ = fs::hard_link(&tmp, &file);
+            }
+            let _ = fs::remove_file(&tmp);
+            names
+        }
+    };
+    names.lines().map(str::to_string).collect()
+}
+
 /// Records the text of every workspace source file that is on disk as the variant compiled it. Runs before the
 /// variant's manifest is published, so a server reading that manifest finds the snapshots it names.
 pub(crate) fn write_source_snapshots(base_out_dir: &Path, variant_out_dir: &Path, work_dir: &Path) {
+    let recorded = recorded_hashes(variant_out_dir);
+    // The list goes first: another run pruning in between would delete a snapshot the old list does not name. A list
+    // that cannot be written goes away, and pruning reads the sidecars again.
+    let (tmp, file) = (names_tmp(variant_out_dir), names_file(variant_out_dir));
+    if fs::write(&tmp, names_list(&recorded)).is_err() || fs::rename(&tmp, &file).is_err() {
+        let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_file(&file);
+    }
     let dir = snapshot_dir(base_out_dir);
     if fs::create_dir_all(&dir).is_err() {
         return;
     }
     let mut seen_files = HashSet::new();
-    for (file, recorded) in recorded_hashes(variant_out_dir) {
+    for (file, recorded) in recorded {
         let path = Path::new(&file);
         // A file is done once one sidecar's hash matched it: an older sidecar left in `.deps` for the same file
         // records a hash from before the edit.
@@ -89,7 +135,7 @@ pub(crate) fn prune_source_snapshots(base_out_dir: &Path) {
     let dir = snapshot_dir(base_out_dir);
     let mut kept = HashSet::new();
     for variant in fs::read_dir(base_out_dir.join("variants")).into_iter().flatten().flatten() {
-        kept.extend(recorded_hashes(&variant.path()).into_iter().filter_map(|(_, h)| h).map(snapshot_name));
+        kept.extend(named_snapshots(&variant.path()));
     }
     for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -207,6 +253,45 @@ mod tests {
         fs::write(variant.join(".deps/app.json"), side.to_string()).unwrap();
         publish(&base, &variant, &root);
         assert!(compiled_source_snapshot(&edited.display().to_string(), compiled_b).is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Pruning reads the list of names each variant keeps, not its sidecars. A variant published before the lists
+    /// were kept gets one from its sidecars the first time.
+    #[test]
+    fn test_pruning_reads_the_list_of_names_each_variant_keeps() {
+        let root = std::env::temp_dir().join(format!("ridx_snapshots_lists_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let base = root.join("target/ridx");
+        let (old, new) = (base.join("variants/dev-old"), base.join("variants/dev-new"));
+        fs::create_dir_all(old.join(".deps")).unwrap();
+        fs::create_dir_all(new.join(".deps")).unwrap();
+        fs::create_dir_all(snapshot_dir(&base)).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        let lib = root.join("src/lib.rs");
+        let path = lib.display().to_string();
+        let (o, n) = (normalized_source_hash(b"pub fn o() {}\n"), normalized_source_hash(b"pub fn n() {}\n"));
+        let side = |h: u64, obj: &Path| serde_json::json!({ "is_dependency": false, "object_path": obj.display().to_string(), "file_hashes": { path.clone(): h } });
+        // The old variant, as an earlier ridx left it: a sidecar and its snapshot, no list.
+        fs::write(old.join("app.ridx"), b"x").unwrap();
+        fs::write(old.join(".deps/app.json"), side(o, &old.join("app.ridx")).to_string()).unwrap();
+        fs::write(snapshot_dir(&base).join(snapshot_name(o)), "pub fn o() {}\n").unwrap();
+
+        fs::write(&lib, "pub fn n() {}\n").unwrap();
+        fs::write(new.join("app.ridx"), b"x").unwrap();
+        fs::write(new.join(".deps/app.json"), side(n, &new.join("app.ridx")).to_string()).unwrap();
+        publish(&base, &new, &root);
+        assert_eq!(fs::read_to_string(names_file(&new)).unwrap(), format!("{}\n", snapshot_name(n)));
+        assert_eq!(fs::read_to_string(names_file(&old)).unwrap(), format!("{}\n", snapshot_name(o)), "made from its sidecars");
+        assert_eq!(compiled_source_snapshot(&path, o).as_deref(), Some("pub fn o() {}\n"));
+
+        // From now on its sidecars are not read: with them gone, its list still keeps the snapshot.
+        fs::remove_dir_all(old.join(".deps")).unwrap();
+        prune_source_snapshots(&base);
+        assert_eq!(compiled_source_snapshot(&path, o).as_deref(), Some("pub fn o() {}\n"));
+        assert_eq!(compiled_source_snapshot(&path, n).as_deref(), Some("pub fn n() {}\n"));
+        let left: Vec<String> = fs::read_dir(&old).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(left.iter().all(|n| !n.contains(".tmp.")), "no temporary list left behind: {left:?}");
         let _ = fs::remove_dir_all(&root);
     }
 
