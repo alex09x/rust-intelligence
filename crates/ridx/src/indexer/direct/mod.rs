@@ -16,6 +16,7 @@ pub(crate) mod coverage;
 pub(crate) mod cutoff;
 pub mod graph;
 pub(crate) mod interface;
+mod kept;
 pub(crate) mod unit_plan;
 pub(crate) mod units;
 pub(crate) mod views;
@@ -220,10 +221,16 @@ pub fn try_direct_crate_indexing(
         let Some((crate_name, args, env_vars, _, sidecar)) = crate_map.get(target_id) else { return UnitOutcome::Failed };
         // Kept from the index of another configuration, behind a crate that did not build after a manifest or lock edit:
         // its arguments are that configuration's, and Cargo builds it (review of PR #24).
-        if fs::read(sidecar).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).is_some_and(|j| j.get("kept_from").is_some()) {
+        if kept::is_kept(sidecar) {
             // Unless its package cannot build here: Cargo would leave it out again, and it keeps that index.
             if env_vars.get("CARGO_MANIFEST_DIR").is_some_and(|d| not_built_here.contains(&coverage::canonical(Path::new(d)))) {
                 eprintln!("[ridx-direct] '{crate_name}' cannot build on this platform: it keeps the index of another configuration");
+                return UnitOutcome::BuiltWithErrors;
+            }
+            // Or it needs features this configuration leaves off, and only a dependency changed: Cargo's check leaves
+            // it out too (every save in the crate it uses went to Cargo, 20 to 45 s).
+            if !initial_changed.contains(target_id) && kept::needs_features_off_here(target_id, &crate_map) {
+                eprintln!("[ridx-direct] '{crate_name}' needs features this configuration leaves off: it keeps the index of another configuration");
                 return UnitOutcome::BuiltWithErrors;
             }
             eprintln!("[ridx-direct] fallback to Cargo: '{crate_name}' was kept from the index of another configuration");

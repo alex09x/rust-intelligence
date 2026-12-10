@@ -199,6 +199,51 @@ fn test_a_unit_kept_from_another_configuration_is_not_compiled_from_its_argument
     assert!(reindex_with(&root, &driver), "a unit of this configuration is compiled here");
 }
 
+/// A binary with `required-features` the configuration leaves off, kept from the index of another configuration (its
+/// check with those features fails here): every save in the library it uses went to Cargo, 20 to 45 s, and Cargo left
+/// it out again. It keeps its index; an edit of its own source still goes to Cargo.
+#[cfg(unix)]
+#[test]
+fn test_a_kept_unit_needing_features_left_off_keeps_its_index() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    // Builds whatever it is given: a kept unit reaching it would be compiled from another configuration's arguments.
+    let driver = root.join("driver");
+    fs::write(&driver, "#!/bin/sh\ntouch \"$RIDX_OUT_DIR/.deps/w-1.json\"\nexit 0\n").unwrap();
+    fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+    indexed_workspace(&root, VARIANT);
+    let variant = root.join("target/ridx").join(VARIANT);
+    let s = |v: &str| v.to_string();
+    let lib_args = [s("--crate-name"), s("w"), s("src/lib.rs"), s("--cfg"), s("feature=\"default\"")];
+    let lib_sidecar = variant.join(".deps/w-1.json");
+    let mut j: serde_json::Value = serde_json::from_slice(&fs::read(&lib_sidecar).unwrap()).unwrap();
+    j["compiler_args"] = serde_json::json!(lib_args);
+    fs::write(&lib_sidecar, serde_json::to_vec(&j).unwrap()).unwrap();
+    let ui = root.join("src/bin/ui.rs");
+    fs::create_dir_all(ui.parent().unwrap()).unwrap();
+    fs::write(&ui, "fn main() {}\n").unwrap();
+    let ui_args = [s("--crate-name"), s("ui"), s("src/bin/ui.rs"), s("--cfg"), s("feature=\"default\""), s("--cfg"), s("feature=\"ui\""), s("--extern"), s("w=libw.rmeta")];
+    let ui_sidecar = serde_json::json!({
+        "name": "ui", "kept_from": "dev-0", "compiler_args": ui_args,
+        "env": { "CARGO_MANIFEST_DIR": root.display().to_string(), "CARGO_PKG_NAME": "w" },
+        "own_sources": [ui.display().to_string()],
+        "file_hashes": { ui.display().to_string(): ridx_format::fnv1a_64(b"fn main() {}\n") },
+    });
+    fs::write(variant.join(".deps/ui-1.json"), serde_json::to_vec(&ui_sidecar).unwrap()).unwrap();
+    for name in ["w", "ui"] {
+        let mut shard = ridx_format::IndexWriter::new(name, "0.1.0");
+        shard.write_to(&mut fs::File::create(variant.join(format!("{name}-1.ridx"))).unwrap()).unwrap();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    // An interface edit: the units using the library are compiled after it.
+    fs::write(root.join("src/lib.rs"), "pub fn a() {}\npub fn b() {}\n").unwrap();
+    assert!(reindex_with(&root, &driver), "reached through the library it uses: it keeps its index, no Cargo");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&ui, "fn main() { let _y = 2; }\n").unwrap();
+    assert!(!reindex_with(&root, &driver), "its own source changed: Cargo");
+}
+
 /// A workspace whose packages need a Linux-only crate, opened on macOS: a binary being written in one of them, and a unit
 /// kept from another configuration, sent every save to Cargo (30 s), which leaves them out as well. A package the last
 /// check recorded as not built here keeps its index on the fast path, and no driver runs for it.
