@@ -43,13 +43,13 @@ fn test_packages_behind_a_crate_that_does_not_build_here_are_blocked() {
     let package =
         |name: &str, deps: &[(&str, Option<&str>)]| json!({ "name": name, "dependencies": deps.iter().map(|(d, k)| json!({ "name": d, "kind": k })).collect::<Vec<_>>() });
     let metadata = json!({ "packages": [
-        package("server", &[("shm-api", None), ("tokio", None)]),
+        package("server", &[("ipc-api", None), ("tokio", None)]),
         package("archive-tool", &[("server", None)]),
         package("tool", &[("server", Some("dev"))]),
         package("util", &[("tokio", None)]),
         package("app", &[("util", None)]),
     ]});
-    let mut blocked: Vec<String> = blocked_packages(&metadata, &["shm_api".to_string(), "ringfire".to_string()]).into_iter().collect();
+    let mut blocked: Vec<String> = blocked_packages(&metadata, &["ipc_api".to_string(), "ringfire".to_string()]).into_iter().collect();
     blocked.sort();
     assert_eq!(blocked, ["archive-tool", "server", "tool"]);
     assert!(blocked_packages(&metadata, &[]).is_empty());
@@ -67,13 +67,13 @@ fn test_the_packages_that_cannot_build_here_are_recorded_by_their_directories() 
         json!({ "name": name, "manifest_path": ws.join(name).join("Cargo.toml"), "dependencies": deps })
     };
     let metadata = json!({ "packages": [
-        package("server", &[("shm-api", None)]),
+        package("server", &[("ipc-api", None)]),
         package("binaries", &[("server", None)]),
         package("tool", &[("server", Some("dev"))]),
         package("util", &[]),
     ]});
     let record = ws.join("not_built_here.json");
-    super::record_not_built_here(&metadata, &["shm_api".to_string()], &record);
+    super::record_not_built_here(&metadata, &["ipc_api".to_string()], &record);
     let mut dirs = super::not_built_here(&record);
     dirs.sort();
     assert_eq!(dirs, [ws.join("binaries"), ws.join("server")]);

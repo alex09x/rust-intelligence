@@ -20,16 +20,16 @@ fn write(path: &Path, text: &str) {
 const RING: &str =
     "pub struct AsyncRingConsumer<T> { x: T }\nimpl<T> AsyncRingConsumer<T> {\n    pub async fn recv_detailed(&mut self) -> u64 { 0 }\n    pub fn builder() -> u8 { 0 }\n}\n";
 
-/// A workspace whose `ringfire` 0.6 and `shm-api` (git) stand in empty, with `ringfire` 0.2 built for another dependency.
+/// A workspace whose `ringfire` 0.6 and `ipc-api` (git) stand in empty, with `ringfire` 0.2 built for another dependency.
 fn workspace(root: &Path, home: &Path) -> Vec<Unbuilt> {
     write(
         &root.join("Cargo.lock"),
         "version = 4\n\n[[package]]\nname = \"ringfire\"\nversion = \"0.6.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n\
          [[package]]\nname = \"ringfire\"\nversion = \"0.2.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n\
-         [[package]]\nname = \"shm-api\"\nversion = \"0.4.0\"\nsource = \"git+ssh://git@example.com/shm-api.git?tag=v0.4.0#1a2b3c4d5e6f7a8b\"\n",
+         [[package]]\nname = \"ipc-api\"\nversion = \"0.4.0\"\nsource = \"git+ssh://git@example.com/ipc-api.git?tag=v0.4.0#1a2b3c4d5e6f7a8b\"\n",
     );
     let deps = root.join("target/ridx_cargo/dev/debug/deps");
-    for (name, extra) in [("ringfire", "-abc"), ("shm_api", "-def")] {
+    for (name, extra) in [("ringfire", "-abc"), ("ipc_api", "-def")] {
         let stand_in = format!("ridx-stand-in-{name}{extra}.rs");
         write(&deps.join(&stand_in), "");
         write(&deps.join(format!("{name}{extra}.d")), &format!("lib{name}.rmeta: {}\n", deps.join(&stand_in).display()));
@@ -41,8 +41,8 @@ fn workspace(root: &Path, home: &Path) -> Vec<Unbuilt> {
     write(&registry.join("ringfire-0.6.0/tests/regression.rs"), "fn within() {}\n");
     write(&registry.join("ringfire-0.6.0/src/async_ring.rs"), RING);
     write(&registry.join("ringfire-0.2.0/src/async_ring.rs"), RING);
-    let checkout = home.join("git/checkouts/shm-api-5720/1a2b3c4");
-    write(&checkout.join("Cargo.toml"), "[package]\nname = \"shm-api\"\nversion = \"0.4.0\"\n");
+    let checkout = home.join("git/checkouts/ipc-api-5720/1a2b3c4");
+    write(&checkout.join("Cargo.toml"), "[package]\nname = \"ipc-api\"\nversion = \"0.4.0\"\n");
     write(&checkout.join("src/lib.rs"), "pub mod private;\npub mod market;\npub use ringfire;\n");
     write(&checkout.join("src/private.rs"), "pub struct Slot { pub asset_id: u32 }\n");
     write(&checkout.join("src/market.rs"), "pub struct MarketEvent { pub asset_id: u32 }\n");
@@ -56,8 +56,8 @@ fn test_a_name_from_a_crate_that_does_not_build_here_is_found_in_its_sources() {
     let crates = workspace(&root, &home);
     let mut packages: Vec<&str> = crates.iter().map(|c| c.package.as_str()).collect();
     packages.sort();
-    assert_eq!(packages, ["ringfire", "shm-api"], "ringfire 0.2 is indexed, 0.6 is not");
-    let file = "use shm_api::private::Slot;\n\
+    assert_eq!(packages, ["ipc-api", "ringfire"], "ringfire 0.2 is indexed, 0.6 is not");
+    let file = "use ipc_api::private::Slot;\n\
                 fn f() {\n\
                 \x20       slot = orders.recv_detailed() => {\n\
                 \x20       let c = AsyncRingConsumer::<Slot>::builder();\n\
@@ -96,10 +96,10 @@ fn test_a_name_from_a_crate_that_does_not_build_here_is_found_in_its_sources() {
     assert_eq!(target(in_crate("x")), Some(("async_ring.rs".to_string(), 0)), "a field after `.`, not called");
 
     // Two types with a field of the name: the one the file names.
-    let text = "use shm_api::market::MarketEvent;\nfn f(event: MarketEvent) -> u32 { event.asset_id }\n";
+    let text = "use ipc_api::market::MarketEvent;\nfn f(event: MarketEvent) -> u32 { event.asset_id }\n";
     let field = answer_for(&crates, &lib, text, 1, text.lines().nth(1).unwrap().find("asset_id").unwrap() as u32 + 2);
     assert_eq!(target(field), Some(("market.rs".to_string(), 0)));
-    let text = "use shm_api::private;\nfn f(event: &u8) -> u32 { event.asset_id }\n";
+    let text = "use ipc_api::private;\nfn f(event: &u8) -> u32 { event.asset_id }\n";
     let both = answer_for(&crates, &lib, text, 1, text.lines().nth(1).unwrap().find("asset_id").unwrap() as u32 + 2);
     assert_eq!(both.and_then(|v| v.as_array().map(Vec::len)), Some(2), "neither named: both");
 }
@@ -120,6 +120,6 @@ fn test_an_answer_in_another_version_of_such_a_crate_is_told() {
     let registry = home.join("registry/src/index.example-1");
     assert!(other_version(&crates, &registry.join("ringfire-0.2.0/src/async_ring.rs")));
     assert!(!other_version(&crates, &registry.join("ringfire-0.6.0/src/async_ring.rs")));
-    assert!(other_version(&crates, &home.join("git/checkouts/shm-api-5720/0f0f0f0/src/private.rs")));
+    assert!(other_version(&crates, &home.join("git/checkouts/ipc-api-5720/0f0f0f0/src/private.rs")));
     assert!(!other_version(&crates, &registry.join("tokio-1.48.0/src/lib.rs")));
 }
