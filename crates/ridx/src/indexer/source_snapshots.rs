@@ -31,12 +31,24 @@ fn snapshot_name(hash: u64) -> String {
 }
 
 /// The workspace files and recorded hashes of the active sidecars of `variant_out_dir` (those whose shard exists), in
-/// sidecar name order, and whether every sidecar could be read.
+/// sidecar name order, and whether every sidecar could be read. A variant without `.deps` has none, all read; one
+/// whose `.deps` or an entry of it cannot be listed is not read whole.
 fn recorded_hashes(variant_out_dir: &Path) -> (Vec<(String, Option<u64>)>, bool) {
-    let mut sidecars: Vec<PathBuf> =
-        fs::read_dir(variant_out_dir.join(".deps")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| super::replace_file::is_sidecar(p)).collect();
+    let (mut sidecars, mut complete) = (Vec::new(), true);
+    match fs::read_dir(variant_out_dir.join(".deps")) {
+        Ok(entries) => {
+            for entry in entries {
+                match entry {
+                    Ok(e) if super::replace_file::is_sidecar(&e.path()) => sidecars.push(e.path()),
+                    Ok(_) => {}
+                    Err(_) => complete = false,
+                }
+            }
+        }
+        Err(e) => complete = e.kind() == std::io::ErrorKind::NotFound,
+    }
     sidecars.sort();
-    let (mut out, mut complete) = (Vec::new(), true);
+    let mut out = Vec::new();
     for sidecar in sidecars {
         let Some(side) = fs::read(&sidecar).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else {
             complete = false;
@@ -359,6 +371,16 @@ mod tests {
         both.sort();
         assert_eq!(fs::read_to_string(names_file(&v)).unwrap().lines().skip(1).collect::<Vec<_>>(), both);
         assert_eq!(compiled_source_snapshot(&path, b).as_deref(), Some("pub fn b() {}\n"));
+
+        // A `.deps` that cannot be listed (here a file) is not read whole either; a variant without one names nothing,
+        // and that is its whole list (third review).
+        let (unlisted, empty) = (base.join("variants/dev-unlisted"), base.join("variants/dev-empty"));
+        fs::create_dir_all(&unlisted).unwrap();
+        fs::write(unlisted.join(".deps"), "").unwrap();
+        fs::create_dir_all(&empty).unwrap();
+        prune_source_snapshots(&base);
+        assert!(!names_file(&unlisted).exists(), "no list from a `.deps` that could not be listed");
+        assert_eq!(fs::read_to_string(names_file(&empty)).unwrap(), "deps -\n");
         let _ = fs::remove_dir_all(&root);
     }
 
