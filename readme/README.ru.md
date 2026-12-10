@@ -1,7 +1,7 @@
-<!-- translation-source: 5aff5a56e910660611152cccd567b0dc2058c5db -->
+<!-- translation-source: f78e0879ff9babbdaefa2c12d6906025956121ec -->
 
 > [!NOTE]
-> Это перевод англоязычного README на коммите [5aff5a5](https://github.com/alex09x/rust-intelligence/blob/5aff5a56e910660611152cccd567b0dc2058c5db/README.md). Каноническая и самая актуальная версия — [README на английском](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Это перевод англоязычного README на коммите [f78e087](https://github.com/alex09x/rust-intelligence/blob/f78e0879ff9babbdaefa2c12d6906025956121ec/README.md). Каноническая и самая актуальная версия — [README на английском](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -136,7 +136,7 @@ RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.98.1 install ridx-drive
 `ridx` без подкоманды ведёт себя в командной строке как `rust-analyzer` (`--version`, `--stdio`,
 `--log-file`, `--print-config-schema`), поэтому редактор, настроенный на rust-analyzer, может запускать его вместо него.
 
-- **VS Code**: расширение [Rust Intelligence](https://marketplace.visualstudio.com/items?itemName=alex09x.rust-intelligence)
+- **VS Code**: расширение [Rust Intelligence](https://open-vsx.org/extension/alex09x/rust-intelligence)
   ([`editors/vscode`](../editors/vscode)) запускает `ridx lsp` и предлагает установить `ridx`, если не находит его.
   Или направьте расширение rust-analyzer на `ridx`:
   [`docs/editors/vscode-settings.json`](../docs/editors/vscode-settings.json) (`"rust-analyzer.server.path": "ridx"`).

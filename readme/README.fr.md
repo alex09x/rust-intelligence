@@ -1,7 +1,7 @@
-<!-- translation-source: 5aff5a56e910660611152cccd567b0dc2058c5db -->
+<!-- translation-source: f78e0879ff9babbdaefa2c12d6906025956121ec -->
 
 > [!NOTE]
-> Ceci est une traduction du README anglais au commit [5aff5a5](https://github.com/alex09x/rust-intelligence/blob/5aff5a56e910660611152cccd567b0dc2058c5db/README.md). La version de référence, et la plus à jour, est le [README en anglais](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Ceci est une traduction du README anglais au commit [f78e087](https://github.com/alex09x/rust-intelligence/blob/f78e0879ff9babbdaefa2c12d6906025956121ec/README.md). La version de référence, et la plus à jour, est le [README en anglais](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -136,7 +136,7 @@ Si un éditeur de bureau ne trouve pas `ridx`, donnez-lui le chemin complet renv
 Sans sous-commande, `ridx` se comporte comme `rust-analyzer` en ligne de commande (`--version`, `--stdio`,
 `--log-file`, `--print-config-schema`), donc un éditeur configuré pour rust-analyzer peut le lancer à la place.
 
-- **VS Code** : l'extension [Rust Intelligence](https://marketplace.visualstudio.com/items?itemName=alex09x.rust-intelligence)
+- **VS Code** : l'extension [Rust Intelligence](https://open-vsx.org/extension/alex09x/rust-intelligence)
   ([`editors/vscode`](../editors/vscode)) lance `ridx lsp` et propose d'installer `ridx` si elle ne le trouve pas.
   Ou faites pointer l'extension rust-analyzer vers `ridx` :
   [`docs/editors/vscode-settings.json`](../docs/editors/vscode-settings.json) (`"rust-analyzer.server.path": "ridx"`).
