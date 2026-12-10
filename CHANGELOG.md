@@ -4,6 +4,9 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **A save spends seconds less outside the compiler in a workspace with many index variants.** After each run the indexer deletes the copies of indexed source text that no variant names any more. To know which ones, it read and parsed every sidecar of every variant. In a workspace with 35 variants that is 64,000 files, and a profile of a 12 s save put 3.9 s there. Each variant now lists the copies it names in `source_snapshots.txt`, written before the copies themselves, and the indexer reads only those lists. A variant written by an older ridx gets its list from its sidecars the first time. In a second workspace, with 34 variants, a save now spends 1.6 to 2.3 s beyond compiling the units it changed; before, it was 3.5 s or more.
+
 ## [0.3.27] - 2026-12-09
 
 Verified by the workspace test suite and by regression tests for the fixes. Two tests run Cargo on a workspace with a crate that has errors, and one runs the real driver on code where a name inside `expr?` went to `ControlFlow::Continue`. The built binaries were run in Zed on macOS, on the workspaces where these problems were found. The index format is unchanged.
