@@ -194,7 +194,18 @@ fn test_a_root_whose_run_ended_is_not_reloaded_before_its_index_is_taken() {
     reload_changed_index(&mut out, &mut lifecycle, &mut mr, &mut ov).unwrap();
     assert_eq!((mr.source_hash_for_file(file), refreshes(&out)), (Some(1), 0), "its run brings the index: not reloaded here");
 
-    assert_eq!(lifecycle.reindex.take_opened(std::slice::from_ref(&root)).len(), 1);
+    // The loop takes the index the run opened and loads it.
+    let taken = lifecycle.reindex.take_opened(std::slice::from_ref(&root));
+    assert_eq!(taken.len(), 1);
+    for (r, ws) in taken {
+        mr.set_ready(r, ws);
+    }
     reload_changed_index(&mut out, &mut lifecycle, &mut mr, &mut ov).unwrap();
-    assert_eq!((mr.source_hash_for_file(file), refreshes(&out)), (Some(2), 1), "taken: a later change on disk loads as before");
+    assert_eq!((mr.source_hash_for_file(file), refreshes(&out)), (Some(2), 1), "the index the run opened is loaded");
+
+    // A change on disk after that loads on a request as before (review of PR #30).
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    write_index(&idx, file, 3);
+    reload_changed_index(&mut out, &mut lifecycle, &mut mr, &mut ov).unwrap();
+    assert_eq!((mr.source_hash_for_file(file), refreshes(&out)), (Some(3), 2), "a later change on disk loads");
 }
