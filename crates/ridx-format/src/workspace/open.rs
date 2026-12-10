@@ -333,8 +333,9 @@ impl WorkspaceIndex {
             instance_id: next_workspace_instance_id(),
             generation: 1,
         };
+        // The sysroot shards go in before the one build of the path index below; attaching them built it once more.
         if let Some(cas_key) = sysroot_cas_key {
-            ws.attach_sysroot_shards_for_key(&cas_key);
+            ws.push_sysroot_shards_for_key(&cas_key);
         }
         ws.generation = 1;
         if lookups {
