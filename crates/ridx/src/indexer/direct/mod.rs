@@ -311,11 +311,10 @@ pub fn try_direct_crate_indexing(
         eprintln!("[ridx-direct] not compiled, a dependency has errors: {}", left_out.join(", "));
     }
 
-    let Ok(ws) = WorkspaceIndex::open(variant_out_dir) else {
+    let Ok(stats) = WorkspaceIndex::stats_at(variant_out_dir) else {
         fall_back();
         return None;
     };
-    let stats = ws.stats();
     let manifest_file = base_out_dir.join("ridx_manifest.json");
     let deps_dir = variant_out_dir.join(".deps");
     let sysroot_cas_key = super::manifest::resolve_sysroot_cas_key(&deps_dir, &manifest_file, driver_bin, opts.target.as_deref());

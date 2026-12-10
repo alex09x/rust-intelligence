@@ -26,8 +26,19 @@ impl WorkspaceIndex {
 
     /// Opens a single .ridx file or directory using an explicit global cache directory.
     pub fn open_with_cache_dir(path: impl AsRef<Path>, cache_dir: impl AsRef<Path>) -> io::Result<Self> {
-        let p = path.as_ref();
-        let cache_dir = cache_dir.as_ref().to_path_buf();
+        Self::open_inner(path.as_ref(), cache_dir.as_ref(), true)
+    }
+
+    /// The statistics of the index `open` would give, without building its lookup tables (the path index and the
+    /// blast radius), which an indexer publishing a manifest does not query: about half the time of an open of 1,900
+    /// shards.
+    pub fn stats_at(path: impl AsRef<Path>) -> io::Result<super::manifest::WorkspaceStats> {
+        Ok(Self::open_inner(path.as_ref(), &crate::format::resolve_cache_dir(), false)?.stats())
+    }
+
+    /// `lookups` false leaves the path index empty: such an index answers no query, so only `stats_at` makes one.
+    fn open_inner(p: &Path, cache_dir: &Path, lookups: bool) -> io::Result<Self> {
+        let cache_dir = cache_dir.to_path_buf();
 
         if p.is_file() {
             let mtime = fs::metadata(p).and_then(|m| m.modified()).ok();
@@ -84,7 +95,9 @@ impl WorkspaceIndex {
                 instance_id: next_workspace_instance_id(),
                 generation: 1,
             };
-            ws.path_index = PathIndex::build(&ws);
+            if lookups {
+                ws.path_index = PathIndex::build(&ws);
+            }
             return Ok(ws);
         }
 
@@ -324,7 +337,9 @@ impl WorkspaceIndex {
             ws.attach_sysroot_shards_for_key(&cas_key);
         }
         ws.generation = 1;
-        ws.path_index = PathIndex::build(&ws);
+        if lookups {
+            ws.path_index = PathIndex::build(&ws);
+        }
         Ok(ws)
     }
 }

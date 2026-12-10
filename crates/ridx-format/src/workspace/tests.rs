@@ -231,6 +231,11 @@ fn test_open_with_variant_manifest_and_dependency_shards() {
 
     let ws = WorkspaceIndex::open(&test_dir.0).unwrap();
     assert_eq!(ws.crate_count(), 3);
+    // The statistics an indexer writes into its manifest, taken without the lookup tables, are the index's own: the
+    // same shards, dependency shards and dependency flags.
+    let light = WorkspaceIndex::stats_at(&test_dir.0).unwrap();
+    assert_eq!(format!("{light:?}"), format!("{:?}", ws.stats()));
+    assert_eq!(light.crate_summaries.iter().filter(|c| c.is_dependency).count(), ws.stats().crate_summaries.iter().filter(|c| c.is_dependency).count());
 }
 
 #[test]
