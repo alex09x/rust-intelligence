@@ -36,7 +36,7 @@ T = {
     "h_editors": "编辑器",
     "editors": "不带子命令的 `ridx` 在命令行上的行为与 `rust-analyzer` 相同（`--version`、`--stdio`、\n`--log-file`、`--print-config-schema`），因此为 rust-analyzer 配置的编辑器可以改为启动它。",
     "zed": "**Zed**：[`editors/zed`](../editors/zed) 扩展把 `ridx lsp` 注册为 `rust-intelligence`\n  语言服务器，PATH 中没有 `ridx` 时会自动下载（命令面板：`zed: install dev extension`）；\n  [`docs/editors/zed-settings.json`](../docs/editors/zed-settings.json) 为 Rust 选择它。",
-    "vscode": "**VS Code**：[Rust Intelligence](https://marketplace.visualstudio.com/items?itemName=alex09x.rust-intelligence) 扩展\n  （[`editors/vscode`](../editors/vscode)）运行 `ridx lsp`，找不到 `ridx` 时会提示安装。\n  也可以让 rust-analyzer 扩展指向 `ridx`：\n  [`docs/editors/vscode-settings.json`](../docs/editors/vscode-settings.json)（`\"rust-analyzer.server.path\": \"ridx\"`）。",
+    "vscode": "**VS Code**：[Rust Intelligence](https://open-vsx.org/extension/alex09x/rust-intelligence) 扩展\n  （[`editors/vscode`](../editors/vscode)）运行 `ridx lsp`，找不到 `ridx` 时会提示安装。\n  也可以让 rust-analyzer 扩展指向 `ridx`：\n  [`docs/editors/vscode-settings.json`](../docs/editors/vscode-settings.json)（`\"rust-analyzer.server.path\": \"ridx\"`）。",
     "nvim": "**Neovim**：[`docs/editors/neovim-lspconfig.lua`](../docs/editors/neovim-lspconfig.lua)（`cmd = { \"ridx\" }`，\n  优先按 `Cargo.lock` 查找根目录，因此工作区成员会打开整个工作区的索引）。",
     "helix": "**Helix**：[`docs/editors/helix-languages.toml`](../docs/editors/helix-languages.toml) 声明语言服务器 `ridx`，并在 `languages.toml` 中将其选为 Rust 的语言服务器。",
     "h_shell": "在终端中使用",

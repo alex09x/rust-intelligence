@@ -36,7 +36,7 @@ T = {
     "h_editors": "المحرّرات",
     "editors": "يتصرّف `ridx` من دون أمر فرعي مثل `rust-analyzer` في سطر الأوامر (`--version` و`--stdio` و\n`--log-file` و`--print-config-schema`)، لذا يمكن لمحرّر مُعدّ لـ rust-analyzer أن يشغّله بدلًا منه.",
     "zed": "**Zed**: تسجّل الإضافة [`editors/zed`](../editors/zed) الأمر `ridx lsp` بوصفه خادم اللغة\n  `rust-intelligence` وتنزّل `ridx` إذا لم يكن في PATH (لوحة الأوامر: `zed: install dev extension`)، ويختاره\n  [`docs/editors/zed-settings.json`](../docs/editors/zed-settings.json) للغة Rust.",
-    "vscode": "**VS Code**: تشغّل إضافة [Rust Intelligence](https://marketplace.visualstudio.com/items?itemName=alex09x.rust-intelligence)\n  ‏([`editors/vscode`](../editors/vscode)) الأمر `ridx lsp` وتعرض تثبيت `ridx` إذا لم تجده.\n  أو وجّه إضافة rust-analyzer إلى `ridx`:\n  [`docs/editors/vscode-settings.json`](../docs/editors/vscode-settings.json) (`\"rust-analyzer.server.path\": \"ridx\"`).",
+    "vscode": "**VS Code**: تشغّل إضافة [Rust Intelligence](https://open-vsx.org/extension/alex09x/rust-intelligence)\n  ‏([`editors/vscode`](../editors/vscode)) الأمر `ridx lsp` وتعرض تثبيت `ridx` إذا لم تجده.\n  أو وجّه إضافة rust-analyzer إلى `ridx`:\n  [`docs/editors/vscode-settings.json`](../docs/editors/vscode-settings.json) (`\"rust-analyzer.server.path\": \"ridx\"`).",
     "nvim": "**Neovim**: [`docs/editors/neovim-lspconfig.lua`](../docs/editors/neovim-lspconfig.lua) (`cmd = { \"ridx\" }`،\n  يُبحث عن الجذر أولًا عبر `Cargo.lock`، فيفتح عضو مساحة العمل فهرس مساحة العمل كلها).",
     "helix": "**Helix**: يعرّف [`docs/editors/helix-languages.toml`](../docs/editors/helix-languages.toml) خادم اللغة `ridx` ويختاره للغة Rust في `languages.toml`.",
     "h_shell": "من الطرفية",
