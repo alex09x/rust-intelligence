@@ -78,4 +78,14 @@ fn test_a_sidecar_without_the_hash_of_an_own_source_is_checked_again() {
     fs::write(prev.join(".deps/pkg-1.json"), serde_json::to_vec(&sidecar).unwrap()).unwrap();
     let s = seed();
     assert!(s.seeded_pkg_ids.contains("pkg"), "with its hash recorded and unchanged: {s:?}");
+
+    // An older driver listed no own sources at all, and hashed `lib.rs` alone: it was seeded into every new variant
+    // next to the unit Cargo built, with the definitions of a text months old.
+    sidecar.as_object_mut().unwrap().remove("own_sources");
+    sidecar["file_hashes"] = serde_json::json!({ lib.display().to_string(): hash(&lib) });
+    fs::write(prev.join(".deps/pkg-1.json"), serde_json::to_vec(&sidecar).unwrap()).unwrap();
+    fs::remove_dir_all(&cur).unwrap();
+    fs::create_dir_all(&cur).unwrap();
+    let s = seed();
+    assert!(s.invalidated_pkg_ids.contains("pkg"), "what it read is not known: {s:?}");
 }

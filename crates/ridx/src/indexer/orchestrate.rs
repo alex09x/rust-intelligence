@@ -291,12 +291,7 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
 
     let elapsed = start.elapsed();
 
-    let ws = match WorkspaceIndex::open(&variant_out_dir) {
-        Ok(w) => w,
-        Err(e) => {
-            return Err(format!("failed to open generated variant index {:?}: {e}", variant_out_dir));
-        }
-    };
+    let ws = WorkspaceIndex::open(&variant_out_dir).map_err(|e| format!("failed to open generated variant index {:?}: {e}", variant_out_dir))?;
 
     let stats = ws.stats();
 
@@ -311,6 +306,12 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
     let crate_features = feature_graph.as_ref().map(|fg| &fg.crate_features).unwrap_or(&empty_features);
 
     let sysroot_cas_key = super::manifest::resolve_sysroot_cas_key(&deps_dir, &manifest_file, &driver_bin, effective_target.as_deref());
+    // A failed check that left every target indexed (some with errors, some with their last index) is complete too; the
+    // packages it could not build go on record for the fast path, and after any other check none is.
+    let selection = super::direct::coverage::Selection { features: features.as_deref(), no_default: no_default_features, all: all_features, target: target.as_deref() };
+    let not_built_here = base_out_dir.join(super::direct::coverage::NOT_BUILT_HERE);
+    let _ = fs::remove_file(&not_built_here);
+    let complete = ok || (package.is_none() && super::direct::coverage::every_target_indexed(&manifest_path, &deps_dir, &work_dir, selection, &stand_ins, &not_built_here));
 
     publish_manifest(ManifestParams {
         variant_id: &variant_id,
@@ -331,9 +332,9 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
         sysroot_cas_key: sysroot_cas_key.as_deref(),
         cargo_lock_hash: final_lock_hash.as_deref(),
         crate_features,
-        complete: ok,
+        complete,
     })?;
-    // What the next edit's dependents are compared with on the fast path (prod-code, issue #7).
+    // What the next edit's dependents are compared with on the fast path (prod-code, issue #7), once every crate was compiled against them.
     if ok {
         super::direct::cutoff::record_after_cargo(&variant_out_dir, &work_dir);
     }

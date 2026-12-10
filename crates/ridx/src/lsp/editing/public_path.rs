@@ -117,6 +117,8 @@ fn reachable_path(root_file: &Path, full: &str, in_crate: bool) -> Option<String
         return Some(format!("{krate}::{item}"));
     }
     let (mut dir, mut text) = (root_file.parent()?.to_path_buf(), root_text);
+    // The directory of the file being read: a `#[path]` of a module it declares is relative to it.
+    let mut file_dir = dir.clone();
     for (k, m) in segs[1..segs.len() - 1].iter().enumerate() {
         let masked = mask_comments_and_strings(&text);
         // A module that re-exports the item by name (`pub use join_set::JoinSet;`) gives the shortest public path,
@@ -133,13 +135,37 @@ fn reachable_path(root_file: &Path, full: &str, in_crate: bool) -> Option<String
         if let Some(body) = inline_module_body(&text, m) {
             text = body;
             dir = dir.join(m);
+            file_dir = dir.clone();
             continue;
         }
-        let (file, sub) = [(dir.join(format!("{m}.rs")), dir.join(m)), (dir.join(m).join("mod.rs"), dir.join(m))].into_iter().find(|(f, _)| f.is_file())?;
+        // A file a `#[path = "…"]` names (`#[path = "../../../src/api/mod.rs"] pub mod api;`, a crate taking its
+        // modules from another package's sources) holds its own submodules beside it.
+        let named = path_attribute(&text, &masked, m).map(|p| file_dir.join(p)).filter(|f| f.is_file()).map(|f| {
+            let beside = f.parent().map(Path::to_path_buf).unwrap_or_default();
+            (f, beside)
+        });
+        let (file, sub) = named.or_else(|| [(dir.join(format!("{m}.rs")), dir.join(m)), (dir.join(m).join("mod.rs"), dir.join(m))].into_iter().find(|(f, _)| f.is_file()))?;
         text = std::fs::read_to_string(&file).ok()?;
+        file_dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
         dir = sub;
     }
     Some(full.to_string())
+}
+
+/// The file the attribute `#[path = "…"]` of the declaration `mod m;` in `text` names (`masked`: `text` with comments
+/// and strings blanked, at the same offsets).
+fn path_attribute<'a>(text: &'a str, masked: &str, m: &str) -> Option<&'a str> {
+    let needle = format!("mod {m}");
+    masked.match_indices(&needle).find_map(|(p, _)| {
+        let starts_word = p == 0 || !(masked.as_bytes()[p - 1].is_ascii_alphanumeric() || masked.as_bytes()[p - 1] == b'_');
+        if !starts_word || !masked[p + needle.len()..].trim_start().starts_with(';') {
+            return None;
+        }
+        // The item with its attributes: from the end of the one before.
+        let start = masked[..p].rfind([';', '}', '{']).map_or(0, |i| i + 1);
+        let at = masked[start..p].find("#[path")? + start;
+        text[at..p].split('"').nth(1)
+    })
 }
 
 #[cfg(test)]
@@ -182,5 +208,25 @@ mod tests {
         assert_eq!(super::crate_path(&root, "app::sink::deep::Deep"), None, "a private module of a module is not seen from the crate");
         assert_eq!(public_path(&root, "app::inner::Inner"), None, "nor is a `pub(crate)` one from outside");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A crate whose root takes its modules from another package's sources by `#[path]`: an item there was reached by
+    /// no path, so completion did not offer it.
+    #[test]
+    fn test_a_module_a_path_attribute_names_is_read_from_that_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = dir.path();
+        std::fs::create_dir_all(w.join("crates/core/src")).unwrap();
+        std::fs::create_dir_all(w.join("src/api/orders")).unwrap();
+        let lib = "#[macro_use]\nextern crate log;\n\n// shared with the root package\n#[path = \"../../../src/api/mod.rs\"]\npub mod api;\n";
+        std::fs::write(w.join("crates/core/src/lib.rs"), lib).unwrap();
+        std::fs::write(w.join("src/api/mod.rs"), "#[cfg(feature = \"orders\")]\npub mod orders;\nmod hidden;\n").unwrap();
+        std::fs::write(w.join("src/api/orders/mod.rs"), "pub enum Kind { Place }\n").unwrap();
+        let root = w.join("crates/core/src/lib.rs");
+        assert_eq!(super::crate_path(&root, "core::api::orders::Kind").as_deref(), Some("core::api::orders::Kind"));
+        assert_eq!(public_path(&root, "core::api::orders::Kind").as_deref(), Some("core::api::orders::Kind"));
+        assert_eq!(super::crate_path(&root, "core::api::hidden::Kind"), None, "a private module of a module");
+        std::fs::write(w.join("crates/core/src/lib.rs"), "pub mod api;\n").unwrap();
+        assert_eq!(super::crate_path(&root, "core::api::orders::Kind"), None, "without the attribute: no file beside the root");
     }
 }

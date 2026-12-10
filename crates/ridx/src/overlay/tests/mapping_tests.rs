@@ -182,3 +182,22 @@ fn test_a_changed_trait_import_reaches_raw_and_wrapped_method_calls() {
     let ov = edit("use a::Old as _;\nfn f(x: u8) {\n    x.\n        run();\n}\n", "use a::New as _;\nfn f(x: u8) {\n    x.\n        run();\n}\n");
     assert!(ov.imports_changed_at(4, 10), "`run` after a `.` on the line above");
 }
+
+/// A `use` of one module removed and another name added: the methods and fields of the lines the index compiled keep
+/// their answers. A name imported from another path may change a receiver's type: those go without.
+#[test]
+fn test_a_name_only_added_or_removed_keeps_methods_and_fields() {
+    let edit = |compiled: &str, live: &str| {
+        let mut ov = crate::overlay::DocumentOverlay::new("file:///x.rs", "/x.rs", 1, compiled.to_string());
+        ov.update(2, live.to_string());
+        ov
+    };
+    let body = "fn f(s: &mut Store) {\n    s.items.push(1);\n}\n";
+    let ov = edit(&format!("use crate::{{audit, checks}};\nuse fast::Map;\n{body}"), &format!("use crate::checks;\nuse fast::{{Map, Set}};\n{body}"));
+    assert!(ov.has_modified_imports());
+    assert!(!ov.imports_changed_at(4, 7), "the field `items`");
+    assert!(!ov.imports_changed_at(4, 13), "the method `push`");
+    assert!(ov.imports_changed_for("audit") && ov.imports_changed_for("Set"), "the names themselves did change");
+    let ov = edit(&format!("use std::collections::HashMap as Map;\n{body}"), &format!("use fast::Map;\n{body}"));
+    assert!(ov.imports_changed_at(3, 13), "`Map` now another type: `push` may be another method");
+}

@@ -142,6 +142,11 @@ pub(crate) fn level_uses(doc: &str, (start, end): (usize, usize)) -> Vec<(usize,
     out
 }
 
+/// The names the `use`s of `level` bring into it, by whatever path.
+pub(crate) fn level_names(doc: &str, level: (usize, usize)) -> std::collections::HashSet<String> {
+    level_uses(doc, level).iter().flat_map(|(_, tree)| use_leaves(tree)).filter_map(|l| l.name).collect()
+}
+
 /// Whether the `use`s of `level` bring a name `name` into it, by whatever path.
 pub(crate) fn level_imports(doc: &str, level: (usize, usize), name: &str) -> bool {
     level_uses(doc, level).iter().any(|(_, tree)| use_leaves(tree).iter().any(|l| l.name.as_deref() == Some(name)))

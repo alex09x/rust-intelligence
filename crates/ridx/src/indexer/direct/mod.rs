@@ -12,9 +12,12 @@
 
 pub mod args;
 pub mod config;
+pub(crate) mod coverage;
 pub(crate) mod cutoff;
 pub mod graph;
 pub(crate) mod interface;
+mod kept;
+pub(crate) mod unit_plan;
 pub(crate) mod units;
 pub(crate) mod views;
 
@@ -32,6 +35,11 @@ use std::process::Command;
 use std::time::Instant;
 
 pub type WorkspaceCrateEntry = (String, String, Vec<String>, HashMap<String, String>, HashMap<String, u64>, PathBuf);
+
+/// The most workspace packages an edit may reach through their dependencies for the fast path to take it. Its units
+/// compile several at once, and a dependent whose dependency's interface did not change is not compiled at all
+/// (`cutoff`): an edit inside a function of a crate eleven packages use took 17 to 21 s under Cargo at a limit of 10.
+const MAX_AFFECTED_PACKAGES: usize = 32;
 
 #[allow(clippy::too_many_arguments)]
 pub fn try_direct_crate_indexing(
@@ -63,11 +71,12 @@ pub fn try_direct_crate_indexing(
 
     // Verify build configuration (Cargo.toml, Cargo.lock, build.rs, options) is unchanged
     let manifest_mtime = verify_build_config_unchanged(work_dir, base_out_dir, opts)?;
-    // A crate that failed in the last check has no sidecar here: neither rebuilt nor seen as changed, it stayed out of
-    // the index for good (review of 3690a98d). Only Cargo builds it.
+    // A crate that failed in the last check without a sidecar here is neither rebuilt nor seen as changed: it would stay
+    // out of the index for good (review of 3690a98d). Only Cargo builds it. A check is complete when it left every
+    // target with its index, built or not (see [`coverage`]).
     let (active_variant, complete) = published_variant(base_out_dir)?;
     if !complete {
-        eprintln!("[ridx-direct] fallback to Cargo: the last check did not build every crate");
+        eprintln!("[ridx-direct] fallback to Cargo: the last check left a target without an index");
         return None;
     }
 
@@ -105,11 +114,13 @@ pub fn try_direct_crate_indexing(
         }
     }
 
-    // Check for untracked .rs files in crate target directories (src, tests, benches, examples, build.rs)
+    // Check for untracked .rs files in crate target directories (src, tests, benches, examples, build.rs). Not in a
+    // package that cannot build here: Cargo leaves its new file out as well.
+    let not_built_here = coverage::not_built_here(&base_out_dir.join(coverage::NOT_BUILT_HERE));
     for (_, _, _, env_vars, _, _) in &workspace_crates {
         if let Some(mdir_str) = env_vars.get("CARGO_MANIFEST_DIR") {
             let crate_dir = Path::new(mdir_str);
-            if has_untracked_rs_files(crate_dir, &all_checked_files, manifest_mtime) {
+            if !not_built_here.contains(&coverage::canonical(crate_dir)) && has_untracked_rs_files(crate_dir, &all_checked_files, manifest_mtime) {
                 return None;
             }
         }
@@ -166,9 +177,9 @@ pub fn try_direct_crate_indexing(
         }
     }
 
-    // If more than 10 distinct workspace packages changed, let Cargo orchestrate
-    if affected_packages.len() > 10 {
-        eprintln!("[ridx-direct] fallback to Cargo: too many affected packages ({} > 10: {:?})", affected_packages.len(), affected_packages);
+    // Past this many workspace packages, Cargo orchestrates.
+    if affected_packages.len() > MAX_AFFECTED_PACKAGES {
+        eprintln!("[ridx-direct] fallback to Cargo: too many affected packages ({} > {MAX_AFFECTED_PACKAGES}: {:?})", affected_packages.len(), affected_packages);
         return None;
     }
 
@@ -208,6 +219,23 @@ pub fn try_direct_crate_indexing(
     // Execute direct indexing on changed targets, each once its dependencies are built, several at once.
     let compile = |target_id: &str| -> UnitOutcome {
         let Some((crate_name, args, env_vars, _, sidecar)) = crate_map.get(target_id) else { return UnitOutcome::Failed };
+        // Kept from the index of another configuration, behind a crate that did not build after a manifest or lock edit:
+        // its arguments are that configuration's, and Cargo builds it (review of PR #24).
+        if kept::is_kept(sidecar) {
+            // Unless its package cannot build here: Cargo would leave it out again, and it keeps that index.
+            if env_vars.get("CARGO_MANIFEST_DIR").is_some_and(|d| not_built_here.contains(&coverage::canonical(Path::new(d)))) {
+                eprintln!("[ridx-direct] '{crate_name}' cannot build on this platform: it keeps the index of another configuration");
+                return UnitOutcome::BuiltWithErrors;
+            }
+            // Or it needs features this configuration leaves off, and only a dependency changed: Cargo's check leaves
+            // it out too (every save in the crate it uses went to Cargo, 20 to 45 s).
+            if !initial_changed.contains(target_id) && kept::needs_features_off_here(target_id, &crate_map) {
+                eprintln!("[ridx-direct] '{crate_name}' needs features this configuration leaves off: it keeps the index of another configuration");
+                return UnitOutcome::BuiltWithErrors;
+            }
+            eprintln!("[ridx-direct] fallback to Cargo: '{crate_name}' was kept from the index of another configuration");
+            return UnitOutcome::Failed;
+        }
         // The unit goes on with the cache of its last compile, Cargo's after a Cargo index, which a Cargo run after this
         // one finds updated. rustc locks a session while it uses it and never rewrites a finished one. Starting from an
         // empty cache of the direct path's own, the first edit after a Cargo index recompiled every unit from nothing
@@ -266,14 +294,27 @@ pub fn try_direct_crate_indexing(
         outcome
     };
     let cutoff = cutoff::Cutoff::new(&crate_map, &initial_changed, &dependencies_of, &rdeps_of, views::Records::new(&direct_dir), work_dir);
-    let left_out = graph::run_in_parallel(&sorted_target_ids, &dependencies_of, graph::direct_jobs(), |t| cutoff.visit(t, &compile))?;
+    // Units compiled before a fallback have their new hashes: a run stopped before Cargo is done would find them up to
+    // date and never come back to the unit refused here (review of PR #24). The next run goes to Cargo.
+    let fall_back = || {
+        if compiled.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            mark_incomplete(base_out_dir);
+        }
+    };
+    let Some(left_out) = graph::run_in_parallel(&sorted_target_ids, &dependencies_of, graph::direct_jobs(), |t| cutoff.visit(t, &compile)) else {
+        fall_back();
+        return None;
+    };
     if !left_out.is_empty() {
         let mut left_out: Vec<String> = left_out.into_iter().collect();
         left_out.sort();
         eprintln!("[ridx-direct] not compiled, a dependency has errors: {}", left_out.join(", "));
     }
 
-    let ws = WorkspaceIndex::open(variant_out_dir).ok()?;
+    let Ok(ws) = WorkspaceIndex::open(variant_out_dir) else {
+        fall_back();
+        return None;
+    };
     let stats = ws.stats();
     let manifest_file = base_out_dir.join("ridx_manifest.json");
     let deps_dir = variant_out_dir.join(".deps");
@@ -309,7 +350,10 @@ pub fn try_direct_crate_indexing(
         complete: true,
     };
 
-    publish_manifest(params).ok()?;
+    if publish_manifest(params).is_err() {
+        fall_back();
+        return None;
+    }
 
     let dur = start.elapsed().as_secs_f64() * 1000.0;
     let compiled = compiled.into_inner();
@@ -332,8 +376,18 @@ fn lib_names(target_id: &str, name: &str, env: &HashMap<String, String>) -> Vec<
     names
 }
 
-/// The variant the published manifest names (`variants/<id>`), the index a server reads, and whether its check built
-/// every crate (a manifest from before the flag counts as partial: one Cargo run settles it).
+/// Marks the published manifest as not complete, so the next run goes to Cargo.
+fn mark_incomplete(base_out_dir: &Path) {
+    let path = base_out_dir.join("ridx_manifest.json");
+    let Some(mut m) = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else { return };
+    m["complete"] = serde_json::Value::Bool(false);
+    if let Ok(bytes) = serde_json::to_vec_pretty(&m) {
+        let _ = super::replace_file::write_replacing(&path, &bytes);
+    }
+}
+
+/// The variant the published manifest names (`variants/<id>`), the index a server reads, and whether its check left
+/// every target indexed (a manifest from before the flag counts as partial: one Cargo run settles it).
 pub(crate) fn published_variant(base_out_dir: &Path) -> Option<(String, bool)> {
     let bytes = fs::read(base_out_dir.join("ridx_manifest.json")).ok()?;
     let m = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;

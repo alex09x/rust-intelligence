@@ -19,6 +19,12 @@ pub struct MultiRootWorkspace {
     /// Per root, the path its index was opened by when that is not the root itself (`W/target/ridx`, a variant
     /// directory, an index kept elsewhere): removing that path removes the root, and only it (review of 6b8ee66c).
     opened_as: Vec<(PathBuf, PathBuf)>,
+    /// Per root, an index opened off the server loop (by the run that published it), to load in place of opening it on
+    /// the loop: a workspace of 1,090 crates takes 0.85 s to open.
+    ready: Vec<(PathBuf, WorkspaceIndex)>,
+    /// Per root, its published index while a session index answers for it: going back after a save takes a look at its
+    /// manifest, where opening it again read every shard on the loop (2.2 s on 1,090 crates with a build running).
+    published: Vec<(PathBuf, WorkspaceIndex)>,
 }
 
 impl Default for MultiRootWorkspace {
@@ -29,7 +35,55 @@ impl Default for MultiRootWorkspace {
 
 impl MultiRootWorkspace {
     pub fn new() -> Self {
-        Self { roots: Vec::new(), opened_as: Vec::new() }
+        Self { roots: Vec::new(), opened_as: Vec::new(), ready: Vec::new(), published: Vec::new() }
+    }
+
+    /// Answers for `root` from its session index `ws`, keeping the published index it replaces (not a session index
+    /// before it) to go back to.
+    pub fn replace_with_session(&mut self, root: &Path, ws: WorkspaceIndex) -> Option<&WorkspaceIndex> {
+        let at = self.roots.iter().position(|(r, _)| r == root)?;
+        let before = std::mem::replace(&mut self.roots[at].1, ws);
+        if !self.published.iter().any(|(r, _)| r == root) {
+            self.published.push((root.to_path_buf(), before));
+        }
+        Some(&self.roots[at].1)
+    }
+
+    /// The published index of `root` kept while a session index answered, if any.
+    pub fn take_published(&mut self, root: &Path) -> Option<WorkspaceIndex> {
+        let at = self.published.iter().position(|(r, _)| r == root)?;
+        Some(self.published.swap_remove(at).1)
+    }
+
+    /// `ws`, opened off the server loop, is the index to load next for `root`.
+    pub fn set_ready(&mut self, root: PathBuf, ws: WorkspaceIndex) {
+        self.ready.retain(|(r, _)| r != &root);
+        self.ready.push((root, ws));
+    }
+
+    /// The index opened off the loop for `root`, if any.
+    pub fn take_ready(&mut self, root: &Path) -> Option<WorkspaceIndex> {
+        let at = self.ready.iter().position(|(r, _)| r == root)?;
+        Some(self.ready.swap_remove(at).1)
+    }
+
+    /// The indexes of the roots `held` does not hold back.
+    pub fn workspaces_mut_except(&mut self, held: impl Fn(&Path) -> bool) -> impl Iterator<Item = &mut WorkspaceIndex> {
+        self.roots.iter_mut().filter(move |(r, _)| !held(r)).map(|(_, ws)| ws)
+    }
+
+    /// Loads every index opened off the loop for a root it has; returns those it loaded.
+    pub fn load_ready(&mut self) -> Vec<&WorkspaceIndex> {
+        let ready = std::mem::take(&mut self.ready);
+        let mut loaded = Vec::new();
+        for (root, ws) in ready {
+            if let Some(i) = self.roots.iter().position(|(r, _)| r == &root) {
+                self.roots[i].1 = ws;
+                self.published.retain(|(r, _)| r != &root);
+                loaded.push(i);
+            }
+        }
+        self.roots.iter().enumerate().filter(|(i, _)| loaded.contains(i)).map(|(_, (_, ws))| ws).collect()
     }
 
     #[allow(dead_code)]
@@ -51,6 +105,8 @@ impl MultiRootWorkspace {
     pub fn clear(&mut self) {
         self.roots.clear();
         self.opened_as.clear();
+        self.ready.clear();
+        self.published.clear();
     }
 
     /// Answers for the root `root` (canonical) from `ws` from now on; `None` when there is no such root.
@@ -135,6 +191,7 @@ impl MultiRootWorkspace {
         });
         let roots = &self.roots;
         self.opened_as.retain(|(r, _)| roots.iter().any(|(p, _)| p == r));
+        self.published.retain(|(r, _)| roots.iter().any(|(p, _)| p == r));
         self.roots.len() < before_len
     }
 

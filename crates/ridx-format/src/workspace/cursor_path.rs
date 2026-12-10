@@ -218,7 +218,7 @@ impl WorkspaceIndex {
     }
 
     /// Where `file` is on disk: as given, or under the workspace, index or crate source roots.
-    fn source_file_path(&self, file: &str) -> Option<std::path::PathBuf> {
+    pub(crate) fn source_file_path(&self, file: &str) -> Option<std::path::PathBuf> {
         let p = Path::new(file);
         if p.is_absolute() && p.is_file() {
             return Some(p.to_path_buf());
@@ -244,6 +244,8 @@ impl WorkspaceIndex {
         let content = self.read_source_file(file)?;
         let line_idx = (line as usize).checked_sub(1)?;
         let line_str = content.lines().nth(line_idx)?;
+        // A byte order mark is no column to the compiler, whose columns `col` counts.
+        let line_str = if line_idx == 0 { line_str.strip_prefix('\u{feff}').unwrap_or(line_str) } else { line_str };
         let chars: Vec<(usize, char)> = line_str.char_indices().collect();
         if chars.is_empty() {
             return None;

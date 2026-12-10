@@ -86,7 +86,9 @@ fn new_test_dir(prefix: &str) -> TestDir {
 
 pub mod builder_tests;
 pub mod cargo_tests;
+pub mod check_coverage_tests;
 pub mod completion_import_tests;
+pub mod desugared_ref_tests;
 pub mod direct_tests;
 pub mod driver_tests;
 pub mod edge_tests;

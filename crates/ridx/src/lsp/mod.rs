@@ -69,8 +69,11 @@ pub(crate) fn rebase_open_buffers(ws: &WorkspaceIndex, overlay_mgr: &mut crate::
 }
 
 pub(crate) fn sync_reloaded_index(ws: &mut WorkspaceIndex, overlay_mgr: &mut crate::overlay::OverlayManager) -> bool {
+    let started = std::time::Instant::now();
     if let Ok(true) = ws.reload_manifest_if_modified() {
         rebase_open_buffers(ws, overlay_mgr);
+        let root = ws.workspace_root().map_or_else(|| "?".to_string(), |r| r.display().to_string());
+        logger::log_info(&format!("reloaded the index of {root}, changed on disk, in {} ms", started.elapsed().as_millis()));
         true
     } else {
         false
@@ -152,9 +155,13 @@ pub fn run_lsp_server_stream<R: BufRead + Send + 'static, W: Write>(mut reader: 
     loop {
         // A background reindex ended: load it now, rather than on the client's next request.
         let finished = lifecycle.reindex.take_finished();
+        for (root, ws) in lifecycle.reindex.take_opened(&finished) {
+            multi_root.set_ready(root, ws);
+        }
         // The index of the edited buffers: it answers once built, until the next published index loads.
         let mut touched = Vec::new();
-        if session_loop::step(&session, &finished, &mut multi_root, &mut overlay_mgr, &lifecycle.flycheck, &mut touched) && !lifecycle.is_shutdown() {
+        let reindexing = |root: &std::path::Path| lifecycle.reindex.is_running(root);
+        if session_loop::step(&session, &finished, &reindexing, &mut multi_root, &mut overlay_mgr, &lifecycle.flycheck, &mut touched) && !lifecycle.is_shutdown() {
             dispatch::refresh_after_load(&mut writer, &mut lifecycle, true)?;
         }
         presentation::session_diag::publish_session_files(&touched, &lifecycle, &overlay_mgr, &mut writer)?;

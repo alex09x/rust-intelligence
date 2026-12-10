@@ -103,11 +103,15 @@ impl WorkspaceIndex {
             let reader = &self.readers[i];
             let inner_ref = reader.find_innermost_ref_at_file_id(fid, line, col);
             let def_inside = inner_ref.and_then(|r| self.definition_inside_reference_at(i, fid, line, col, r));
+            // A definition found only because its span holds the cursor (a function's whole body, a type parameter a
+            // macro wrote over its whole invocation), with no reference there.
+            let mut enclosing = false;
             let mut res = if let Some(def) = def_inside {
                 reader.def_to_resolved(def)
             } else if let Some(r) = inner_ref {
                 reader.resolve_ref_definition(r)
             } else if let Some(def) = self.smallest_def_at(i, fid, line, col, None) {
+                enclosing = true;
                 reader.def_to_resolved(def)
             } else if let Some(ref_def) = self.find_ref_targeting_position_in_reader(i, fid, line, col) {
                 ref_def
@@ -126,18 +130,33 @@ impl WorkspaceIndex {
                 }
             }
 
-            let may_enclose_other_ident =
-                (inner_ref.is_none() && res.kind == DefKind::Use) || (def_inside.is_none() && inner_ref.is_some_and(|r| reader.may_enclose_definition(r)));
-            if may_enclose_other_ident {
+            let wide_ref = def_inside.is_none() && inner_ref.is_some_and(|r| reader.may_enclose_definition(r));
+            // A reference an expansion wrote around the cursor is not what the name there means: `expr?` is
+            // `match Try::branch(expr) { ControlFlow::Continue(v) => v, … }` with `Continue` over all of `expr?`, and
+            // Ctrl+click on a name without an index of its own (a type of a dependency that did not build) went to
+            // `ControlFlow::Continue` in core. A macro's invocation stays an answer.
+            let generated = wide_ref && inner_ref.is_some_and(|r| r.is_macro_expansion()) && res.kind != DefKind::Macro;
+            // A definition holding the cursor away from its declaration's line (deep in a function's body), or one a
+            // macro wrote over its whole invocation (`tokio::select!`'s `_0`), is not what a name there means. On the
+            // declaration's line (`pub fn` before the name) the item stays the answer.
+            let enclosing_elsewhere = enclosing && res.kind != DefKind::Use && (res.is_macro_expansion || res.start_line != line);
+            if wide_ref || (inner_ref.is_none() && res.kind == DefKind::Use) || enclosing_elsewhere {
                 let ident_opt = cursor_ident_cache.get_or_insert_with(|| self.cursor_ident_at(file, line, col));
-                if let Some((ref cid, _, _)) = ident_opt {
-                    let raw_cid = cid.strip_prefix("r#").unwrap_or(cid);
-                    if raw_cid != res.name && !res.path.ends_with(&format!("::{raw_cid}")) && raw_cid != "self" && raw_cid != "Self" {
-                        if fallback_wide_ref.is_none() {
-                            fallback_wide_ref = Some((i, res));
+                match ident_opt {
+                    Some((ref cid, _, _)) => {
+                        let raw_cid = cid.strip_prefix("r#").unwrap_or(cid);
+                        if raw_cid != res.name && !res.path.ends_with(&format!("::{raw_cid}")) && raw_cid != "self" && raw_cid != "Self" {
+                            // Not the name under the cursor: a path written in the source and a `use` item stay the
+                            // answer when nothing else is.
+                            if fallback_wide_ref.is_none() && !generated && !enclosing_elsewhere {
+                                fallback_wide_ref = Some((i, res));
+                            }
+                            continue;
                         }
-                        continue;
                     }
+                    // No name at the cursor (punctuation, a word of a comment in another script) is not this one's.
+                    None if generated || (enclosing_elsewhere && self.source_file_path(file).is_some()) => continue,
+                    None => {}
                 }
             }
             let resolved = self.finalize_reader_resolution(i, res);

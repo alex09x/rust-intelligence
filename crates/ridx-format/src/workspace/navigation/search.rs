@@ -21,8 +21,22 @@ impl WorkspaceIndex {
         self.search_symbols_filtered(query, |i, _| !self.reader_is_dependency.get(i).copied().unwrap_or(false))
     }
 
+    /// Substring search on the names of all definitions in the workspace, not their paths: the candidates of a
+    /// completion, whose labels the editor filters. On a workspace of 1,092 crates a completion of `p` searched the paths
+    /// too, went through nearly every definition, and took about a second.
+    pub fn search_symbol_names<'a>(&'a self, query: &str) -> Vec<WorkspaceSymbol<'a>> {
+        self.search_symbols_in(query, false, |_, _| true)
+    }
+
     /// Substring symbol search with custom reader predicate.
-    pub fn search_symbols_filtered<'a, F>(&'a self, query: &str, mut filter: F) -> Vec<WorkspaceSymbol<'a>>
+    pub fn search_symbols_filtered<'a, F>(&'a self, query: &str, filter: F) -> Vec<WorkspaceSymbol<'a>>
+    where
+        F: FnMut(usize, &IndexReader<memmap2::Mmap>) -> bool,
+    {
+        self.search_symbols_in(query, true, filter)
+    }
+
+    fn search_symbols_in<'a, F>(&'a self, query: &str, paths: bool, mut filter: F) -> Vec<WorkspaceSymbol<'a>>
     where
         F: FnMut(usize, &IndexReader<memmap2::Mmap>) -> bool,
     {
@@ -38,7 +52,8 @@ impl WorkspaceIndex {
                 }
                 let crate_name = reader.crate_name();
                 let defs = match &q_ascii_lower {
-                    Some(lower) => reader.search_symbols_ascii(lower.as_bytes()),
+                    Some(lower) if paths => reader.search_symbols_ascii(lower.as_bytes()),
+                    Some(lower) => reader.search_names_ascii(lower.as_bytes()),
                     None => reader.search_symbols(q),
                 };
                 let source_root = self.source_roots.get(i).and_then(|r| r.as_deref()).or(self.workspace_root.as_deref());

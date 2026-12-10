@@ -50,12 +50,16 @@ struct RootState {
     last_error: Option<String>,
     /// Which registration of the root this is: a run of one removed (and maybe added again) is not taken.
     registration: u64,
+    /// The index the last run published, opened by that run: opening a workspace of 1,090 crates reads every shard for
+    /// 0.85 s, and on the server loop the requests typed meanwhile waited for it.
+    opened: Option<ridx_format::WorkspaceIndex>,
 }
 
 static REGISTRATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// Background reindexing per workspace root.
-#[derive(Default)]
+/// Background reindexing per workspace root. A clone shares the state (the watched-file events are taken off the
+/// request loop with one).
+#[derive(Default, Clone)]
 pub struct Reindexer {
     roots: Arc<Mutex<HashMap<PathBuf, RootState>>>,
     /// The roots whose run ended successfully since the server last looked, with the run's number.
@@ -64,7 +68,7 @@ pub struct Reindexer {
     /// looks at `running` still shows in the progress (review of b3d0d293).
     ended: Arc<Mutex<Vec<PathBuf>>>,
     /// Workspace folders from `initialize`, indexed once the client is `initialized` (its progress then shows).
-    queued: Mutex<Vec<PathBuf>>,
+    queued: Arc<Mutex<Vec<PathBuf>>>,
 }
 
 impl Reindexer {
@@ -87,6 +91,24 @@ impl Reindexer {
             }
         }
         taken.into_iter().map(|(r, _)| r).collect()
+    }
+
+    /// Whether a run of `root` is going: the index it publishes comes opened with its end (`take_opened`), and reloading
+    /// it on a request meanwhile, once the run published it and while it opened it, read every shard on the loop (0.5 s
+    /// on a workspace of 1,090 crates).
+    pub fn is_running(&self, root: &Path) -> bool {
+        self.roots.lock().unwrap_or_else(|e| e.into_inner()).get(root).is_some_and(|st| st.running_since.is_some())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_running(&self, root: &Path) {
+        self.roots.lock().unwrap_or_else(|e| e.into_inner()).entry(root.to_path_buf()).or_default().running_since = Some(SystemTime::now());
+    }
+
+    /// The indexes the runs of `finished` opened, to load in place of opening them on the server loop.
+    pub fn take_opened(&self, finished: &[PathBuf]) -> Vec<(PathBuf, ridx_format::WorkspaceIndex)> {
+        let mut roots = self.roots.lock().unwrap_or_else(|e| e.into_inner());
+        finished.iter().filter_map(|r| roots.get_mut(r).and_then(|st| st.opened.take()).map(|ws| (r.clone(), ws))).collect()
     }
 
     /// For `ridx/status`: whether a change to `root` was recorded (a save, a watched-file event) that no index loaded
@@ -232,12 +254,20 @@ impl Reindexer {
             // The run's output goes to `target/ridx/reindex.log`: why a crate did not build stays readable.
             let log = root.join(REINDEX_LOG);
             let _ = log.parent().map(std::fs::create_dir_all);
+            // The run before keeps its log: saves a few seconds apart start a run as one ends, and why that one was slow
+            // was gone by the time anyone looked.
+            let _ = std::fs::rename(&log, log.with_file_name("reindex.prev.log"));
             let out = std::fs::File::create(&log).map_or_else(|_| Stdio::null(), Stdio::from);
             let ok = index_command(&exe, &root).stderr(out).status().is_ok_and(|s| s.success());
             let msg = format!("reindexed {} in {:.1} s ({}; log {})", root.display(), started.elapsed().as_secs_f64(), if ok { "ok" } else { "failed" }, log.display());
             crate::lsp::logger::log_info(&msg);
             let error = (!ok).then(|| failure_reason(&log));
-            if !Self::end_run(&roots, &finished, &ended, &root, registration, error) {
+            let index = if ok {
+                ridx_format::WorkspaceIndex::open(&root).map_err(|e| crate::lsp::logger::log_info(&format!("the index of {} did not open after its run: {e}", root.display()))).ok()
+            } else {
+                None
+            };
+            if !Self::end_run(&roots, &finished, &ended, &root, registration, error, index) {
                 break;
             }
         });
@@ -268,7 +298,8 @@ impl Reindexer {
         Some(st.registration)
     }
 
-    /// Ends the run of `root` under `registration`, failed with `error` or not; whether another one starts now.
+    /// Ends the run of `root` under `registration`, failed with `error` or not, with the index it published opened;
+    /// whether another one starts now.
     fn end_run(
         roots: &Mutex<HashMap<PathBuf, RootState>>,
         finished: &Mutex<Vec<(PathBuf, u64)>>,
@@ -276,11 +307,13 @@ impl Reindexer {
         root: &Path,
         registration: u64,
         error: Option<String>,
+        index: Option<ridx_format::WorkspaceIndex>,
     ) -> bool {
         let mut roots = roots.lock().unwrap_or_else(|e| e.into_inner());
         // A folder the client removed meanwhile (`forget`), even if added again since, is neither loaded nor run again.
         let Some(st) = roots.get_mut(root).filter(|st| st.registration == registration) else { return false };
         if error.is_none() {
+            st.opened = index;
             finished.lock().unwrap_or_else(|e| e.into_inner()).push((root.to_path_buf(), st.run));
         }
         st.last_error = error;

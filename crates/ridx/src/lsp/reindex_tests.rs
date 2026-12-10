@@ -196,7 +196,7 @@ fn test_a_change_is_pending_until_an_index_read_after_it_is_loaded() {
     let lib = || (PathBuf::from("/w/src/lib.rs"), Some(1));
     let end = |error: Option<&str>| {
         let registration = r.roots.lock().unwrap()[root].registration;
-        Reindexer::end_run(&r.roots, &r.finished, &r.ended, root, registration, error.map(str::to_string))
+        Reindexer::end_run(&r.roots, &r.finished, &r.ended, root, registration, error.map(str::to_string), None)
     };
     assert!(!r.pending_of(root), "nothing recorded");
     assert!(r.record(root, Some(lib())).is_some(), "a run starts");
@@ -227,7 +227,7 @@ fn test_status_names_the_files_no_loaded_index_covers_yet() {
     let root = Path::new("/w");
     let end = |error: Option<&str>| {
         let registration = r.roots.lock().unwrap()[root].registration;
-        Reindexer::end_run(&r.roots, &r.finished, &r.ended, root, registration, error.map(str::to_string))
+        Reindexer::end_run(&r.roots, &r.finished, &r.ended, root, registration, error.map(str::to_string), None)
     };
     assert_eq!(r.staleness_of(root), (vec![], None), "an unknown root");
     r.record(root, Some((PathBuf::from("/w/src/lib.rs"), Some(1))));

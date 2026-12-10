@@ -31,9 +31,14 @@ pub(crate) fn note_edit(session: &SessionIndexer, msg: &serde_json::Value, mr: &
 /// replaces the session on it, roots with no edited buffer left go back to their published index, sessions due start,
 /// and the ones built are loaded. Returns whether an index was replaced, for the client to fetch again; the files whose
 /// compiler diagnostics a session changed (in `flycheck.session`) go to `touched`.
+///
+/// A root this server is reindexing (`reindexing`) keeps its session while its run goes on: a run publishes the
+/// crates it compiled before it hands the rest to Cargo, and taking that index then reloaded it on the loop (every
+/// request waited 0.9 s in a workspace of 644 crates). The run, once ended, brings it opened (`finished`).
 pub(crate) fn step(
     session: &SessionIndexer,
     finished: &[PathBuf],
+    reindexing: &dyn Fn(&Path) -> bool,
     mr: &mut super::MultiRootWorkspace,
     ov: &mut crate::overlay::OverlayManager,
     flycheck: &FlycheckState,
@@ -51,7 +56,8 @@ pub(crate) fn step(
     for root in diags.roots().into_iter().filter(|r| !live.contains(r)) {
         touched.extend(diags.clear(&root, &has_check));
     }
-    for root in finished.iter().cloned().chain(session.published_changed()) {
+    let changed = session.published_changed().into_iter().filter(|r| !reindexing(r));
+    for root in finished.iter().cloned().chain(changed) {
         // The session built next, on the new published index, reports again.
         touched.extend(diags.clear(&root, &has_check));
         if session.published_loaded(&root) {
@@ -64,7 +70,7 @@ pub(crate) fn step(
             replaced |= back_to_published(mr, ov, &root);
         }
     }
-    for built in session.take_built() {
+    for mut built in session.take_built() {
         // A build of a buffer closed or opened again since is of a text no buffer holds: its index would answer for it,
         // with the buffer mapped against another (review of 88fe53d0). It goes, and the buffers open now are compiled.
         if !still_open(&built.buffers, ov) {
@@ -72,7 +78,7 @@ pub(crate) fn step(
             session.note_change(&built.root);
             continue;
         }
-        let Some(ws) = ridx_format::WorkspaceIndex::open(&built.dir).ok().and_then(|ws| mr.replace_index(&built.root, ws)) else {
+        let Some(ws) = built.index.take().and_then(|ws| mr.replace_with_session(&built.root, ws)) else {
             let _ = std::fs::remove_dir_all(&built.dir);
             continue;
         };
@@ -117,8 +123,18 @@ fn still_open(buffers: &[Snapshot], ov: &crate::overlay::OverlayManager) -> bool
 }
 
 fn back_to_published(mr: &mut super::MultiRootWorkspace, ov: &mut crate::overlay::OverlayManager, root: &Path) -> bool {
-    let Some(ws) = ridx_format::WorkspaceIndex::open(root).ok().and_then(|ws| mr.replace_index(root, ws)) else { return false };
+    // The index a run opened for it, else the one kept while the session answered, brought up to date (a look at its
+    // manifest when nothing changed), else one opened here.
+    let started = std::time::Instant::now();
+    let kept = mr.take_published(root);
+    let (opened, how) = match (mr.take_ready(root), kept) {
+        (Some(ws), _) => (Ok(ws), "the one its run opened"),
+        (None, Some(mut ws)) => (ws.reload_manifest_if_modified().map(|_| ws).or_else(|_| ridx_format::WorkspaceIndex::open(root)), "the one kept"),
+        (None, None) => (ridx_format::WorkspaceIndex::open(root), "opened here"),
+    };
+    let Some(ws) = opened.ok().and_then(|ws| mr.replace_index(root, ws)) else { return false };
     super::rebase_open_buffers(ws, ov);
+    super::logger::log_info(&format!("back to the published index of {} ({how}) in {} ms", root.display(), started.elapsed().as_millis()));
     true
 }
 
@@ -217,6 +233,26 @@ mod tests {
         assert!(!still_open(&taken, &ov), "closed");
         ov.open_with_provenance("file:///a.rs", &path, 1, "x".into(), true);
         assert!(!still_open(&taken, &ov), "opened again");
+    }
+
+    /// A run of this server's publishes the crates it compiled before it hands the rest to Cargo: the session answers on
+    /// until the run ends. A manifest published by anyone else replaces it at once.
+    #[test]
+    fn test_a_root_being_reindexed_keeps_its_session_until_its_run_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let session = SessionIndexer::default();
+        let built = root.join("target/ridx/sessions/1-1");
+        std::fs::create_dir_all(&built).unwrap();
+        session.loaded(&root, &built, crate::lsp::session_index::published_stamp(&root));
+        std::fs::write(root.join("target/ridx/ridx_manifest.json"), "{}").unwrap();
+        let (mut mr, mut ov, flycheck) = (crate::lsp::MultiRootWorkspace::new(), crate::overlay::OverlayManager::new(), FlycheckState::new());
+        let mut touched = Vec::new();
+        step(&session, &[], &|_| true, &mut mr, &mut ov, &flycheck, &mut touched);
+        assert_eq!(session.published_changed(), vec![root.clone()], "its run goes on: the session still answers");
+        step(&session, &[], &|_| false, &mut mr, &mut ov, &flycheck, &mut touched);
+        assert!(session.published_changed().is_empty(), "published by anyone else: the session gives way");
+        flycheck.shutdown();
     }
 
     #[test]

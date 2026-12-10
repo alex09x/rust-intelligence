@@ -69,6 +69,9 @@ pub struct SessionBuilt {
     pub stamp: Option<(SystemTime, u64)>,
     /// What the compiler reported on the texts compiled.
     pub report: crate::indexer::session_report::CompilerReport,
+    /// The index of `dir`, opened by the build: opening a workspace of 1,090 crates takes 0.85 s, and on the server loop
+    /// every request typed meanwhile waited for it.
+    pub index: Option<ridx_format::WorkspaceIndex>,
     epoch: u64,
     id: u64,
 }
@@ -172,7 +175,8 @@ impl SessionIndexer {
                 }
                 match result {
                     Ok(out) => {
-                        built.lock().unwrap_or_else(|e| e.into_inner()).push(SessionBuilt { root, dir: out.dir, buffers, stamp, report: out.report, epoch, id });
+                        let index = ridx_format::WorkspaceIndex::open(&out.dir).ok();
+                        built.lock().unwrap_or_else(|e| e.into_inner()).push(SessionBuilt { root, dir: out.dir, buffers, stamp, report: out.report, index, epoch, id });
                     }
                     Err(_) => {
                         let _ = std::fs::remove_dir_all(&dir);
@@ -369,6 +373,7 @@ mod tests {
             buffers: Vec::new(),
             stamp: None,
             report: Default::default(),
+            index: None,
             epoch: 0,
             id: old,
         });
@@ -384,7 +389,8 @@ mod tests {
         s.loaded(&root, &dir.path().join("w/target/ridx/sessions/1-1"), None);
         let id_of = |s: &SessionIndexer| s.roots.lock().unwrap()[&root].id;
         let old = id_of(&s);
-        let built = |id: u64| SessionBuilt { root: root.clone(), dir: dir.path().join("gone"), buffers: Vec::new(), stamp: None, report: Default::default(), epoch: 0, id };
+        let built =
+            |id: u64| SessionBuilt { root: root.clone(), dir: dir.path().join("gone"), buffers: Vec::new(), stamp: None, report: Default::default(), index: None, epoch: 0, id };
         s.forget_unless(|_| false);
         s.note_change(&root);
         assert_ne!(id_of(&s), old);

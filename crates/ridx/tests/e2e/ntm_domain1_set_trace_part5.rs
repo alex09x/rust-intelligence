@@ -26,11 +26,14 @@ fn setup_initialized_server() -> (MultiRootWorkspace, OverlayManager, LifecycleM
     let can = Arc::new(Mutex::new(HashSet::new()));
     let mut out = Vec::new();
 
+    // An empty folder as the root: with none, the server opens the index of the workspace around the current directory,
+    // which a checkout indexed by an editor or a build node has.
+    let root = tempfile::tempdir().unwrap().keep();
     let init = json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "initialize",
-        "params": { "capabilities": {} }
+        "params": { "capabilities": {}, "rootUri": format!("file://{}", root.display()) }
     });
     dispatch_lsp_message(LspMessage::Client(init), &mut out, &mut lc, &mut mr, &mut ov, &can, None).unwrap();
     (mr, ov, lc, can)

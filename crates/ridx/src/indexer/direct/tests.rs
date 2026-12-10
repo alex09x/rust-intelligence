@@ -34,6 +34,7 @@ fn partly_indexed_workspace(root: &Path, active: &str, complete: bool) {
         "name": "w",
         "compiler_args": ["--crate-name", "w", "src/lib.rs"],
         "env": { "CARGO_MANIFEST_DIR": root.display().to_string(), "CARGO_PKG_NAME": "w" },
+        "own_sources": [lib.display().to_string()],
         "file_hashes": { lib.display().to_string(): ridx_format::fnv1a_64(b"pub fn a() {}\n") },
     });
     fs::write(deps.join("w-1.json"), serde_json::to_vec(&sidecar).unwrap()).unwrap();
@@ -124,6 +125,199 @@ fn test_an_edit_with_errors_is_indexed_without_cargo() {
     assert!(reindex_with(&root, &indexes_with_errors), "a crate with errors indexed by the driver is published");
     let manifest: serde_json::Value = serde_json::from_slice(&fs::read(root.join("target/ridx/ridx_manifest.json")).unwrap()).unwrap();
     assert_eq!(manifest["complete"], true, "the edit fixing it is compiled here too");
+}
+
+/// An edit inside a function of a crate eleven packages use went to Cargo (17 to 21 s): more than 10 packages were
+/// reached. The fast path takes it now; their units compile several at once, and those behind an unchanged interface
+/// not at all.
+#[cfg(unix)]
+#[test]
+fn test_an_edit_reaching_eleven_packages_takes_the_fast_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    // Indexes every unit as with errors: a compile that leaves an index.
+    let driver = root.join("errors-driver");
+    fs::write(&driver, "#!/bin/sh\ntouch \"$RIDX_OUT_DIR\"/.deps/*.json\nexit 1\n").unwrap();
+    fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let variant = root.join("target/ridx").join(VARIANT);
+    let unit = |name: &str, dir: &Path, args: Vec<String>| {
+        let lib = dir.join("src/lib.rs");
+        fs::create_dir_all(lib.parent().unwrap()).unwrap();
+        fs::write(&lib, "pub fn a() {}\n").unwrap();
+        fs::write(dir.join("Cargo.toml"), format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n")).unwrap();
+        let sidecar = serde_json::json!({
+            "name": name,
+            "compiler_args": args,
+            "env": { "CARGO_MANIFEST_DIR": dir.display().to_string(), "CARGO_PKG_NAME": name },
+            "own_sources": [lib.display().to_string()],
+            "file_hashes": { lib.display().to_string(): ridx_format::fnv1a_64(b"pub fn a() {}\n") },
+        });
+        fs::create_dir_all(variant.join(".deps")).unwrap();
+        fs::write(variant.join(".deps").join(format!("{name}-1.json")), serde_json::to_vec(&sidecar).unwrap()).unwrap();
+        let mut shard = ridx_format::IndexWriter::new(name, "0.1.0");
+        shard.write_to(&mut fs::File::create(variant.join(format!("{name}-1.ridx"))).unwrap()).unwrap();
+    };
+    let s = |v: &str| v.to_string();
+    unit("w", &root, vec![s("--crate-name"), s("w"), s("src/lib.rs")]);
+    for i in 1..=11 {
+        let name = format!("p{i}");
+        unit(&name, &root.join(&name), vec![s("--crate-name"), name.clone(), format!("{name}/src/lib.rs"), s("--extern"), s("w=libw.rmeta")]);
+    }
+    let manifest = serde_json::json!({ "variant_dir": VARIANT, "config_hashes": compute_workspace_config_hashes(&root), "complete": true });
+    fs::write(root.join("target/ridx/ridx_manifest.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(root.join("src/lib.rs"), "pub fn a() { let _x = 1; }\n").unwrap();
+    assert!(reindex_with(&root, &driver), "twelve packages reached: compiled here, not sent to Cargo");
+}
+
+/// Review of PR #24: a unit kept from the index of another configuration, behind a crate that did not build after a
+/// manifest edit, has that configuration's arguments, without the `--extern` of a dependency added since. Cargo builds it.
+#[cfg(unix)]
+#[test]
+fn test_a_unit_kept_from_another_configuration_is_not_compiled_from_its_arguments() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let driver = root.join("errors-driver");
+    fs::write(&driver, "#!/bin/sh\ntouch \"$RIDX_OUT_DIR/.deps/w-1.json\"\nexit 1\n").unwrap();
+    fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+    indexed_workspace(&root, VARIANT);
+    let mut shard = ridx_format::IndexWriter::new("w", "0.1.0");
+    shard.write_to(&mut fs::File::create(root.join("target/ridx").join(VARIANT).join("w-1.ridx")).unwrap()).unwrap();
+    fs::write(root.join("src/lib.rs"), "pub fn a() -> u32 { \"x\" }\n").unwrap();
+    let sidecar = root.join("target/ridx").join(VARIANT).join(".deps/w-1.json");
+    let mut j: serde_json::Value = serde_json::from_slice(&fs::read(&sidecar).unwrap()).unwrap();
+    j["kept_from"] = "dev-0".into();
+    fs::write(&sidecar, serde_json::to_vec(&j).unwrap()).unwrap();
+    assert!(!reindex_with(&root, &driver), "Cargo builds it");
+    j.as_object_mut().unwrap().remove("kept_from");
+    fs::write(&sidecar, serde_json::to_vec(&j).unwrap()).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert!(reindex_with(&root, &driver), "a unit of this configuration is compiled here");
+}
+
+/// A binary with `required-features` the configuration leaves off, kept from the index of another configuration (its
+/// check with those features fails here): every save in the library it uses went to Cargo, 20 to 45 s, and Cargo left
+/// it out again. It keeps its index; an edit of its own source still goes to Cargo.
+#[cfg(unix)]
+#[test]
+fn test_a_kept_unit_needing_features_left_off_keeps_its_index() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    // Builds whatever it is given: a kept unit reaching it would be compiled from another configuration's arguments.
+    let driver = root.join("driver");
+    fs::write(&driver, "#!/bin/sh\ntouch \"$RIDX_OUT_DIR/.deps/w-1.json\"\nexit 0\n").unwrap();
+    fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+    indexed_workspace(&root, VARIANT);
+    let variant = root.join("target/ridx").join(VARIANT);
+    let s = |v: &str| v.to_string();
+    let lib_args = [s("--crate-name"), s("w"), s("src/lib.rs"), s("--cfg"), s("feature=\"default\"")];
+    let lib_sidecar = variant.join(".deps/w-1.json");
+    let mut j: serde_json::Value = serde_json::from_slice(&fs::read(&lib_sidecar).unwrap()).unwrap();
+    j["compiler_args"] = serde_json::json!(lib_args);
+    fs::write(&lib_sidecar, serde_json::to_vec(&j).unwrap()).unwrap();
+    let ui = root.join("src/bin/ui.rs");
+    fs::create_dir_all(ui.parent().unwrap()).unwrap();
+    fs::write(&ui, "fn main() {}\n").unwrap();
+    let ui_args = [s("--crate-name"), s("ui"), s("src/bin/ui.rs"), s("--cfg"), s("feature=\"default\""), s("--cfg"), s("feature=\"ui\""), s("--extern"), s("w=libw.rmeta")];
+    let ui_sidecar = serde_json::json!({
+        "name": "ui", "kept_from": "dev-0", "compiler_args": ui_args,
+        "env": { "CARGO_MANIFEST_DIR": root.display().to_string(), "CARGO_PKG_NAME": "w" },
+        "own_sources": [ui.display().to_string()],
+        "file_hashes": { ui.display().to_string(): ridx_format::fnv1a_64(b"fn main() {}\n") },
+    });
+    fs::write(variant.join(".deps/ui-1.json"), serde_json::to_vec(&ui_sidecar).unwrap()).unwrap();
+    for name in ["w", "ui"] {
+        let mut shard = ridx_format::IndexWriter::new(name, "0.1.0");
+        shard.write_to(&mut fs::File::create(variant.join(format!("{name}-1.ridx"))).unwrap()).unwrap();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    // An interface edit: the units using the library are compiled after it.
+    fs::write(root.join("src/lib.rs"), "pub fn a() {}\npub fn b() {}\n").unwrap();
+    assert!(reindex_with(&root, &driver), "reached through the library it uses: it keeps its index, no Cargo");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&ui, "fn main() { let _y = 2; }\n").unwrap();
+    assert!(!reindex_with(&root, &driver), "its own source changed: Cargo");
+}
+
+/// A workspace whose packages need a Linux-only crate, opened on macOS: a binary being written in one of them, and a unit
+/// kept from another configuration, sent every save to Cargo (30 s), which leaves them out as well. A package the last
+/// check recorded as not built here keeps its index on the fast path, and no driver runs for it.
+#[test]
+fn test_a_package_that_cannot_build_here_sends_no_edit_to_cargo() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let record = root.join("target/ridx").join(super::coverage::NOT_BUILT_HERE);
+    indexed_workspace(&root, VARIANT);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::create_dir_all(root.join("src/bin")).unwrap();
+    fs::write(root.join("src/bin/new_tool.rs"), "fn main() {}\n").unwrap();
+    assert!(!reindex(&root), "a new file no unit reads goes to Cargo");
+    fs::write(&record, serde_json::to_vec(&[&root]).unwrap()).unwrap();
+    assert!(reindex(&root), "not in a package that cannot build here: up to date");
+
+    let mut shard = ridx_format::IndexWriter::new("w", "0.1.0");
+    shard.write_to(&mut fs::File::create(root.join("target/ridx").join(VARIANT).join("w-1.ridx")).unwrap()).unwrap();
+    let sidecar = root.join("target/ridx").join(VARIANT).join(".deps/w-1.json");
+    let mut j: serde_json::Value = serde_json::from_slice(&fs::read(&sidecar).unwrap()).unwrap();
+    j["kept_from"] = "dev-0".into();
+    fs::write(&sidecar, serde_json::to_vec(&j).unwrap()).unwrap();
+    fs::write(root.join("src/lib.rs"), "pub fn a() -> u32 { 1 }\n").unwrap();
+    assert!(reindex(&root), "a kept unit of such a package keeps its index, without compiling (there is no driver)");
+    fs::remove_file(&record).unwrap();
+    assert!(!reindex(&root), "of any other package, Cargo builds it");
+}
+
+/// Review of PR #24: a bare `name.json` an older driver left, without own sources, beside the current sidecar of the
+/// unit naming the same object is only an alias of it, and sends no save to Cargo.
+#[test]
+fn test_an_old_alias_beside_a_current_sidecar_is_no_unit_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    indexed_workspace(&root, VARIANT);
+    let deps = root.join("target/ridx").join(VARIANT).join(".deps");
+    let mut j: serde_json::Value = serde_json::from_slice(&fs::read(deps.join("w-1.json")).unwrap()).unwrap();
+    j["object_path"] = root.join("target/ridx").join(VARIANT).join("w-1.ridx").display().to_string().into();
+    fs::write(deps.join("w-1.json"), serde_json::to_vec(&j).unwrap()).unwrap();
+    j.as_object_mut().unwrap().remove("own_sources");
+    fs::write(deps.join("w.json"), serde_json::to_vec(&j).unwrap()).unwrap();
+    assert!(reindex(&root), "up to date");
+    fs::remove_file(deps.join("w-1.json")).unwrap();
+    assert!(!reindex(&root), "with the old sidecar alone, Cargo");
+}
+
+/// Review of PR #24: a fallback to Cargo after the fast path compiled a unit leaves that unit's new hashes in place, and a
+/// run stopped before Cargo was done found everything up to date and never came back to the unit that failed.
+#[cfg(unix)]
+#[test]
+fn test_a_fallback_after_a_unit_was_compiled_leaves_the_index_incomplete() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    // `w` builds; `t`, which depends on it, leaves no index.
+    let driver = root.join("half-driver");
+    fs::write(&driver, "#!/bin/sh\ncase \"$*\" in *tests/t.rs*) exit 1;; esac\ntouch \"$RIDX_OUT_DIR/.deps/w-1.json\"\n").unwrap();
+    fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+    indexed_workspace(&root, VARIANT);
+    let test_file = root.join("tests/t.rs");
+    fs::create_dir_all(test_file.parent().unwrap()).unwrap();
+    fs::write(&test_file, "fn t() {}\n").unwrap();
+    let t = serde_json::json!({
+        "name": "t",
+        "compiler_args": ["--crate-name", "t", test_file.display().to_string(), "--test", "--extern", "w=/nowhere/libw.rmeta"],
+        "env": { "CARGO_MANIFEST_DIR": root.display().to_string(), "CARGO_PKG_NAME": "w" },
+        "own_sources": [test_file.display().to_string()],
+        "file_hashes": { test_file.display().to_string(): ridx_format::normalized_source_hash(b"fn t() {}\n") },
+    });
+    fs::write(root.join("target/ridx").join(VARIANT).join(".deps/t-1.json"), serde_json::to_vec(&t).unwrap()).unwrap();
+    fs::write(root.join("src/lib.rs"), "pub fn a() { let _x = 1; }\n").unwrap();
+    assert!(!reindex_with(&root, &driver), "t leaves no index: Cargo");
+    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(root.join("target/ridx/ridx_manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["complete"], false, "the next run goes to Cargo too");
 }
 
 /// Found by the live probe of the change above: `mod missing;` indexed with errors, its integration test left out,
@@ -269,4 +463,9 @@ fn test_an_own_source_without_a_recorded_hash_is_compiled() {
     j["file_hashes"][shared.display().to_string()] = serde_json::json!(ridx_format::normalized_source_hash(b"pub fn first() {}\n"));
     fs::write(&sidecar, serde_json::to_vec(&j).unwrap()).unwrap();
     assert!(reindex(&root), "with its hash recorded and unchanged: up to date");
+
+    // An older driver listed no own sources at all: what the crate read is not known, and Cargo indexes it again.
+    j.as_object_mut().unwrap().remove("own_sources");
+    fs::write(&sidecar, serde_json::to_vec(&j).unwrap()).unwrap();
+    assert!(!reindex(&root), "a sidecar of an older driver goes to Cargo");
 }

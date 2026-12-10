@@ -107,6 +107,17 @@ pub fn compiled_source_snapshot(file: &str, hash: u64) -> Option<String> {
     Path::new(file).ancestors().skip(1).map(|d| snapshot_dir(&d.join("target/ridx")).join(&name)).find(|p| p.is_file()).and_then(|p| fs::read_to_string(p).ok())
 }
 
+/// The lines of a file not open here, from the text it was compiled from (recorded as `hash`) to the text on disk:
+/// `None` while the two are the same or no snapshot knows the compiled one. A file changed on disk since its crate last
+/// built keeps the index of the text before, whose lines moved.
+pub fn disk_line_map(file: &str, hash: u64) -> Option<crate::overlay::LineMap> {
+    let disk = fs::read_to_string(file).ok()?;
+    if normalized_source_hash(disk.as_bytes()) == hash || fnv1a_64(disk.as_bytes()) == hash {
+        return None;
+    }
+    compiled_source_snapshot(file, hash).map(|compiled| crate::overlay::LineMap::new(&compiled, &disk))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,6 +207,30 @@ mod tests {
         fs::write(variant.join(".deps/app.json"), side.to_string()).unwrap();
         publish(&base, &variant, &root);
         assert!(compiled_source_snapshot(&edited.display().to_string(), compiled_b).is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A file not open here, changed on disk since its crate built: a line the index records moves to where it is now,
+    /// a line changed since maps to none, and an unchanged file needs no map.
+    #[test]
+    fn test_the_lines_of_a_file_changed_on_disk_since_it_was_indexed() {
+        let root = std::env::temp_dir().join(format!("ridx_snapshots_moved_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let base = root.join("target/ridx");
+        fs::create_dir_all(snapshot_dir(&base)).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        let compiled = "pub fn keep() {}\n\npub fn is_loaded() -> bool {\n    true\n}\n";
+        let hash = normalized_source_hash(compiled.as_bytes());
+        fs::write(snapshot_dir(&base).join(snapshot_name(hash)), compiled).unwrap();
+        let file = root.join("src/outcome.rs");
+        let path = file.display().to_string();
+        fs::write(&file, compiled).unwrap();
+        assert!(disk_line_map(&path, hash).is_none(), "unchanged: the index's lines stand");
+        fs::write(&file, format!("// a note\n// another\n{}", compiled.replace("pub fn keep() {}", "pub fn keep(x: u8) {}"))).unwrap();
+        let map = disk_line_map(&path, hash).expect("the snapshot maps it");
+        assert_eq!(map.to_live(3), Some(5), "`is_loaded`, two lines down");
+        assert_eq!(map.to_live(1), None, "the line changed since");
+        assert!(disk_line_map(&path, 7).is_none(), "no snapshot of that text: nothing to map through");
         let _ = fs::remove_dir_all(&root);
     }
 }
