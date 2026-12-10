@@ -98,8 +98,8 @@ fn test_scip_loader_and_queries() {
     let _ = fs::remove_dir_all(&temp_dir);
 }
 
-/// Reported by the EB-1A workspace against the SCIP schema since scip-code/scip PR 387: an occurrence with only the
-/// typed range was skipped, and a four-element `range` was read with its end line as the end column.
+/// Reported against the SCIP schema since scip-code/scip PR 387: an occurrence with only the typed range was skipped,
+/// and a four-element `range` was read with its end line as the end column.
 #[test]
 fn test_scip_loader_reads_every_range_encoding() {
     let temp_dir = std::env::temp_dir().join(format!("scip_ranges_{}", std::process::id()));

@@ -126,8 +126,8 @@ impl ScipIndex {
 /// Where an occurrence starts, and where it ends on that line. The typed range takes precedence when set
 /// (scip-code/scip PR 387: new producers set only it); else the deprecated `range` of three elements
 /// (`[line, start, end]`) or four (`[start line, start, end line, end]`). A range going on past its first line ends
-/// there at the line's end. Reported by the EB-1A workspace: before, a typed-only index lost every occurrence, and a
-/// four-element range was read with its end line as the end column.
+/// there at the line's end. Before, a typed-only index lost every occurrence, and a four-element range was read with
+/// its end line as the end column.
 fn occurrence_span(occ: &Occurrence) -> Option<(u32, u32, u32)> {
     let [line, start, end_line, end] = match &occ.typed_range {
         Some(Typed_range::SingleLineRange(r)) => [r.line, r.start_character, r.line, r.end_character],
