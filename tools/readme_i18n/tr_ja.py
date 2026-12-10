@@ -36,7 +36,7 @@ T = {
     "h_editors": "エディタ",
     "editors": "サブコマンドなしの `ridx` はコマンドライン上で `rust-analyzer` と同じように振る舞う（`--version`、`--stdio`、\n`--log-file`、`--print-config-schema`）ため、rust-analyzer 用に設定したエディタから代わりに起動できます。",
     "zed": "**Zed**：[`editors/zed`](../editors/zed) 拡張が `ridx lsp` を `rust-intelligence` 言語サーバーとして登録し、\n  PATH に `ridx` がなければダウンロードします（コマンドパレット：`zed: install dev extension`）。\n  [`docs/editors/zed-settings.json`](../docs/editors/zed-settings.json) で Rust に選択します。",
-    "vscode": "**VS Code**：[Rust Intelligence](https://marketplace.visualstudio.com/items?itemName=alex09x.rust-intelligence) 拡張\n  （[`editors/vscode`](../editors/vscode)）が `ridx lsp` を起動し、`ridx` が見つからなければインストールを提案します。\n  rust-analyzer 拡張を `ridx` に向けることもできます：\n  [`docs/editors/vscode-settings.json`](../docs/editors/vscode-settings.json)（`\"rust-analyzer.server.path\": \"ridx\"`）。",
+    "vscode": "**VS Code**：[Rust Intelligence](https://open-vsx.org/extension/alex09x/rust-intelligence) 拡張\n  （[`editors/vscode`](../editors/vscode)）が `ridx lsp` を起動し、`ridx` が見つからなければインストールを提案します。\n  rust-analyzer 拡張を `ridx` に向けることもできます：\n  [`docs/editors/vscode-settings.json`](../docs/editors/vscode-settings.json)（`\"rust-analyzer.server.path\": \"ridx\"`）。",
     "nvim": "**Neovim**：[`docs/editors/neovim-lspconfig.lua`](../docs/editors/neovim-lspconfig.lua)（`cmd = { \"ridx\" }`、\n  ルートはまず `Cargo.lock` で探すので、ワークスペースのメンバーを開いてもワークスペース全体のインデックスが使われます）。",
     "helix": "**Helix**: [`docs/editors/helix-languages.toml`](../docs/editors/helix-languages.toml) が言語サーバー `ridx` を宣言し、`languages.toml` で Rust 用に選択します。",
     "h_shell": "シェルから",

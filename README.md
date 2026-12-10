@@ -132,7 +132,7 @@ If a desktop editor cannot find `ridx`, give it the full path from `which ridx`.
 `ridx` with no subcommand behaves as `rust-analyzer` on the command line (`--version`, `--stdio`,
 `--log-file`, `--print-config-schema`), so an editor set up for rust-analyzer can start it instead.
 
-- **VS Code**: the [Rust Intelligence](https://marketplace.visualstudio.com/items?itemName=alex09x.rust-intelligence)
+- **VS Code**: the [Rust Intelligence](https://open-vsx.org/extension/alex09x/rust-intelligence)
   extension ([`editors/vscode`](editors/vscode)) runs `ridx lsp` and offers to install `ridx` when it is not
   found. Or point the rust-analyzer extension at `ridx`:
   [`docs/editors/vscode-settings.json`](docs/editors/vscode-settings.json) (`"rust-analyzer.server.path": "ridx"`).

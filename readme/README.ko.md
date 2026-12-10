@@ -1,7 +1,7 @@
-<!-- translation-source: 5aff5a56e910660611152cccd567b0dc2058c5db -->
+<!-- translation-source: f78e0879ff9babbdaefa2c12d6906025956121ec -->
 
 > [!NOTE]
-> 이 문서는 커밋 [5aff5a5](https://github.com/alex09x/rust-intelligence/blob/5aff5a56e910660611152cccd567b0dc2058c5db/README.md) 시점의 영어 README 번역입니다. 공식적이고 가장 최신인 버전은 [영어 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)입니다.
+> 이 문서는 커밋 [f78e087](https://github.com/alex09x/rust-intelligence/blob/f78e0879ff9babbdaefa2c12d6906025956121ec/README.md) 시점의 영어 README 번역입니다. 공식적이고 가장 최신인 버전은 [영어 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)입니다.
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -132,7 +132,7 @@ RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.98.1 install ridx-drive
 하위 명령 없이 실행한 `ridx`는 명령줄에서 `rust-analyzer`처럼 동작하므로(`--version`, `--stdio`,
 `--log-file`, `--print-config-schema`), rust-analyzer용으로 설정한 에디터가 대신 ridx를 실행할 수 있습니다.
 
-- **VS Code**: [Rust Intelligence](https://marketplace.visualstudio.com/items?itemName=alex09x.rust-intelligence) 확장
+- **VS Code**: [Rust Intelligence](https://open-vsx.org/extension/alex09x/rust-intelligence) 확장
   ([`editors/vscode`](../editors/vscode))이 `ridx lsp`를 실행하고, `ridx`를 찾지 못하면 설치를 제안합니다.
   또는 rust-analyzer 확장을 `ridx`로 향하게 할 수 있습니다:
   [`docs/editors/vscode-settings.json`](../docs/editors/vscode-settings.json)(`"rust-analyzer.server.path": "ridx"`).

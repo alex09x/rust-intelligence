@@ -1,7 +1,7 @@
-<!-- translation-source: 5aff5a56e910660611152cccd567b0dc2058c5db -->
+<!-- translation-source: f78e0879ff9babbdaefa2c12d6906025956121ec -->
 
 > [!NOTE]
-> 本文是英文 README 在提交 [5aff5a5](https://github.com/alex09x/rust-intelligence/blob/5aff5a56e910660611152cccd567b0dc2058c5db/README.md) 时的翻译。权威且最新的版本是[英文 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)。
+> 本文是英文 README 在提交 [f78e087](https://github.com/alex09x/rust-intelligence/blob/f78e0879ff9babbdaefa2c12d6906025956121ec/README.md) 时的翻译。权威且最新的版本是[英文 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)。
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -127,7 +127,7 @@ RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.98.1 install ridx-drive
 不带子命令的 `ridx` 在命令行上的行为与 `rust-analyzer` 相同（`--version`、`--stdio`、
 `--log-file`、`--print-config-schema`），因此为 rust-analyzer 配置的编辑器可以改为启动它。
 
-- **VS Code**：[Rust Intelligence](https://marketplace.visualstudio.com/items?itemName=alex09x.rust-intelligence) 扩展
+- **VS Code**：[Rust Intelligence](https://open-vsx.org/extension/alex09x/rust-intelligence) 扩展
   （[`editors/vscode`](../editors/vscode)）运行 `ridx lsp`，找不到 `ridx` 时会提示安装。
   也可以让 rust-analyzer 扩展指向 `ridx`：
   [`docs/editors/vscode-settings.json`](../docs/editors/vscode-settings.json)（`"rust-analyzer.server.path": "ridx"`）。
