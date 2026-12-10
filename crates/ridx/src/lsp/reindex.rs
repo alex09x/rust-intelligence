@@ -100,9 +100,25 @@ impl Reindexer {
         self.roots.lock().unwrap_or_else(|e| e.into_inner()).get(root).is_some_and(|st| st.running_since.is_some())
     }
 
+    /// Whether the index of `root` is on its way from this server's run: the run is going, or it ended and the loop has
+    /// not taken the index it opened yet. A request between the end of the run and the loop taking its index found the
+    /// manifest changed and read every shard on the loop again (366 ms on a workspace of 519 crates).
+    pub fn brings_index(&self, root: &Path) -> bool {
+        self.roots.lock().unwrap_or_else(|e| e.into_inner()).get(root).is_some_and(|st| st.running_since.is_some() || st.opened.is_some())
+    }
+
     #[cfg(test)]
     pub(crate) fn mark_running(&self, root: &Path) {
         self.roots.lock().unwrap_or_else(|e| e.into_inner()).entry(root.to_path_buf()).or_default().running_since = Some(SystemTime::now());
+    }
+
+    /// As `end_run` leaves `root` after a run that published `index` and opened it.
+    #[cfg(test)]
+    pub(crate) fn mark_ended_with(&self, root: &Path, index: ridx_format::WorkspaceIndex) {
+        let mut roots = self.roots.lock().unwrap_or_else(|e| e.into_inner());
+        let st = roots.entry(root.to_path_buf()).or_default();
+        st.running_since = None;
+        st.opened = Some(index);
     }
 
     /// The indexes the runs of `finished` opened, to load in place of opening them on the server loop.

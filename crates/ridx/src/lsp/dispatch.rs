@@ -57,8 +57,8 @@ pub(crate) fn reload_changed_index<W: Write>(
         any_reloaded = true;
         super::logger::log_info(&format!("loaded the index its run opened for {}", ws.workspace_root().map_or_else(|| "?".to_string(), |r| r.display().to_string())));
     }
-    // Not a root this server's run is reindexing: the run brings its index opened.
-    for ws in mr.workspaces_mut_except(|root| lifecycle.reindex.is_running(root)) {
+    // Not a root whose index this server's run brings opened, running or ended with it not yet loaded.
+    for ws in mr.workspaces_mut_except(|root| lifecycle.reindex.brings_index(root)) {
         any_reloaded |= sync_reloaded_index(ws, ov);
     }
     refresh_after_load(writer, lifecycle, any_reloaded)
