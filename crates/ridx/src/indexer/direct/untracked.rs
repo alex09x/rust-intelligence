@@ -83,7 +83,7 @@ pub(crate) fn record_after_cargo(variant_out_dir: &Path, base_out_dir: &Path, wo
     // Every untracked file, then those that were there before.
     let far = SystemTime::now() + std::time::Duration::from_secs(1 << 30);
     let (mut known, _) = walk(&crates, &tracked, &not_built_here, far, None);
-    known.retain(|f| sources_before.contains(&place(work_dir, Path::new(f))));
+    known.retain(|f| sources_before.contains(&place(workspace_root(work_dir), Path::new(f))));
     write_known(variant_out_dir, &known);
 }
 
@@ -91,9 +91,17 @@ pub(crate) fn record_after_cargo(variant_out_dir: &Path, base_out_dir: &Path, wo
 /// walk of the fast path goes, but not into `target` or `.git` (review of PR #31). A file reached through a symlink is
 /// kept by the path walked, so a link made later to the same directory is a new place.
 pub(crate) fn snapshot(work_dir: &Path) -> HashSet<PathBuf> {
+    let root = workspace_root(work_dir);
     // A package's or the workspace's build output (`target` beside a `Cargo.toml`), not a `src/target` module.
     let output = |dir: &Path| dir.file_name().is_some_and(|n| n == "target") && dir.parent().is_some_and(|p| p.join("Cargo.toml").is_file());
-    super::config::rs_files_under(work_dir, |dir| !output(dir) && dir.file_name().is_none_or(|n| n != ".git")).iter().map(|p| place(work_dir, p)).collect()
+    super::config::rs_files_under(root, |dir| !output(dir) && dir.file_name().is_none_or(|n| n != ".git")).iter().map(|p| place(root, p)).collect()
+}
+
+/// The root of the Cargo workspace `work_dir` is in: a check started in one member indexes its sibling members too
+/// (review of PR #31).
+fn workspace_root(work_dir: &Path) -> &Path {
+    let is_root = |d: &Path| fs::read_to_string(d.join("Cargo.toml")).is_ok_and(|t| t.lines().any(|l| l.trim() == "[workspace]"));
+    work_dir.ancestors().find(|d| is_root(d)).unwrap_or(work_dir)
 }
 
 /// A path by the one walked, with the workspace's own directory resolved (`/var` and `/private/var` on macOS are one).
@@ -102,5 +110,26 @@ fn place(work_dir: &Path, path: &Path) -> PathBuf {
     match path.strip_prefix(work_dir).or_else(|_| path.strip_prefix(&root)) {
         Ok(rest) => root.join(rest),
         Err(_) => path.to_path_buf(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A check started in one member of a workspace indexes its siblings too: their files are in the snapshot.
+    #[test]
+    fn test_the_snapshot_of_a_member_covers_the_whole_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"a\", \"b\"]\n").unwrap();
+        for (member, file) in [("a", "src/lib.rs"), ("b", "src/off.rs")] {
+            fs::create_dir_all(root.join(member).join("src")).unwrap();
+            fs::write(root.join(member).join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+            fs::write(root.join(member).join(file), "").unwrap();
+        }
+        let snapshot = snapshot(&root.join("a"));
+        assert!(snapshot.contains(&root.join("b/src/off.rs")), "{snapshot:?}");
+        assert!(snapshot.contains(&root.join("a/src/lib.rs")));
     }
 }
