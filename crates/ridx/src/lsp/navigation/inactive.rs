@@ -193,8 +193,17 @@ fn items_of(files: &[PathBuf]) -> Vec<Item> {
         let (name, parent) = module_names(file);
         modules.push(Item { name, kind: MODULE, parent, file: file.clone(), range: json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } }) });
     }
-    // A module that has its own file goes there, not to its `mod stream;` line in the module above.
-    outline.retain(|i| i.kind != MODULE || !modules.iter().any(|m| m.name == i.name && m.parent == module_names(&i.file).0));
+    // A module that has its own file goes there, not to its `mod stream;` line in the module above; a crate root
+    // (`main.rs`, `lib.rs` in `src`) declares the modules at the top (review of PR #32).
+    let declared_in = |file: &Path| {
+        let (own, parent) = module_names(file);
+        if parent.is_empty() && matches!(own.as_str(), "main" | "lib") {
+            String::new()
+        } else {
+            own
+        }
+    };
+    outline.retain(|i| i.kind != MODULE || !modules.iter().any(|m| m.name == i.name && m.parent == declared_in(&i.file)));
     outline.extend(modules);
     outline
 }
@@ -231,7 +240,12 @@ pub(crate) fn inactive_at(text: &str, offset: usize) -> bool {
             T::LBrace => true,
             _ => false,
         });
-        let start = item_start(&tokens, open.map_or(0, |o| o + 1), end);
+        // Commas part fields and variants only in the body of a `struct`, `enum` or `union`, not a `where` clause.
+        let fields = open.is_some_and(|o| {
+            let header = (0..o).rev().take_while(|&j| !matches!(tokens[j].kind, T::Semi | T::LBrace | T::RBrace));
+            header.into_iter().any(|j| matches!(tokens[j].kind, T::Struct | T::Enum) || tokens[j].text(text) == "union")
+        });
+        let start = item_start(&tokens, open.map_or(0, |o| o + 1), end, fields);
         if cfgs(text, &tokens[start..end]).any(|c| c == Some(false)) {
             return true;
         }
@@ -243,11 +257,12 @@ pub(crate) fn inactive_at(text: &str, offset: usize) -> bool {
 /// Where the item holding token `end` starts in the block whose tokens start at `from`: past the last `;`, `,` or
 /// closed `{...}` there outside any `(...)`, `[...]` or `<...>`, so `[u8; 4]` in a signature does not end it and a
 /// sibling field's attributes are not its own (review of PR #32).
-fn item_start(tokens: &[ridx_syntax::Token], from: usize, end: usize) -> usize {
+fn item_start(tokens: &[ridx_syntax::Token], from: usize, end: usize, commas: bool) -> usize {
     let (mut start, mut depth) = (from, 0u32);
     for j in from..end {
         match tokens[j].kind {
-            T::Semi | T::Comma if depth == 0 => start = j + 1,
+            T::Semi if depth == 0 => start = j + 1,
+            T::Comma if depth == 0 && commas => start = j + 1,
             T::LParen | T::LBracket | T::LBrace | T::Lt => depth += 1,
             // `->` and `=>` close nothing.
             T::Gt if j > 0 && matches!(tokens[j - 1].kind, T::Minus | T::Eq) && tokens[j - 1].end == tokens[j].start => {}

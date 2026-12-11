@@ -70,6 +70,8 @@ fn test_code_under_a_cfg_this_platform_does_not_meet_is_inactive() {
     assert!(inactive_at(&text, at(&text, "OffField")));
     assert!(!inactive_at(&text, at(&text, "FeatureField")), "only a feature controls it");
     assert!(!inactive_at(&text, at(&text, "PlainField")));
+    let text = format!("#[cfg(target_os = \"{other}\")]\nfn g<T>() where T: Copy, {{\n    in_where_fn();\n}}\n");
+    assert!(inactive_at(&text, at(&text, "in_where_fn")), "a comma of a `where` clause does not end the item");
 }
 
 #[test]
