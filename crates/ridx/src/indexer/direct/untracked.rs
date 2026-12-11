@@ -91,7 +91,9 @@ pub(crate) fn record_after_cargo(variant_out_dir: &Path, base_out_dir: &Path, wo
 /// walk of the fast path goes, but not into `target` or `.git` (review of PR #31). A file reached through a symlink is
 /// kept by the path walked, so a link made later to the same directory is a new place.
 pub(crate) fn snapshot(work_dir: &Path) -> HashSet<PathBuf> {
-    super::config::rs_files_under(work_dir, |name| name != "target" && name != ".git").iter().map(|p| place(work_dir, p)).collect()
+    // A package's or the workspace's build output (`target` beside a `Cargo.toml`), not a `src/target` module.
+    let output = |dir: &Path| dir.file_name().is_some_and(|n| n == "target") && dir.parent().is_some_and(|p| p.join("Cargo.toml").is_file());
+    super::config::rs_files_under(work_dir, |dir| !output(dir) && dir.file_name().is_none_or(|n| n != ".git")).iter().map(|p| place(work_dir, p)).collect()
 }
 
 /// A path by the one walked, with the workspace's own directory resolved (`/var` and `/private/var` on macOS are one).

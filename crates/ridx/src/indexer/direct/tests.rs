@@ -145,6 +145,9 @@ fn test_a_cargo_index_lists_the_files_no_unit_compiles() {
     fs::write(&hidden, "pub fn h() {}\n").unwrap();
     fs::write(outside.path().join("off.rs"), "pub fn l() {}\n").unwrap();
     std::os::unix::fs::symlink(outside.path(), root.join("src/linked")).unwrap();
+    let nested_target = root.join("src/target/off.rs");
+    fs::create_dir_all(nested_target.parent().unwrap()).unwrap();
+    fs::write(&nested_target, "pub fn t() {}\n").unwrap();
     let templates = root.join("src/templates/demo.rs");
     fs::create_dir_all(templates.parent().unwrap()).unwrap();
     fs::write(&templates, "fn main() {}\n").unwrap();
@@ -160,7 +163,8 @@ fn test_a_cargo_index_lists_the_files_no_unit_compiles() {
     let (base, variant) = (root.join("target/ridx"), root.join("target/ridx").join(VARIANT));
     super::untracked::record_after_cargo(&variant, &base, &root, &before);
     let listed = fs::read_to_string(variant.join(super::untracked::KNOWN)).unwrap();
-    let mut expected = vec![hidden.display().to_string(), linked.display().to_string(), off.display().to_string(), templates.display().to_string()];
+    let mut expected =
+        vec![hidden.display().to_string(), linked.display().to_string(), off.display().to_string(), nested_target.display().to_string(), templates.display().to_string()];
     expected.sort();
     assert_eq!(listed.lines().collect::<Vec<_>>(), expected, "listed: there when the check started");
 

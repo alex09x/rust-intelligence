@@ -148,7 +148,7 @@ pub fn has_untracked_rs_files(crate_dir: &Path, tracked: &HashSet<String>, manif
 /// The `.rs` files under `dir`, by the paths walked, into the directories `enter` takes (by name), directory symlinks
 /// followed. Each alias of a directory is walked as its own path; only a directory that is one of its own ancestors is
 /// not walked again, so a symlink back up does not walk forever (review of PR #31).
-pub(crate) fn rs_files_under(dir: &Path, enter: impl Fn(&std::ffi::OsStr) -> bool) -> Vec<PathBuf> {
+pub(crate) fn rs_files_under(dir: &Path, enter: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let mut out = Vec::new();
     let mut stack = vec![(dir.to_path_buf(), vec![canonical(dir)])];
@@ -157,7 +157,7 @@ pub(crate) fn rs_files_under(dir: &Path, enter: impl Fn(&std::ffi::OsStr) -> boo
             let p = entry.path();
             if p.is_dir() {
                 let c = canonical(&p);
-                if enter(&entry.file_name()) && !ancestors.contains(&c) {
+                if enter(&p) && !ancestors.contains(&c) {
                     let mut chain = ancestors.clone();
                     chain.push(c);
                     stack.push((p, chain));
