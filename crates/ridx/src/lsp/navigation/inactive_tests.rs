@@ -1,0 +1,81 @@
+/*
+ * rust-intelligence — Ultra-fast, zero-memory code intelligence for Rust
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/rust-intelligence
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
+use super::*;
+
+/// An operating system this one is not.
+fn other_os() -> &'static str {
+    if std::env::consts::OS == "linux" {
+        "windows"
+    } else {
+        "linux"
+    }
+}
+
+fn at(text: &str, needle: &str) -> usize {
+    text.find(needle).unwrap()
+}
+
+#[test]
+fn test_code_under_a_cfg_this_platform_does_not_meet_is_inactive() {
+    let os = std::env::consts::OS;
+    let other = other_os();
+    let text = format!(
+        "mod api;\n\n#[cfg(target_os = \"{other}\")]\n#[tokio::main]\nasync fn main() {{\n    let c = start();\n    c.run();\n}}\n\n#[cfg(not(target_os = \"{other}\"))]\nfn main() {{\n    here();\n}}\n\n#[cfg(feature = \"x\")]\nfn f() {{ maybe(); }}\n\n#[cfg(all(target_os = \"{os}\", target_os = \"{other}\"))]\nfn g() {{ never(); }}\n\n#[cfg(any(target_os = \"{os}\", feature = \"x\"))]\nfn h() {{ always(); }}\n"
+    );
+    assert!(inactive_at(&text, at(&text, "start")), "the body of an item under another OS");
+    assert!(inactive_at(&text, at(&text, "run")));
+    assert!(!inactive_at(&text, at(&text, "here")), "not(another OS) holds here");
+    assert!(!inactive_at(&text, at(&text, "maybe")), "a feature is not known here: not taken for inactive");
+    assert!(inactive_at(&text, at(&text, "never")), "all() with a false part");
+    assert!(!inactive_at(&text, at(&text, "always")), "any() with a true part");
+    assert!(!inactive_at(&text, at(&text, "api")));
+}
+
+/// In a Linux-only `main` opened on macOS, Ctrl+click on the names of a module only Linux compiles did nothing: no unit
+/// compiles that code, so the index has nothing there. They are found in the module's files, which a check lists as
+/// compiled by no unit.
+#[test]
+fn test_names_in_inactive_code_go_to_the_files_no_unit_compiles() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let node = root.join("src/api/node");
+    fs::create_dir_all(&node).unwrap();
+    let (node_mod, stream) = (node.join("mod.rs"), node.join("stream.rs"));
+    fs::write(&node_mod, "pub mod stream;\n").unwrap();
+    fs::write(&stream, "pub struct Client;\n\nimpl Client {\n    pub async fn new() -> Self {\n        Client\n    }\n\n    pub async fn run(&mut self) {}\n}\n").unwrap();
+    let variant = root.join("target/ridx/variants/dev-1");
+    fs::create_dir_all(&variant).unwrap();
+    fs::write(variant.join(crate::indexer::direct::untracked::KNOWN), format!("{}\n{}\n", node_mod.display(), stream.display())).unwrap();
+
+    let other = other_os();
+    let main = root.join("src/main.rs");
+    let text =
+        format!("mod api;\n\n#[cfg(target_os = \"{other}\")]\nasync fn main() {{\n    let mut client = api::node::stream::Client::new().await;\n    client.run().await;\n}}\n");
+    let go = |line: usize, word: &str| {
+        let l = text.lines().nth(line).unwrap();
+        let col = l[..l.find(word).unwrap()].chars().count() as u32 + 2;
+        definition(&root, "dev-1", &main, &text, line, col)
+            .map(|v| (v["uri"].as_str().unwrap_or_else(|| panic!("{word}: one answer, not {v}")).to_string(), v["range"]["start"]["line"].as_u64().unwrap()))
+    };
+    let uri = |p: &Path| crate::lsp::protocol::path_to_uri(&p.to_string_lossy());
+    assert_eq!(go(4, "Client"), Some((uri(&stream), 0)));
+    assert_eq!(go(4, "new"), Some((uri(&stream), 3)), "an item of the type before `::`");
+    assert_eq!(go(5, "run"), Some((uri(&stream), 7)), "a method after `.`, of a type the file names");
+    assert_eq!(go(4, "node"), Some((uri(&node_mod), 0)), "a module only this code declares: its file");
+    assert_eq!(go(4, "stream"), Some((uri(&stream), 0)));
+
+    let active = text.replace(&format!("target_os = \"{other}\""), &format!("target_os = \"{}\"", std::env::consts::OS));
+    let l = active.lines().nth(4).unwrap();
+    let col = l[..l.find("Client").unwrap()].chars().count() as u32 + 2;
+    assert!(definition(&root, "dev-1", &main, &active, 4, col).is_none(), "in code this platform compiles the index answers");
+    let col = text.lines().nth(4).unwrap().find("Client").unwrap() as u32 + 2;
+    assert!(definition(&root, "dev-2", &main, &text, 4, col).is_none(), "no list for that variant: nothing");
+}

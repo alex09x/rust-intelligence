@@ -377,6 +377,13 @@ fn read_items(dir: &Path) -> Vec<Item> {
     items
 }
 
+/// The items of one file of text `text`, from its outline.
+pub(crate) fn file_items(file: &Path, text: &str) -> Vec<Item> {
+    let mut items = Vec::new();
+    flatten(&crate::lsp::symbols::document_symbol_tree::document_symbols(text), "", file, &mut items);
+    items
+}
+
 fn flatten(symbols: &Value, parent: &str, file: &Path, out: &mut Vec<Item>) {
     for s in symbols.as_array().into_iter().flatten() {
         let name = s["name"].as_str().unwrap_or_default();
