@@ -96,6 +96,93 @@ fn test_an_unchanged_workspace_is_not_rebuilt() {
     assert!(!reindex(&root), "the last check did not build every crate: Cargo runs again");
 }
 
+/// A module left out by a `cfg` here (one that builds only on Linux, edited on macOS) is compiled by no unit. Each save
+/// of it went to Cargo (10 to 15 s), which left it out again. A file a run found untracked and already there at the
+/// published index stays off Cargo when edited; a file new since still goes to Cargo, as it may be a new target.
+#[test]
+fn test_an_edit_of_a_module_no_unit_compiles_stays_off_cargo() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    let off = root.join("src/linux_only.rs");
+    fs::write(&off, "pub fn f() {}\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    indexed_workspace(&root, VARIANT);
+    let known = root.join("target/ridx").join(VARIANT).join(super::untracked::KNOWN);
+
+    assert!(reindex(&root), "nothing changed: up to date");
+    assert_eq!(fs::read_to_string(&known).unwrap(), format!("{}\n", off.display()), "found untracked, there at the index");
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&off, "pub fn f() { let _x = 1; }\n").unwrap();
+    assert!(reindex(&root), "its edit changes no unit: still up to date, no Cargo");
+    assert!(reindex(&root), "and again");
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(root.join("src/new_mod.rs"), "pub fn g() {}\n").unwrap();
+    assert!(!reindex(&root), "a file new since the index goes to Cargo");
+}
+
+/// Review of PR #31: after a Cargo index the first edit of such a file came with no run before it to list the file, so
+/// it went to Cargo, and every edit after it as well. The check lists them itself: those there when it started. A
+/// file that appeared while it ran may be a target it did not see, even one moved in with its old time, and a new
+/// symlink to a listed file is a new file.
+#[cfg(unix)]
+#[test]
+fn test_a_cargo_index_lists_the_files_no_unit_compiles() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("examples")).unwrap();
+    let off = root.join("src/linux_only.rs");
+    fs::write(&off, "pub fn f() {}\n").unwrap();
+    let scratch = root.join("scratch.rs");
+    fs::write(&scratch, "fn main() {}\n").unwrap();
+    // Under a hidden directory and a directory symlink, which the fast path walks too (review of PR #31).
+    let outside = tempfile::tempdir().unwrap();
+    let (hidden, linked) = (root.join("src/.platform/off.rs"), root.join("src/linked/off.rs"));
+    fs::create_dir_all(hidden.parent().unwrap()).unwrap();
+    fs::write(&hidden, "pub fn h() {}\n").unwrap();
+    fs::write(outside.path().join("off.rs"), "pub fn l() {}\n").unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.join("src/linked")).unwrap();
+    let nested_target = root.join("src/target/off.rs");
+    fs::create_dir_all(nested_target.parent().unwrap()).unwrap();
+    fs::write(&nested_target, "pub fn t() {}\n").unwrap();
+    let templates = root.join("src/templates/demo.rs");
+    fs::create_dir_all(templates.parent().unwrap()).unwrap();
+    fs::write(&templates, "fn main() {}\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let before = super::untracked::snapshot(&root);
+    let (late, moved) = (root.join("examples/late.rs"), root.join("examples/moved.rs"));
+    fs::write(&late, "fn main() {}\n").unwrap();
+    fs::rename(&scratch, &moved).unwrap();
+    // A new alias of a directory that was there: its files are new places (review of PR #31).
+    std::os::unix::fs::symlink(root.join("src/templates"), root.join("benches")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    indexed_workspace(&root, VARIANT);
+    let (base, variant) = (root.join("target/ridx"), root.join("target/ridx").join(VARIANT));
+    super::untracked::record_after_cargo(&variant, &base, &root, &before);
+    let listed = fs::read_to_string(variant.join(super::untracked::KNOWN)).unwrap();
+    let mut expected =
+        vec![hidden.display().to_string(), linked.display().to_string(), off.display().to_string(), nested_target.display().to_string(), templates.display().to_string()];
+    expected.sort();
+    assert_eq!(listed.lines().collect::<Vec<_>>(), expected, "listed: there when the check started");
+
+    assert!(!reindex(&root), "made while the check ran: Cargo");
+    fs::remove_file(&late).unwrap();
+    assert!(!reindex(&root), "moved in while the check ran, its time older than the manifest: Cargo");
+    fs::remove_file(&moved).unwrap();
+    assert!(!reindex(&root), "a file under a directory alias made while the check ran: Cargo");
+    fs::remove_file(root.join("benches")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&off, "pub fn f() { let _x = 1; }\n").unwrap();
+    assert!(reindex(&root), "the first run after the Cargo index is its edit: up to date, no Cargo");
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::os::unix::fs::symlink(&off, root.join("examples/demo.rs")).unwrap();
+    assert!(!reindex(&root), "a new symlink to a listed file may be a new example: Cargo");
+}
+
 /// prod-code, issue #7: an edit that broke the build fell back to Cargo after the direct compile failed (36 to 40 s on
 /// their workspace), and Cargo stopped on the same errors. The driver indexes a workspace crate with errors and
 /// rewrites its sidecar; only a compile that left no index goes to Cargo.

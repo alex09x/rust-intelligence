@@ -168,6 +168,11 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
         }
     }
 
+    // The source files there before Cargo starts: one that appears later (made, or moved in with its old time),
+    // untracked when the check ends, may be a target the check did not see. Taken only here, so a save the fast path
+    // indexes does not walk the workspace (review of PR #31).
+    let sources_before = super::direct::untracked::snapshot(&work_dir);
+
     // Mitts may serve a unit from its cache without the driver: a macro built with its code run.
     let builder = if super::no_build::enabled() { IndexBuilder::Cargo } else { IndexBuilder::resolve(opts.builder) };
 
@@ -332,6 +337,10 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
         crate_features,
         complete,
     })?;
+    // The sources no unit compiled: an edit of one later is no change for the fast path.
+    if complete {
+        super::direct::untracked::record_after_cargo(&variant_out_dir, &base_out_dir, &work_dir, &sources_before);
+    }
     // What the next edit's dependents are compared with on the fast path (prod-code, issue #7), once every crate was compiled against them.
     if ok {
         super::direct::cutoff::record_after_cargo(&variant_out_dir, &work_dir);

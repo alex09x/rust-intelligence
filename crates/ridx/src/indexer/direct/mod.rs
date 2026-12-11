@@ -19,13 +19,14 @@ pub(crate) mod interface;
 mod kept;
 pub(crate) mod unit_plan;
 pub(crate) mod units;
+pub(crate) mod untracked;
 pub(crate) mod views;
 
 use super::manifest::{publish_manifest, ManifestParams};
 use super::types::{IndexOptions, PublishedVariant};
 use args::{recorded_incremental_dir, sanitize_compiler_args_for_direct};
 use colored::*;
-use config::{has_untracked_rs_files, verify_build_config_unchanged};
+use config::verify_build_config_unchanged;
 use graph::{build_workspace_dependency_graphs, topo_sort_crates, UnitOutcome};
 use ridx_format::WorkspaceIndex;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -104,26 +105,19 @@ pub fn try_direct_crate_indexing(
     }
 
     // Also include tracked workspace configuration files (Cargo.toml, build.rs, Cargo.lock, etc.) in all_checked_files
-    let config_hashes = config::compute_workspace_config_hashes(work_dir);
-    for rel_path in config_hashes.keys() {
-        all_checked_files.insert(rel_path.clone());
-        let full = work_dir.join(rel_path);
-        all_checked_files.insert(full.display().to_string());
-        if let Ok(canon) = full.canonicalize() {
-            all_checked_files.insert(canon.display().to_string());
-        }
-    }
+    untracked::add_config_files(&mut all_checked_files, work_dir);
 
     // Check for untracked .rs files in crate target directories (src, tests, benches, examples, build.rs). Not in a
-    // package that cannot build here: Cargo leaves its new file out as well.
+    // package that cannot build here: Cargo leaves its new file out as well. One that no unit compiled at the index
+    // (a module behind a `cfg`) is no change; a new one may be a new target.
     let not_built_here = coverage::not_built_here(&base_out_dir.join(coverage::NOT_BUILT_HERE));
-    for (_, _, _, env_vars, _, _) in &workspace_crates {
-        if let Some(mdir_str) = env_vars.get("CARGO_MANIFEST_DIR") {
-            let crate_dir = Path::new(mdir_str);
-            if !not_built_here.contains(&coverage::canonical(crate_dir)) && has_untracked_rs_files(crate_dir, &all_checked_files, manifest_mtime) {
-                return None;
-            }
-        }
+    let known_before = untracked::read_known(variant_out_dir);
+    let (known_now, new) = untracked::walk(&workspace_crates, &all_checked_files, &not_built_here, manifest_mtime, known_before.as_ref());
+    if new.is_some() {
+        return None;
+    }
+    if known_before.as_ref() != Some(&known_now) {
+        untracked::write_known(variant_out_dir, &known_now);
     }
 
     // Nothing to do when no source, no build configuration and no option changed since the published index: Zed reports

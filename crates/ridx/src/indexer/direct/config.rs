@@ -13,7 +13,7 @@
 use crate::indexer::types::IndexOptions;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// Computes FNV-1a 64-bit content hashes of workspace configuration files (Cargo.toml, Cargo.lock, build.rs, .cargo/config*).
@@ -142,62 +142,79 @@ pub fn verify_build_config_unchanged(work_dir: &Path, base_out_dir: &Path, opts:
 /// Distinguishes existing platform/feature-conditional files (whose mtime <= manifest_mtime) from newly added untracked files.
 /// Returns true if an untracked `.rs` file was found (triggering fallback to Cargo).
 pub fn has_untracked_rs_files(crate_dir: &Path, tracked: &HashSet<String>, manifest_mtime: SystemTime) -> bool {
-    let subdirs = ["src", "tests", "benches", "examples"];
-    for sub in &subdirs {
-        let dir = crate_dir.join(sub);
-        if !dir.is_dir() {
+    untracked_rs_files(crate_dir, tracked, manifest_mtime, None).new.is_some()
+}
+
+/// The `.rs` files under `dir`, by the paths walked, into the directories `enter` takes (by name), directory symlinks
+/// followed. Each alias of a directory is walked as its own path; only a directory that is one of its own ancestors is
+/// not walked again, so a symlink back up does not walk forever (review of PR #31).
+pub(crate) fn rs_files_under(dir: &Path, enter: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let mut out = Vec::new();
+    let mut stack = vec![(dir.to_path_buf(), vec![canonical(dir)])];
+    while let Some((d, ancestors)) = stack.pop() {
+        for entry in fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let c = canonical(&p);
+                if enter(&p) && !ancestors.contains(&c) {
+                    let mut chain = ancestors.clone();
+                    chain.push(c);
+                    stack.push((p, chain));
+                }
+            } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// The untracked `.rs` files of a crate's target directories (src, tests, benches, examples, build.rs).
+#[derive(Default)]
+pub struct Untracked {
+    /// The first one new since the published index: Cargo may build it as a new target, so it goes to Cargo.
+    pub new: Option<PathBuf>,
+    /// The ones known to be no unit's, by the path walked (a new symlink to a known file is not known): no unit
+    /// compiles them in this configuration (a module under `#[cfg(target_os = "linux")]` on macOS).
+    pub known: Vec<String>,
+}
+
+/// [`has_untracked_rs_files`], with `known_before` the list of files found untracked at an index (see
+/// [`super::untracked`]). With a list, a file is known only by it, and any other untracked file is new: one made while
+/// a check ran is older than the manifest the check publishes, yet the check may not have seen it. Without a list, a
+/// file not modified after `manifest_mtime` is known. A known file edited since is still compiled by no unit: what
+/// would bring it in (a `mod` declaration, a `cfg`, a feature) is an edit of a tracked file or of the build
+/// configuration, which is seen as such. Each save of a module that only builds on Linux, edited on macOS, went to
+/// Cargo (10 to 15 s), and Cargo left it out again.
+pub fn untracked_rs_files(crate_dir: &Path, tracked: &HashSet<String>, manifest_mtime: SystemTime, known_before: Option<&HashSet<String>>) -> Untracked {
+    let mut found = Untracked::default();
+    let mut files = vec![crate_dir.join("build.rs")];
+    for sub in ["src", "tests", "benches", "examples"] {
+        files.extend(rs_files_under(&crate_dir.join(sub), |_| true));
+    }
+    for p in files.into_iter().filter(|p| p.is_file()) {
+        let p_str = p.display().to_string();
+        let canon_str = p.canonicalize().map(|cp| cp.display().to_string()).unwrap_or_else(|_| p_str.clone());
+        let rel_str = p.strip_prefix(crate_dir).ok().map(|r| r.display().to_string());
+        if tracked.contains(&p_str) || tracked.contains(&canon_str) || rel_str.is_some_and(|r| tracked.contains(&r)) {
             continue;
         }
-        let mut stack = vec![dir];
-        while let Some(d) = stack.pop() {
-            if let Ok(entries) = fs::read_dir(&d) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.is_dir() {
-                        stack.push(p);
-                    } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
-                        let p_str = p.display().to_string();
-                        let canon_str = p.canonicalize().map(|cp| cp.display().to_string()).unwrap_or_else(|_| p_str.clone());
-                        let rel_str = p.strip_prefix(crate_dir).ok().map(|r| r.display().to_string());
-                        if !tracked.contains(&p_str) && !tracked.contains(&canon_str) && !rel_str.as_ref().map(|r| tracked.contains(r)).unwrap_or(false) {
-                            // If file existed on disk before the current manifest was generated,
-                            // it was present during the last Cargo run and excluded via cfg (e.g. #[cfg(windows)] or #[cfg(feature = "...")]).
-                            // Only treat files created or modified after the manifest was generated as new untracked files.
-                            if let Ok(meta) = fs::metadata(&p) {
-                                if let Ok(mtime) = meta.modified() {
-                                    if mtime <= manifest_mtime {
-                                        continue;
-                                    }
-                                }
-                            }
-                            eprintln!("[ridx-direct] fallback to Cargo: untracked .rs file found: {}", p.display());
-                            return true;
-                        }
-                    }
-                }
-            }
+        // Without a list: on disk before the published index was made, it was left out by a `cfg` (`#[cfg(windows)]`,
+        // a feature), and only a file created or modified since is new. A symlink's own time: a new link to an old file
+        // is new.
+        let known = match known_before {
+            Some(list) => list.contains(&p_str),
+            None => fs::symlink_metadata(&p).and_then(|m| m.modified()).is_ok_and(|mtime| mtime <= manifest_mtime),
+        };
+        if known {
+            found.known.push(p_str);
+        } else if found.new.is_none() {
+            eprintln!("[ridx-direct] fallback to Cargo: untracked .rs file found: {}", p.display());
+            found.new = Some(p);
         }
     }
-
-    let build_rs = crate_dir.join("build.rs");
-    if build_rs.is_file() {
-        let p_str = build_rs.display().to_string();
-        let canon_str = build_rs.canonicalize().map(|cp| cp.display().to_string()).unwrap_or_else(|_| p_str.clone());
-        let rel_str = build_rs.strip_prefix(crate_dir).ok().map(|r| r.display().to_string());
-        if !tracked.contains(&p_str) && !tracked.contains(&canon_str) && !rel_str.as_ref().map(|r| tracked.contains(r)).unwrap_or(false) {
-            if let Ok(meta) = fs::metadata(&build_rs) {
-                if let Ok(mtime) = meta.modified() {
-                    if mtime <= manifest_mtime {
-                        return false;
-                    }
-                }
-            }
-            eprintln!("[ridx-direct] fallback to Cargo: untracked build.rs found: {}", build_rs.display());
-            return true;
-        }
-    }
-
-    false
+    found
 }
 
 #[cfg(test)]
