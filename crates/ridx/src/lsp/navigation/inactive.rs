@@ -195,15 +195,15 @@ fn items_of(files: &[PathBuf]) -> Vec<Item> {
     }
     // A module that has its own file goes there, not to its `mod stream;` line in the module above; a crate root
     // (`main.rs`, `lib.rs` in `src`) declares the modules at the top (review of PR #32).
-    let declared_in = |file: &Path| {
-        let (own, parent) = module_names(file);
-        if parent.is_empty() && matches!(own.as_str(), "main" | "lib") {
-            String::new()
-        } else {
-            own
-        }
+    // Only a declaration whose own backing file is listed goes: an inline `mod api { ... }`, or one in an unrelated
+    // directory, stays (review of PR #32).
+    let backed = |i: &Item| {
+        let Some(dir) = i.file.parent() else { return false };
+        let stem = i.file.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        let dir = if matches!(stem, "main" | "lib" | "mod") { dir.to_path_buf() } else { dir.join(stem) };
+        files.iter().any(|f| *f == dir.join(format!("{}.rs", i.name)) || *f == dir.join(&i.name).join("mod.rs"))
     };
-    outline.retain(|i| i.kind != MODULE || !modules.iter().any(|m| m.name == i.name && m.parent == declared_in(&i.file)));
+    outline.retain(|i| i.kind != MODULE || !backed(i));
     outline.extend(modules);
     outline
 }
@@ -243,7 +243,7 @@ pub(crate) fn inactive_at(text: &str, offset: usize) -> bool {
         // Commas part fields and variants only in the body of a `struct`, `enum` or `union`, not a `where` clause.
         let fields = open.is_some_and(|o| {
             let header = (0..o).rev().take_while(|&j| !matches!(tokens[j].kind, T::Semi | T::LBrace | T::RBrace));
-            header.into_iter().any(|j| matches!(tokens[j].kind, T::Struct | T::Enum) || tokens[j].text(text) == "union")
+            header.into_iter().any(|j| matches!(tokens[j].kind, T::Struct | T::Enum) || matches!(tokens[j].text(text), "union" | "match"))
         });
         let start = item_start(&tokens, open.map_or(0, |o| o + 1), end, fields);
         if cfgs(text, &tokens[start..end]).any(|c| c == Some(false)) {

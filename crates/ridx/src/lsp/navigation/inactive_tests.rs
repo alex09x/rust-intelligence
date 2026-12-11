@@ -72,6 +72,9 @@ fn test_code_under_a_cfg_this_platform_does_not_meet_is_inactive() {
     assert!(!inactive_at(&text, at(&text, "PlainField")));
     let text = format!("#[cfg(target_os = \"{other}\")]\nfn g<T>() where T: Copy, {{\n    in_where_fn();\n}}\n");
     assert!(inactive_at(&text, at(&text, "in_where_fn")), "a comma of a `where` clause does not end the item");
+    let text = format!("fn h(x: u8) {{\n    match x {{\n        #[cfg(target_os = \"{other}\")]\n        0 => off_arm(),\n        #[cfg(feature = \"off\")]\n        _ => feature_arm(),\n    }}\n}}\n");
+    assert!(inactive_at(&text, at(&text, "off_arm")));
+    assert!(!inactive_at(&text, at(&text, "feature_arm")), "a match arm's `cfg` is its own");
 }
 
 #[test]
