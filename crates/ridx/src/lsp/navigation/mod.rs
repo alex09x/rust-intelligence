@@ -14,6 +14,7 @@ mod cursor_literal;
 pub mod declaration;
 mod highlight_ext;
 mod impl_line;
+pub(crate) mod inactive;
 mod module_file;
 pub(crate) mod primitive;
 pub mod references;
@@ -212,7 +213,19 @@ fn definition_at(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &
         .and_then(|l| primitive::definition(&l, col_1based))
         // 5. A name from a crate that does not build here, as its sources define it.
         .or_else(|| from_unbuilt(workspace, overlay_opt.map(|o| o.text.as_str()), &file, line_0based, col_1based))
+        // 6. A name in code this platform does not compile, from the workspace files no unit compiles.
+        .or_else(|| from_inactive(workspace, overlay_opt.map(|o| o.text.as_str()), &file, line_0based, col_1based))
         .unwrap_or(Value::Null)
+}
+
+/// The definition of the name at the cursor in code under a `cfg` this platform does not meet (see `inactive`).
+fn from_inactive(workspace: Option<&WorkspaceIndex>, overlay_text: Option<&str>, file: &str, line_0based: u32, col_1based: u32) -> Option<Value> {
+    let ws = workspace?;
+    let text = overlay_text.map(str::to_string).or_else(|| std::fs::read_to_string(file).ok())?;
+    let (root, variant, path, line) = (ws.workspace_root()?, ws.active_variant_id()?, std::path::Path::new(file), line_0based as usize);
+    inactive::applies(root, variant, path, &text, line, col_1based)?;
+    // Its own items first, then what compiled code defines (an import of it).
+    inactive::definition(root, variant, path, &text, line, col_1based).or_else(|| inactive::from_index(ws, &text, line, col_1based))
 }
 
 /// The definition of the name at the cursor in the sources of the crates that stand in empty here (see `unbuilt`).
