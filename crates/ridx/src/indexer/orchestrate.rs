@@ -54,9 +54,6 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
     };
 
     let start = Instant::now();
-    // The source files there now: one that appears later (made, or moved in with its old time), untracked when the
-    // check ends, may be a target the check did not see.
-    let sources_before = super::direct::untracked::snapshot(&work_dir);
     let base_out_dir = match out_dir_opt {
         Some(d) => {
             if d.is_absolute() {
@@ -170,6 +167,11 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
             return Ok(res);
         }
     }
+
+    // The source files there before Cargo starts: one that appears later (made, or moved in with its old time),
+    // untracked when the check ends, may be a target the check did not see. Taken only here, so a save the fast path
+    // indexes does not walk the workspace (review of PR #31).
+    let sources_before = super::direct::untracked::snapshot(&work_dir);
 
     // Mitts may serve a unit from its cache without the driver: a macro built with its code run.
     let builder = if super::no_build::enabled() { IndexBuilder::Cargo } else { IndexBuilder::resolve(opts.builder) };
