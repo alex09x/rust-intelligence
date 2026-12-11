@@ -54,6 +54,8 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
     };
 
     let start = Instant::now();
+    // A source file made after this, untracked when the check ends, may be a target the check did not see.
+    let started = std::time::SystemTime::now();
     let base_out_dir = match out_dir_opt {
         Some(d) => {
             if d.is_absolute() {
@@ -332,6 +334,10 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
         crate_features,
         complete,
     })?;
+    // The sources no unit compiled: an edit of one later is no change for the fast path.
+    if complete {
+        super::direct::untracked::record_after_cargo(&variant_out_dir, &base_out_dir, &work_dir, started);
+    }
     // What the next edit's dependents are compared with on the fast path (prod-code, issue #7), once every crate was compiled against them.
     if ok {
         super::direct::cutoff::record_after_cargo(&variant_out_dir, &work_dir);

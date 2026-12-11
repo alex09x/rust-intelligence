@@ -142,7 +142,7 @@ pub fn verify_build_config_unchanged(work_dir: &Path, base_out_dir: &Path, opts:
 /// Distinguishes existing platform/feature-conditional files (whose mtime <= manifest_mtime) from newly added untracked files.
 /// Returns true if an untracked `.rs` file was found (triggering fallback to Cargo).
 pub fn has_untracked_rs_files(crate_dir: &Path, tracked: &HashSet<String>, manifest_mtime: SystemTime) -> bool {
-    untracked_rs_files(crate_dir, tracked, manifest_mtime, &HashSet::new()).new.is_some()
+    untracked_rs_files(crate_dir, tracked, manifest_mtime, None).new.is_some()
 }
 
 /// The untracked `.rs` files of a crate's target directories (src, tests, benches, examples, build.rs).
@@ -150,16 +150,19 @@ pub fn has_untracked_rs_files(crate_dir: &Path, tracked: &HashSet<String>, manif
 pub struct Untracked {
     /// The first one new since the published index: Cargo may build it as a new target, so it goes to Cargo.
     pub new: Option<PathBuf>,
-    /// The ones there before the published index, or in `known_before`, canonical: no unit compiles them in this
-    /// configuration (a module under `#[cfg(target_os = "linux")]` on macOS).
+    /// The ones known to be no unit's, by the path walked (a new symlink to a known file is not known): no unit
+    /// compiles them in this configuration (a module under `#[cfg(target_os = "linux")]` on macOS).
     pub known: Vec<String>,
 }
 
-/// [`has_untracked_rs_files`], with `known_before` the files a run found untracked and already there at its index.
-/// Such a file edited since is still compiled by no unit: what would bring it in (a `mod` declaration, a `cfg`, a
-/// feature) is an edit of a tracked file or of the build configuration, which is seen as such. Each save of a module
-/// that only builds on Linux, edited on macOS, went to Cargo (10 to 15 s), and Cargo left it out again.
-pub fn untracked_rs_files(crate_dir: &Path, tracked: &HashSet<String>, manifest_mtime: SystemTime, known_before: &HashSet<String>) -> Untracked {
+/// [`has_untracked_rs_files`], with `known_before` the list of files found untracked at an index (see
+/// [`super::untracked`]). With a list, a file is known only by it, and any other untracked file is new: one made while
+/// a check ran is older than the manifest the check publishes, yet the check may not have seen it. Without a list, a
+/// file not modified after `manifest_mtime` is known. A known file edited since is still compiled by no unit: what
+/// would bring it in (a `mod` declaration, a `cfg`, a feature) is an edit of a tracked file or of the build
+/// configuration, which is seen as such. Each save of a module that only builds on Linux, edited on macOS, went to
+/// Cargo (10 to 15 s), and Cargo left it out again.
+pub fn untracked_rs_files(crate_dir: &Path, tracked: &HashSet<String>, manifest_mtime: SystemTime, known_before: Option<&HashSet<String>>) -> Untracked {
     let mut found = Untracked::default();
     let mut files = vec![crate_dir.join("build.rs")];
     for sub in ["src", "tests", "benches", "examples"] {
@@ -182,16 +185,19 @@ pub fn untracked_rs_files(crate_dir: &Path, tracked: &HashSet<String>, manifest_
         if tracked.contains(&p_str) || tracked.contains(&canon_str) || rel_str.is_some_and(|r| tracked.contains(&r)) {
             continue;
         }
-        // On disk before the published index was made, it was left out by a `cfg` (`#[cfg(windows)]`, a feature);
-        // only a file created or modified since is new, unless a run found it untracked before.
-        let before = fs::metadata(&p).and_then(|m| m.modified()).is_ok_and(|mtime| mtime <= manifest_mtime);
-        if before || known_before.contains(&canon_str) {
-            found.known.push(canon_str);
-            continue;
+        // Without a list: on disk before the published index was made, it was left out by a `cfg` (`#[cfg(windows)]`,
+        // a feature), and only a file created or modified since is new. A symlink's own time: a new link to an old file
+        // is new.
+        let known = match known_before {
+            Some(list) => list.contains(&p_str),
+            None => fs::symlink_metadata(&p).and_then(|m| m.modified()).is_ok_and(|mtime| mtime <= manifest_mtime),
+        };
+        if known {
+            found.known.push(p_str);
+        } else if found.new.is_none() {
+            eprintln!("[ridx-direct] fallback to Cargo: untracked .rs file found: {}", p.display());
+            found.new = Some(p);
         }
-        eprintln!("[ridx-direct] fallback to Cargo: untracked .rs file found: {}", p.display());
-        found.new = Some(p);
-        return found;
     }
     found
 }

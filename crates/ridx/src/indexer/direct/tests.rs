@@ -108,7 +108,7 @@ fn test_an_edit_of_a_module_no_unit_compiles_stays_off_cargo() {
     fs::write(&off, "pub fn f() {}\n").unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
     indexed_workspace(&root, VARIANT);
-    let known = root.join("target/ridx").join(VARIANT).join(super::UNTRACKED_KNOWN);
+    let known = root.join("target/ridx").join(VARIANT).join(super::untracked::KNOWN);
 
     assert!(reindex(&root), "nothing changed: up to date");
     assert_eq!(fs::read_to_string(&known).unwrap(), format!("{}\n", off.display()), "found untracked, there at the index");
@@ -121,6 +121,39 @@ fn test_an_edit_of_a_module_no_unit_compiles_stays_off_cargo() {
     std::thread::sleep(std::time::Duration::from_millis(20));
     fs::write(root.join("src/new_mod.rs"), "pub fn g() {}\n").unwrap();
     assert!(!reindex(&root), "a file new since the index goes to Cargo");
+}
+
+/// Review of PR #31: after a Cargo index the first edit of such a file came with no run before it to list the file, so
+/// it went to Cargo, and every edit after it as well. The check lists them itself: those there when it started. A
+/// file made while it ran may be a target it did not see, and a new symlink to a listed file is a new file.
+#[cfg(unix)]
+#[test]
+fn test_a_cargo_index_lists_the_files_no_unit_compiles() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("examples")).unwrap();
+    let off = root.join("src/linux_only.rs");
+    fs::write(&off, "pub fn f() {}\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let started = std::time::SystemTime::now();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let late = root.join("examples/late.rs");
+    fs::write(&late, "fn main() {}\n").unwrap();
+    indexed_workspace(&root, VARIANT);
+    let (base, variant) = (root.join("target/ridx"), root.join("target/ridx").join(VARIANT));
+    super::untracked::record_after_cargo(&variant, &base, &root, started);
+    assert_eq!(fs::read_to_string(variant.join(super::untracked::KNOWN)).unwrap(), format!("{}\n", off.display()), "listed: there when the check started");
+
+    assert!(!reindex(&root), "made while the check ran: Cargo");
+    fs::remove_file(&late).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&off, "pub fn f() { let _x = 1; }\n").unwrap();
+    assert!(reindex(&root), "the first run after the Cargo index is its edit: up to date, no Cargo");
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::os::unix::fs::symlink(&off, root.join("examples/demo.rs")).unwrap();
+    assert!(!reindex(&root), "a new symlink to a listed file may be a new example: Cargo");
 }
 
 /// prod-code, issue #7: an edit that broke the build fell back to Cargo after the direct compile failed (36 to 40 s on
