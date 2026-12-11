@@ -188,15 +188,21 @@ pub struct Untracked {
 /// configuration, which is seen as such. Each save of a module that only builds on Linux, edited on macOS, went to
 /// Cargo (10 to 15 s), and Cargo left it out again.
 pub fn untracked_rs_files(crate_dir: &Path, tracked: &HashSet<String>, manifest_mtime: SystemTime, known_before: Option<&HashSet<String>>) -> Untracked {
-    let mut found = Untracked::default();
     let mut files = vec![crate_dir.join("build.rs")];
     for sub in ["src", "tests", "benches", "examples"] {
         files.extend(rs_files_under(&crate_dir.join(sub), |_| true));
     }
+    classify(files, Some(crate_dir), tracked, manifest_mtime, known_before)
+}
+
+/// Of `files`, the untracked ones, as [`untracked_rs_files`] tells them (relative paths of `crate_dir` count as
+/// tracked too).
+pub(crate) fn classify(files: Vec<PathBuf>, crate_dir: Option<&Path>, tracked: &HashSet<String>, manifest_mtime: SystemTime, known_before: Option<&HashSet<String>>) -> Untracked {
+    let mut found = Untracked::default();
     for p in files.into_iter().filter(|p| p.is_file()) {
         let p_str = p.display().to_string();
         let canon_str = p.canonicalize().map(|cp| cp.display().to_string()).unwrap_or_else(|_| p_str.clone());
-        let rel_str = p.strip_prefix(crate_dir).ok().map(|r| r.display().to_string());
+        let rel_str = crate_dir.and_then(|d| p.strip_prefix(d).ok()).map(|r| r.display().to_string());
         if tracked.contains(&p_str) || tracked.contains(&canon_str) || rel_str.is_some_and(|r| tracked.contains(&r)) {
             continue;
         }

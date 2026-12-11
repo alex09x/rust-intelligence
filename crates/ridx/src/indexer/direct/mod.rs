@@ -112,7 +112,7 @@ pub fn try_direct_crate_indexing(
     // (a module behind a `cfg`) is no change; a new one may be a new target.
     let not_built_here = coverage::not_built_here(&base_out_dir.join(coverage::NOT_BUILT_HERE));
     let known_before = untracked::read_known(variant_out_dir);
-    let (known_now, new) = untracked::walk(&workspace_crates, &all_checked_files, &not_built_here, manifest_mtime, known_before.as_ref());
+    let (known_now, new) = untracked::walk(work_dir, &workspace_crates, &all_checked_files, &not_built_here, manifest_mtime, known_before.as_ref());
     if new.is_some() {
         return None;
     }
