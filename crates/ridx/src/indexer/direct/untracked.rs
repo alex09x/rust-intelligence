@@ -87,16 +87,20 @@ pub(crate) fn record_after_cargo(variant_out_dir: &Path, base_out_dir: &Path, wo
     write_known(variant_out_dir, &known);
 }
 
-/// The `.rs` files under `work_dir` (no `target` or hidden directory), each by [`place`].
+/// The `.rs` files under `work_dir`, each by [`place`]: through hidden directories and directory symlinks, as the
+/// walk of the fast path goes (each directory once), but not into `target` or `.git` (review of PR #31).
 pub(crate) fn snapshot(work_dir: &Path) -> HashSet<PathBuf> {
     let mut out = HashSet::new();
+    let mut visited = HashSet::new();
     let mut stack = vec![work_dir.to_path_buf()];
     while let Some(dir) = stack.pop() {
+        if !visited.insert(dir.canonicalize().unwrap_or_else(|_| dir.clone())) {
+            continue;
+        }
         for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
             let (path, name) = (entry.path(), entry.file_name());
-            let Ok(kind) = entry.file_type() else { continue };
-            if kind.is_dir() {
-                if name != "target" && !name.to_string_lossy().starts_with('.') {
+            if path.is_dir() {
+                if name != "target" && name != ".git" {
                     stack.push(path);
                 }
             } else if path.extension().is_some_and(|x| x == "rs") {

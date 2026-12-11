@@ -165,9 +165,14 @@ pub struct Untracked {
 pub fn untracked_rs_files(crate_dir: &Path, tracked: &HashSet<String>, manifest_mtime: SystemTime, known_before: Option<&HashSet<String>>) -> Untracked {
     let mut found = Untracked::default();
     let mut files = vec![crate_dir.join("build.rs")];
+    // Each directory once: a directory symlink back up would walk forever.
+    let mut visited = HashSet::new();
     for sub in ["src", "tests", "benches", "examples"] {
         let mut stack = vec![crate_dir.join(sub)];
         while let Some(d) = stack.pop() {
+            if !visited.insert(d.canonicalize().unwrap_or_else(|_| d.clone())) {
+                continue;
+            }
             for entry in fs::read_dir(&d).into_iter().flatten().flatten() {
                 let p = entry.path();
                 if p.is_dir() {

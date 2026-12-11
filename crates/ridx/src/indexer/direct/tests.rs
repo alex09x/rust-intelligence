@@ -138,6 +138,13 @@ fn test_a_cargo_index_lists_the_files_no_unit_compiles() {
     fs::write(&off, "pub fn f() {}\n").unwrap();
     let scratch = root.join("scratch.rs");
     fs::write(&scratch, "fn main() {}\n").unwrap();
+    // Under a hidden directory and a directory symlink, which the fast path walks too (review of PR #31).
+    let outside = tempfile::tempdir().unwrap();
+    let (hidden, linked) = (root.join("src/.platform/off.rs"), root.join("src/linked/off.rs"));
+    fs::create_dir_all(hidden.parent().unwrap()).unwrap();
+    fs::write(&hidden, "pub fn h() {}\n").unwrap();
+    fs::write(outside.path().join("off.rs"), "pub fn l() {}\n").unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.join("src/linked")).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
     let before = super::untracked::snapshot(&root);
     let (late, moved) = (root.join("examples/late.rs"), root.join("examples/moved.rs"));
@@ -147,7 +154,10 @@ fn test_a_cargo_index_lists_the_files_no_unit_compiles() {
     indexed_workspace(&root, VARIANT);
     let (base, variant) = (root.join("target/ridx"), root.join("target/ridx").join(VARIANT));
     super::untracked::record_after_cargo(&variant, &base, &root, &before);
-    assert_eq!(fs::read_to_string(variant.join(super::untracked::KNOWN)).unwrap(), format!("{}\n", off.display()), "listed: there when the check started");
+    let listed = fs::read_to_string(variant.join(super::untracked::KNOWN)).unwrap();
+    let mut expected = vec![hidden.display().to_string(), linked.display().to_string(), off.display().to_string()];
+    expected.sort();
+    assert_eq!(listed.lines().collect::<Vec<_>>(), expected, "listed: there when the check started");
 
     assert!(!reindex(&root), "made while the check ran: Cargo");
     fs::remove_file(&late).unwrap();
