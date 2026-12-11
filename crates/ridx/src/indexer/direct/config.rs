@@ -13,7 +13,7 @@
 use crate::indexer::types::IndexOptions;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// Computes FNV-1a 64-bit content hashes of workspace configuration files (Cargo.toml, Cargo.lock, build.rs, .cargo/config*).
@@ -142,62 +142,58 @@ pub fn verify_build_config_unchanged(work_dir: &Path, base_out_dir: &Path, opts:
 /// Distinguishes existing platform/feature-conditional files (whose mtime <= manifest_mtime) from newly added untracked files.
 /// Returns true if an untracked `.rs` file was found (triggering fallback to Cargo).
 pub fn has_untracked_rs_files(crate_dir: &Path, tracked: &HashSet<String>, manifest_mtime: SystemTime) -> bool {
-    let subdirs = ["src", "tests", "benches", "examples"];
-    for sub in &subdirs {
-        let dir = crate_dir.join(sub);
-        if !dir.is_dir() {
+    untracked_rs_files(crate_dir, tracked, manifest_mtime, &HashSet::new()).new.is_some()
+}
+
+/// The untracked `.rs` files of a crate's target directories (src, tests, benches, examples, build.rs).
+#[derive(Default)]
+pub struct Untracked {
+    /// The first one new since the published index: Cargo may build it as a new target, so it goes to Cargo.
+    pub new: Option<PathBuf>,
+    /// The ones there before the published index, or in `known_before`, canonical: no unit compiles them in this
+    /// configuration (a module under `#[cfg(target_os = "linux")]` on macOS).
+    pub known: Vec<String>,
+}
+
+/// [`has_untracked_rs_files`], with `known_before` the files a run found untracked and already there at its index.
+/// Such a file edited since is still compiled by no unit: what would bring it in (a `mod` declaration, a `cfg`, a
+/// feature) is an edit of a tracked file or of the build configuration, which is seen as such. Each save of a module
+/// that only builds on Linux, edited on macOS, went to Cargo (10 to 15 s), and Cargo left it out again.
+pub fn untracked_rs_files(crate_dir: &Path, tracked: &HashSet<String>, manifest_mtime: SystemTime, known_before: &HashSet<String>) -> Untracked {
+    let mut found = Untracked::default();
+    let mut files = vec![crate_dir.join("build.rs")];
+    for sub in ["src", "tests", "benches", "examples"] {
+        let mut stack = vec![crate_dir.join(sub)];
+        while let Some(d) = stack.pop() {
+            for entry in fs::read_dir(&d).into_iter().flatten().flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
+                    files.push(p);
+                }
+            }
+        }
+    }
+    for p in files.into_iter().filter(|p| p.is_file()) {
+        let p_str = p.display().to_string();
+        let canon_str = p.canonicalize().map(|cp| cp.display().to_string()).unwrap_or_else(|_| p_str.clone());
+        let rel_str = p.strip_prefix(crate_dir).ok().map(|r| r.display().to_string());
+        if tracked.contains(&p_str) || tracked.contains(&canon_str) || rel_str.is_some_and(|r| tracked.contains(&r)) {
             continue;
         }
-        let mut stack = vec![dir];
-        while let Some(d) = stack.pop() {
-            if let Ok(entries) = fs::read_dir(&d) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.is_dir() {
-                        stack.push(p);
-                    } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
-                        let p_str = p.display().to_string();
-                        let canon_str = p.canonicalize().map(|cp| cp.display().to_string()).unwrap_or_else(|_| p_str.clone());
-                        let rel_str = p.strip_prefix(crate_dir).ok().map(|r| r.display().to_string());
-                        if !tracked.contains(&p_str) && !tracked.contains(&canon_str) && !rel_str.as_ref().map(|r| tracked.contains(r)).unwrap_or(false) {
-                            // If file existed on disk before the current manifest was generated,
-                            // it was present during the last Cargo run and excluded via cfg (e.g. #[cfg(windows)] or #[cfg(feature = "...")]).
-                            // Only treat files created or modified after the manifest was generated as new untracked files.
-                            if let Ok(meta) = fs::metadata(&p) {
-                                if let Ok(mtime) = meta.modified() {
-                                    if mtime <= manifest_mtime {
-                                        continue;
-                                    }
-                                }
-                            }
-                            eprintln!("[ridx-direct] fallback to Cargo: untracked .rs file found: {}", p.display());
-                            return true;
-                        }
-                    }
-                }
-            }
+        // On disk before the published index was made, it was left out by a `cfg` (`#[cfg(windows)]`, a feature);
+        // only a file created or modified since is new, unless a run found it untracked before.
+        let before = fs::metadata(&p).and_then(|m| m.modified()).is_ok_and(|mtime| mtime <= manifest_mtime);
+        if before || known_before.contains(&canon_str) {
+            found.known.push(canon_str);
+            continue;
         }
+        eprintln!("[ridx-direct] fallback to Cargo: untracked .rs file found: {}", p.display());
+        found.new = Some(p);
+        return found;
     }
-
-    let build_rs = crate_dir.join("build.rs");
-    if build_rs.is_file() {
-        let p_str = build_rs.display().to_string();
-        let canon_str = build_rs.canonicalize().map(|cp| cp.display().to_string()).unwrap_or_else(|_| p_str.clone());
-        let rel_str = build_rs.strip_prefix(crate_dir).ok().map(|r| r.display().to_string());
-        if !tracked.contains(&p_str) && !tracked.contains(&canon_str) && !rel_str.as_ref().map(|r| tracked.contains(r)).unwrap_or(false) {
-            if let Ok(meta) = fs::metadata(&build_rs) {
-                if let Ok(mtime) = meta.modified() {
-                    if mtime <= manifest_mtime {
-                        return false;
-                    }
-                }
-            }
-            eprintln!("[ridx-direct] fallback to Cargo: untracked build.rs found: {}", build_rs.display());
-            return true;
-        }
-    }
-
-    false
+    found
 }
 
 #[cfg(test)]

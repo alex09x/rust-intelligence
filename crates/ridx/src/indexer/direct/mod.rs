@@ -25,7 +25,7 @@ use super::manifest::{publish_manifest, ManifestParams};
 use super::types::{IndexOptions, PublishedVariant};
 use args::{recorded_incremental_dir, sanitize_compiler_args_for_direct};
 use colored::*;
-use config::{has_untracked_rs_files, verify_build_config_unchanged};
+use config::{untracked_rs_files, verify_build_config_unchanged};
 use graph::{build_workspace_dependency_graphs, topo_sort_crates, UnitOutcome};
 use ridx_format::WorkspaceIndex;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -40,6 +40,10 @@ pub type WorkspaceCrateEntry = (String, String, Vec<String>, HashMap<String, Str
 /// compile several at once, and a dependent whose dependency's interface did not change is not compiled at all
 /// (`cutoff`): an edit inside a function of a crate eleven packages use took 17 to 21 s under Cargo at a limit of 10.
 const MAX_AFFECTED_PACKAGES: usize = 32;
+
+/// The file of a variant directory listing, one canonical path per line, the `.rs` files a run found untracked and
+/// already there at the published index (see [`config::untracked_rs_files`]).
+const UNTRACKED_KNOWN: &str = "untracked_sources.txt";
 
 #[allow(clippy::too_many_arguments)]
 pub fn try_direct_crate_indexing(
@@ -117,12 +121,29 @@ pub fn try_direct_crate_indexing(
     // Check for untracked .rs files in crate target directories (src, tests, benches, examples, build.rs). Not in a
     // package that cannot build here: Cargo leaves its new file out as well.
     let not_built_here = coverage::not_built_here(&base_out_dir.join(coverage::NOT_BUILT_HERE));
+    let known_file = variant_out_dir.join(UNTRACKED_KNOWN);
+    let known_before: HashSet<String> = fs::read_to_string(&known_file).map(|t| t.lines().map(str::to_string).collect()).unwrap_or_default();
+    let (mut known_now, mut walked) = (Vec::new(), HashSet::new());
     for (_, _, _, env_vars, _, _) in &workspace_crates {
         if let Some(mdir_str) = env_vars.get("CARGO_MANIFEST_DIR") {
             let crate_dir = Path::new(mdir_str);
-            if !not_built_here.contains(&coverage::canonical(crate_dir)) && has_untracked_rs_files(crate_dir, &all_checked_files, manifest_mtime) {
+            // Each unit of a package names its directory: walked once.
+            if !walked.insert(crate_dir.to_path_buf()) || not_built_here.contains(&coverage::canonical(crate_dir)) {
+                continue;
+            }
+            let found = untracked_rs_files(crate_dir, &all_checked_files, manifest_mtime, &known_before);
+            if found.new.is_some() {
                 return None;
             }
+            known_now.extend(found.known);
+        }
+    }
+    known_now.sort();
+    known_now.dedup();
+    if known_now.iter().cloned().collect::<HashSet<_>>() != known_before {
+        let tmp = variant_out_dir.join(format!(".{UNTRACKED_KNOWN}.tmp.{}", std::process::id()));
+        if fs::write(&tmp, known_now.iter().map(|f| format!("{f}\n")).collect::<String>()).is_err() || fs::rename(&tmp, &known_file).is_err() {
+            let _ = fs::remove_file(&tmp);
         }
     }
 

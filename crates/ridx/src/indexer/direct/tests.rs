@@ -96,6 +96,33 @@ fn test_an_unchanged_workspace_is_not_rebuilt() {
     assert!(!reindex(&root), "the last check did not build every crate: Cargo runs again");
 }
 
+/// A module left out by a `cfg` here (one that builds only on Linux, edited on macOS) is compiled by no unit. Each save
+/// of it went to Cargo (10 to 15 s), which left it out again. A file a run found untracked and already there at the
+/// published index stays off Cargo when edited; a file new since still goes to Cargo, as it may be a new target.
+#[test]
+fn test_an_edit_of_a_module_no_unit_compiles_stays_off_cargo() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    let off = root.join("src/linux_only.rs");
+    fs::write(&off, "pub fn f() {}\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    indexed_workspace(&root, VARIANT);
+    let known = root.join("target/ridx").join(VARIANT).join(super::UNTRACKED_KNOWN);
+
+    assert!(reindex(&root), "nothing changed: up to date");
+    assert_eq!(fs::read_to_string(&known).unwrap(), format!("{}\n", off.display()), "found untracked, there at the index");
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&off, "pub fn f() { let _x = 1; }\n").unwrap();
+    assert!(reindex(&root), "its edit changes no unit: still up to date, no Cargo");
+    assert!(reindex(&root), "and again");
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(root.join("src/new_mod.rs"), "pub fn g() {}\n").unwrap();
+    assert!(!reindex(&root), "a file new since the index goes to Cargo");
+}
+
 /// prod-code, issue #7: an edit that broke the build fell back to Cargo after the direct compile failed (36 to 40 s on
 /// their workspace), and Cargo stopped on the same errors. The driver indexes a workspace crate with errors and
 /// rewrites its sidecar; only a compile that left no index goes to Cargo.
