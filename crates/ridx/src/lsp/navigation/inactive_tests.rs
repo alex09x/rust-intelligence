@@ -23,6 +23,30 @@ fn at(text: &str, needle: &str) -> usize {
     text.find(needle).unwrap()
 }
 
+/// An import in a Linux-only module, of a function of compiled code, gave nothing either: it goes to the index's
+/// definitions of the name, one per place though every binary compiling the module has its own copy, in the module the
+/// import names when several modules have one.
+#[test]
+fn test_names_of_compiled_code_in_inactive_code_go_to_their_definitions() {
+    assert_eq!(name_and_qualifier("use crate::server::metrics::frame_seen;", 34), Some(("frame_seen".into(), vec!["server".into(), "metrics".into()])));
+    assert_eq!(name_and_qualifier("    let x: AppResult<()> = f();", 13), Some(("AppResult".into(), vec![])));
+    assert_eq!(name_and_qualifier("use super::{a, buffers};", 18), Some(("buffers".into(), vec![])));
+    let import = "use crate::server::{\n    metrics::{\n        frame_seen, records_seen,\n    },\n    pool::get,\n};\nfn f() { use_it(); }\n";
+    let path = |needle: &str| use_prefix(import, import.find(needle).unwrap());
+    assert_eq!(path("records_seen"), Some(vec!["server".into(), "metrics".into()]), "the groups around it, opened");
+    assert_eq!(path("get"), Some(vec!["server".into(), "pool".into()]));
+    assert_eq!(path("use_it"), None, "outside a `use`");
+    let found = |path: &str, file: &str, line: u32| Found { path: path.into(), file: file.into(), start: (line, 8), end: (line, 21) };
+    let all = vec![
+        found("bin_a::server::metrics::frame_seen", "/w/src/server/metrics.rs", 10),
+        found("bin_b::server::metrics::frame_seen", "/w/src/server/metrics.rs", 10),
+        found("bin_a::other::frame_seen", "/w/src/other.rs", 3),
+    ];
+    assert_eq!(pick(all.clone(), Some("metrics")), vec![all[0].clone()], "the module written before it, once");
+    assert_eq!(pick(all.clone(), None).len(), 2, "one per place");
+    assert_eq!(pick(all.clone(), Some("elsewhere")).len(), 2, "no definition in that module: every place");
+}
+
 #[test]
 fn test_code_under_a_cfg_this_platform_does_not_meet_is_inactive() {
     let os = std::env::consts::OS;

@@ -31,13 +31,126 @@ const MODULE: u64 = 2;
 /// the workspace at `root` whose active variant is `variant`: only in a file no unit compiles, or under a `cfg` this
 /// platform does not meet.
 pub(crate) fn definition(root: &Path, variant: &str, file: &Path, file_text: &str, line: usize, col: u32) -> Option<Value> {
-    let list_file = root.join("target/ridx/variants").join(variant).join(crate::indexer::direct::untracked::KNOWN);
-    let list: Vec<PathBuf> = fs::read_to_string(list_file).ok()?.lines().map(PathBuf::from).collect();
-    if !list.iter().any(|f| f == file) && !inactive_at(file_text, offset_of(file_text, line, col)?) {
-        return None;
-    }
+    let list = applies(root, variant, file, file_text, line, col)?;
     let crates = [Unbuilt { package: String::new(), dir: root.to_path_buf(), items: items_of(&list) }];
     unbuilt::answer_for(&crates, file, file_text, line, col)
+}
+
+/// The listed files, when the position is in code this platform does not compile.
+pub(crate) fn applies(root: &Path, variant: &str, file: &Path, file_text: &str, line: usize, col: u32) -> Option<Vec<PathBuf>> {
+    let list_file = root.join("target/ridx/variants").join(variant).join(crate::indexer::direct::untracked::KNOWN);
+    let list: Vec<PathBuf> = fs::read_to_string(list_file).ok()?.lines().map(PathBuf::from).collect();
+    (list.iter().any(|f| f == file) || inactive_at(file_text, offset_of(file_text, line, col)?)).then_some(list)
+}
+
+/// A name of compiled code used from inactive code (an import of it, a type alias): its workspace definitions in the
+/// index, one per place (each binary that compiles a shared module has its own copy), those whose path ends with the
+/// module written before the name when any do.
+pub(crate) fn from_index(ws: &ridx_format::WorkspaceIndex, file_text: &str, line: usize, col: u32) -> Option<Value> {
+    let (name, mut qualifier) = name_and_qualifier(file_text.split('\n').nth(line)?, col)?;
+    if let Some(prefix) = use_prefix(file_text, offset_of(file_text, line, col)?) {
+        qualifier = prefix;
+    }
+    // An import is no definition: the index has each `use` of the name too.
+    let imports = [ridx_format::DefKind::Use, ridx_format::DefKind::ExternCrate];
+    let found = ws.search_local_symbols(&name).into_iter().filter(|s| s.name == name && !imports.contains(&s.kind)).map(|s| Found {
+        path: s.path.to_string(),
+        file: s.resolved_path().display().to_string(),
+        start: (s.span.start_line(), s.span.start_col()),
+        end: (s.span.end_line(), s.span.end_col()),
+    });
+    let locations: Vec<Value> = pick(found.collect(), qualifier.last().map(String::as_str))
+        .iter()
+        .take(20)
+        .map(|f| {
+            json!({ "uri": crate::lsp::protocol::path_to_uri(&f.file), "range": {
+                "start": { "line": f.start.0.saturating_sub(1), "character": f.start.1.saturating_sub(1) },
+                "end": { "line": f.end.0.saturating_sub(1), "character": f.end.1.saturating_sub(1) },
+            } })
+        })
+        .collect();
+    match locations.len() {
+        0 => None,
+        1 => locations.into_iter().next(),
+        _ => Some(Value::Array(locations)),
+    }
+}
+
+/// A definition the index has of a name: its path, file and 1-based start and end (line, column).
+#[derive(Debug, Clone, PartialEq)]
+struct Found {
+    path: String,
+    file: String,
+    start: (u32, u32),
+    end: (u32, u32),
+}
+
+/// One of each place; of those, the ones in module `module` (`metrics` of `server::metrics::frame_seen`) when any.
+fn pick(found: Vec<Found>, module: Option<&str>) -> Vec<Found> {
+    let mut seen = std::collections::HashSet::new();
+    let unique: Vec<Found> = found.into_iter().filter(|f| seen.insert((f.file.clone(), f.start))).collect();
+    let in_module: Vec<Found> = unique.iter().filter(|f| module.is_some_and(|m| f.path.rsplit("::").nth(1) == Some(m))).cloned().collect();
+    if in_module.is_empty() {
+        unique
+    } else {
+        in_module
+    }
+}
+
+/// In a `use`, the path the name at byte `offset` is imported from, its groups opened (`server::metrics` of
+/// `use crate::server::{metrics::{frame_seen, ...}}`), without `crate`, `self` and `super`; `None` outside one.
+fn use_prefix(text: &str, offset: usize) -> Option<Vec<String>> {
+    let tokens: Vec<_> = ridx_syntax::lex(&text[..offset]).into_iter().filter(|t| !matches!(t.kind, T::Whitespace | T::LineComment | T::BlockComment)).collect();
+    // The `use` of this statement: no `;` or block brace of code after it.
+    let start = tokens.iter().rposition(|t| t.kind == T::Use)?;
+    if tokens[start..].iter().any(|t| t.kind == T::Semi) {
+        return None;
+    }
+    let (mut groups, mut path): (Vec<Vec<String>>, Vec<String>) = (vec![Vec::new()], Vec::new());
+    for t in &tokens[start + 1..] {
+        match t.kind {
+            T::Ident | T::RawIdent => path.push(t.text(text).to_string()),
+            T::LBrace => {
+                let mut prefix = groups.last().cloned().unwrap_or_default();
+                prefix.append(&mut path);
+                groups.push(prefix);
+            }
+            T::Comma => path.clear(),
+            T::RBrace => {
+                groups.pop();
+                path.clear();
+            }
+            _ => {}
+        }
+    }
+    let mut prefix = groups.pop()?;
+    prefix.extend(path);
+    prefix.retain(|s| !matches!(s.as_str(), "crate" | "self" | "super"));
+    Some(prefix)
+}
+
+/// The identifier at 1-based character column `col` of `line`, and the path segments written right before it
+/// (`server::metrics` of `crate::server::metrics::frame_seen`), without `crate`, `self` and `super`.
+fn name_and_qualifier(line: &str, col: u32) -> Option<(String, Vec<String>)> {
+    let chars: Vec<char> = line.chars().collect();
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let at = (col as usize).checked_sub(1)?.min(chars.len().checked_sub(1)?);
+    let at = if !ident(chars[at]) && at > 0 && ident(chars[at - 1]) { at - 1 } else { at };
+    if !ident(chars[at]) {
+        return None;
+    }
+    let start = (0..=at).rev().take_while(|&i| ident(chars[i])).last()?;
+    let end = (at..chars.len()).take_while(|&i| ident(chars[i])).last()? + 1;
+    let before: String = chars[..start].iter().collect();
+    let mut qualifier = Vec::new();
+    let mut rest = before.as_str();
+    while let Some(head) = rest.strip_suffix("::") {
+        let seg_start = head.rfind(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(0, |i| i + 1);
+        qualifier.insert(0, head[seg_start..].to_string());
+        rest = &head[..seg_start];
+    }
+    qualifier.retain(|s| !matches!(s.as_str(), "crate" | "self" | "super" | ""));
+    Some((chars[start..end].iter().collect(), qualifier))
 }
 
 /// The byte offset of 0-based `line`, 1-based character column `col`.

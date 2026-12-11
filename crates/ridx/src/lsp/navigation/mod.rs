@@ -222,7 +222,10 @@ fn definition_at(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &
 fn from_inactive(workspace: Option<&WorkspaceIndex>, overlay_text: Option<&str>, file: &str, line_0based: u32, col_1based: u32) -> Option<Value> {
     let ws = workspace?;
     let text = overlay_text.map(str::to_string).or_else(|| std::fs::read_to_string(file).ok())?;
-    inactive::definition(ws.workspace_root()?, ws.active_variant_id()?, std::path::Path::new(file), &text, line_0based as usize, col_1based)
+    let (root, variant, path, line) = (ws.workspace_root()?, ws.active_variant_id()?, std::path::Path::new(file), line_0based as usize);
+    inactive::applies(root, variant, path, &text, line, col_1based)?;
+    // Its own items first, then what compiled code defines (an import of it).
+    inactive::definition(root, variant, path, &text, line, col_1based).or_else(|| inactive::from_index(ws, &text, line, col_1based))
 }
 
 /// The definition of the name at the cursor in the sources of the crates that stand in empty here (see `unbuilt`).
