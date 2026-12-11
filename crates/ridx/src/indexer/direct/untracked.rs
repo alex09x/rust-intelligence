@@ -100,7 +100,9 @@ pub(crate) fn snapshot(work_dir: &Path) -> HashSet<PathBuf> {
 /// The root of the Cargo workspace `work_dir` is in: a check started in one member indexes its sibling members too
 /// (review of PR #31).
 fn workspace_root(work_dir: &Path) -> &Path {
-    let is_root = |d: &Path| fs::read_to_string(d.join("Cargo.toml")).is_ok_and(|t| t.lines().any(|l| l.trim() == "[workspace]"));
+    // The table header, with a comment after it or spaces inside (`[ workspace ] # members`).
+    let header = |l: &str| l.split('#').next().is_some_and(|h| h.chars().filter(|c| !c.is_whitespace()).eq("[workspace]".chars()));
+    let is_root = |d: &Path| fs::read_to_string(d.join("Cargo.toml")).is_ok_and(|t| t.lines().any(header));
     work_dir.ancestors().find(|d| is_root(d)).unwrap_or(work_dir)
 }
 
@@ -122,7 +124,7 @@ mod tests {
     fn test_the_snapshot_of_a_member_covers_the_whole_workspace() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"a\", \"b\"]\n").unwrap();
+        fs::write(root.join("Cargo.toml"), "[workspace] # two members\nmembers = [\"a\", \"b\"]\n").unwrap();
         for (member, file) in [("a", "src/lib.rs"), ("b", "src/off.rs")] {
             fs::create_dir_all(root.join(member).join("src")).unwrap();
             fs::write(root.join(member).join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
