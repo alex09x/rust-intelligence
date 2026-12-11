@@ -145,6 +145,31 @@ pub fn has_untracked_rs_files(crate_dir: &Path, tracked: &HashSet<String>, manif
     untracked_rs_files(crate_dir, tracked, manifest_mtime, None).new.is_some()
 }
 
+/// The `.rs` files under `dir`, by the paths walked, into the directories `enter` takes (by name), directory symlinks
+/// followed. Each alias of a directory is walked as its own path; only a directory that is one of its own ancestors is
+/// not walked again, so a symlink back up does not walk forever (review of PR #31).
+pub(crate) fn rs_files_under(dir: &Path, enter: impl Fn(&std::ffi::OsStr) -> bool) -> Vec<PathBuf> {
+    let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let mut out = Vec::new();
+    let mut stack = vec![(dir.to_path_buf(), vec![canonical(dir)])];
+    while let Some((d, ancestors)) = stack.pop() {
+        for entry in fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let c = canonical(&p);
+                if enter(&entry.file_name()) && !ancestors.contains(&c) {
+                    let mut chain = ancestors.clone();
+                    chain.push(c);
+                    stack.push((p, chain));
+                }
+            } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
 /// The untracked `.rs` files of a crate's target directories (src, tests, benches, examples, build.rs).
 #[derive(Default)]
 pub struct Untracked {
@@ -165,23 +190,8 @@ pub struct Untracked {
 pub fn untracked_rs_files(crate_dir: &Path, tracked: &HashSet<String>, manifest_mtime: SystemTime, known_before: Option<&HashSet<String>>) -> Untracked {
     let mut found = Untracked::default();
     let mut files = vec![crate_dir.join("build.rs")];
-    // Each directory once: a directory symlink back up would walk forever.
-    let mut visited = HashSet::new();
     for sub in ["src", "tests", "benches", "examples"] {
-        let mut stack = vec![crate_dir.join(sub)];
-        while let Some(d) = stack.pop() {
-            if !visited.insert(d.canonicalize().unwrap_or_else(|_| d.clone())) {
-                continue;
-            }
-            for entry in fs::read_dir(&d).into_iter().flatten().flatten() {
-                let p = entry.path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
-                    files.push(p);
-                }
-            }
-        }
+        files.extend(rs_files_under(&crate_dir.join(sub), |_| true));
     }
     for p in files.into_iter().filter(|p| p.is_file()) {
         let p_str = p.display().to_string();

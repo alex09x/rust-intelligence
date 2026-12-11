@@ -83,36 +83,22 @@ pub(crate) fn record_after_cargo(variant_out_dir: &Path, base_out_dir: &Path, wo
     // Every untracked file, then those that were there before.
     let far = SystemTime::now() + std::time::Duration::from_secs(1 << 30);
     let (mut known, _) = walk(&crates, &tracked, &not_built_here, far, None);
-    known.retain(|f| sources_before.contains(&place(Path::new(f))));
+    known.retain(|f| sources_before.contains(&place(work_dir, Path::new(f))));
     write_known(variant_out_dir, &known);
 }
 
 /// The `.rs` files under `work_dir`, each by [`place`]: through hidden directories and directory symlinks, as the
-/// walk of the fast path goes (each directory once), but not into `target` or `.git` (review of PR #31).
+/// walk of the fast path goes, but not into `target` or `.git` (review of PR #31). A file reached through a symlink is
+/// kept by the path walked, so a link made later to the same directory is a new place.
 pub(crate) fn snapshot(work_dir: &Path) -> HashSet<PathBuf> {
-    let mut out = HashSet::new();
-    let mut visited = HashSet::new();
-    let mut stack = vec![work_dir.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        if !visited.insert(dir.canonicalize().unwrap_or_else(|_| dir.clone())) {
-            continue;
-        }
-        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let (path, name) = (entry.path(), entry.file_name());
-            if path.is_dir() {
-                if name != "target" && name != ".git" {
-                    stack.push(path);
-                }
-            } else if path.extension().is_some_and(|x| x == "rs") {
-                out.insert(place(&path));
-            }
-        }
-    }
-    out
+    super::config::rs_files_under(work_dir, |name| name != "target" && name != ".git").iter().map(|p| place(work_dir, p)).collect()
 }
 
-/// A file by its directory, resolved, and its own name: a symlink is its own place, not its target's.
-fn place(path: &Path) -> PathBuf {
-    let dir = path.parent().map(|d| d.canonicalize().unwrap_or_else(|_| d.to_path_buf())).unwrap_or_default();
-    path.file_name().map_or(dir.clone(), |n| dir.join(n))
+/// A path by the one walked, with the workspace's own directory resolved (`/var` and `/private/var` on macOS are one).
+fn place(work_dir: &Path, path: &Path) -> PathBuf {
+    let root = work_dir.canonicalize().unwrap_or_else(|_| work_dir.to_path_buf());
+    match path.strip_prefix(work_dir).or_else(|_| path.strip_prefix(&root)) {
+        Ok(rest) => root.join(rest),
+        Err(_) => path.to_path_buf(),
+    }
 }

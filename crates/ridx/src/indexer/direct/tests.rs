@@ -145,17 +145,22 @@ fn test_a_cargo_index_lists_the_files_no_unit_compiles() {
     fs::write(&hidden, "pub fn h() {}\n").unwrap();
     fs::write(outside.path().join("off.rs"), "pub fn l() {}\n").unwrap();
     std::os::unix::fs::symlink(outside.path(), root.join("src/linked")).unwrap();
+    let templates = root.join("src/templates/demo.rs");
+    fs::create_dir_all(templates.parent().unwrap()).unwrap();
+    fs::write(&templates, "fn main() {}\n").unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
     let before = super::untracked::snapshot(&root);
     let (late, moved) = (root.join("examples/late.rs"), root.join("examples/moved.rs"));
     fs::write(&late, "fn main() {}\n").unwrap();
     fs::rename(&scratch, &moved).unwrap();
+    // A new alias of a directory that was there: its files are new places (review of PR #31).
+    std::os::unix::fs::symlink(root.join("src/templates"), root.join("benches")).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
     indexed_workspace(&root, VARIANT);
     let (base, variant) = (root.join("target/ridx"), root.join("target/ridx").join(VARIANT));
     super::untracked::record_after_cargo(&variant, &base, &root, &before);
     let listed = fs::read_to_string(variant.join(super::untracked::KNOWN)).unwrap();
-    let mut expected = vec![hidden.display().to_string(), linked.display().to_string(), off.display().to_string()];
+    let mut expected = vec![hidden.display().to_string(), linked.display().to_string(), off.display().to_string(), templates.display().to_string()];
     expected.sort();
     assert_eq!(listed.lines().collect::<Vec<_>>(), expected, "listed: there when the check started");
 
@@ -163,6 +168,8 @@ fn test_a_cargo_index_lists_the_files_no_unit_compiles() {
     fs::remove_file(&late).unwrap();
     assert!(!reindex(&root), "moved in while the check ran, its time older than the manifest: Cargo");
     fs::remove_file(&moved).unwrap();
+    assert!(!reindex(&root), "a file under a directory alias made while the check ran: Cargo");
+    fs::remove_file(root.join("benches")).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
     fs::write(&off, "pub fn f() { let _x = 1; }\n").unwrap();
     assert!(reindex(&root), "the first run after the Cargo index is its edit: up to date, no Cargo");
