@@ -125,7 +125,8 @@ fn test_an_edit_of_a_module_no_unit_compiles_stays_off_cargo() {
 
 /// Review of PR #31: after a Cargo index the first edit of such a file came with no run before it to list the file, so
 /// it went to Cargo, and every edit after it as well. The check lists them itself: those there when it started. A
-/// file made while it ran may be a target it did not see, and a new symlink to a listed file is a new file.
+/// file that appeared while it ran may be a target it did not see, even one moved in with its old time, and a new
+/// symlink to a listed file is a new file.
 #[cfg(unix)]
 #[test]
 fn test_a_cargo_index_lists_the_files_no_unit_compiles() {
@@ -135,18 +136,23 @@ fn test_a_cargo_index_lists_the_files_no_unit_compiles() {
     fs::create_dir_all(root.join("examples")).unwrap();
     let off = root.join("src/linux_only.rs");
     fs::write(&off, "pub fn f() {}\n").unwrap();
+    let scratch = root.join("scratch.rs");
+    fs::write(&scratch, "fn main() {}\n").unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
-    let started = std::time::SystemTime::now();
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    let late = root.join("examples/late.rs");
+    let before = super::untracked::snapshot(&root);
+    let (late, moved) = (root.join("examples/late.rs"), root.join("examples/moved.rs"));
     fs::write(&late, "fn main() {}\n").unwrap();
+    fs::rename(&scratch, &moved).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
     indexed_workspace(&root, VARIANT);
     let (base, variant) = (root.join("target/ridx"), root.join("target/ridx").join(VARIANT));
-    super::untracked::record_after_cargo(&variant, &base, &root, started);
+    super::untracked::record_after_cargo(&variant, &base, &root, &before);
     assert_eq!(fs::read_to_string(variant.join(super::untracked::KNOWN)).unwrap(), format!("{}\n", off.display()), "listed: there when the check started");
 
     assert!(!reindex(&root), "made while the check ran: Cargo");
     fs::remove_file(&late).unwrap();
+    assert!(!reindex(&root), "moved in while the check ran, its time older than the manifest: Cargo");
+    fs::remove_file(&moved).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
     fs::write(&off, "pub fn f() { let _x = 1; }\n").unwrap();
     assert!(reindex(&root), "the first run after the Cargo index is its edit: up to date, no Cargo");

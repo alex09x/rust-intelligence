@@ -71,14 +71,44 @@ pub(super) fn walk(
     (known, new)
 }
 
-/// After a check that left every target with its index: the untracked files that were there when it started, which
-/// it did not compile. Without them the first edit of such a file after a Cargo index looked new, went to Cargo, and
-/// so did every edit after it (review of PR #31). A file made while the check ran is left out: it may be a new target.
-pub(crate) fn record_after_cargo(variant_out_dir: &Path, base_out_dir: &Path, work_dir: &Path, started: SystemTime) {
+/// After a check that left every target with its index: the untracked files that were there when it started
+/// (`sources_before`, from [`snapshot`]), which it did not compile. Without them the first edit of such a file after
+/// a Cargo index looked new, went to Cargo, and so did every edit after it (review of PR #31). A file that appeared
+/// while the check ran is left out, even one moved in with an old time: it may be a new target.
+pub(crate) fn record_after_cargo(variant_out_dir: &Path, base_out_dir: &Path, work_dir: &Path, sources_before: &HashSet<PathBuf>) {
     let Some((_, crates, _)) = units::read_units(&variant_out_dir.join(".deps"), work_dir) else { return };
     let mut tracked: HashSet<String> = crates.iter().flat_map(|(_, _, _, _, hashes, _)| hashes.keys().cloned()).collect();
     add_config_files(&mut tracked, work_dir);
     let not_built_here = coverage::not_built_here(&base_out_dir.join(coverage::NOT_BUILT_HERE));
-    let (known, _) = walk(&crates, &tracked, &not_built_here, started, None);
+    // Every untracked file, then those that were there before.
+    let far = SystemTime::now() + std::time::Duration::from_secs(1 << 30);
+    let (mut known, _) = walk(&crates, &tracked, &not_built_here, far, None);
+    known.retain(|f| sources_before.contains(&place(Path::new(f))));
     write_known(variant_out_dir, &known);
+}
+
+/// The `.rs` files under `work_dir` (no `target` or hidden directory), each by [`place`].
+pub(crate) fn snapshot(work_dir: &Path) -> HashSet<PathBuf> {
+    let mut out = HashSet::new();
+    let mut stack = vec![work_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let (path, name) = (entry.path(), entry.file_name());
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() {
+                if name != "target" && !name.to_string_lossy().starts_with('.') {
+                    stack.push(path);
+                }
+            } else if path.extension().is_some_and(|x| x == "rs") {
+                out.insert(place(&path));
+            }
+        }
+    }
+    out
+}
+
+/// A file by its directory, resolved, and its own name: a symlink is its own place, not its target's.
+fn place(path: &Path) -> PathBuf {
+    let dir = path.parent().map(|d| d.canonicalize().unwrap_or_else(|_| d.to_path_buf())).unwrap_or_default();
+    path.file_name().map_or(dir.clone(), |n| dir.join(n))
 }
