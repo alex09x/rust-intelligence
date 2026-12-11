@@ -61,6 +61,23 @@ fn test_code_under_a_cfg_this_platform_does_not_meet_is_inactive() {
     assert!(inactive_at(&text, at(&text, "never")), "all() with a false part");
     assert!(!inactive_at(&text, at(&text, "always")), "any() with a true part");
     assert!(!inactive_at(&text, at(&text, "api")));
+
+    // Review of PR #32: `[u8; 4]` in a signature does not end the item, and a sibling field's `cfg` is not this one's.
+    let text = format!(
+        "#[cfg(target_os = \"{other}\")]\nfn f(a: [u8; 4]) {{\n    in_array_fn();\n}}\n\nstruct S {{\n    #[cfg(target_os = \"{other}\")]\n    a: OffField,\n    #[cfg(feature = \"off\")]\n    b: FeatureField,\n    c: Vec<(u8, u8)>,\n    d: PlainField,\n}}\n"
+    );
+    assert!(inactive_at(&text, at(&text, "in_array_fn")));
+    assert!(inactive_at(&text, at(&text, "OffField")));
+    assert!(!inactive_at(&text, at(&text, "FeatureField")), "only a feature controls it");
+    assert!(!inactive_at(&text, at(&text, "PlainField")));
+}
+
+#[test]
+fn test_strings_and_partial_names_in_inactive_code() {
+    let text = "use crate::server::metrics::frame_seen;\nfn f() { let s = \"frame_seen\"; }\n";
+    let in_name = text.find("frame_seen").unwrap() + 2;
+    assert_eq!(use_prefix(text, ident_start(text, in_name)), Some(vec!["server".into(), "metrics".into()]), "the name under the cursor is not part of the path");
+    assert!(unbuilt::names_nothing_at(text, text.rfind("frame_seen").unwrap() + 1), "a word in a string");
 }
 
 /// In a Linux-only `main` opened on macOS, Ctrl+click on the names of a module only Linux compiles did nothing: no unit

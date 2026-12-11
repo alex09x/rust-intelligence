@@ -47,8 +47,13 @@ pub(crate) fn applies(root: &Path, variant: &str, file: &Path, file_text: &str, 
 /// index, one per place (each binary that compiles a shared module has its own copy), those whose path ends with the
 /// module written before the name when any do.
 pub(crate) fn from_index(ws: &ridx_format::WorkspaceIndex, file_text: &str, line: usize, col: u32) -> Option<Value> {
+    // A word in a string, a comment or an attribute names nothing (review of PR #32).
+    let offset = offset_of(file_text, line, col)?;
+    if unbuilt::names_nothing_at(file_text, offset) {
+        return None;
+    }
     let (name, mut qualifier) = name_and_qualifier(file_text.split('\n').nth(line)?, col)?;
-    if let Some(prefix) = use_prefix(file_text, offset_of(file_text, line, col)?) {
+    if let Some(prefix) = use_prefix(file_text, ident_start(file_text, offset)) {
         qualifier = prefix;
     }
     // An import is no definition: the index has each `use` of the name too.
@@ -63,9 +68,15 @@ pub(crate) fn from_index(ws: &ridx_format::WorkspaceIndex, file_text: &str, line
         .iter()
         .take(20)
         .map(|f| {
+            // The index counts characters; the editor counts UTF-16 units (review of PR #32).
+            let target = fs::read_to_string(&f.file).unwrap_or_default();
+            let utf16 = |(line, col): (u32, u32)| {
+                let text = target.split('\n').nth(line.saturating_sub(1) as usize).unwrap_or_default();
+                text.chars().take(col.saturating_sub(1) as usize).map(char::len_utf16).sum::<usize>()
+            };
             json!({ "uri": crate::lsp::protocol::path_to_uri(&f.file), "range": {
-                "start": { "line": f.start.0.saturating_sub(1), "character": f.start.1.saturating_sub(1) },
-                "end": { "line": f.end.0.saturating_sub(1), "character": f.end.1.saturating_sub(1) },
+                "start": { "line": f.start.0.saturating_sub(1), "character": utf16(f.start) },
+                "end": { "line": f.end.0.saturating_sub(1), "character": utf16(f.end) },
             } })
         })
         .collect();
@@ -97,7 +108,12 @@ fn pick(found: Vec<Found>, module: Option<&str>) -> Vec<Found> {
     }
 }
 
-/// In a `use`, the path the name at byte `offset` is imported from, its groups opened (`server::metrics` of
+/// The start of the identifier at byte `offset`: the path before it does not hold part of it (review of PR #32).
+fn ident_start(text: &str, offset: usize) -> usize {
+    text[..offset.min(text.len())].char_indices().rev().take_while(|&(_, c)| c.is_alphanumeric() || c == '_').last().map_or(offset, |(i, _)| i)
+}
+
+/// In a `use`, the path the name starting at byte `offset` is imported from, its groups opened (`server::metrics` of
 /// `use crate::server::{metrics::{frame_seen, ...}}`), without `crate`, `self` and `super`; `None` outside one.
 fn use_prefix(text: &str, offset: usize) -> Option<Vec<String>> {
     let tokens: Vec<_> = ridx_syntax::lex(&text[..offset]).into_iter().filter(|t| !matches!(t.kind, T::Whitespace | T::LineComment | T::BlockComment)).collect();
@@ -201,12 +217,7 @@ pub(crate) fn inactive_at(text: &str, offset: usize) -> bool {
     let tokens: Vec<_> = ridx_syntax::lex(text).into_iter().filter(|t| !matches!(t.kind, T::Whitespace | T::LineComment | T::BlockComment)).collect();
     let Some(mut end) = tokens.iter().position(|t| t.end as usize > offset) else { return false };
     loop {
-        // The item `end` is in: past the last `;`, `{` or `}` before it.
-        let start = (0..end).rev().find(|&j| matches!(tokens[j].kind, T::Semi | T::LBrace | T::RBrace)).map_or(0, |j| j + 1);
-        if cfgs(text, &tokens[start..end]).any(|c| c == Some(false)) {
-            return true;
-        }
-        // Out to the block around it, and the item that block belongs to.
+        // The block around `end`, and the item that block belongs to.
         let mut depth = 0u32;
         let open = (0..end).rev().find(|&j| match tokens[j].kind {
             T::RBrace => {
@@ -220,9 +231,35 @@ pub(crate) fn inactive_at(text: &str, offset: usize) -> bool {
             T::LBrace => true,
             _ => false,
         });
+        let start = item_start(&tokens, open.map_or(0, |o| o + 1), end);
+        if cfgs(text, &tokens[start..end]).any(|c| c == Some(false)) {
+            return true;
+        }
         let Some(open) = open else { return false };
         end = open;
     }
+}
+
+/// Where the item holding token `end` starts in the block whose tokens start at `from`: past the last `;`, `,` or
+/// closed `{...}` there outside any `(...)`, `[...]` or `<...>`, so `[u8; 4]` in a signature does not end it and a
+/// sibling field's attributes are not its own (review of PR #32).
+fn item_start(tokens: &[ridx_syntax::Token], from: usize, end: usize) -> usize {
+    let (mut start, mut depth) = (from, 0u32);
+    for j in from..end {
+        match tokens[j].kind {
+            T::Semi | T::Comma if depth == 0 => start = j + 1,
+            T::LParen | T::LBracket | T::LBrace | T::Lt => depth += 1,
+            // `->` and `=>` close nothing.
+            T::Gt if j > 0 && matches!(tokens[j - 1].kind, T::Minus | T::Eq) && tokens[j - 1].end == tokens[j].start => {}
+            T::RBrace if depth == 1 => {
+                depth = 0;
+                start = j + 1;
+            }
+            T::RParen | T::RBracket | T::RBrace | T::Gt => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    start
 }
 
 /// The predicates of the `#[cfg(...)]` attributes among `tokens`, evaluated for this platform (`None`: not known here).

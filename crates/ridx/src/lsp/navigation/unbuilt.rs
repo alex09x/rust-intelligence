@@ -109,7 +109,7 @@ fn of_named_types<'a>(items: Vec<&'a Item>, file_text: &str) -> Vec<&'a Item> {
 }
 
 /// Whether byte `offset` of `text` is in a literal, a comment or an attribute.
-fn names_nothing_at(text: &str, offset: usize) -> bool {
+pub(crate) fn names_nothing_at(text: &str, offset: usize) -> bool {
     use ridx_syntax::TokenKind as T;
     let tokens = ridx_syntax::lex(text);
     let Some(i) = ridx_syntax::token_at(&tokens, offset as u32) else { return false };
