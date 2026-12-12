@@ -53,13 +53,17 @@ fn sidecars(deps: &Path, started: SystemTime) -> Vec<(PathBuf, Value, bool)> {
 pub(super) fn settle_after_check(dir: &Path, started: SystemTime, ok: bool, stale: &Path, previous: Option<&Path>) {
     let deps = dir.join(".deps");
     let current = sidecars(&deps, started);
-    // The object each unit rebuilt by this check now has.
-    let rebuilt: HashMap<Unit, PathBuf> = current.iter().filter(|s| s.2).filter_map(|(_, j, _)| Some((unit_of(j)?, object_of(j)?))).collect();
+    // The object each unit rebuilt by this check now has. A unit kept from another configuration was not rebuilt, even
+    // when this run seeded its sidecar again after the check started.
+    let kept_from_elsewhere = |j: &Value| j.get("kept_from").is_some();
+    let rebuilt: HashMap<Unit, PathBuf> = current.iter().filter(|s| s.2 && !kept_from_elsewhere(&s.1)).filter_map(|(_, j, _)| Some((unit_of(j)?, object_of(j)?))).collect();
     let mut dropped_objects = Vec::new();
-    // A sidecar of a rebuilt unit pointing elsewhere is superseded, with its shard.
+    // A sidecar of a rebuilt unit pointing elsewhere is superseded, with its shard: an older one, or one kept from
+    // another configuration whatever its age. A kept one stayed beside the rebuilt unit, and the fast path, finding it
+    // among the dependents of a shared crate, sent each edit of that crate to Cargo, which left it again.
     for (path, j, fresh) in &current {
         let (Some(unit), Some(obj)) = (unit_of(j), object_of(j)) else { continue };
-        if !fresh && rebuilt.get(&unit).is_some_and(|now| *now != obj) {
+        if (!fresh || kept_from_elsewhere(j)) && rebuilt.get(&unit).is_some_and(|now| *now != obj) {
             let _ = fs::remove_file(path);
             dropped_objects.push(obj);
         }
