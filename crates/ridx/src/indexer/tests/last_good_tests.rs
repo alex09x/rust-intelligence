@@ -83,3 +83,27 @@ fn test_a_check_that_succeeded_drops_what_it_superseded() {
     assert_eq!(names(&cur.join(".deps"), ".json"), ["app-lib2.json"]);
     let _ = fs::remove_dir_all(&root);
 }
+
+/// A unit kept from another configuration, seeded again into the variant by this run, is superseded when the check
+/// rebuilds that unit. It stayed, and the fast path, finding it among the dependents of every edit of a shared crate,
+/// sent each such save to Cargo (30 s), which rebuilt the unit and left the kept one again.
+#[test]
+fn test_a_kept_unit_written_during_the_run_goes_when_the_check_rebuilds_it() {
+    let (root, started) = setup("kept");
+    let cur = root.join("cur");
+    fs::write(cur.join("app-bin0.ridx"), b"kept").unwrap();
+    let j =
+        serde_json::json!({ "name": "app", "target_kind": "bin", "source_root": "/ws/app", "object_path": cur.join("app-bin0.ridx").display().to_string(), "kept_from": "dev-0" });
+    fs::write(cur.join(".deps/app-bin0.json"), j.to_string()).unwrap();
+    fs::write(cur.join("app-bin2.ridx"), b"new bin").unwrap();
+    sidecar(&cur.join(".deps/app-bin2.json"), "app", "bin", "/ws/app", &cur.join("app-bin2.ridx"));
+    // Kept for a unit this check did not rebuild: it stays.
+    fs::write(cur.join("ui-bin0.ridx"), b"kept ui").unwrap();
+    let j =
+        serde_json::json!({ "name": "ui", "target_kind": "bin", "source_root": "/ws/app", "object_path": cur.join("ui-bin0.ridx").display().to_string(), "kept_from": "dev-0" });
+    fs::write(cur.join(".deps/ui-bin0.json"), j.to_string()).unwrap();
+    settle_after_check(&cur, started, true, &cur.join(".stale"), Some(&root.join("prev")));
+    assert_eq!(names(&cur.join(".deps"), ".json"), ["app-bin2.json", "app-lib2.json", "ui-bin0.json"]);
+    assert_eq!(names(&cur, ".ridx"), ["app-bin2.ridx", "app-lib2.ridx", "ui-bin0.ridx"]);
+    let _ = fs::remove_dir_all(&root);
+}
