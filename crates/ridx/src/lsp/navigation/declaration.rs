@@ -78,6 +78,11 @@ pub fn handle_declaration(msg: &Value, workspace: Option<&WorkspaceIndex>, overl
         }
     }
 
+    // A method added to a trait impl since the last index: its declaration is still the trait's, which its definition
+    // is not (review of PR #37).
+    if let Some(v) = super::syntactic::trait_member_declaration(&file, overlay_opt, line_0based, utf16_col_0based, workspace, conv) {
+        return v;
+    }
     let res = handle_definition(msg, workspace, overlay_mgr, conv);
     if !res.is_null() {
         return res;

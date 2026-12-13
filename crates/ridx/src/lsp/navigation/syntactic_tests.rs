@@ -79,6 +79,24 @@ fn test_self_and_the_items_of_a_trait_impl() {
     assert_eq!(self_at("impl<const N: usize> Make for [u8; N] {\n    fn make() -> Se$0lf {}\n}\n"), None, "an array type has no name: not `N`");
     assert_eq!(at("impl Make for Grid {\n    const SI$0ZE: u8 = 1;\n}\n").as_deref(), Some("member SIZE of Make"), "the trait's declaration");
     assert_eq!(at("impl Grid {\n    fn ma$0ke() {}\n}\n"), None, "an inherent item is its own definition");
+    // Issue #35: a method of a trait impl is its own definition, as in rust-analyzer, which goes to the trait only from
+    // a constant or a type.
+    assert_eq!(at("impl Drop for Example {\n    fn dr$0op(&mut self) {}\n}\n"), None, "not `core::ops::Drop::drop`");
+    assert_eq!(at("impl Iterator for Grid {\n    type It$0em = u8;\n}\n").as_deref(), Some("member Item of Iterator"));
+    // Its declaration is still the trait's, for a method the index does not have yet (review of PR #37).
+    let declared = |marked: &str| {
+        let offset = marked.find("$0").unwrap();
+        let text = marked.replacen("$0", "", 1);
+        let tree = parse(&text);
+        let i = token_index(&tree, offset).unwrap();
+        let node = tree.covering(tree.tokens[i].start as usize);
+        match impl_member(&tree, node, tree.tokens[i].text(&text), true) {
+            Some(Some(Target::Member { member, kinds, .. })) => Some(format!("{member} {:?}", kinds[0])),
+            _ => None,
+        }
+    };
+    assert_eq!(declared("impl Make for Grid {\n    fn ma$0ke(&self) {}\n}\n").as_deref(), Some("make AssocFn"));
+    assert_eq!(declared("impl Grid {\n    fn ma$0ke(&self) {}\n}\n"), None, "an inherent method declares itself");
 }
 
 #[test]
