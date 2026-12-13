@@ -79,6 +79,10 @@ fn test_self_and_the_items_of_a_trait_impl() {
     assert_eq!(self_at("impl<const N: usize> Make for [u8; N] {\n    fn make() -> Se$0lf {}\n}\n"), None, "an array type has no name: not `N`");
     assert_eq!(at("impl Make for Grid {\n    const SI$0ZE: u8 = 1;\n}\n").as_deref(), Some("member SIZE of Make"), "the trait's declaration");
     assert_eq!(at("impl Grid {\n    fn ma$0ke() {}\n}\n"), None, "an inherent item is its own definition");
+    // Issue #35: a method of a trait impl is its own definition, as in rust-analyzer, which goes to the trait only from
+    // a constant or a type.
+    assert_eq!(at("impl Drop for Example {\n    fn dr$0op(&mut self) {}\n}\n"), None, "not `core::ops::Drop::drop`");
+    assert_eq!(at("impl Iterator for Grid {\n    type It$0em = u8;\n}\n").as_deref(), Some("member Item of Iterator"));
 }
 
 #[test]

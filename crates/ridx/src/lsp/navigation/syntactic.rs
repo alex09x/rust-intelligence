@@ -201,16 +201,17 @@ fn ident_target(file: &Path, text: &str, tree: &SyntaxTree, i: usize, node: ridx
     if tree.kind(node) == K::Name && tree.parent(node).is_some_and(|m| tree.kind(m) == K::Module && tree.child(m, K::ItemList).is_none()) {
         return module_file(file, name).map(Target::File);
     }
-    // The name of an item of `impl Trait for T`: the trait's declaration of it, as rust-analyzer goes.
+    // The name of a constant or type of `impl Trait for T`: the trait's declaration of it, as rust-analyzer goes. A
+    // method is its own definition there, as in rust-analyzer: `fn drop` of `impl Drop for Example` went to
+    // `core::ops::Drop::drop` (issue #35).
     if tree.kind(node) == K::Name {
-        let item = tree.parent(node).filter(|&p| matches!(tree.kind(p), K::Fn | K::Const | K::TypeAlias));
+        let item = tree.parent(node).filter(|&p| matches!(tree.kind(p), K::Const | K::TypeAlias));
         let imp = item.and_then(|p| tree.parent(p)).filter(|&l| tree.kind(l) == K::ItemList).and_then(|l| tree.parent(l)).filter(|&i| tree.kind(i) == K::Impl);
         if let Some(imp) = imp.filter(|&i| tree.own_tokens(i).any(|(_, t)| t.kind == T::For)) {
             use ridx_format::DefKind as D;
             let anchor = impl_types(tree, imp).first().and_then(|&t| type_name(tree, t))?;
             // A trait may hold `type A` and `const A`: the item of the same kind.
             let kinds: &'static [D] = match item.map(|p| tree.kind(p)) {
-                Some(K::Fn) => &[D::AssocFn, D::Fn],
                 Some(K::Const) => &[D::AssocConst, D::Const],
                 _ => &[D::AssocTy, D::TyAlias],
             };
