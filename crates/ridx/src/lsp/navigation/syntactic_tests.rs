@@ -83,6 +83,20 @@ fn test_self_and_the_items_of_a_trait_impl() {
     // a constant or a type.
     assert_eq!(at("impl Drop for Example {\n    fn dr$0op(&mut self) {}\n}\n"), None, "not `core::ops::Drop::drop`");
     assert_eq!(at("impl Iterator for Grid {\n    type It$0em = u8;\n}\n").as_deref(), Some("member Item of Iterator"));
+    // Its declaration is still the trait's, for a method the index does not have yet (review of PR #37).
+    let declared = |marked: &str| {
+        let offset = marked.find("$0").unwrap();
+        let text = marked.replacen("$0", "", 1);
+        let tree = parse(&text);
+        let i = token_index(&tree, offset).unwrap();
+        let node = tree.covering(tree.tokens[i].start as usize);
+        match impl_member(&tree, node, tree.tokens[i].text(&text), true) {
+            Some(Some(Target::Member { member, kinds, .. })) => Some(format!("{member} {:?}", kinds[0])),
+            _ => None,
+        }
+    };
+    assert_eq!(declared("impl Make for Grid {\n    fn ma$0ke(&self) {}\n}\n").as_deref(), Some("make AssocFn"));
+    assert_eq!(declared("impl Grid {\n    fn ma$0ke(&self) {}\n}\n"), None, "an inherent method declares itself");
 }
 
 #[test]

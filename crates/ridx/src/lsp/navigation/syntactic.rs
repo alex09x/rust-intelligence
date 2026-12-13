@@ -192,6 +192,58 @@ fn label_target(tree: &SyntaxTree, node: ridx_syntax::NodeId, name: &str, keywor
     })
 }
 
+/// On the name of an item of `impl Trait for T` (`node`, named `name`): the trait's item of that name and kind, under
+/// `Some` (`Some(None)` when the impl names no type). Methods only `with_fns`: their declaration is the trait's, their
+/// definition their own.
+fn impl_member(tree: &SyntaxTree, node: ridx_syntax::NodeId, name: &str, with_fns: bool) -> Option<Option<Target>> {
+    if tree.kind(node) != K::Name {
+        return None;
+    }
+    let item = tree.parent(node).filter(|&p| matches!(tree.kind(p), K::Const | K::TypeAlias) || (with_fns && tree.kind(p) == K::Fn))?;
+    let imp = tree.parent(item).filter(|&l| tree.kind(l) == K::ItemList).and_then(|l| tree.parent(l)).filter(|&i| tree.kind(i) == K::Impl)?;
+    if !tree.own_tokens(imp).any(|(_, t)| t.kind == T::For) {
+        return None;
+    }
+    use ridx_format::DefKind as D;
+    let Some(anchor) = impl_types(tree, imp).first().and_then(|&t| type_name(tree, t)) else { return Some(None) };
+    // A trait may hold `type A` and `const A`: the item of the same kind.
+    let kinds: &'static [D] = match tree.kind(item) {
+        K::Fn => &[D::AssocFn, D::Fn],
+        K::Const => &[D::AssocConst, D::Const],
+        _ => &[D::AssocTy, D::TyAlias],
+    };
+    Some(Some(Target::Member { anchor: anchor.start, member: name.to_string(), kinds }))
+}
+
+/// The trait's declaration of the item of a trait impl named at LSP position (`line`, `character`) of `file`, methods
+/// included, for a declaration the index cannot answer (an item added since the last index): review of PR #37.
+pub(crate) fn trait_member_declaration(
+    file: &str,
+    overlay: Option<&crate::overlay::DocumentOverlay>,
+    line: u32,
+    character: u32,
+    ws: Option<&ridx_format::WorkspaceIndex>,
+    conv: &mut crate::lsp::protocol::PositionConverter,
+) -> Option<serde_json::Value> {
+    let disk;
+    let text = match overlay {
+        Some(o) => o.text.as_str(),
+        None => {
+            disk = std::fs::read_to_string(file).ok()?;
+            &disk
+        }
+    };
+    let offset = byte_offset(text, line, character)?;
+    let tree = parse(text);
+    let i = token_index(&tree, offset)?;
+    let node = tree.covering(tree.tokens[i].start as usize);
+    let name = tree.tokens[i].text(text).trim_start_matches("r#");
+    match impl_member(&tree, node, name, true)?? {
+        Target::Member { anchor, member, kinds } => member_location(file, text, overlay, anchor, &member, kinds, ws?, conv),
+        _ => None,
+    }
+}
+
 /// A name the syntax resolves: a `mod foo;`'s file, a macro call's `macro_rules!`.
 fn ident_target(file: &Path, text: &str, tree: &SyntaxTree, i: usize, node: ridx_syntax::NodeId) -> Option<Target> {
     let tok = tree.tokens[i];
@@ -204,19 +256,8 @@ fn ident_target(file: &Path, text: &str, tree: &SyntaxTree, i: usize, node: ridx
     // The name of a constant or type of `impl Trait for T`: the trait's declaration of it, as rust-analyzer goes. A
     // method is its own definition there, as in rust-analyzer: `fn drop` of `impl Drop for Example` went to
     // `core::ops::Drop::drop` (issue #35).
-    if tree.kind(node) == K::Name {
-        let item = tree.parent(node).filter(|&p| matches!(tree.kind(p), K::Const | K::TypeAlias));
-        let imp = item.and_then(|p| tree.parent(p)).filter(|&l| tree.kind(l) == K::ItemList).and_then(|l| tree.parent(l)).filter(|&i| tree.kind(i) == K::Impl);
-        if let Some(imp) = imp.filter(|&i| tree.own_tokens(i).any(|(_, t)| t.kind == T::For)) {
-            use ridx_format::DefKind as D;
-            let anchor = impl_types(tree, imp).first().and_then(|&t| type_name(tree, t))?;
-            // A trait may hold `type A` and `const A`: the item of the same kind.
-            let kinds: &'static [D] = match item.map(|p| tree.kind(p)) {
-                Some(K::Const) => &[D::AssocConst, D::Const],
-                _ => &[D::AssocTy, D::TyAlias],
-            };
-            return Some(Target::Member { anchor: anchor.start, member: name.to_string(), kinds });
-        }
+    if let Some(member) = impl_member(tree, node, name, false) {
+        return member;
     }
     let in_macro_path = std::iter::once(node)
         .chain(tree.ancestors(node))
