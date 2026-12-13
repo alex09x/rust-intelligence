@@ -193,8 +193,14 @@ pub(crate) fn intercept<W: Write>(
         msg["params"]["textDocument"]["uri"].as_str().is_some_and(|u| first_index_of(&super::protocol::uri_to_path(u), mr, &lifecycle.reindex))
     };
     let skips = msg["method"].as_str().is_some_and(super::fresh::skips_first_index_wait);
-    if msg["params"]["position"].is_object() && !skips && msg.get(super::fresh::FIRST_INDEX).is_none() && first(&msg, mr) {
-        msg[super::fresh::FIRST_INDEX] = json!(true);
+    if msg["params"]["position"].is_object() && msg.get(super::fresh::FIRST_INDEX).is_none() && first(&msg, mr) {
+        if skips {
+            // It does not wait, but a first index another run published since is loaded before it is answered (review
+            // of PR #36): a held request did that.
+            refresh(gate, writer, lifecycle, mr, ov)?;
+        } else {
+            msg[super::fresh::FIRST_INDEX] = json!(true);
+        }
     }
     if super::fresh::wanted(&msg).is_none() {
         return Ok(Some(msg));
