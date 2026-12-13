@@ -27,6 +27,14 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// issue #8).
 pub(crate) const FIRST_INDEX: &str = "__ridxFirstIndex";
 
+/// A request at a position that does not wait for the first index: one answered from the buffer alone (linked editing
+/// ranges, on-type formatting), or one the editor sends again at the next move of the cursor (highlights of the name
+/// under it). Zed asks for both at each move: in a worktree opened for the first time each waited up to 30 s, until
+/// Zed cancelled it.
+pub(crate) fn skips_first_index_wait(method: &str) -> bool {
+    matches!(method, "textDocument/linkedEditingRange" | "textDocument/onTypeFormatting" | "textDocument/documentHighlight")
+}
+
 fn waits_for_first_index(msg: &Value) -> bool {
     msg[FIRST_INDEX] == true
 }
@@ -357,5 +365,17 @@ mod tests {
         waiting.held[0].deadline = Instant::now() - Duration::from_secs(1);
         let (ready, answers) = waiting.release(&cov(), &cancelled);
         assert!(answers.is_empty() && ready.len() == 1, "a deadline passed releases it, no timeout error");
+    }
+
+    /// Requests sent at each cursor move do not wait for the first index, which held Zed's for up to 30 s each. Those
+    /// a user asks for once still wait.
+    #[test]
+    fn test_requests_sent_at_each_cursor_move_do_not_wait_for_the_first_index() {
+        for method in ["textDocument/linkedEditingRange", "textDocument/onTypeFormatting", "textDocument/documentHighlight"] {
+            assert!(skips_first_index_wait(method), "{method}");
+        }
+        for method in ["textDocument/completion", "textDocument/definition", "textDocument/hover", "textDocument/references"] {
+            assert!(!skips_first_index_wait(method), "{method}");
+        }
     }
 }

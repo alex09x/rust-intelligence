@@ -192,7 +192,8 @@ pub(crate) fn intercept<W: Write>(
     let first = |msg: &Value, mr: &super::MultiRootWorkspace| {
         msg["params"]["textDocument"]["uri"].as_str().is_some_and(|u| first_index_of(&super::protocol::uri_to_path(u), mr, &lifecycle.reindex))
     };
-    if msg["params"]["position"].is_object() && msg.get(super::fresh::FIRST_INDEX).is_none() && first(&msg, mr) {
+    let skips = msg["method"].as_str().is_some_and(super::fresh::skips_first_index_wait);
+    if msg["params"]["position"].is_object() && !skips && msg.get(super::fresh::FIRST_INDEX).is_none() && first(&msg, mr) {
         msg[super::fresh::FIRST_INDEX] = json!(true);
     }
     if super::fresh::wanted(&msg).is_none() {
