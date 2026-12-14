@@ -308,3 +308,26 @@ fn test_the_container_of_a_method_in_a_generic_impl_is_its_type() {
     assert_eq!(container_name("Config", "smoke", false), "smoke", "an item of a crate root: its crate");
     assert_eq!(container_name("smoke", "smoke", true), "", "the crate root itself");
 }
+
+/// Issue #47: `containerName` is rust-analyzer's last name; `containerPath` the full owner with its crate first, so
+/// `b::name` and `nested::b::name` differ, and an impl's item is held by its type's full path.
+#[test]
+fn test_container_path_is_the_full_owner() {
+    use crate::lsp::symbols::{container_name, container_path};
+    let known = |c: &str| matches!(c, "alloc" | "core" | "std" | "qualified_fixture");
+    let cases = [
+        ("pricing::fallback::cap", "fallback", "qualified_fixture::pricing::fallback"),
+        ("nested::b::name", "b", "qualified_fixture::nested::b"),
+        ("fixtures::Type::<T>::locals", "Type", "qualified_fixture::fixtures::Type"),
+        ("<fixtures::Type<u8> as fixtures::Tr>::run", "Type", "qualified_fixture::fixtures::Type"),
+        ("<alloc::vec::Vec<T> as fixtures::Tr>::run", "Vec", "alloc::vec::Vec"),
+        ("top", "qualified_fixture", "qualified_fixture"),
+        ("crate::m::f", "m", "qualified_fixture::m"),
+    ];
+    for (path, name, full) in cases {
+        assert_eq!(container_name(path, "qualified_fixture", false), name, "{path}");
+        assert_eq!(container_path(path, "qualified_fixture", false, known), full, "{path}");
+    }
+    assert_eq!(container_path("qualified_fixture", "qualified_fixture", true, known), "", "a crate root has no owner");
+    assert_eq!(container_path("core::option::Option", "core", false, known), "core::option");
+}
