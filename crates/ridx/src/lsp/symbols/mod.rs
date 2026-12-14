@@ -28,10 +28,18 @@ pub fn handle_workspace_symbol<'a>(msg: &Value, workspaces: impl Iterator<Item =
     for ws in workspaces {
         // rust-analyzer's default `workspace.symbol.search.limit`.
         let symbols = ws.search_workspace_symbols(query, WORKSPACE_SYMBOL_LIMIT);
+        let crates: std::collections::HashSet<String> = ws.readers().iter().map(|r| r.crate_name().replace('-', "_")).collect();
         for s in symbols {
+            // A local binding or a parameter is no symbol of the workspace, as rust-analyzer lists none (issue #47: a
+            // `let` of a method came back as a member of its type).
+            if s.kind == ridx_format::DefKind::Local {
+                continue;
+            }
             let resolved_path = s.resolved_path();
             let path_str = resolved_path.to_str().unwrap_or(s.file);
-            let dedupe_key = (s.name.to_string(), path_str.to_string(), s.span.start_line());
+            // The column is part of the key: two items of one name may share a line (`mod a { fn f() {} } mod b { fn
+            // f() {} }`, issue #47).
+            let dedupe_key = (s.name.to_string(), path_str.to_string(), s.span.start_line(), s.span.start_col());
             if !seen.insert(dedupe_key) {
                 continue;
             }
@@ -53,7 +61,8 @@ pub fn handle_workspace_symbol<'a>(msg: &Value, workspaces: impl Iterator<Item =
                         "end": { "line": s.span.end_line().saturating_sub(1), "character": end_char }
                     }
                 },
-                "containerName": container_name(s.path, s.crate_name, crate_root)
+                "containerName": container_name(s.path, s.crate_name, crate_root),
+                "containerPath": container_path(s.path, s.crate_name, crate_root, |c| crates.contains(c))
             }));
 
             if results.len() >= WORKSPACE_SYMBOL_LIMIT {
@@ -108,6 +117,47 @@ pub(crate) fn container_name<'s>(path: &'s str, crate_name: &'s str, crate_root:
     Cow::Borrowed(if crate_root && holders.is_empty() { "" } else { crate_name })
 }
 
+/// The full path of what holds the symbol at `path` (`krate::pricing::fallback` for `krate::pricing::fallback::cap`,
+/// the module a `#[path]` or inline module declares included), for a client telling `b::name` from `nested::b::name`
+/// (prod-code, issue #47); `containerName` keeps rust-analyzer's last name. An item of an impl is held by its type
+/// (`krate::m::Foo` for `<krate::m::Foo as Tr>::f` and `krate::m::Foo::<T>::f`); an item of a crate root, by its crate;
+/// a crate root, by nothing.
+pub(crate) fn container_path(path: &str, crate_name: &str, crate_root: bool, is_crate: impl Fn(&str) -> bool) -> String {
+    use ridx_format::navigation::{path_segments, path_without_generics, qualified_self_type};
+    let segments = path_segments(path);
+    let Some((_, holders)) = segments.split_last() else { return crate_name.to_string() };
+    let mut out: Vec<String> = Vec::new();
+    // Whether the holder is an impl's type, which may name another crate's (`alloc::vec::Vec`); a module path of the
+    // crate never does, though a module may share a crate's name (ocr review of 34f2560d).
+    let mut impl_type = false;
+    for seg in holders {
+        let seg = seg.trim();
+        if seg.starts_with('<') {
+            // `<Foo as Bar>`: the type's own full path; `<T>`, a generic list only: nothing.
+            if let Some(ty) = qualified_self_type(seg) {
+                out = vec![path_without_generics(ty).into_owned()];
+                impl_type = true;
+            }
+            continue;
+        }
+        out.push(seg.split('<').next().unwrap_or(seg).to_string());
+    }
+    if out.is_empty() {
+        return if crate_root { String::new() } else { crate_name.to_string() };
+    }
+    let joined = out.join("::");
+    // The index keeps a workspace crate's paths relative to it (`pricing::fallback::cap`): its crate first, as
+    // `ridx/modulePath` gives a module. A path that starts with a crate already (an impl's type from another crate,
+    // `alloc::vec::Vec`) is kept.
+    let krate = crate_name.replace('-', "_");
+    let first = joined.trim_start_matches("::").split("::").next().unwrap_or("");
+    if first == krate || first == "crate" || krate.is_empty() || (impl_type && is_crate(first)) {
+        joined.replacen("crate::", &format!("{krate}::"), usize::from(first == "crate" && !krate.is_empty()))
+    } else {
+        format!("{krate}::{joined}")
+    }
+}
+
 pub fn handle_workspace_symbol_resolve<'a>(msg: &Value, workspaces: impl Iterator<Item = &'a WorkspaceIndex>, conv: &mut PositionConverter) -> Value {
     let mut item = msg.get("params").cloned().unwrap_or(Value::Null);
     if item.is_null() {
@@ -136,6 +186,7 @@ pub fn handle_workspace_symbol_resolve<'a>(msg: &Value, workspaces: impl Iterato
                 // 465e02ad).
                 let crate_root = s.kind == ridx_format::DefKind::Mod && s.path == s.name && (s.name == s.crate_name || s.name.replace('-', "_") == s.crate_name);
                 item["containerName"] = json!(container_name(s.path, s.crate_name, crate_root));
+                item["containerPath"] = json!(container_path(s.path, s.crate_name, crate_root, |c| ws.readers().iter().any(|r| r.crate_name().replace('-', "_") == c)));
                 break;
             }
         }
