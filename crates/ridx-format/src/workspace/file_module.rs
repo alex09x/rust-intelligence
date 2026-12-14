@@ -206,13 +206,48 @@ impl WorkspaceIndex {
     /// of their parents, so an inline `mod tests { … }` of the file does not stand for it. `None` when the file
     /// declares no such item.
     pub fn module_of_file(&self, file_path: &str) -> Option<String> {
+        self.module_of_file_in(self.reader_index_for_file(file_path)?, file_path)
+    }
+
+    /// The fully qualified module `file_path` is (`app::engine`, the crate name alone for its root) in each crate of
+    /// the index that compiles it, with whether that crate is a library, each path once. A module included with
+    /// `#[path]` from outside its package is the module its crate declares, wherever the file lies.
+    /// Every crate that compiles the file counts, whichever owns it for other requests (a library including another
+    /// package's file with `#[path]`), and so does every module one crate makes of it (`#[path = "s.rs"] mod a;` and
+    /// `mod b;` of the same file): review of f193e5be.
+    pub fn module_paths_of_file(&self, file_path: &str) -> Vec<(String, bool)> {
+        let mut out: Vec<(String, bool)> = Vec::new();
+        let compiling = (0..self.readers.len()).filter(|&i| self.target_file_id_for_reader(i, file_path).is_some());
+        for idx in compiling {
+            let cname = self.readers[idx].crate_name();
+            let lib = self.target_kinds.get(idx).copied().flatten().is_some_and(|k| k.is_lib());
+            for rel in self.modules_of_file_in(idx, file_path) {
+                let full = if rel.is_empty() { cname.to_string() } else { format!("{cname}::{rel}") };
+                match out.iter_mut().find(|(p, _)| *p == full) {
+                    Some(seen) => seen.1 |= lib,
+                    None => out.push((full, lib)),
+                }
+            }
+        }
+        out
+    }
+
+    /// [`Self::module_of_file`] in the crate of reader `idx`.
+    fn module_of_file_in(&self, idx: usize, file_path: &str) -> Option<String> {
+        self.modules_of_file_in(idx, file_path).into_iter().next()
+    }
+
+    /// The modules the crate of reader `idx` makes of `file_path`: the parents of its module-level items that are no
+    /// inline module of another (`a::tests` of `a`), each once, shallowest first. A file included at two depths (`a`
+    /// and `outer::b`) is both (ocr review of 5bc919ae).
+    fn modules_of_file_in(&self, idx: usize, file_path: &str) -> Vec<String> {
         use crate::format::DefKind;
-        let idx = self.reader_index_for_file(file_path)?;
         let reader = &self.readers[idx];
         let cname = reader.crate_name();
-        let fid = self.target_file_id_for_reader(idx, file_path)?;
+        let Some(fid) = self.target_file_id_for_reader(idx, file_path) else { return Vec::new() };
         let defs = reader.definitions();
-        let mut best: Option<String> = None;
+        let depth = |p: &str| p.matches("::").count() + usize::from(!p.is_empty());
+        let mut parents: Vec<String> = Vec::new();
         for &(_, _, def_idx) in self.unit_match.defs_in_file_up_to(idx, fid, u32::MAX) {
             let Some(def) = defs.get(def_idx as usize) else { continue };
             let module_level = matches!(
@@ -225,11 +260,30 @@ impl WorkspaceIndex {
             let path = reader.get_str(def.path_offset());
             let rel = path.strip_prefix(cname).and_then(|r| r.strip_prefix("::")).unwrap_or(path);
             let parent = rel.rsplit_once("::").map_or("", |(p, _)| p);
-            if parent.contains(['<', ' ']) {
+            if parent.contains(['<', ' ']) || parents.iter().any(|p| p == parent) {
                 continue;
             }
-            if best.as_deref().is_none_or(|b| parent.matches("::").count() + usize::from(!parent.is_empty()) < b.matches("::").count() + usize::from(!b.is_empty())) {
-                best = Some(parent.to_string());
+            parents.push(parent.to_string());
+        }
+        parents.sort_by_key(|p| depth(p));
+        let mut best: Vec<String> = Vec::new();
+        for p in parents {
+            let inline = best.iter().any(|b| b.is_empty() || p.strip_prefix(b.as_str()).is_some_and(|r| r.starts_with("::")));
+            if !inline {
+                best.push(p);
+            }
+        }
+        if best.is_empty() {
+            // A module with no item of its own (only `use`s, or nothing): the module its place names, when the crate
+            // declares a module there (ocr review of 5bc919ae).
+            let full = self.module_path_for_reader(idx, file_path).unwrap_or_default();
+            let rel = if full == cname { Some(String::new()) } else { full.strip_prefix(cname).and_then(|r| r.strip_prefix("::")).map(str::to_string) };
+            if let Some(rel) = rel {
+                let rel_of = |p: &str| p.strip_prefix(cname).and_then(|r| r.strip_prefix("::")).unwrap_or(p).to_string();
+                let declared = rel.is_empty() || defs.iter().any(|d| DefKind::from(d.kind) == DefKind::Mod && rel_of(reader.get_str(d.path_offset())) == rel);
+                if declared {
+                    best.push(rel);
+                }
             }
         }
         best

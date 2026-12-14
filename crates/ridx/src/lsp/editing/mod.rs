@@ -104,6 +104,7 @@ pub mod safe_delete;
 mod safe_delete_edges;
 mod safe_delete_fresh;
 mod safe_delete_scan;
+pub(crate) mod ssr;
 
 #[cfg(test)]
 mod tests;

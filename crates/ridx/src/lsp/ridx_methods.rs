@@ -69,6 +69,29 @@ pub fn dispatch(method: &str, msg: &Value, ws: Option<&WorkspaceIndex>, ov: &Ove
             let expanded = ws.filter(|_| !edited).and_then(|ws| super::editing::action_inline_macro::expand_macro_at(&text, &file, cursor, ws));
             Ok(expanded.map_or(Value::Null, |(name, expansion)| serde_json::json!({ "name": name, "expansion": expansion })))
         }
+        "ridx/structuralReplace" => super::editing::ssr::structural_replace(msg, ws, ov),
+        "ridx/modulePath" => {
+            let uri = msg["params"]["textDocument"]["uri"].as_str().ok_or_else(|| LspError::invalid_params("Missing textDocument.uri"))?;
+            module_path(ws, &uri_to_path(uri))
+        }
         _ => Err(LspError::method_not_found(format!("Method not found: {method}"))),
+    }
+}
+
+/// `ridx/modulePath {textDocument}`: the fully qualified module the file is (`app::engine`), for a client resolving
+/// `self::` and `super::` (prod-code, issue #39). A file several crates compile is the library's module; when the
+/// crates still disagree, or none compiles it, the request is refused with the reason, never answered with a guess.
+pub(crate) fn module_path(ws: Option<&WorkspaceIndex>, file: &str) -> LspResult<Value> {
+    let ws = ws.ok_or_else(|| LspError::invalid_params(format!("No index holds {file}")))?;
+    let all = ws.module_paths_of_file(file);
+    let libs: Vec<&String> = all.iter().filter(|(_, lib)| *lib).map(|(p, _)| p).collect();
+    let paths: Vec<&String> = if libs.is_empty() { all.iter().map(|(p, _)| p).collect() } else { libs };
+    match paths.as_slice() {
+        [one] => Ok(Value::String((*one).clone())),
+        [] => Err(LspError::invalid_params(format!("No crate of the index compiles {file} as a module"))),
+        many => Err(LspError::invalid_params(format!(
+            "{file} is a different module in each crate that compiles it: {}",
+            many.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", ")
+        ))),
     }
 }
