@@ -122,12 +122,17 @@ fn type_definition_at(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_m
     if let Some((ty_name, owner_opt)) = type_entry {
         if should_prefer_def_at(&ctx, pos, &line_str) {
             tried_def_at = true;
-            if let Some(loc) = resolve_from_definition_at(ws, &file_readers, &ctx, (&file, pos, &line_str), type_entry, conv) {
-                return in_open_buffers(loc, overlay_mgr);
+            // A location dropped by the open buffer's lines is no answer: the next lookup is tried (ocr review of 6c69ca79).
+            if let Some(loc) =
+                resolve_from_definition_at(ws, &file_readers, &ctx, (&file, pos, &line_str), type_entry, conv).map(|l| in_open_buffers(l, overlay_mgr)).filter(|l| !l.is_null())
+            {
+                return loc;
             }
         }
-        if let Some(loc) = resolve_walked_type_entry(ws, &file_readers, &ctx, (&file, pos), ty_name, owner_opt, conv) {
-            return in_open_buffers(loc, overlay_mgr);
+        if let Some(loc) =
+            resolve_walked_type_entry(ws, &file_readers, &ctx, (&file, pos), ty_name, owner_opt, conv).map(|l| in_open_buffers(l, overlay_mgr)).filter(|l| !l.is_null())
+        {
+            return loc;
         }
     }
 
