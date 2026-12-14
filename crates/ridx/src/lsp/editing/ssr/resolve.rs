@@ -13,7 +13,7 @@
 //! too, and leaves alone a call of another function of that name.
 
 use ridx_format::{DefKind, WorkspaceIndex};
-use ridx_syntax::{parse, SyntaxKind as K, TokenKind as T};
+use ridx_syntax::{parse, NodeId, SyntaxKind as K, SyntaxTree, TokenKind as T};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -195,13 +195,16 @@ impl<'a> Targets<'a> {
     }
 }
 
-/// Whether `text`, the text of `file` as indexed, names `target` as `name` somewhere: a path spelled so that resolves to
-/// it.
-pub(crate) fn named_in(ws: &WorkspaceIndex, file: &str, text: &str, name: &str, target: &Target) -> bool {
-    let tree = parse(text);
-    let named = tree.descendants(tree.root()).filter(|&id| tree.kind(id) == K::Path && super::rule::segments(&tree, id) == name).any(|id| {
+/// Whether `tree`, the text of `file` as indexed, names `target` as `name` in the module holding byte `at`: a path
+/// spelled so there that resolves to it. Another module of the file may import another `name`, or none (ocr review
+/// of aae092ef).
+pub(crate) fn named_in(ws: &WorkspaceIndex, file: &str, tree: &SyntaxTree, at: usize, name: &str, target: &Target) -> bool {
+    let module = |id: NodeId| tree.ancestors(id).find(|&a| tree.kind(a) == K::Module);
+    let here = module(tree.covering(at));
+    tree.descendants(tree.root()).filter(|&id| tree.kind(id) == K::Path && super::rule::segments(tree, id) == name && module(id) == here).any(|id| {
         let Some(seg) = tree.children(id).filter(|&c| tree.kind(c) == K::PathSegment).last() else { return false };
-        tree.own_tokens(seg).find(|(_, t)| matches!(t.kind, T::Ident | T::RawIdent)).is_some_and(|(_, t)| definition_at(ws, file, text, t.start as usize).as_ref() == Some(target))
-    });
-    named
+        tree.own_tokens(seg)
+            .find(|(_, t)| matches!(t.kind, T::Ident | T::RawIdent))
+            .is_some_and(|(_, t)| definition_at(ws, file, tree.src, t.start as usize).as_ref() == Some(target))
+    })
 }

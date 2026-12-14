@@ -101,13 +101,16 @@ pub(crate) fn structural_replace(msg: &Value, ws: Option<&WorkspaceIndex>, ov: &
         let mut run = Run { readings: &readings, tree: &tree, ws, file: &file, fresh: fresh(&path, &text), targets: &mut targets, count: 0 };
         let new_text = run.rewrite(tree.root(), true)?;
         if run.count > 0 && new_text != text {
-            let lines = text.matches('\n').count() + 1;
+            // The document's own end, its last line and that line's UTF-16 length, not a line past it (ocr review of
+            // aae092ef).
+            let last_line = text.matches('\n').count();
+            let last_len: usize = text.rsplit('\n').next().unwrap_or("").chars().map(char::len_utf16).sum();
             // An open buffer's version, so a client applying the whole-file text checks it was made of this one (review
             // of f193e5be).
             let version = ov.get(&file).map_or(Value::Null, |o| json!(o.version));
             changes.push(json!({
                 "textDocument": { "uri": path_to_uri(&file), "version": version },
-                "edits": [{ "range": { "start": { "line": 0, "character": 0 }, "end": { "line": lines, "character": 0 } }, "newText": new_text }]
+                "edits": [{ "range": { "start": { "line": 0, "character": 0 }, "end": { "line": last_line, "character": last_len } }, "newText": new_text }]
             }));
         }
     }
@@ -184,7 +187,7 @@ impl Run<'_, '_, '_> {
         if !root {
             if let Some((reading, bound)) = self.matched(id)? {
                 self.count += 1;
-                let text = self.replacement(reading, &bound)?;
+                let text = self.replacement(reading, &bound, self.tree.range(id).start)?;
                 // The replacement stays one operand where the match was one (`2 * n.wrapping_add(1)` with `$a + $b` is
                 // `2 * (n + 1)`: review of f193e5be).
                 let needs = self.tree.parent(id).map_or(0, |p| rule::needed(self.tree, p, id));
@@ -237,7 +240,7 @@ impl Run<'_, '_, '_> {
     }
 
     /// The replacement of reading `reading` for a match binding `bound`, its placeholders' text rewritten too.
-    fn replacement(&mut self, reading: usize, bound: &Bound) -> LspResult<String> {
+    fn replacement(&mut self, reading: usize, bound: &Bound, at: usize) -> LspResult<String> {
         let shape = self.readings[reading].reading.shape;
         let mut values: BTreeMap<String, (String, u8)> = BTreeMap::new();
         for (name, node) in &bound.placeholders {
@@ -275,7 +278,7 @@ impl Run<'_, '_, '_> {
                                 self.file
                             )));
                         }
-                        if !resolve::named_in(self.ws, self.file, self.tree.src, &spelled, &target) {
+                        if !resolve::named_in(self.ws, self.file, self.tree, at, &spelled, &target) {
                             let absolute = target
                                 .absolute(self.ws.crate_name_for_file(self.file))
                                 .ok_or_else(|| LspError::invalid_params(format!("`{spelled}` of the replacement cannot be named from {}: qualify it", self.file)))?;
