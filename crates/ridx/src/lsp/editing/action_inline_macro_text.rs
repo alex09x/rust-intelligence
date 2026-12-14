@@ -131,13 +131,14 @@ pub(crate) fn top_level_pieces(m: &str) -> Vec<&str> {
 /// Whether an expression needs no parentheses wherever it is spliced: no leading unary operator, no binary operator,
 /// cast or range outside brackets.
 pub(crate) fn is_atomic(expr: &str) -> bool {
-    if expr.starts_with(['-', '!', '*', '&', '{']) {
+    if expr.starts_with(['-', '!', '*', '&']) {
         return false;
     }
-    // A block-like expression (`if c { 1 } else { 2 }`) ends a statement where it starts one, so a `.abs()` after it
-    // is not applied to it (ocr review of 4752ea2d).
+    // A control-flow expression (`if c { 1 } else { 2 }`, `return x`) takes what follows it into itself, or ends a
+    // statement there (ocr review of 4752ea2d). A block, `{ 7 }`, `const { 7 }`, `unsafe { f() }`, is one operand,
+    // as before (prod-code #49).
     let first = expr.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
-    if matches!(first, "if" | "match" | "loop" | "while" | "for" | "unsafe" | "async" | "const" | "return" | "break" | "continue" | "yield" | "become" | "let") {
+    if matches!(first, "if" | "match" | "loop" | "while" | "for" | "return" | "break" | "continue" | "yield" | "become" | "let") {
         return false;
     }
     let b = expr.as_bytes();

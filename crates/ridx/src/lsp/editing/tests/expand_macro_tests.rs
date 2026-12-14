@@ -263,6 +263,10 @@ fn test_an_expr_fragment_and_an_edited_buffer() {
     // ocr review of 4752ea2d: a block-like expression, and a comparison after a turbofish, are not whole.
     assert!(!is_atomic("if c { 1 } else { 2 }") && !is_atomic("match x { _ => 1 }") && !is_atomic("f::<u8>() > x"));
     assert!(is_atomic("f::<Vec<u8>>()") && is_atomic("g::<fn() -> u8>()") && is_atomic("iffy") && is_atomic("a.b::<T>()"));
+    // prod-code #49: a block is one operand, `const { 7 }` of edition 2024 too.
+    assert!(is_atomic("const { 7 }") && is_atomic("unsafe { f() }") && is_atomic("{ 7 }") && is_atomic("async { 1 }"));
+    let block = saved.replace("choose!(1)", "choose!(const { 7 })");
+    assert_eq!(expand_macro_at(&block, &file, at(&block), &ws, false), Some(("choose".to_string(), "const { 7 } + 10".to_string())));
     // prod-code (m=26516): an `expr` in a type's array length, a `ty` that is a name.
     let more = "macro_rules! cap {\n    ($n:expr) => { [usize; $n] };\n}\nmacro_rules! identity {\n    ($ty:ty) => { ($ty, [u8; { let A = 1; A }]) };\n}\nconst N: usize = 2;\npub struct A;\npub fn f(_: cap!(N), _: identity!(A), _: identity!(dyn Fn() + Send)) {}\n";
     let (_m, mfile, mws) = indexed(more, &[("cap", 1), ("identity", 4)]);
