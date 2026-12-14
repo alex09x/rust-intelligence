@@ -272,6 +272,27 @@ fn test_a_module_rename_moves_its_directory_of_submodules() {
     fs::create_dir_all(src.join("bar")).unwrap();
     let refused = detect_module_file_rename(lib.to_str().unwrap(), &lines, 1, "foo", "bar").unwrap_err();
     assert!(refused.contains("already exists"), "{refused}");
+
+    // ocr review of ca7f5901: the same name moves nothing; the other layout taken refuses; a module inside an inline
+    // module lies below it; a crate root of any name has its modules beside it.
+    assert_eq!(detect_module_file_rename(lib.to_str().unwrap(), &lines, 1, "foo", "foo").unwrap(), Vec::new());
+    fs::write(src.join("solo.rs"), "").unwrap();
+    fs::create_dir_all(src.join("other")).unwrap();
+    fs::write(src.join("other/mod.rs"), "").unwrap();
+    let solo = ["pub mod solo;"];
+    assert!(detect_module_file_rename(lib.to_str().unwrap(), &solo, 1, "solo", "other").unwrap_err().contains("already exists"));
+    fs::create_dir_all(src.join("outer")).unwrap();
+    fs::write(src.join("outer/deep.rs"), "").unwrap();
+    let inline = ["pub mod outer {", "    pub mod deep;", "}"];
+    let moves = detect_module_file_rename(lib.to_str().unwrap(), &inline, 2, "deep", "shallow").unwrap();
+    assert!(moves.len() == 1 && moves[0].0.ends_with("/src/outer/deep.rs") && moves[0].1.ends_with("/src/outer/shallow.rs"), "{moves:?}");
+    let gated = ["#[path = \"elsewhere\"]", "pub mod outer {", "    pub mod deep;", "}"];
+    assert_eq!(detect_module_file_rename(lib.to_str().unwrap(), &gated, 3, "deep", "shallow").unwrap(), Vec::new(), "a `#[path]` module");
+
+    fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[[bin]]\nname = \"server\"\npath = \"src/server.rs\"\n").unwrap();
+    fs::write(src.join("server.rs"), "mod solo;\nfn main() {}\n").unwrap();
+    let moves = detect_module_file_rename(src.join("server.rs").to_str().unwrap(), &["mod solo;"], 1, "solo", "alone").unwrap();
+    assert!(moves.len() == 1 && moves[0].0.ends_with("/src/solo.rs"), "{moves:?}");
 }
 
 #[test]

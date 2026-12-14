@@ -240,14 +240,24 @@ pub fn detect_module_file_rename(decl_file: &str, decl_lines: &[&str], decl_line
     if !code.ends_with(';') || !code.contains(&format!("mod {target_name};")) {
         return Ok(Vec::new());
     }
-    if (idx.saturating_sub(2)..idx).any(|i| decl_lines.get(i).is_some_and(|l| l.contains("#[path"))) {
+    if (idx.saturating_sub(2)..idx).any(|i| decl_lines.get(i).is_some_and(|l| l.contains("#[path"))) || new_name == target_name {
         return Ok(Vec::new());
     }
     let decl_p = Path::new(decl_file);
     let Some(parent) = decl_p.parent() else { return Ok(Vec::new()) };
     let stem = decl_p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    // Where the module's file lies: beside a crate root or `mod.rs`, else in the declaring file's own directory.
-    let dir = if matches!(stem, "lib" | "main" | "mod") { parent.to_path_buf() } else { parent.join(stem) };
+    // Where the module's file lies: beside a crate root (by any name, `src/bin/server.rs`: as Cargo has the targets) or
+    // a `mod.rs`, else in the declaring file's own directory; then below each inline module around the declaration
+    // (`mod outer { mod foo; }` is `outer/foo.rs`): ocr review of ca7f5901.
+    let crate_root = match super::cargo_meta::target_roots(decl_p) {
+        Some(roots) => roots.iter().any(|r| ridx_format::canonicalize_best_effort(r) == ridx_format::canonicalize_best_effort(decl_p)),
+        None => matches!(stem, "lib" | "main"),
+    };
+    let mut dir = if crate_root || stem == "mod" { parent.to_path_buf() } else { parent.join(stem) };
+    let Some(inline) = enclosing_inline_modules(decl_lines, idx) else { return Ok(Vec::new()) };
+    for m in inline {
+        dir.push(m);
+    }
     let (file, folder) = (dir.join(format!("{target_name}.rs")), dir.join(target_name));
     let (new_file, new_folder) = (dir.join(format!("{new_name}.rs")), dir.join(new_name));
     let uri = |p: &Path| path_to_uri(&p.to_string_lossy());
@@ -260,10 +270,31 @@ pub fn detect_module_file_rename(decl_file: &str, decl_lines: &[&str], decl_line
     } else if folder.join("mod.rs").is_file() {
         moves.push((&folder, &new_folder));
     }
-    if let Some((_, taken)) = moves.iter().find(|(_, new)| new.exists()) {
+    // The new name taken in either layout (`bar.rs`, or `bar/mod.rs` beside a file-only `foo.rs`) leaves two files for
+    // one module.
+    let taken = [&new_file, &new_folder].into_iter().find(|p| p.exists() && (!moves.is_empty()));
+    if let Some(taken) = taken {
         return Err(format!("Cannot rename module `{target_name}` to `{new_name}`: {} already exists", taken.display()));
     }
     Ok(moves.into_iter().map(|(old, new)| (uri(old), uri(new))).collect())
+}
+
+/// The inline modules (`mod outer { … }`) around line `idx` of `lines`, outermost first; `None` when one of them has a
+/// `#[path]`, which puts its submodules elsewhere.
+fn enclosing_inline_modules(lines: &[&str], idx: usize) -> Option<Vec<String>> {
+    use ridx_syntax::SyntaxKind as K;
+    let text = lines.join("\n");
+    let at = lines[..idx].iter().map(|l| l.len() + 1).sum::<usize>() + lines[idx].len().saturating_sub(lines[idx].trim_start().len());
+    let tree = ridx_syntax::parse(&text);
+    let mut out = Vec::new();
+    for m in tree.ancestors(tree.covering(at)).filter(|&n| tree.kind(n) == K::Module && tree.child(n, K::ItemList).is_some_and(|l| tree.range(l).contains(&at))) {
+        if tree.children(m).any(|c| tree.kind(c) == K::Attr && tree.text(c).contains("path")) {
+            return None;
+        }
+        out.push(tree.child(m, K::Name).map(|n| ridx_syntax::sema_fn::norm_ident(tree.text(n)).to_string())?);
+    }
+    out.reverse();
+    Some(out)
 }
 
 /// The rename's `WorkspaceEdit`: the text edits, then the module's file moves (`mod_file_rename`, applied in order
