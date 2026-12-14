@@ -167,6 +167,11 @@ fn test_the_fallback_takes_only_an_unshadowed_ungated_definition() {
         "a `cfg` on one of them"
     );
     assert_eq!(expand("#[cfg(any())]\nmacro_rules! m {\n    () => { 2u8 };\n}\npub fn g() -> u8 { m!() }\n"), None, "compiled out");
+    // Review of efa9c5e3: a comment in the attribute, trivia between `#` and `[`.
+    for attr in ["#[ /*c*/ cfg(any())]", "# [cfg(any())]", "# /* c */ [cfg(any())]"] {
+        let doc = format!("macro_rules! m {{\n    () => {{ 1u8 }};\n}}\npub fn g() -> u8 {{\n    {attr}\n    macro_rules! m {{\n        () => {{ 2u8 }};\n    }}\n    m!()\n}}\n");
+        assert_eq!(expand(&doc), None, "{attr}");
+    }
 }
 
 /// `doc` with the macro `m` declared at `def` (1-based line, column) and the call `m!` at `call` resolved to it.
@@ -251,6 +256,10 @@ fn test_an_expr_fragment_and_an_edited_buffer() {
     assert_eq!(expand_macro_at(saved, &file, at(saved), &ws, false), Some(("choose".to_string(), "1 + 10".to_string())));
     let grouped = saved.replace("choose!(1)", "choose!(1 + 2) * 3");
     assert_eq!(expand_macro_at(&grouped, &file, at(&grouped), &ws, false), None, "`1 + 2` is one operand only to the compiler");
+    let bitand = saved.replace("choose!(1)", "choose!(a & b)");
+    assert_eq!(expand_macro_at(&bitand, &file, at(&bitand), &ws, false), None, "`a & b` too (review of efa9c5e3)");
+    use crate::lsp::editing::action_inline_macro_text::is_atomic;
+    assert!(!is_atomic("a & b") && !is_atomic("a && b") && is_atomic("f(&a)") && is_atomic("1"));
     // prod-code (m=26516): an `expr` in a type's array length, a `ty` that is a name.
     let more = "macro_rules! cap {\n    ($n:expr) => { [usize; $n] };\n}\nmacro_rules! identity {\n    ($ty:ty) => { ($ty, [u8; { let A = 1; A }]) };\n}\nconst N: usize = 2;\npub struct A;\npub fn f(_: cap!(N), _: identity!(A), _: identity!(dyn Fn() + Send)) {}\n";
     let (_m, mfile, mws) = indexed(more, &[("cap", 1), ("identity", 4)]);
