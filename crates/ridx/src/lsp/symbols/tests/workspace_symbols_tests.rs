@@ -331,3 +331,36 @@ fn test_container_path_is_the_full_owner() {
     assert_eq!(container_path("qualified_fixture", "qualified_fixture", true, known), "", "a crate root has no owner");
     assert_eq!(container_path("core::option::Option", "core", false, known), "core::option");
 }
+
+/// Issue #47: two items of one name on one line (`pub mod one { … fn twin() {} } pub mod two { … fn twin() {} }`) are
+/// both listed; the dedupe key took the line only and kept the left one.
+#[test]
+fn test_two_items_of_one_name_on_one_line_are_both_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = ridx_format::IndexWriter::new("app", "0.1.0");
+    for (id, path, col) in [(1, "one::shared::twin", 38), (2, "two::shared::twin", 90)] {
+        w.add_definition(ridx_format::RawDefinition {
+            def_id: id,
+            kind: ridx_format::DefKind::Fn,
+            visibility: 0,
+            is_macro_expansion: false,
+            file: "/w/src/lib.rs".to_string(),
+            name: "twin".to_string(),
+            start_line: 23,
+            start_col: col,
+            end_line: 23,
+            end_col: col + 4,
+            path: path.to_string(),
+            signature: None,
+        });
+    }
+    let shard = dir.path().join("app.ridx");
+    w.write_to(&mut std::fs::File::create(&shard).unwrap()).unwrap();
+    let index = ridx_format::WorkspaceIndex::open(&shard).unwrap();
+    let mut conv = PositionConverter::new();
+    for query in ["twin", "shared::twin"] {
+        let res = handle_workspace_symbol(&json!({ "params": { "query": query } }), std::iter::once(&index), &mut conv);
+        let owners: Vec<&str> = res.as_array().unwrap().iter().filter_map(|s| s["containerPath"].as_str()).collect();
+        assert_eq!(owners, ["app::one::shared", "app::two::shared"], "{query}: {res}");
+    }
+}
