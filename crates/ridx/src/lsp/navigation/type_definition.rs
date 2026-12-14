@@ -41,8 +41,40 @@ pub(super) struct FileReaderCtx<'a> {
     pub inner_type: Option<&'a TypeEntry>,
 }
 
-/// Resolves `textDocument/typeDefinition` at the requested cursor position via indexed lookups.
+/// Resolves `textDocument/typeDefinition` at the requested cursor position via indexed lookups, each location in the
+/// coordinates of the text open in its file.
 pub fn handle_type_definition(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Value {
+    in_open_buffers(type_definition_at(msg, workspace, overlay_mgr, conv), overlay_mgr)
+}
+
+/// `found`, locations given in the indexed text, with each one in a buffer edited since moved to the line it is on now,
+/// and one on a line edited since dropped. A declaration below an unsaved comment line was answered on the line above
+/// it, inside the comment (issue #42).
+pub(super) fn in_open_buffers(found: Value, overlay_mgr: &OverlayManager) -> Value {
+    let live = |loc: &Value| -> Option<Value> {
+        let file = uri_to_path(loc["uri"].as_str()?);
+        let Some(ov) = overlay_mgr.get(&file).filter(|o| o.is_dirty()) else { return Some(loc.clone()) };
+        let at = |p: &Value| p["line"].as_u64().and_then(|l| u32::try_from(l).ok()).and_then(|l| ov.map_compiled_to_live(l + 1, 1)).map(|(l, _)| l - 1);
+        let (start, end) = (at(&loc["range"]["start"])?, at(&loc["range"]["end"])?);
+        let mut moved = loc.clone();
+        moved["range"]["start"]["line"] = start.into();
+        moved["range"]["end"]["line"] = end.into();
+        Some(moved)
+    };
+    match &found {
+        Value::Array(locs) => {
+            let kept: Vec<Value> = locs.iter().filter_map(live).collect();
+            match kept.len() {
+                0 => Value::Null,
+                _ => Value::Array(kept),
+            }
+        }
+        Value::Object(_) if found.get("uri").is_some() => live(&found).unwrap_or(Value::Null),
+        _ => found,
+    }
+}
+
+fn type_definition_at(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Value {
     let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap_or("");
     let file = uri_to_path(uri);
     let line_1based = msg["params"]["position"]["line"].as_u64().unwrap_or(0) as u32 + 1;

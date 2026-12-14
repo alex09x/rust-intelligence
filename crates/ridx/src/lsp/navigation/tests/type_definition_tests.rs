@@ -252,3 +252,27 @@ fn test_typedef_prefers_exact_name_over_substring() {
 
     let _ = fs::remove_dir_all(&temp_dir);
 }
+
+/// Issue #42: a type declared below a comment line added and not saved was answered on the line above it, inside the
+/// comment: the index's line. A location in an edited buffer is moved to the line it is on now; one on a line edited
+/// since is dropped; one in a file with no edits stays as given.
+#[test]
+fn test_type_definition_answers_in_the_open_buffer_lines() {
+    use crate::lsp::navigation::type_definition::in_open_buffers;
+    let dir = tempfile::tempdir().unwrap();
+    let (edited, other) = (dir.path().join("lib.rs"), dir.path().join("other.rs"));
+    let saved = "// one\n// two\nmod left { pub struct S; }\n";
+    fs::write(&edited, saved).unwrap();
+    let (edited_s, other_s) = (edited.to_str().unwrap(), other.to_str().unwrap());
+    let (uri, other_uri) = (crate::lsp::protocol::path_to_uri(edited_s), crate::lsp::protocol::path_to_uri(other_s));
+    let mut ov = OverlayManager::new();
+    ov.open_document(&uri, edited_s, 1, saved.to_string());
+    ov.update(edited_s, 2, format!("// zero\n{saved}"));
+    let at = |uri: &str, line: u64| json!({ "uri": uri, "range": { "start": { "line": line, "character": 22 }, "end": { "line": line, "character": 23 } } });
+    assert_eq!(in_open_buffers(at(&uri, 2), &ov), at(&uri, 3), "the line the declaration is on now");
+    assert_eq!(in_open_buffers(at(&other_uri, 2), &ov), at(&other_uri, 2), "no edits there: as given");
+    assert_eq!(in_open_buffers(json!([at(&uri, 2), at(&other_uri, 5)]), &ov), json!([at(&uri, 3), at(&other_uri, 5)]));
+
+    ov.update(edited_s, 3, "// one\n// two\nmod left { pub struct T; }\n".to_string());
+    assert!(in_open_buffers(at(&uri, 2), &ov).is_null(), "its line was edited: no longer known to be there");
+}
