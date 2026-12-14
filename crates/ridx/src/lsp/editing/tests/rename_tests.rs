@@ -239,10 +239,39 @@ fn test_rename_special_shorthand_lifetime_alias_and_keyword_refusal() {
     // 4. Module file rename detection (`pub mod sub_mod;`)
     let src_lines: Vec<&str> = src_text.lines().collect();
     let mod_ren = detect_module_file_rename(lib_str, &src_lines, 1, "sub_mod", "renamed_mod").expect("detects sub_mod.rs");
-    assert!(mod_ren.0.ends_with("/src/sub_mod.rs"));
-    assert!(mod_ren.1.ends_with("/src/renamed_mod.rs"));
+    assert_eq!(mod_ren.len(), 1, "{mod_ren:?}");
+    assert!(mod_ren[0].0.ends_with("/src/sub_mod.rs"));
+    assert!(mod_ren[0].1.ends_with("/src/renamed_mod.rs"));
 
     let _ = fs::remove_dir_all(&temp_dir);
+}
+
+/// Issue #40: renaming `foo` moved `foo.rs` and left `foo/inner.rs`, where `mod inner;` of the new `bar.rs` does not
+/// look. The directory moves with the file; a `foo/mod.rs` module moves as its directory; a name taken on disk refuses
+/// the rename.
+#[test]
+fn test_a_module_rename_moves_its_directory_of_submodules() {
+    use crate::lsp::editing::rename_unindexed::detect_module_file_rename;
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    fs::create_dir_all(src.join("foo")).unwrap();
+    fs::write(src.join("foo.rs"), "pub mod inner;\n").unwrap();
+    fs::write(src.join("foo/inner.rs"), "pub fn f() {}\n").unwrap();
+    let lib = src.join("lib.rs");
+    let lines = ["pub mod foo;", "pub mod dir_mod;"];
+    let moves = detect_module_file_rename(lib.to_str().unwrap(), &lines, 1, "foo", "bar").unwrap();
+    let tails: Vec<(String, String)> = moves.iter().map(|(o, n)| (o.rsplit("/src/").next().unwrap().to_string(), n.rsplit("/src/").next().unwrap().to_string())).collect();
+    assert_eq!(tails, [("foo.rs".to_string(), "bar.rs".to_string()), ("foo".to_string(), "bar".to_string())], "the file, then its directory");
+
+    fs::create_dir_all(src.join("dir_mod")).unwrap();
+    fs::write(src.join("dir_mod/mod.rs"), "").unwrap();
+    let moves = detect_module_file_rename(lib.to_str().unwrap(), &lines, 2, "dir_mod", "renamed").unwrap();
+    assert_eq!(moves.len(), 1);
+    assert!(moves[0].0.ends_with("/src/dir_mod") && moves[0].1.ends_with("/src/renamed"), "{moves:?}");
+
+    fs::create_dir_all(src.join("bar")).unwrap();
+    let refused = detect_module_file_rename(lib.to_str().unwrap(), &lines, 1, "foo", "bar").unwrap_err();
+    assert!(refused.contains("already exists"), "{refused}");
 }
 
 #[test]

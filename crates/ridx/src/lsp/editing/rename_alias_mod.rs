@@ -228,49 +228,64 @@ pub fn expand_generic_param_edits(
     }
 }
 
-pub fn detect_module_file_rename(decl_file: &str, decl_lines: &[&str], decl_line_1based: u32, target_name: &str, new_name: &str) -> Option<(String, String)> {
+/// The files a rename of the module declared by `mod target_name;` on line `decl_line_1based` of `decl_file` moves, as
+/// (old, new) URIs in the order to apply them: its file `target_name.rs` and, beside it, the directory `target_name/`
+/// holding its submodules; or the directory alone for a `target_name/mod.rs`. As rust-analyzer moves them: moving the
+/// file alone left `foo/inner.rs` where `mod inner;` of the renamed `bar.rs` no longer looks (issue #40). A name taken
+/// on disk refuses the rename rather than overwrite it or move half of the module.
+pub fn detect_module_file_rename(decl_file: &str, decl_lines: &[&str], decl_line_1based: u32, target_name: &str, new_name: &str) -> Result<Vec<(String, String)>, String> {
     let idx = decl_line_1based.saturating_sub(1) as usize;
-    let line = *decl_lines.get(idx)?;
+    let Some(line) = decl_lines.get(idx) else { return Ok(Vec::new()) };
     let code = line.split("//").next().unwrap_or(line).trim();
     if !code.ends_with(';') || !code.contains(&format!("mod {target_name};")) {
-        return None;
+        return Ok(Vec::new());
     }
     if (idx.saturating_sub(2)..idx).any(|i| decl_lines.get(i).is_some_and(|l| l.contains("#[path"))) {
-        return None;
+        return Ok(Vec::new());
     }
     let decl_p = Path::new(decl_file);
-    let parent = decl_p.parent()?;
+    let Some(parent) = decl_p.parent() else { return Ok(Vec::new()) };
     let stem = decl_p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    let mut candidates = Vec::new();
-    if !matches!(stem, "lib" | "main" | "mod") {
-        candidates.push(parent.join(stem).join(format!("{target_name}.rs")));
-    }
-    candidates.push(parent.join(format!("{target_name}.rs")));
-    for old_p in candidates {
-        if old_p.is_file() {
-            let new_p = old_p.with_file_name(format!("{new_name}.rs"));
-            return Some((path_to_uri(&old_p.to_string_lossy()), path_to_uri(&new_p.to_string_lossy())));
+    // Where the module's file lies: beside a crate root or `mod.rs`, else in the declaring file's own directory.
+    let dir = if matches!(stem, "lib" | "main" | "mod") { parent.to_path_buf() } else { parent.join(stem) };
+    let (file, folder) = (dir.join(format!("{target_name}.rs")), dir.join(target_name));
+    let (new_file, new_folder) = (dir.join(format!("{new_name}.rs")), dir.join(new_name));
+    let uri = |p: &Path| path_to_uri(&p.to_string_lossy());
+    let mut moves = Vec::new();
+    if file.is_file() {
+        moves.push((&file, &new_file));
+        if folder.is_dir() {
+            moves.push((&folder, &new_folder));
         }
+    } else if folder.join("mod.rs").is_file() {
+        moves.push((&folder, &new_folder));
     }
-    None
+    if let Some((_, taken)) = moves.iter().find(|(_, new)| new.exists()) {
+        return Err(format!("Cannot rename module `{target_name}` to `{new_name}`: {} already exists", taken.display()));
+    }
+    Ok(moves.into_iter().map(|(old, new)| (uri(old), uri(new))).collect())
 }
 
-pub fn build_workspace_edit_json(changes_map: HashMap<String, Vec<Value>>, mod_file_rename: Option<(String, String)>, overlay_mgr: &OverlayManager) -> Value {
+/// The rename's `WorkspaceEdit`: the text edits, then the module's file moves (`mod_file_rename`, applied in order
+/// after the edits, which name the files where they still are).
+pub fn build_workspace_edit_json(changes_map: HashMap<String, Vec<Value>>, mod_file_rename: Vec<(String, String)>, overlay_mgr: &OverlayManager) -> Value {
     let has_versioned_overlay = changes_map.keys().any(|u| overlay_mgr.get(&uri_to_path(u)).is_some_and(|ov| ov.version > 1));
-    if mod_file_rename.is_none() && !has_versioned_overlay {
+    if mod_file_rename.is_empty() && !has_versioned_overlay {
         return json!({ "changes": changes_map });
     }
     let mut sorted_uris: Vec<&String> = changes_map.keys().collect();
     sorted_uris.sort();
-    let mut doc_changes = Vec::with_capacity(sorted_uris.len() + usize::from(mod_file_rename.is_some()));
+    let mut doc_changes = Vec::with_capacity(sorted_uris.len() + mod_file_rename.len());
     for doc_uri in sorted_uris {
         let edits = &changes_map[doc_uri];
         let doc_path = uri_to_path(doc_uri);
         let version = overlay_mgr.get(&doc_path).map(|ov| json!(ov.version)).unwrap_or(Value::Null);
         doc_changes.push(json!({ "textDocument": { "uri": doc_uri, "version": version }, "edits": edits }));
     }
-    if let Some((old_uri, new_uri)) = mod_file_rename {
-        doc_changes.push(json!({ "kind": "rename", "oldUri": old_uri, "newUri": new_uri }));
+    if !mod_file_rename.is_empty() {
+        for (old_uri, new_uri) in mod_file_rename {
+            doc_changes.push(json!({ "kind": "rename", "oldUri": old_uri, "newUri": new_uri }));
+        }
         return json!({ "documentChanges": doc_changes });
     }
     json!({ "changes": changes_map, "documentChanges": doc_changes })
