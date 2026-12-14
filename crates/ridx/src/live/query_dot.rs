@@ -127,7 +127,7 @@ pub(super) fn emit_step_fields(
                     if seen.insert(fname.clone()) {
                         let (sl, sc) = parsed.lines.to_line_col(&parsed.src, sb);
                         let (el, ec) = parsed.lines.to_line_col(&parsed.src, eb);
-                        let loc = super::query::LiveLocation { file: canon.to_path_buf(), line: sl, col: sc, end_line: el, end_col: ec };
+                        let loc = super::query::LiveLocation { file: canon.to_path_buf(), line: sl, col: sc, end_line: el, end_col: ec, live: true };
                         out.push(Cand { label: fname, kind: DefKind::Field, detail: None, def_location: Some(loc), from_trait: None });
                     }
                 }

@@ -194,14 +194,21 @@ pub(crate) fn resolve_def_location(
                 let r = st.range(target_n);
                 let (sl, sc) = parsed.lines.to_line_col(&parsed.src, r.start as u32);
                 let (el, ec) = parsed.lines.to_line_col(&parsed.src, r.end as u32);
-                return Some(LiveLocation { file: src_path(parsed.file.0).unwrap_or_else(|| active_canon.to_path_buf()), line: sl, col: sc, end_line: el, end_col: ec });
+                return Some(LiveLocation {
+                    file: src_path(parsed.file.0).unwrap_or_else(|| active_canon.to_path_buf()),
+                    line: sl,
+                    col: sc,
+                    end_line: el,
+                    end_col: ec,
+                    live: true,
+                });
             }
         }
         let it = dm.items.iter().find(|it| it.file.is_some() && (it.index_def == raw_def || (0x8000_0000 | it.id.0) == raw_def.index || it.id.0 == raw_def.index))?;
         let (cf, fpath) = (db.src.files.get(it.file.0 as usize)?, src_path(it.file.0)?);
         let (sl, sc) = cf.lines.to_line_col(&cf.text, it.span_start);
         let (el, ec) = cf.lines.to_line_col(&cf.text, it.span_end);
-        return Some(LiveLocation { file: fpath, line: sl, col: sc, end_line: el, end_col: ec });
+        return Some(LiveLocation { file: fpath, line: sl, col: sc, end_line: el, end_col: ec, live: true });
     }
     let def = db.canonical_def(raw_def);
     if !def.is_some() || matches!(def.index, CRATE_ROOT_DEF_IDX) || (def.index & (IMPL_SYNTH_BIT | PROC_MACRO_SYNTH_BIT)) != 0 {
@@ -228,7 +235,7 @@ pub(crate) fn resolve_def_location(
         let root = if db.metas[r_idx].is_dependency { db.metas[r_idx].source_root.as_deref() } else { db.metas[r_idx].source_root.as_deref().or(Some(db.src.ws_root.as_path())) };
         root.map_or_else(|| rel.to_path_buf(), |r| join_resolving_overlap(r, rel))
     };
-    Some(LiveLocation { file, line: sp.start_line(), col: sp.start_col(), end_line: sp.end_line(), end_col: sp.end_col() })
+    Some(LiveLocation { file, line: sp.start_line(), col: sp.start_col(), end_line: sp.end_line(), end_col: sp.end_col(), live: false })
 }
 
 fn resolve_synth_ty_def_location(db: &RidxV5ItemDb<'_>, def: GlobalDefId) -> Option<LiveLocation> {
@@ -299,7 +306,7 @@ fn find_synth_ty_def_on_disk(db: &RidxV5ItemDb<'_>, def: GlobalDefId) -> Option<
                             let start_col = line[..name_byte].chars().count() as u32 + 1;
                             let end_col = start_col + (after.len() - rest.len()) as u32;
                             let ln = (idx + 1) as u32;
-                            return Some(LiveLocation { file: cand, line: ln, col: start_col, end_line: ln, end_col });
+                            return Some(LiveLocation { file: cand, line: ln, col: start_col, end_line: ln, end_col, live: false });
                         }
                     }
                 }

@@ -44,18 +44,26 @@ pub(super) struct FileReaderCtx<'a> {
 /// Resolves `textDocument/typeDefinition` at the requested cursor position via indexed lookups, each location in the
 /// coordinates of the text open in its file.
 pub fn handle_type_definition(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Value {
-    in_open_buffers(type_definition_at(msg, workspace, overlay_mgr, conv), overlay_mgr)
+    type_definition_at(msg, workspace, overlay_mgr, conv)
+}
+
+/// The 0-based lines `(start, end)` of the indexed text of `file` in the text open in it now; `None` when one of them
+/// was edited since. One line map for both.
+pub(super) fn live_lines(overlay_mgr: &OverlayManager, file: &str, (start, end): (u32, u32)) -> Option<(u32, u32)> {
+    let Some(ov) = overlay_mgr.get(file).filter(|o| o.is_dirty()) else { return Some((start, end)) };
+    let map = ov.line_map()?;
+    let at = |l: u32| map.to_live(l + 1).map(|l| l - 1);
+    Some((at(start)?, if end == start { at(start)? } else { at(end)? }))
 }
 
 /// `found`, locations given in the indexed text, with each one in a buffer edited since moved to the line it is on now,
 /// and one on a line edited since dropped. A declaration below an unsaved comment line was answered on the line above
-/// it, inside the comment (issue #42).
+/// it, inside the comment (issue #42). Not for a location in the open text already (ocr review of d37480a9).
 pub(super) fn in_open_buffers(found: Value, overlay_mgr: &OverlayManager) -> Value {
     let live = |loc: &Value| -> Option<Value> {
         let file = uri_to_path(loc["uri"].as_str()?);
-        let Some(ov) = overlay_mgr.get(&file).filter(|o| o.is_dirty()) else { return Some(loc.clone()) };
-        let at = |p: &Value| p["line"].as_u64().and_then(|l| u32::try_from(l).ok()).and_then(|l| ov.map_compiled_to_live(l + 1, 1)).map(|(l, _)| l - 1);
-        let (start, end) = (at(&loc["range"]["start"])?, at(&loc["range"]["end"])?);
+        let line = |p: &Value| p["line"].as_u64().and_then(|l| u32::try_from(l).ok());
+        let (start, end) = live_lines(overlay_mgr, &file, (line(&loc["range"]["start"])?, line(&loc["range"]["end"])?))?;
         let mut moved = loc.clone();
         moved["range"]["start"]["line"] = start.into();
         moved["range"]["end"]["line"] = end.into();
@@ -115,18 +123,22 @@ fn type_definition_at(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_m
         if should_prefer_def_at(&ctx, pos, &line_str) {
             tried_def_at = true;
             if let Some(loc) = resolve_from_definition_at(ws, &file_readers, &ctx, (&file, pos, &line_str), type_entry, conv) {
-                return loc;
+                return in_open_buffers(loc, overlay_mgr);
             }
         }
         if let Some(loc) = resolve_walked_type_entry(ws, &file_readers, &ctx, (&file, pos), ty_name, owner_opt, conv) {
-            return loc;
+            return in_open_buffers(loc, overlay_mgr);
         }
     }
 
     if tried_def_at {
         return live_partial.unwrap_or(Value::Null);
     }
-    resolve_from_definition_at(ws, &file_readers, &ctx, (&file, pos, &line_str), type_entry, conv).or(live_partial).unwrap_or(Value::Null)
+    resolve_from_definition_at(ws, &file_readers, &ctx, (&file, pos, &line_str), type_entry, conv)
+        .map(|loc| in_open_buffers(loc, overlay_mgr))
+        .filter(|loc| !loc.is_null())
+        .or(live_partial)
+        .unwrap_or(Value::Null)
 }
 
 fn build_file_reader_contexts<'a>(ws: &'a WorkspaceIndex, file: &str, line: u32, col: u32, indexed_units: Option<Vec<(usize, u32)>>) -> (Vec<usize>, Vec<FileReaderCtx<'a>>) {
