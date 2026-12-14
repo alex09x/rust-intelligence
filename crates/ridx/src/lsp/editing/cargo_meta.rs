@@ -116,13 +116,32 @@ fn declared_edition(manifest: &Path) -> Option<String> {
             }
             continue;
         }
+        // The line up to a comment that is not in a string (`# example """` opens nothing: ocr review of the #41 fix).
+        let mut quote: Option<char> = None;
+        let end = line
+            .char_indices()
+            .find(|&(_, c)| match quote {
+                Some(q) => {
+                    if c == q {
+                        quote = None;
+                    }
+                    false
+                }
+                None if c == '"' || c == '\'' => {
+                    quote = Some(c);
+                    false
+                }
+                None => c == '#',
+            })
+            .map_or(line.len(), |(i, _)| i);
+        let line = line[..end].trim();
         if let Some(delim) = ["\"\"\"", "'''"].into_iter().find(|d| line.matches(d).count() % 2 == 1) {
             open = Some(delim);
             continue;
         }
-        let line = line.split('#').next().unwrap_or("").trim();
+        // A table named in quotes (`["package"]`) is that table.
         if let Some(header) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            table = header.trim().to_string();
+            table = header.split('.').map(|k| k.trim().trim_matches(['"', '\''])).collect::<Vec<_>>().join(".");
             continue;
         }
         let Some((key, value)) = line.split_once('=') else { continue };
