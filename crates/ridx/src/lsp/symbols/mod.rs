@@ -37,7 +37,9 @@ pub fn handle_workspace_symbol<'a>(msg: &Value, workspaces: impl Iterator<Item =
             }
             let resolved_path = s.resolved_path();
             let path_str = resolved_path.to_str().unwrap_or(s.file);
-            let dedupe_key = (s.name.to_string(), path_str.to_string(), s.span.start_line());
+            // The column is part of the key: two items of one name may share a line (`mod a { fn f() {} } mod b { fn
+            // f() {} }`, issue #47).
+            let dedupe_key = (s.name.to_string(), path_str.to_string(), s.span.start_line(), s.span.start_col());
             if !seen.insert(dedupe_key) {
                 continue;
             }
