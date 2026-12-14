@@ -46,9 +46,11 @@ fn balanced(toks: &[Token]) -> bool {
 enum Fragments {
     /// Token trees, identifiers and lifetimes only: the text renders them as the compiler groups them.
     Faithful,
-    /// `expr` fragments besides those: faithful for arguments that are one operand already.
-    Expr,
-    /// Another fragment: a literal may be `-2i32`, which `$x.abs()` takes whole (review of 29b77abe).
+    /// `expr`, `ty`, `path` or `literal` fragments besides those, which the compiler keeps whole wherever they are
+    /// spliced: faithful for arguments that are one operand, a name or a path already (`N`, `A`, `u8`), not for
+    /// `1 + 2`, `-2i32` (which `$x.abs()` takes whole: review of 29b77abe) or `dyn A + B`.
+    Grouped,
+    /// Another fragment (`pat`, `stmt`, `block`, `item`, `meta`, `vis`).
     Other,
 }
 
@@ -72,7 +74,7 @@ fn fragments_faithful(def: &str) -> Fragments {
             ")" | "]" | "}" => depth -= 1,
             "$" if in_matcher && depth >= 2 && txt(i + 2) == ":" => match txt(i + 3) {
                 "tt" | "ident" | "lifetime" => {}
-                "expr" => found = Fragments::Expr,
+                "expr" | "ty" | "path" | "literal" => found = Fragments::Grouped,
                 _ => return Fragments::Other,
             },
             _ => {}
@@ -251,9 +253,9 @@ pub fn expand_macro_at(doc: &str, file: &str, cursor: usize, ws: &WorkspaceIndex
     let (def_text, def_crate) = definition(doc, &tree, file, name_tok.start as usize, ridx_syntax::sema_fn::norm_ident(name), name_at > 0, ws, edited)?;
     match fragments_faithful(&def_text) {
         Fragments::Faithful => {}
-        // An `expr` fragment keeps its argument one operand (`$x + 10` of `1 + 2` is `(1 + 2) + 10`), which the text
-        // keeps only for an argument that is one already (issue #41).
-        Fragments::Expr
+        // An `expr` (`ty`, `path`, `literal`) fragment keeps its argument whole (`$x + 10` of `1 + 2` is `(1 + 2) + 10`),
+        // which the text keeps only for an argument that is whole already (issue #41).
+        Fragments::Grouped
             if super::action_inline_macro_text::top_level_pieces(&mask_comments_and_strings(&doc[open + 1..close - 1]))
                 .iter()
                 .all(|p| super::action_inline_macro_text::is_atomic(p)) => {}

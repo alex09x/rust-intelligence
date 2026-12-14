@@ -251,6 +251,14 @@ fn test_an_expr_fragment_and_an_edited_buffer() {
     assert_eq!(expand_macro_at(saved, &file, at(saved), &ws, false), Some(("choose".to_string(), "1 + 10".to_string())));
     let grouped = saved.replace("choose!(1)", "choose!(1 + 2) * 3");
     assert_eq!(expand_macro_at(&grouped, &file, at(&grouped), &ws, false), None, "`1 + 2` is one operand only to the compiler");
+    // prod-code (m=26516): an `expr` in a type's array length, a `ty` that is a name.
+    let more = "macro_rules! cap {\n    ($n:expr) => { [usize; $n] };\n}\nmacro_rules! identity {\n    ($ty:ty) => { ($ty, [u8; { let A = 1; A }]) };\n}\nconst N: usize = 2;\npub struct A;\npub fn f(_: cap!(N), _: identity!(A), _: identity!(dyn Fn() + Send)) {}\n";
+    let (_m, mfile, mws) = indexed(more, &[("cap", 1), ("identity", 4)]);
+    let call = |s: &str| expand_macro_at(more, &mfile, more.find(s).unwrap(), &mws, false);
+    assert_eq!(call("cap!(N)"), Some(("cap".to_string(), "[usize; N]".to_string())));
+    assert_eq!(call("identity!(A)"), Some(("identity".to_string(), "(A, [u8; {let A = 1; A }])".to_string())));
+    assert_eq!(call("identity!(dyn"), None, "`dyn Fn() + Send` is not whole in the text");
+
     let edited = saved.replace("$x + 10", "$x + 71");
     assert_eq!(expand_macro_at(&edited, &file, at(&edited), &ws, true), Some(("choose".to_string(), "1 + 71".to_string())), "the buffer's definition");
 }
