@@ -109,8 +109,18 @@ fn test_an_index_another_process_published_after_initialize_answers() {
     let uri = format!("file://{}", root.join("src/lib.rs").display());
     let expand = json!({ "jsonrpc": "2.0", "id": 4, "method": "ridx/expandMacro", "params": { "textDocument": { "uri": uri }, "position": { "line": 0, "character": 7 } } });
     let mut out = Vec::new();
-    assert!(l.intercept(expand, &mut out).is_some(), "dispatched");
+    assert!(l.intercept(expand.clone(), &mut out).is_some(), "dispatched");
     assert!(l.mr.roots().any(|r| r == root), "the published index was loaded before it");
+
+    // ocr review: a nested folder of the session is not stood for by the outer one loaded.
+    let nested = root.join("nested");
+    package(&nested);
+    l.gate.folders.add_root(&nested);
+    publish_index(&nested);
+    let mut on_nested = expand;
+    on_nested["params"]["textDocument"]["uri"] = json!(format!("file://{}", nested.join("src/lib.rs").display()));
+    assert!(l.intercept(on_nested, &mut out).is_some());
+    assert!(l.mr.roots().any(|r| r == nested), "the nested root's index was loaded too");
 }
 
 /// A nested workspace whose own index failed is not hidden by the outer one loaded.

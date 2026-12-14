@@ -75,14 +75,27 @@ fn refresh<W: Write>(
     ov: &mut crate::overlay::OverlayManager,
 ) -> io::Result<()> {
     let loaded: HashSet<PathBuf> = mr.all_workspaces().filter_map(|ws| ws.workspace_root()).map(ridx_format::canonicalize_best_effort).collect();
+    let mut added = false;
     for root in gate.folders.roots().into_iter().chain(lifecycle.reindex.roots()) {
         if !loaded.contains(&root) && root.join("target/ridx/ridx_manifest.json").is_file() && mr.add_root(root.clone()) {
+            added = true;
             if let Some(ws) = mr.all_workspaces().last() {
                 super::rebase_open_buffers(ws, ov);
             }
         }
     }
+    // What the client fetched before from no index (tokens, hints, diagnostics) it fetches again, as after a first run's
+    // index (ocr review of the #51 fix).
+    super::dispatch::refresh_after_load(writer, lifecycle, added)?;
     super::dispatch::reload_changed_index(writer, lifecycle, mr, ov)
+}
+
+/// Whether the innermost root of the session holding `file` has no index loaded: a loaded outer workspace does not
+/// stand for a nested one (ocr review of the #51 fix).
+fn unloaded_root_of(file: &Path, gate: &Gate, mr: &super::MultiRootWorkspace, reindex: &super::reindex::Reindexer) -> bool {
+    let file = ridx_format::canonicalize_best_effort(file);
+    let innermost = gate.folders.roots().into_iter().chain(reindex.roots()).filter(|r| file.starts_with(r)).max_by_key(|r| r.as_os_str().len());
+    innermost.is_some_and(|root| !mr.all_workspaces().filter_map(|ws| ws.workspace_root()).any(|r| ridx_format::canonicalize_best_effort(r) == root))
 }
 
 /// The server loop's turn for waiting requests: after `shutdown` they are answered `-32600`; otherwise the indexes are
@@ -179,12 +192,11 @@ pub(crate) fn intercept<W: Write>(
         super::protocol::send_response(writer, &json!({ "jsonrpc": "2.0", "id": msg["id"], "result": result }))?;
         return Ok(None);
     }
-    // A document no loaded index holds, of a root whose index another process published after `initialize`, is answered
+    // A document of a root with no index loaded, whose index another process published after `initialize`, is answered
     // from that index: prod-code #51, a second server started while the first index was written opened none, built none
     // of its own (one was there by `initialized`), and answered `null` to each request on it. A stat per root.
     if let Some(uri) = msg["params"]["textDocument"]["uri"].as_str() {
-        let file = ridx_format::canonicalize_best_effort(Path::new(&super::protocol::uri_to_path(uri)));
-        if !mr.all_workspaces().filter_map(|ws| ws.workspace_root()).any(|r| file.starts_with(ridx_format::canonicalize_best_effort(r))) {
+        if unloaded_root_of(Path::new(&super::protocol::uri_to_path(uri)), gate, mr, &lifecycle.reindex) {
             refresh(gate, writer, lifecycle, mr, ov)?;
         }
     }
