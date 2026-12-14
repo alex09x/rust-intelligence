@@ -236,8 +236,9 @@ fn smallest(tree: &SyntaxTree<'_>, n: NodeId, r: &Range<usize>) -> Item {
     }
 }
 
-/// The tree of `src` as rust-analyzer's JSON, from the smallest node covering the byte range `range` when given.
-pub fn syntax_tree_json(src: &str, range: Option<Range<usize>>) -> String {
+/// The tree of `src` as rust-analyzer's JSON, from the smallest node covering the byte range `range` when given. In
+/// edition 2024 (`edition2024`) `gen` is a keyword, `GEN_KW`, as rust-analyzer lexes it there (issue #41).
+pub fn syntax_tree_json(src: &str, range: Option<Range<usize>>, edition2024: bool) -> String {
     let tree = ridx_syntax::parse(src);
     let root = match range {
         Some(r) => smallest(&tree, tree.root(), &r),
@@ -245,7 +246,63 @@ pub fn syntax_tree_json(src: &str, range: Option<Range<usize>>) -> String {
     };
     let mut out = String::new();
     write_tree(&tree, root, &mut out);
+    if edition2024 {
+        out = keywords_2024(&out, src);
+    }
     out
+}
+
+/// `json` with each `IDENT` token spelling `gen` in `src` a `GEN_KW`.
+fn keywords_2024(json: &str, src: &str) -> String {
+    const IDENT: &str = r#""kind":"IDENT","start":["#;
+    let mut out = String::with_capacity(json.len());
+    let mut rest = json;
+    while let Some(i) = rest.find(IDENT) {
+        let after = &rest[i + IDENT.len()..];
+        let start = after.split(',').next().and_then(|s| s.parse::<usize>().ok());
+        let is_gen = start.is_some_and(|s| src.get(s..s + 3) == Some("gen") && !src[s + 3..].starts_with(|c: char| c.is_alphanumeric() || c == '_'));
+        out.push_str(&rest[..i]);
+        out.push_str(if is_gen { r#""kind":"GEN_KW","start":["# } else { IDENT });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Whether the package holding `file` is of edition 2024 or later, as its `Cargo.toml` says (its own `edition`, or
+/// the workspace's for `edition.workspace = true`).
+pub fn edition_2024(file: &std::path::Path) -> bool {
+    let read = |d: &std::path::Path| std::fs::read_to_string(d.join("Cargo.toml")).ok();
+    let edition_in = |toml: &str, table: &str| -> Option<String> {
+        let mut in_table = false;
+        for line in toml.lines() {
+            let l = line.split('#').next().unwrap_or("").trim();
+            if l.starts_with('[') {
+                in_table = l.trim_matches(|c| c == '[' || c == ']').trim() == table;
+                continue;
+            }
+            if let Some(v) = in_table
+                .then(|| l.strip_prefix("edition"))
+                .flatten()
+                .map(str::trim_start)
+                .and_then(|v| v.strip_prefix('=').map(str::trim))
+                .or_else(|| (in_table && l.starts_with("edition.workspace")).then_some("workspace"))
+            {
+                return Some(v.trim_matches('"').to_string());
+            }
+        }
+        None
+    };
+    let at_least_2024 = |e: &str| e.parse::<u32>().is_ok_and(|y| y >= 2024);
+    let mut dirs = file.ancestors().skip(1);
+    let Some((pkg, toml)) = dirs.by_ref().find_map(|d| read(d).filter(|t| t.contains("[package]")).map(|t| (d.to_path_buf(), t))) else { return false };
+    match edition_in(&toml, "package") {
+        Some(e) if e.contains("workspace") => {
+            pkg.ancestors().find_map(|d| read(d).filter(|t| t.contains("[workspace")).and_then(|t| edition_in(&t, "workspace.package"))).is_some_and(|e| at_least_2024(&e))
+        }
+        Some(e) => at_least_2024(&e),
+        None => false,
+    }
 }
 
 #[cfg(test)]

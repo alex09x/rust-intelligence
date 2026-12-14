@@ -44,9 +44,9 @@ fn test_a_macro_call_is_expanded_fully_or_not_at_all() {
     let ws = WorkspaceIndex::open(&shard).unwrap();
     let file = lib.to_string_lossy().to_string();
     let at = doc.find("my_ty!()) -> u32").unwrap();
-    assert_eq!(expand_macro_at(doc, &file, at, &ws), Some(("my_ty".to_string(), "u32".to_string())));
-    assert_eq!(expand_macro_at(doc, &file, doc.find("outer!()) ").unwrap(), &ws), None, "it calls a macro again");
-    assert_eq!(expand_macro_at(doc, &file, doc.find("x\n}\npub fn g").unwrap(), &ws), None, "no macro call there");
+    assert_eq!(expand_macro_at(doc, &file, at, &ws, false), Some(("my_ty".to_string(), "u32".to_string())));
+    assert_eq!(expand_macro_at(doc, &file, doc.find("outer!()) ").unwrap(), &ws, false), None, "it calls a macro again");
+    assert_eq!(expand_macro_at(doc, &file, doc.find("x\n}\npub fn g").unwrap(), &ws, false), None, "no macro call there");
 }
 
 /// A file `doc` with the `macro_rules!` macros `defs` (name, 1-based line of `macro_rules!`) indexed.
@@ -85,13 +85,13 @@ fn indexed(doc: &str, defs: &[(&str, u32)]) -> (tempfile::TempDir, String, Works
 fn test_the_expansion_is_faithful_or_none() {
     let doc = "macro_rules! value {\n    () => { 1u8 };\n}\nmacro_rules! println {\n    () => { 3u8 };\n}\nmacro_rules! ne {\n    () => { 1 != 2 };\n}\nmacro_rules! raw {\n    () => { r#value!() };\n}\nmacro_rules! twice {\n    ($x:expr) => { $x * 2 };\n}\npub fn f() -> u8 {\n    value /* gap */ !() + println!()\n}\n";
     let (_d, file, ws) = indexed(doc, &[("value", 1), ("println", 4), ("ne", 7), ("raw", 10), ("twice", 13)]);
-    let at = |s: &str| expand_macro_at(doc, &file, doc.rfind(s).unwrap(), &ws);
+    let at = |s: &str| expand_macro_at(doc, &file, doc.rfind(s).unwrap(), &ws, false);
     assert_eq!(at("value /*"), Some(("value".to_string(), "1u8".to_string())));
     assert_eq!(at("println!()"), Some(("println".to_string(), "3u8".to_string())), "the workspace's own println");
     let calls = |name: &str, args: &str| {
         let d = format!("{doc}pub fn g() {{ let _ = {name}!({args}); }}\n");
         let (_d, file, ws) = indexed(&d, &[("value", 1), ("println", 4), ("ne", 7), ("raw", 10), ("twice", 13)]);
-        expand_macro_at(&d, &file, d.rfind(&format!("{name}!")).unwrap(), &ws)
+        expand_macro_at(&d, &file, d.rfind(&format!("{name}!")).unwrap(), &ws, false)
     };
     assert_eq!(calls("ne", ""), Some(("ne".to_string(), "1 != 2".to_string())), "`!=` is no call");
     assert_eq!(calls("raw", ""), None, "it calls `r#value!` again");
@@ -107,7 +107,7 @@ fn test_fragments_paths_and_unclosed_arguments() {
     let expand = |body: &str, at: &str| {
         let d = format!("{defs}{body}");
         let (_d, file, ws) = indexed(&d, &[("borrowed", 1), ("id", 4), ("println", 7)]);
-        expand_macro_at(&d, &file, d.rfind(at).unwrap(), &ws)
+        expand_macro_at(&d, &file, d.rfind(at).unwrap(), &ws, false)
     };
     assert_eq!(expand("pub fn g() -> u8 { id!(12) }\n", "id!"), Some(("id".to_string(), "12".to_string())));
     assert_eq!(expand("pub fn g() { let _: borrowed!(dyn std::fmt::Debug + Send) = &1; }\n", "borrowed!"), None, "a `ty` fragment");
@@ -127,7 +127,7 @@ fn test_scope_nesting_and_matcher_fragments() {
     let expand = |body: &str, at: &str| {
         let d = format!("{defs}{body}");
         let (_d, file, ws) = indexed(&d, &[("abs", 1), ("println", 5), ("ignore", 9), ("decl", 12), ("max", 15)]);
-        expand_macro_at(&d, &file, d.rfind(at).unwrap(), &ws)
+        expand_macro_at(&d, &file, d.rfind(at).unwrap(), &ws, false)
     };
     assert_eq!(expand("pub fn g() -> i32 { abs!(-2i32) }\n", "abs!"), None, "a literal fragment");
     assert_eq!(expand("pub fn g() { println!(\"S\"); }\n", "println!"), None, "the module's macro is not in scope");
@@ -141,13 +141,30 @@ fn test_scope_nesting_and_matcher_fragments() {
 fn test_the_fallback_takes_only_an_unshadowed_ungated_definition() {
     let expand = |d: &str| {
         let (_d, file, ws) = indexed(d, &[]);
-        expand_macro_at(d, &file, d.rfind("m!").unwrap(), &ws)
+        expand_macro_at(d, &file, d.rfind("m!").unwrap(), &ws, false)
     };
     assert_eq!(expand("macro_rules! m {\n    () => { 1u8 };\n}\npub fn g() -> u8 { m!() }\n"), Some(("m".to_string(), "1u8".to_string())));
+    // Issue #41: textual scope picks among definitions of the name, as the compiler does.
     assert_eq!(
         expand("macro_rules! m {\n    () => { 1u8 };\n}\npub fn g() -> u8 {\n    macro_rules! m {\n        () => { 2u8 };\n    }\n    m!()\n}\n"),
+        Some(("m".to_string(), "2u8".to_string())),
+        "shadowed in the block: the block's"
+    );
+    assert_eq!(
+        expand("macro_rules! m {\n    () => { 1u8 };\n}\npub fn g() -> u8 {\n    let x = m!();\n    macro_rules! m {\n        () => { 2u8 };\n    }\n    x\n}\n"),
+        Some(("m".to_string(), "1u8".to_string())),
+        "the block's comes after the call"
+    );
+    assert_eq!(
+        expand("macro_rules! m {\n    () => { 1u8 };\n}\npub fn h() {\n    macro_rules! m {\n        () => { 2u8 };\n    }\n}\npub fn g() -> u8 { m!() }\n"),
+        Some(("m".to_string(), "1u8".to_string())),
+        "another function's is not seen"
+    );
+    assert_eq!(expand("pub fn h() {\n    macro_rules! m {\n        () => { 2u8 };\n    }\n}\npub fn g() -> u8 { m!() }\n"), None, "none in scope");
+    assert_eq!(
+        expand("macro_rules! m {\n    () => { 1u8 };\n}\npub fn g() -> u8 {\n    #[cfg(any())]\n    macro_rules! m {\n        () => { 2u8 };\n    }\n    m!()\n}\n"),
         None,
-        "shadowed in the block"
+        "a `cfg` on one of them"
     );
     assert_eq!(expand("#[cfg(any())]\nmacro_rules! m {\n    () => { 2u8 };\n}\npub fn g() -> u8 { m!() }\n"), None, "compiled out");
 }
@@ -195,7 +212,7 @@ fn resolved(doc: &str, def: (u32, u32), call: (u32, u32)) -> Option<(String, Str
     let shard = root.join("w.ridx");
     w.write_to(&mut std::fs::File::create(&shard).unwrap()).unwrap();
     let ws = WorkspaceIndex::open(&shard).unwrap();
-    expand_macro_at(doc, &file, doc.rfind("m!").unwrap(), &ws)
+    expand_macro_at(doc, &file, doc.rfind("m!").unwrap(), &ws, false)
 }
 
 /// Review of ced3cb20: the index's edge names its definition by line and column, a header across lines too; without
@@ -212,7 +229,7 @@ fn test_the_recorded_definition_and_what_may_rebind_a_name() {
     assert_eq!(resolved(doc, (2, 7), (4, 20)), None, "no definition there");
     let expand = |d: &str| {
         let (_d, file, ws) = indexed(d, &[]);
-        expand_macro_at(d, &file, d.rfind("m!").unwrap(), &ws)
+        expand_macro_at(d, &file, d.rfind("m!").unwrap(), &ws, false)
     };
     let root = "macro_rules! m {\n    () => { 1u8 };\n}\n";
     assert_eq!(expand(&format!("{root}#[macro_use]\nmod defs;\npub fn g() -> u8 {{ m!() }}\n")), None, "macro_use");
@@ -222,4 +239,26 @@ fn test_the_recorded_definition_and_what_may_rebind_a_name() {
     let (_d, file, ws) = indexed("", &[]);
     assert_eq!(super::crate_prefix(&ws, &file, "mod dep { pub use actual::m; }\n", "dep::", Some("dep")), None);
     assert_eq!(super::crate_prefix(&ws, &file, "", "dep::", Some("dep")).as_deref(), Some("::dep"));
+}
+
+/// Issue #41: an `expr` fragment keeps its argument one operand, which the text keeps for an argument that is one
+/// already; and with buffers edited, the definition of this very buffer answers, as edited, never the saved one.
+#[test]
+fn test_an_expr_fragment_and_an_edited_buffer() {
+    let saved = "macro_rules! choose {\n    ($x:expr) => { $x + 10 };\n}\npub fn g() -> u32 { choose!(1) }\n";
+    let (_d, file, ws) = indexed(saved, &[("choose", 1)]);
+    let at = |d: &str| d.rfind("choose!").unwrap();
+    assert_eq!(expand_macro_at(saved, &file, at(saved), &ws, false), Some(("choose".to_string(), "1 + 10".to_string())));
+    let grouped = saved.replace("choose!(1)", "choose!(1 + 2) * 3");
+    assert_eq!(expand_macro_at(&grouped, &file, at(&grouped), &ws, false), None, "`1 + 2` is one operand only to the compiler");
+    // prod-code (m=26516): an `expr` in a type's array length, a `ty` that is a name.
+    let more = "macro_rules! cap {\n    ($n:expr) => { [usize; $n] };\n}\nmacro_rules! identity {\n    ($ty:ty) => { ($ty, [u8; { let A = 1; A }]) };\n}\nconst N: usize = 2;\npub struct A;\npub fn f(_: cap!(N), _: identity!(A), _: identity!(dyn Fn() + Send)) {}\n";
+    let (_m, mfile, mws) = indexed(more, &[("cap", 1), ("identity", 4)]);
+    let call = |s: &str| expand_macro_at(more, &mfile, more.find(s).unwrap(), &mws, false);
+    assert_eq!(call("cap!(N)"), Some(("cap".to_string(), "[usize; N]".to_string())));
+    assert_eq!(call("identity!(A)"), Some(("identity".to_string(), "(A, [u8; {let A = 1; A }])".to_string())));
+    assert_eq!(call("identity!(dyn"), None, "`dyn Fn() + Send` is not whole in the text");
+
+    let edited = saved.replace("$x + 10", "$x + 71");
+    assert_eq!(expand_macro_at(&edited, &file, at(&edited), &ws, true), Some(("choose".to_string(), "1 + 71".to_string())), "the buffer's definition");
 }
