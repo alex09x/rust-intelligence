@@ -179,6 +179,15 @@ pub(crate) fn intercept<W: Write>(
         super::protocol::send_response(writer, &json!({ "jsonrpc": "2.0", "id": msg["id"], "result": result }))?;
         return Ok(None);
     }
+    // A document no loaded index holds, of a root whose index another process published after `initialize`, is answered
+    // from that index: prod-code #51, a second server started while the first index was written opened none, built none
+    // of its own (one was there by `initialized`), and answered `null` to each request on it. A stat per root.
+    if let Some(uri) = msg["params"]["textDocument"]["uri"].as_str() {
+        let file = ridx_format::canonicalize_best_effort(Path::new(&super::protocol::uri_to_path(uri)));
+        if !mr.all_workspaces().filter_map(|ws| ws.workspace_root()).any(|r| file.starts_with(ridx_format::canonicalize_best_effort(r))) {
+            refresh(gate, writer, lifecycle, mr, ov)?;
+        }
+    }
     // An index published since the run failed (by `ridx index` run by hand) answers: the refusal is judged on the
     // indexes refreshed first (review of b3d0d293).
     if index_failed(&msg, mr, &lifecycle.reindex).is_some() {

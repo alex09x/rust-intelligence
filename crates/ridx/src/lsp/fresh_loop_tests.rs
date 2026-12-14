@@ -95,6 +95,24 @@ fn test_an_index_published_after_the_failure_answers() {
     assert!(l.mr.roots().any(|r| r == root), "the published index was loaded");
 }
 
+/// prod-code #51: a server started while another process wrote the first index opened none at `initialize`, and by
+/// `initialized` there was one, so it built none of its own: each request on a file answered `null` (`expandMacro` of
+/// an edited buffer), until a `ridx/status` loaded it. A request on a file no loaded index holds loads it first.
+#[test]
+fn test_an_index_another_process_published_after_initialize_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ridx_format::canonicalize_best_effort(dir.path());
+    package(&root);
+    let mut l = Loop::new(&root);
+    assert!(l.mr.is_empty(), "no index at `initialize`");
+    publish_index(&root);
+    let uri = format!("file://{}", root.join("src/lib.rs").display());
+    let expand = json!({ "jsonrpc": "2.0", "id": 4, "method": "ridx/expandMacro", "params": { "textDocument": { "uri": uri }, "position": { "line": 0, "character": 7 } } });
+    let mut out = Vec::new();
+    assert!(l.intercept(expand, &mut out).is_some(), "dispatched");
+    assert!(l.mr.roots().any(|r| r == root), "the published index was loaded before it");
+}
+
 /// A nested workspace whose own index failed is not hidden by the outer one loaded.
 #[test]
 fn test_a_loaded_outer_workspace_does_not_hide_a_failed_nested_one() {
