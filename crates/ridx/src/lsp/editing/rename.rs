@@ -52,7 +52,7 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
         if let Some(lt_res) = super::rename_special::try_rename_lifetime(&file, line_1based, col_1based, new_name, overlay_mgr, pre, conv) {
             let mut lt_map = lt_res?;
             validate_and_dedup_edits(&mut lt_map)?;
-            return Ok(super::rename_unindexed::build_workspace_edit_json(lt_map, None, overlay_mgr));
+            return Ok(super::rename_unindexed::build_workspace_edit_json(lt_map, Vec::new(), overlay_mgr));
         }
     }
     super::rename_special::check_cursor_not_keyword(&file, line_1based, col_1based, overlay_mgr, pre, "No renameable symbol found at this position")?;
@@ -64,12 +64,12 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
     if full_text.is_none_or(|t| t.contains(" as ")) {
         if let Some(mut alias_map) = super::rename_unindexed::try_rename_use_as_alias(workspace, &file, line_1based, col_1based, new_name, overlay_mgr, pre, conv) {
             validate_and_dedup_edits(&mut alias_map)?;
-            return Ok(super::rename_unindexed::build_workspace_edit_json(alias_map, None, overlay_mgr));
+            return Ok(super::rename_unindexed::build_workspace_edit_json(alias_map, Vec::new(), overlay_mgr));
         }
     }
 
     let mut changes_map: HashMap<String, Vec<Value>> = HashMap::new();
-    let mut mod_file_rename: Option<(String, String)> = None;
+    let mut mod_file_rename: Vec<(String, String)> = Vec::new();
 
     if let Some(overlay) = overlay_opt {
         let local_refs = overlay.find_local_binding_references(line_1based, col_1based);
@@ -94,7 +94,7 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
             }
             changes_map.insert(uri.to_string(), edits);
             validate_and_dedup_edits(&mut changes_map)?;
-            return Ok(super::rename_unindexed::build_workspace_edit_json(changes_map, None, overlay_mgr));
+            return Ok(super::rename_unindexed::build_workspace_edit_json(changes_map, Vec::new(), overlay_mgr));
         }
     }
 
@@ -154,7 +154,8 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                         let (fl, ic) = find_declaration_ident_in_lines(&decl_lines_ref, mapped_line, target_name, loc_refs.target_kind)
                             .ok_or_else(|| LspError::request_failed("Cannot find declaration identifier at mapped position"))?;
                         if loc_refs.target_kind == DefKind::Mod {
-                            mod_file_rename = super::rename_unindexed::detect_module_file_rename(decl_str, &decl_lines_ref, fl, target_name, new_name);
+                            mod_file_rename =
+                                super::rename_unindexed::detect_module_file_rename(decl_str, &decl_lines_ref, fl, target_name, new_name).map_err(LspError::request_failed)?;
                         }
                         if dov.get_ident_at(fl, ic).as_deref() != Some(target_name) {
                             return Err(LspError::request_failed(format!("Identifier at mapped location does not match '{target_name}'")));
@@ -171,7 +172,8 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                         let (fl, ic) = find_declaration_ident_in_lines(&decl_lines_ref, mapped_line, target_name, loc_refs.target_kind)
                             .ok_or_else(|| LspError::request_failed("Cannot find declaration identifier at mapped position"))?;
                         if loc_refs.target_kind == DefKind::Mod {
-                            mod_file_rename = super::rename_unindexed::detect_module_file_rename(decl_str, &decl_lines_ref, fl, target_name, new_name);
+                            mod_file_rename =
+                                super::rename_unindexed::detect_module_file_rename(decl_str, &decl_lines_ref, fl, target_name, new_name).map_err(LspError::request_failed)?;
                         }
                         let ec_char = ic + target_name.chars().count() as u32;
                         let u16_pair = get_cached_line(entry, fl)
