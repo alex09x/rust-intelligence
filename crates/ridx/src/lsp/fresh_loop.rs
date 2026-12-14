@@ -74,15 +74,27 @@ fn refresh<W: Write>(
     mr: &mut super::MultiRootWorkspace,
     ov: &mut crate::overlay::OverlayManager,
 ) -> io::Result<()> {
-    let loaded: HashSet<PathBuf> = mr.all_workspaces().filter_map(|ws| ws.workspace_root()).map(ridx_format::canonicalize_best_effort).collect();
+    let loaded: HashSet<PathBuf> = mr.roots().map(ridx_format::canonicalize_best_effort).collect();
+    let mut added = false;
     for root in gate.folders.roots().into_iter().chain(lifecycle.reindex.roots()) {
         if !loaded.contains(&root) && root.join("target/ridx/ridx_manifest.json").is_file() && mr.add_root(root.clone()) {
+            added = true;
             if let Some(ws) = mr.all_workspaces().last() {
                 super::rebase_open_buffers(ws, ov);
             }
         }
     }
+    // What the client fetched before from no index (tokens, hints, diagnostics) it fetches again, as after a first run's
+    // index (ocr review of the #51 fix).
+    super::dispatch::refresh_after_load(writer, lifecycle, added)?;
     super::dispatch::reload_changed_index(writer, lifecycle, mr, ov)
+}
+
+/// Whether a root of the session has no index loaded: a loaded outer workspace does not stand for a nested one, and a
+/// workspace-wide request (`workspace/symbol`) names no document (ocr reviews of the #51 fix).
+fn any_unloaded_root(gate: &Gate, mr: &super::MultiRootWorkspace, reindex: &super::reindex::Reindexer) -> bool {
+    let loaded: HashSet<PathBuf> = mr.roots().map(ridx_format::canonicalize_best_effort).collect();
+    gate.folders.roots().into_iter().chain(reindex.roots()).any(|root| !loaded.contains(&root))
 }
 
 /// The server loop's turn for waiting requests: after `shutdown` they are answered `-32600`; otherwise the indexes are
@@ -178,6 +190,12 @@ pub(crate) fn intercept<W: Write>(
         let result = status(&msg, &gate.folders, mr, ov, &lifecycle.reindex, session, &lifecycle.flycheck);
         super::protocol::send_response(writer, &json!({ "jsonrpc": "2.0", "id": msg["id"], "result": result }))?;
         return Ok(None);
+    }
+    // A root with no index loaded, whose index another process published after `initialize`, answers from that index:
+    // prod-code #51, a second server started while the first index was written opened none, built none of its own (one
+    // was there by `initialized`), and answered `null` to each request on it. A stat per root not loaded.
+    if any_unloaded_root(gate, mr, &lifecycle.reindex) {
+        refresh(gate, writer, lifecycle, mr, ov)?;
     }
     // An index published since the run failed (by `ridx index` run by hand) answers: the refusal is judged on the
     // indexes refreshed first (review of b3d0d293).

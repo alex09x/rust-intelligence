@@ -95,6 +95,43 @@ fn test_an_index_published_after_the_failure_answers() {
     assert!(l.mr.roots().any(|r| r == root), "the published index was loaded");
 }
 
+/// prod-code #51: a server started while another process wrote the first index opened none at `initialize`, and by
+/// `initialized` there was one, so it built none of its own: each request on a file answered `null` (`expandMacro` of
+/// an edited buffer), until a `ridx/status` loaded it. A request on a file no loaded index holds loads it first.
+#[test]
+fn test_an_index_another_process_published_after_initialize_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ridx_format::canonicalize_best_effort(dir.path());
+    package(&root);
+    let mut l = Loop::new(&root);
+    assert!(l.mr.is_empty(), "no index at `initialize`");
+    publish_index(&root);
+    let uri = format!("file://{}", root.join("src/lib.rs").display());
+    let expand = json!({ "jsonrpc": "2.0", "id": 4, "method": "ridx/expandMacro", "params": { "textDocument": { "uri": uri }, "position": { "line": 0, "character": 7 } } });
+    let mut out = Vec::new();
+    assert!(l.intercept(expand.clone(), &mut out).is_some(), "dispatched");
+    assert!(l.mr.roots().any(|r| r == root), "the published index was loaded before it");
+
+    // ocr review: a nested folder of the session is not stood for by the outer one loaded.
+    let nested = root.join("nested");
+    package(&nested);
+    l.gate.folders.add_root(&nested);
+    publish_index(&nested);
+    let mut on_nested = expand;
+    on_nested["params"]["textDocument"]["uri"] = json!(format!("file://{}", nested.join("src/lib.rs").display()));
+    assert!(l.intercept(on_nested, &mut out).is_some());
+    assert!(l.mr.roots().any(|r| r == nested), "the nested root's index was loaded too");
+
+    // And a workspace-wide request, which names no document.
+    let other = root.join("other");
+    package(&other);
+    l.gate.folders.add_root(&other);
+    publish_index(&other);
+    let symbols = json!({ "jsonrpc": "2.0", "id": 5, "method": "workspace/symbol", "params": { "query": "a" } });
+    assert!(l.intercept(symbols, &mut out).is_some());
+    assert!(l.mr.roots().any(|r| r == other), "loaded before `workspace/symbol`");
+}
+
 /// A nested workspace whose own index failed is not hidden by the outer one loaded.
 #[test]
 fn test_a_loaded_outer_workspace_does_not_hide_a_failed_nested_one() {
