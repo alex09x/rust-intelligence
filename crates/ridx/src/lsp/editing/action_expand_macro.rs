@@ -193,7 +193,7 @@ fn definition(doc: &str, tree: &SyntaxTree<'_>, file: &str, name_at: usize, name
 
 /// The outer attributes written right before byte `at` of `doc` (`#[cfg(any())]` before a statement's `macro_rules!`,
 /// which the tree may hold outside the definition's node), each as its content (`cfg(any())`), nearest first.
-fn attributes_before(doc: &str, at: usize) -> Vec<&str> {
+fn attributes_before(doc: &str, at: usize) -> Vec<String> {
     let masked = mask_comments_and_strings(doc);
     let mut out = Vec::new();
     let mut end = masked[..at].trim_end().len();
@@ -214,9 +214,12 @@ fn attributes_before(doc: &str, at: usize) -> Vec<&str> {
                 _ => {}
             }
         }
-        let Some(open) = open.filter(|&o| o > 0 && b[o - 1] == b'#') else { break };
-        out.push(doc[open + 1..end - 1].trim());
-        end = masked[..open - 1].trim_end().len();
+        // `#` and `[` may have trivia between them (`# [cfg(any())]`: review of efa9c5e3).
+        let Some(hash) = open.and_then(|o| masked[..o].trim_end().strip_suffix('#').map(str::len)) else { break };
+        let open = open.unwrap_or_default();
+        // Its content with comments blanked, so its first word is the attribute's name (`#[ /* c */ cfg(..)]`).
+        out.push(masked[open + 1..end - 1].trim().to_string());
+        end = masked[..hash].trim_end().len();
     }
     out
 }

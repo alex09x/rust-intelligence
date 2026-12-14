@@ -246,7 +246,34 @@ fn test_gen_is_a_keyword_in_edition_2024() {
     std::fs::write(w.join("own/Cargo.toml"), "[package]\nname = \"own\"\nedition = \"2024\"\n").unwrap();
     std::fs::write(w.join("inherits/Cargo.toml"), "[package]\nname = \"inherits\"\nedition.workspace = true\n").unwrap();
     std::fs::write(w.join("old/Cargo.toml"), "[package]\nname = \"old\"\nedition = \"2021\"\n").unwrap();
+    // Cargo reads a package with a target only.
+    for name in ["own", "inherits", "old"] {
+        std::fs::write(w.join(name).join("src/lib.rs"), "").unwrap();
+    }
     assert!(edition_2024(&w.join("own/src/lib.rs")));
     assert!(edition_2024(&w.join("inherits/src/lib.rs")), "the workspace's edition");
     assert!(!edition_2024(&w.join("old/src/lib.rs")));
+
+    // Review of efa9c5e3: `gen` with a combining mark is another identifier; manifests as Cargo reads them.
+    assert_eq!(kinds(&syntax_tree_json("fn gen\u{301}() {}\n", None, true)), [0, 1]);
+    let manifests = [
+        ("table", "[package]\nname = \"table\"\nversion = \"0.1.0\"\n\n[package.edition]\nworkspace = true\n"),
+        ("quoted", "[ package ]\nname = 'quoted'\nversion = '0.1.0'\nedition = '2024'\n"),
+    ];
+    std::fs::write(w.join("Cargo.toml"), "[workspace]\nmembers = [\"own\", \"inherits\", \"old\", \"table\", \"quoted\"]\n\n[workspace.package]\nedition = \"2024\"\n").unwrap();
+    for (name, manifest) in manifests {
+        std::fs::create_dir_all(w.join(name).join("src")).unwrap();
+        std::fs::write(w.join(name).join("src/lib.rs"), "").unwrap();
+        std::fs::write(w.join(name).join("Cargo.toml"), manifest).unwrap();
+    }
+    for (name, _) in manifests {
+        assert!(edition_2024(&w.join(name).join("src/lib.rs")), "{name}");
+    }
+    // A member naming its workspace in a sibling directory.
+    std::fs::create_dir_all(w.join("root")).unwrap();
+    std::fs::create_dir_all(w.join("member/src")).unwrap();
+    std::fs::write(w.join("member/src/lib.rs"), "").unwrap();
+    std::fs::write(w.join("root/Cargo.toml"), "[workspace]\nmembers = [\"../member\"]\n\n[workspace.package]\nedition = \"2024\"\n").unwrap();
+    std::fs::write(w.join("member/Cargo.toml"), "[package]\nname = \"member\"\nversion = \"0.1.0\"\nworkspace = \"../root\"\nedition.workspace = true\n").unwrap();
+    assert!(edition_2024(&w.join("member/src/lib.rs")), "package.workspace");
 }

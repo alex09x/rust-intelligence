@@ -147,7 +147,8 @@ pub(crate) fn is_atomic(expr: &str) -> bool {
                 }
                 return false;
             }
-            b'&' if depth == 0 && b.get(i + 1) == Some(&b'&') => return false,
+            // Past a leading `&`, one outside brackets is a binary `&` or `&&` (`a & b`: review of efa9c5e3).
+            b'&' if depth == 0 => return false,
             b'.' if depth == 0 && b.get(i + 1) == Some(&b'.') => return false,
             _ => {}
         }
