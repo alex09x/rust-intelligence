@@ -287,12 +287,24 @@ fn test_a_module_rename_moves_its_directory_of_submodules() {
     let moves = detect_module_file_rename(lib.to_str().unwrap(), &inline, 2, "deep", "shallow").unwrap();
     assert!(moves.len() == 1 && moves[0].0.ends_with("/src/outer/deep.rs") && moves[0].1.ends_with("/src/outer/shallow.rs"), "{moves:?}");
     let gated = ["#[path = \"elsewhere\"]", "pub mod outer {", "    pub mod deep;", "}"];
-    assert_eq!(detect_module_file_rename(lib.to_str().unwrap(), &gated, 3, "deep", "shallow").unwrap(), Vec::new(), "a `#[path]` module");
+    // ocr review of 32e0e526: below a `#[path]` inline module the file is not known: refused, not renamed in text only;
+    // a declaration on the line its inline module opens is inside it.
+    assert!(detect_module_file_rename(lib.to_str().unwrap(), &gated, 3, "deep", "shallow").unwrap_err().contains("#[path]"));
+    let one_line = ["pub mod outer { pub mod deep;", "}"];
+    let moves = detect_module_file_rename(lib.to_str().unwrap(), &one_line, 1, "deep", "shallow").unwrap();
+    assert!(moves.len() == 1 && moves[0].0.ends_with("/src/outer/deep.rs"), "{moves:?}");
 
     fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[[bin]]\nname = \"server\"\npath = \"src/server.rs\"\n").unwrap();
     fs::write(src.join("server.rs"), "mod solo;\nfn main() {}\n").unwrap();
     let moves = detect_module_file_rename(src.join("server.rs").to_str().unwrap(), &["mod solo;"], 1, "solo", "alone").unwrap();
     assert!(moves.len() == 1 && moves[0].0.ends_with("/src/solo.rs"), "{moves:?}");
+    // Without Cargo's answer (a manifest it cannot read), a `src/bin` target is a root as Cargo would find it.
+    fs::write(dir.path().join("Cargo.toml"), "[package\n").unwrap();
+    fs::create_dir_all(src.join("bin")).unwrap();
+    fs::write(src.join("bin/tool.rs"), "mod helper;\nfn main() {}\n").unwrap();
+    fs::write(src.join("bin/helper.rs"), "").unwrap();
+    let moves = detect_module_file_rename(src.join("bin/tool.rs").to_str().unwrap(), &["mod helper;"], 1, "helper", "aid").unwrap();
+    assert!(moves.len() == 1 && moves[0].0.ends_with("/src/bin/helper.rs"), "{moves:?}");
 }
 
 #[test]

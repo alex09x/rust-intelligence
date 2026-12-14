@@ -240,7 +240,17 @@ pub fn detect_module_file_rename(decl_file: &str, decl_lines: &[&str], decl_line
     if !code.ends_with(';') || !code.contains(&format!("mod {target_name};")) {
         return Ok(Vec::new());
     }
-    if (idx.saturating_sub(2)..idx).any(|i| decl_lines.get(i).is_some_and(|l| l.contains("#[path"))) || new_name == target_name {
+    // The module's own `#[path]` keeps its file where it is: on its line, or on the attribute lines right above it (not
+    // an inline module's further up: ocr review of 32e0e526).
+    let own_attrs = decl_lines[..idx]
+        .iter()
+        .rev()
+        .take_while(|l| {
+            let t = l.trim_start();
+            t.starts_with("#[") || t.starts_with("//")
+        })
+        .any(|l| l.contains("#[path"));
+    if own_attrs || code.contains("#[path") || new_name == target_name {
         return Ok(Vec::new());
     }
     let decl_p = Path::new(decl_file);
@@ -251,10 +261,14 @@ pub fn detect_module_file_rename(decl_file: &str, decl_lines: &[&str], decl_line
     // (`mod outer { mod foo; }` is `outer/foo.rs`): ocr review of ca7f5901.
     let crate_root = match super::cargo_meta::target_roots(decl_p) {
         Some(roots) => roots.iter().any(|r| ridx_format::canonicalize_best_effort(r) == ridx_format::canonicalize_best_effort(decl_p)),
-        None => matches!(stem, "lib" | "main"),
+        // Without Cargo's answer (offline), the targets it finds by itself (ocr review of 32e0e526).
+        None => auto_target_root(decl_p).unwrap_or(matches!(stem, "lib" | "main")),
     };
     let mut dir = if crate_root || stem == "mod" { parent.to_path_buf() } else { parent.join(stem) };
-    let Some(inline) = enclosing_inline_modules(decl_lines, idx) else { return Ok(Vec::new()) };
+    let Some(inline) = enclosing_inline_modules(decl_lines, idx, target_name) else {
+        // A text-only rename would leave the file where the new name is not looked for (ocr review of 32e0e526).
+        return Err(format!("Cannot rename module `{target_name}`: an inline module around it has a `#[path]`, so where its file lies is not known"));
+    };
     for m in inline {
         dir.push(m);
     }
@@ -281,10 +295,12 @@ pub fn detect_module_file_rename(decl_file: &str, decl_lines: &[&str], decl_line
 
 /// The inline modules (`mod outer { … }`) around line `idx` of `lines`, outermost first; `None` when one of them has a
 /// `#[path]`, which puts its submodules elsewhere.
-fn enclosing_inline_modules(lines: &[&str], idx: usize) -> Option<Vec<String>> {
+fn enclosing_inline_modules(lines: &[&str], idx: usize, target_name: &str) -> Option<Vec<String>> {
     use ridx_syntax::SyntaxKind as K;
     let text = lines.join("\n");
-    let at = lines[..idx].iter().map(|l| l.len() + 1).sum::<usize>() + lines[idx].len().saturating_sub(lines[idx].trim_start().len());
+    // At the declaration itself: `mod outer { mod foo;` has the line start outside `outer` (ocr review of 32e0e526).
+    let in_line = lines[idx].find(&format!("mod {target_name};")).unwrap_or(lines[idx].len() - lines[idx].trim_start().len());
+    let at = lines[..idx].iter().map(|l| l.len() + 1).sum::<usize>() + in_line;
     let tree = ridx_syntax::parse(&text);
     let mut out = Vec::new();
     for m in tree.ancestors(tree.covering(at)).filter(|&n| tree.kind(n) == K::Module && tree.child(n, K::ItemList).is_some_and(|l| tree.range(l).contains(&at))) {
@@ -394,5 +410,19 @@ pub(super) fn has_qual_in_code(cache: &RenameWorkspaceCache, ut: &ParsedUnindexe
     ut.dep_crates.iter().filter(|dc| cache.cargo_targets.crate_can_reexport(dc, target_crate)).any(|dc| {
         let pfx = format!("{dc}::");
         ut.content.lines().map(str::trim_start).any(|t| !t.starts_with("use ") && !t.starts_with("pub use ") && t.contains(&pfx) && t.contains(needle))
+    })
+}
+
+/// Whether `file` is a crate root Cargo finds by itself in its package: `src/lib.rs`, `src/main.rs`, `src/bin/*.rs`,
+/// `build.rs`, an example, test or bench (each also as `<name>/main.rs`); `None` outside a package.
+fn auto_target_root(file: &Path) -> Option<bool> {
+    let pkg = file.ancestors().skip(1).find(|d| d.join("Cargo.toml").is_file())?;
+    let rel = file.strip_prefix(pkg).ok()?;
+    let parts: Vec<&str> = rel.iter().filter_map(|c| c.to_str()).collect();
+    Some(match parts.as_slice() {
+        ["src", "lib.rs" | "main.rs"] | ["build.rs"] => true,
+        ["src", "bin", f] | ["examples" | "tests" | "benches", f] => f.ends_with(".rs"),
+        ["src", "bin", _, "main.rs"] | ["examples" | "tests" | "benches", _, "main.rs"] => true,
+        _ => false,
     })
 }
