@@ -91,10 +91,68 @@ fn run(manifest: &Path) -> Option<Value> {
         .args(["metadata", "--format-version", "1", "--no-deps", "--offline", "--manifest-path"])
         .arg(manifest)
         .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
         .output()
         .ok()?;
-    serde_json::from_slice::<Value>(&out.stdout).ok().filter(|_| out.status.success())
+    let answer = serde_json::from_slice::<Value>(&out.stdout).ok().filter(|_| out.status.success());
+    if answer.is_none() {
+        // Why, for a failure only some runs see (prod-code #41: an edition 2024 package read as 2021 in CI).
+        let why = String::from_utf8_lossy(&out.stderr);
+        crate::lsp::logger::log_info(&format!("cargo metadata of {} gave no answer ({}): {}", manifest.display(), out.status, why.trim().lines().last().unwrap_or("")));
+    }
+    answer
+}
+
+/// The edition the manifest itself writes for its package (`edition = "2024"` in `[package]`, or `package.edition` at
+/// its top), for when Cargo gives no answer: an inherited one (`edition.workspace = true`) is not known here.
+fn declared_edition(manifest: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(manifest).ok()?;
+    let mut table = String::new();
+    // A multiline string's lines are no keys (`description = """ … edition = "2015" … """`: ocr review of the #41 fix).
+    let mut open: Option<&str> = None;
+    for line in text.lines() {
+        if let Some(delim) = open {
+            if line.contains(delim) {
+                open = None;
+            }
+            continue;
+        }
+        // The line up to a comment that is not in a string (`# example """` opens nothing: ocr review of the #41 fix).
+        let mut quote: Option<char> = None;
+        let end = line
+            .char_indices()
+            .find(|&(_, c)| match quote {
+                Some(q) => {
+                    if c == q {
+                        quote = None;
+                    }
+                    false
+                }
+                None if c == '"' || c == '\'' => {
+                    quote = Some(c);
+                    false
+                }
+                None => c == '#',
+            })
+            .map_or(line.len(), |(i, _)| i);
+        let line = line[..end].trim();
+        if let Some(delim) = ["\"\"\"", "'''"].into_iter().find(|d| line.matches(d).count() % 2 == 1) {
+            open = Some(delim);
+            continue;
+        }
+        // A table named in quotes (`["package"]`) is that table.
+        if let Some(header) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            table = header.split('.').map(|k| k.trim().trim_matches(['"', '\''])).collect::<Vec<_>>().join(".");
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let key: String = key.split('.').map(|k| k.trim().trim_matches(['"', '\''])).collect::<Vec<_>>().join(".");
+        let full = if table.is_empty() { key } else { format!("{table}.{key}") };
+        if full == "package.edition" {
+            let value = value.trim().trim_matches(['"', '\'']);
+            return (value.len() == 4 && value.bytes().all(|b| b.is_ascii_digit())).then(|| value.to_string());
+        }
+    }
+    None
 }
 
 /// `cargo metadata` of the nearest manifest above `file`, cached until the fingerprint of a manifest above the file, or
@@ -177,12 +235,14 @@ pub(crate) fn package_edition(file: &Path) -> Option<String> {
     let nearest = manifests.first()?.clone();
     let key: String = manifests.iter().map(|m| fingerprint(m)).collect::<Vec<_>>().join("\u{1}");
     let failed = FAILED.get_or_init(|| Mutex::new(HashMap::new()));
+    // Without Cargo's answer, the edition the nearest manifest writes itself: in prod-code's CI a `cargo metadata` run
+    // during the first index now and then gave none, and an edition 2024 package read as 2021 (#41).
     if failed.lock().ok()?.get(&nearest).is_some_and(|(k, at)| *k == key && at.elapsed() < std::time::Duration::from_secs(30)) {
-        return None;
+        return declared_edition(&nearest);
     }
     let Some(j) = metadata(file, true) else {
-        failed.lock().ok()?.insert(nearest, (key, std::time::Instant::now()));
-        return None;
+        failed.lock().ok()?.insert(nearest.clone(), (key, std::time::Instant::now()));
+        return declared_edition(&nearest);
     };
     failed.lock().ok()?.remove(&nearest);
     let file = ridx_format::canonicalize_best_effort(file);

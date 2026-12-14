@@ -286,4 +286,24 @@ fn test_gen_is_a_keyword_in_edition_2024() {
     assert!(!edition_2024(&broken.join("src/lib.rs")), "from the kept failure");
     std::fs::write(broken.join("Cargo.toml"), "[package]\nname = \"broken\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n").unwrap();
     assert!(edition_2024(&broken.join("src/lib.rs")), "read again once fixed");
+
+    // prod-code #41: where Cargo gives no answer, the edition the manifest writes itself, `package.edition` too; an
+    // inherited one stays unknown.
+    let unread = w.join("unread");
+    std::fs::create_dir_all(unread.join("src")).unwrap();
+    std::fs::write(unread.join("src/lib.rs"), "").unwrap();
+    std::fs::write(unread.join("Cargo.toml"), "[package]\nname = \"unread\"\nversion = \"0.1.0\"\nedition = \"2024\" # current\n\n[lib]\npath = 5\n").unwrap();
+    assert!(edition_2024(&unread.join("src/lib.rs")), "written in `[package]`");
+    assert!(edition_2024(&unread.join("src/lib.rs")), "and with the failure kept");
+    let described = "[package]\nname = \"unread\"\ndescription = \"\"\"\nedition = \"2015\"\n\"\"\"\nedition = \"2024\"\n\n[lib]\npath = 5\n";
+    std::fs::write(unread.join("Cargo.toml"), described).unwrap();
+    assert!(edition_2024(&unread.join("src/lib.rs")), "not a line of a multiline string");
+    std::fs::write(unread.join("Cargo.toml"), "# example \"\"\"\n[\"package\"]\nname = \"unread\"\nedition = \"2024\"\n\n[lib]\npath = 5\n").unwrap();
+    assert!(edition_2024(&unread.join("src/lib.rs")), "a quote in a comment, a quoted table name");
+    std::fs::write(unread.join("Cargo.toml"), "package.name = \"unread\"\npackage.edition = '2024'\n\n[lib]\npath = 5\n").unwrap();
+    assert!(edition_2024(&unread.join("src/lib.rs")), "dotted");
+    std::fs::write(unread.join("Cargo.toml"), "[package]\nname = \"unread\"\nedition.workspace = true\n\n[lib]\npath = 5\n").unwrap();
+    assert!(!edition_2024(&unread.join("src/lib.rs")), "inherited: not known");
+    std::fs::write(unread.join("Cargo.toml"), "[dependencies]\nedition = \"2024\"\n\n[lib]\npath = 5\n").unwrap();
+    assert!(!edition_2024(&unread.join("src/lib.rs")), "not the package's");
 }
