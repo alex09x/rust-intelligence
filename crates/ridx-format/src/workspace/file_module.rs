@@ -206,8 +206,30 @@ impl WorkspaceIndex {
     /// of their parents, so an inline `mod tests { … }` of the file does not stand for it. `None` when the file
     /// declares no such item.
     pub fn module_of_file(&self, file_path: &str) -> Option<String> {
+        self.module_of_file_in(self.reader_index_for_file(file_path)?, file_path)
+    }
+
+    /// The fully qualified module `file_path` is (`app::engine`, the crate name alone for its root) in each crate of
+    /// the index that compiles it, with whether that crate is a library, each path once. A module included with
+    /// `#[path]` from outside its package is the module its crate declares, wherever the file lies.
+    pub fn module_paths_of_file(&self, file_path: &str) -> Vec<(String, bool)> {
+        let mut out: Vec<(String, bool)> = Vec::new();
+        for idx in self.reader_indices_for_file(file_path) {
+            let Some(rel) = self.module_of_file_in(idx, file_path) else { continue };
+            let cname = self.readers[idx].crate_name();
+            let full = if rel.is_empty() { cname.to_string() } else { format!("{cname}::{rel}") };
+            let lib = self.target_kinds.get(idx).copied().flatten().is_some_and(|k| k.is_lib());
+            match out.iter_mut().find(|(p, _)| *p == full) {
+                Some(seen) => seen.1 |= lib,
+                None => out.push((full, lib)),
+            }
+        }
+        out
+    }
+
+    /// [`Self::module_of_file`] in the crate of reader `idx`.
+    fn module_of_file_in(&self, idx: usize, file_path: &str) -> Option<String> {
         use crate::format::DefKind;
-        let idx = self.reader_index_for_file(file_path)?;
         let reader = &self.readers[idx];
         let cname = reader.crate_name();
         let fid = self.target_file_id_for_reader(idx, file_path)?;
