@@ -41,13 +41,24 @@ fn balanced(toks: &[Token]) -> bool {
     stack.is_empty()
 }
 
-/// Whether every fragment a matcher of the definition `def` (its braces included) declares is one the text renders as
-/// the compiler groups it: a token tree, an identifier or a lifetime. A literal may be `-2i32`, which `$x.abs()` takes
-/// whole (review of 29b77abe). Only the matchers are read, a transcriber's `$x: u32` or `$t::MAX` being no fragment.
-fn fragments_faithful(def: &str) -> bool {
+/// Which fragments the matchers of a definition declare, for whether its expansion as text groups as the compiler's.
+#[derive(Debug, PartialEq, Eq)]
+enum Fragments {
+    /// Token trees, identifiers and lifetimes only: the text renders them as the compiler groups them.
+    Faithful,
+    /// `expr` fragments besides those: faithful for arguments that are one operand already.
+    Expr,
+    /// Another fragment: a literal may be `-2i32`, which `$x.abs()` takes whole (review of 29b77abe).
+    Other,
+}
+
+/// The [`Fragments`] of the definition `def` (its braces included). Only the matchers are read, a transcriber's
+/// `$x: u32` or `$t::MAX` being no fragment.
+fn fragments_faithful(def: &str) -> Fragments {
     let toks: Vec<_> = ridx_syntax::lex(def).into_iter().filter(|t| !t.is_trivia()).collect();
     let txt = |i: usize| toks.get(i).map_or("", |t| t.text(def));
     let (mut depth, mut group, mut in_matcher) = (0i32, 0usize, false);
+    let mut found = Fragments::Faithful;
     for i in 0..toks.len() {
         match txt(i) {
             "(" | "[" | "{" => {
@@ -59,11 +70,15 @@ fn fragments_faithful(def: &str) -> bool {
                 }
             }
             ")" | "]" | "}" => depth -= 1,
-            "$" if in_matcher && depth >= 2 && txt(i + 2) == ":" && !matches!(txt(i + 3), "tt" | "ident" | "lifetime") => return false,
+            "$" if in_matcher && depth >= 2 && txt(i + 2) == ":" => match txt(i + 3) {
+                "tt" | "ident" | "lifetime" => {}
+                "expr" => found = Fragments::Expr,
+                _ => return Fragments::Other,
+            },
             _ => {}
         }
     }
-    true
+    found
 }
 
 /// The body of the one `macro_rules! name` of `text` declared at the compiler's 1-based `line` and `col`: where its
@@ -90,9 +105,14 @@ fn declared_at(text: &str, line: u32, col: u32, name: &str) -> Option<String> {
 /// text (an edge of an older text is not this call's: review of 29b77abe), by the target's own name (a re-export's
 /// differs); else, for an unqualified call, a `macro_rules!` of that name at the top of this file before it, which
 /// is in scope there; nothing else (a same-named macro elsewhere is not known to be visible).
-fn definition(doc: &str, tree: &SyntaxTree<'_>, file: &str, name_at: usize, name: &str, qualified: bool, ws: &WorkspaceIndex) -> Option<(String, Option<String>)> {
+///
+/// With a buffer `edited` (unsaved, or not as indexed) the index's edge is not taken: the definition it names is read
+/// from disk, and an edit anywhere may hold another one, or bring another into scope. The file's own definition before
+/// the call still answers, from this buffer's text: nothing outside the file comes between them (issue #41).
+#[allow(clippy::too_many_arguments)]
+fn definition(doc: &str, tree: &SyntaxTree<'_>, file: &str, name_at: usize, name: &str, qualified: bool, ws: &WorkspaceIndex, edited: bool) -> Option<(String, Option<String>)> {
     let starts = line_starts_of(doc);
-    let current = ws.source_hash_for_file(file) == Some(ridx_format::normalized_source_hash(doc.as_bytes()));
+    let current = !edited && ws.source_hash_for_file(file) == Some(ridx_format::normalized_source_hash(doc.as_bytes()));
     let (line, col) = super::action_struct_conv_index::byte_to_line_col(doc, &starts, name_at);
     if current {
         if let Some(r) = ws.find_direct_references_at(file, line, col).filter(|r| r.target_kind == DefKind::Macro) {
@@ -162,7 +182,7 @@ fn definition(doc: &str, tree: &SyntaxTree<'_>, file: &str, name_at: usize, name
 
 /// The name of the `macro_rules!` macro called around `cursor` and its expansion as source: fully expanded, so `None`
 /// when it calls a macro again, and for a macro ridx does not expand (the standard library's, a proc macro).
-pub fn expand_macro_at(doc: &str, file: &str, cursor: usize, ws: &WorkspaceIndex) -> Option<(String, String)> {
+pub fn expand_macro_at(doc: &str, file: &str, cursor: usize, ws: &WorkspaceIndex, edited: bool) -> Option<(String, String)> {
     let masked = mask_comments_and_strings(doc);
     // The call around the cursor as the syntax tree has it: trivia before the `!`, a name beyond ASCII (review of
     // d2cb318a).
@@ -189,9 +209,16 @@ pub fn expand_macro_at(doc: &str, file: &str, cursor: usize, ws: &WorkspaceIndex
     if name == "macro_rules" || cursor > close {
         return None;
     }
-    let (def_text, def_crate) = definition(doc, &tree, file, name_tok.start as usize, ridx_syntax::sema_fn::norm_ident(name), name_at > 0, ws)?;
-    if !fragments_faithful(&def_text) {
-        return None;
+    let (def_text, def_crate) = definition(doc, &tree, file, name_tok.start as usize, ridx_syntax::sema_fn::norm_ident(name), name_at > 0, ws, edited)?;
+    match fragments_faithful(&def_text) {
+        Fragments::Faithful => {}
+        // An `expr` fragment keeps its argument one operand (`$x + 10` of `1 + 2` is `(1 + 2) + 10`), which the text
+        // keeps only for an argument that is one already (issue #41).
+        Fragments::Expr
+            if super::action_inline_macro_text::top_level_pieces(&mask_comments_and_strings(&doc[open + 1..close - 1]))
+                .iter()
+                .all(|p| super::action_inline_macro_text::is_atomic(p)) => {}
+        _ => return None,
     }
     let def = MacroRulesDef::parse_body(&def_text)?;
     // The path as its significant tokens spell it (`crate /* c */ ::m!` is `crate::`: review of 94c450dc).
