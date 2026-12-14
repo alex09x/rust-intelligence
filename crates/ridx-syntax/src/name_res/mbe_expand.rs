@@ -64,6 +64,48 @@ impl MacroRulesDef {
         spans_out.clear();
         None
     }
+
+    /// The text each metavariable of the arm [`Self::expand`] uses binds in `call_inner_src`, with whether its fragment
+    /// keeps it whole when transcribed (an `expr`, `ty`, `path` or `literal`; a `tt` or an `ident` is pasted as tokens).
+    /// The matcher's own delimiters are not in the text: `(($x:expr))` of `((1 + 2))` binds `1 + 2`.
+    pub fn bound_fragments<'s>(&self, call_inner_src: &'s str) -> Option<Vec<(bool, &'s str)>> {
+        let sig: Vec<Token> = lex(call_inner_src).into_iter().filter(|t| !t.is_trivia()).collect();
+        for (pat, tpl) in &self.arms {
+            let mut binds = Bindings::new();
+            if match_seq(call_inner_src, 0, &sig, 0, pat, None, None, &mut binds) != Some(sig.len()) {
+                continue;
+            }
+            let mut out = String::new();
+            if !transcribe_seq(tpl, &binds, "", &mut out, &mut Vec::new()) || out.len() > MAX_EXPANDED_BYTES {
+                continue;
+            }
+            let mut frags = Vec::new();
+            collect_pat_frags(pat, &mut frags);
+            fn flatten<'s>(v: &BoundVal<'s>, grouped: bool, out: &mut Vec<(bool, &'s str)>) {
+                match v {
+                    BoundVal::Single(text, _) => out.push((grouped, text)),
+                    BoundVal::Seq(items) => items.iter().for_each(|i| flatten(i, grouped, out)),
+                }
+            }
+            let mut bound = Vec::new();
+            for (name, val) in &binds {
+                let grouped = frags.iter().find(|(n, _)| n == name).is_some_and(|(_, f)| !matches!(f, FragKind::Tt | FragKind::Ident));
+                flatten(val, grouped, &mut bound);
+            }
+            return Some(bound);
+        }
+        None
+    }
+}
+
+fn collect_pat_frags(pats: &[PatElem], out: &mut Vec<(String, FragKind)>) {
+    for p in pats {
+        match p {
+            PatElem::Var { name, frag } => out.push((name.clone(), *frag)),
+            PatElem::Group { inner, .. } | PatElem::Rep { inner, .. } => collect_pat_frags(inner, out),
+            PatElem::Lit(..) => {}
+        }
+    }
 }
 
 fn collect_pat_vars(pats: &[PatElem], out: &mut Vec<String>) {

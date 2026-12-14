@@ -254,17 +254,20 @@ pub fn expand_macro_at(doc: &str, file: &str, cursor: usize, ws: &WorkspaceIndex
         return None;
     }
     let (def_text, def_crate) = definition(doc, &tree, file, name_tok.start as usize, ridx_syntax::sema_fn::norm_ident(name), name_at > 0, ws, edited)?;
+    let def = MacroRulesDef::parse_body(&def_text)?;
     match fragments_faithful(&def_text) {
         Fragments::Faithful => {}
         // An `expr` (`ty`, `path`, `literal`) fragment keeps its argument whole (`$x + 10` of `1 + 2` is `(1 + 2) + 10`),
-        // which the text keeps only for an argument that is whole already (issue #41).
+        // which the text keeps only for an argument that is whole already (issue #41): each one the matcher binds, its
+        // own delimiters stripped (`(($x:expr))` of `((1 + 2))` binds `1 + 2`: ocr review of 497ad33f).
         Fragments::Grouped
-            if super::action_inline_macro_text::top_level_pieces(&mask_comments_and_strings(&doc[open + 1..close - 1]))
-                .iter()
-                .all(|p| super::action_inline_macro_text::is_atomic(p)) => {}
+            if def.bound_fragments(&doc[open + 1..close - 1])?.iter().filter(|(grouped, _)| *grouped).all(|(_, text)| {
+                let masked = mask_comments_and_strings(text);
+                let trimmed = masked.trim();
+                trimmed.is_empty() || super::action_inline_macro_text::is_atomic(trimmed)
+            }) => {}
         _ => return None,
     }
-    let def = MacroRulesDef::parse_body(&def_text)?;
     // The path as its significant tokens spell it (`crate /* c */ ::m!` is `crate::`: review of 94c450dc).
     let call_path: String = toks[..name_at].iter().map(|t| t.text(doc)).collect();
     let prefix = crate_prefix(ws, file, &masked, &call_path, def_crate.as_deref())?;

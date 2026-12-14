@@ -267,6 +267,11 @@ fn test_an_expr_fragment_and_an_edited_buffer() {
     assert_eq!(call("cap!(N)"), Some(("cap".to_string(), "[usize; N]".to_string())));
     assert_eq!(call("identity!(A)"), Some(("identity".to_string(), "(A, [u8; {let A = 1; A }])".to_string())));
     assert_eq!(call("identity!(dyn"), None, "`dyn Fn() + Send` is not whole in the text");
+    // ocr review of 497ad33f: the matcher's own parentheses bind what is inside them, `1 + 2`, not `(1 + 2)`.
+    let wrapped = "macro_rules! m {\n    (($x:expr)) => { $x * 3 };\n}\npub fn g() -> u32 { m!((1 + 2)) + m!((4)) }\n";
+    let (_w, wfile, wws) = indexed(wrapped, &[("m", 1)]);
+    assert_eq!(expand_macro_at(wrapped, &wfile, wrapped.find("m!((1").unwrap(), &wws, false), None, "`(1 + 2) * 3` to the compiler");
+    assert_eq!(expand_macro_at(wrapped, &wfile, wrapped.find("m!((4").unwrap(), &wws, false), Some(("m".to_string(), "4 * 3".to_string())));
 
     let edited = saved.replace("$x + 10", "$x + 71");
     assert_eq!(expand_macro_at(&edited, &file, at(&edited), &ws, true), Some(("choose".to_string(), "1 + 71".to_string())), "the buffer's definition");

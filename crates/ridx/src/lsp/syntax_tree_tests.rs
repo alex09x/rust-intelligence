@@ -276,4 +276,14 @@ fn test_gen_is_a_keyword_in_edition_2024() {
     std::fs::write(w.join("root/Cargo.toml"), "[workspace]\nmembers = [\"../member\"]\n\n[workspace.package]\nedition = \"2024\"\n").unwrap();
     std::fs::write(w.join("member/Cargo.toml"), "[package]\nname = \"member\"\nversion = \"0.1.0\"\nworkspace = \"../root\"\nedition.workspace = true\n").unwrap();
     assert!(edition_2024(&w.join("member/src/lib.rs")), "package.workspace");
+
+    // ocr review of 497ad33f: a manifest Cargo cannot read gives no edition, kept until the manifest changes.
+    let broken = w.join("broken");
+    std::fs::create_dir_all(broken.join("src")).unwrap();
+    std::fs::write(broken.join("src/lib.rs"), "").unwrap();
+    std::fs::write(broken.join("Cargo.toml"), "[package\n").unwrap();
+    assert!(!edition_2024(&broken.join("src/lib.rs")));
+    assert!(!edition_2024(&broken.join("src/lib.rs")), "from the kept failure");
+    std::fs::write(broken.join("Cargo.toml"), "[package]\nname = \"broken\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n").unwrap();
+    assert!(edition_2024(&broken.join("src/lib.rs")), "read again once fixed");
 }
