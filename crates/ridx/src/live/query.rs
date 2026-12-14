@@ -51,6 +51,8 @@ pub struct LiveLocation {
     pub col: u32,
     pub end_line: u32,
     pub end_col: u32,
+    /// Whether the span is in the text open now (a definition of an edited buffer), rather than in the indexed text.
+    pub live: bool,
 }
 
 /// Inferred type at cursor formatted in rustc/RA style together with component type definitions.

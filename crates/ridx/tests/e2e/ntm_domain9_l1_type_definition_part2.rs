@@ -315,3 +315,33 @@ fn test_l1_type_definition_same_file_wins_over_other_file() {
     assert_eq!(res["range"]["start"]["character"], 11);
     assert_eq!(res["range"]["end"]["character"], 17);
 }
+
+/// A type declared in an edited buffer is where it is now; one from the index, on its line now (ocr review of
+/// d37480a9: the open buffer's lines were applied a second time to a declaration answered in them already).
+#[test]
+fn test_l1_type_definition_declaration_of_the_edited_buffer_is_not_moved_twice() {
+    let mut ws = SyntheticWorkspaceFixture::new().unwrap();
+    ws.add_crate("pkg_live_typedef", "0.1.0").unwrap();
+    let saved = "pub struct «Old»;\npub fn f() {\n    let a = Old;\n    let _ = a;\n}\n";
+    ws.add_source_file_with_defs("pkg_live_typedef", "src/lib.rs", saved, DefKind::Struct).unwrap();
+    ws.add_type_at("pkg_live_typedef", "src/lib.rs", 3, 9, 3, 10, "Old").unwrap();
+    let shard = ws.build_crate_index("pkg_live_typedef").unwrap();
+    let index = WorkspaceIndex::open(&shard).unwrap();
+    let uri = ws.file_uri("pkg_live_typedef", "src/lib.rs").unwrap();
+    let file_path = ws.file_path("pkg_live_typedef", "src/lib.rs").unwrap();
+    let file_str = file_path.to_str().unwrap();
+
+    let mut overlay_mgr = OverlayManager::new();
+    let saved_text = std::fs::read_to_string(&file_path).unwrap();
+    overlay_mgr.open_document(&uri, file_str, 1, saved_text);
+    let edited = "// added\npub struct New;\npub struct Old;\npub fn f() {\n    let a = Old;\n    let b = New;\n    let _ = (a, b);\n}\n";
+    overlay_mgr.update(file_str, 2, edited.to_string());
+
+    let line_of = |line: u32| {
+        let res = handle_type_definition(&make_pos_req(&uri, line, 8), Some(&index), &overlay_mgr, &mut PositionConverter::new());
+        let res = if res.is_array() { res[0].clone() } else { res };
+        res["range"]["start"]["line"].as_u64()
+    };
+    assert_eq!(line_of(5), Some(1), "`New`, declared in the edited buffer");
+    assert_eq!(line_of(4), Some(2), "`Old`, indexed on line 0 and two lines down now");
+}

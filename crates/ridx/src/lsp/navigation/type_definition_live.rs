@@ -148,7 +148,21 @@ pub(super) fn resolve_inferred_type(
         return (None, units);
     }
     let complete = is_dirty || !ty.display.contains("{unknown}");
-    let locs = ty.defs.iter().map(|d| format_location(&d.file, &d.file.to_string_lossy(), (d.line, d.col, d.end_line, d.end_col), conv)).collect();
+    // A definition from the index is in its indexed text: moved to its line in an edited buffer, or dropped when that
+    // line was edited; one of an edited buffer is where it is now (ocr review of d37480a9).
+    let locs = ty
+        .defs
+        .iter()
+        .filter_map(|d| {
+            let (line, end_line) = if d.live {
+                (d.line, d.end_line)
+            } else {
+                let (s, e) = super::type_definition::live_lines(overlay_mgr, &d.file.to_string_lossy(), (d.line.saturating_sub(1), d.end_line.saturating_sub(1)))?;
+                (s + 1, e + 1)
+            };
+            Some(format_location(&d.file, &d.file.to_string_lossy(), (line, d.col, end_line, d.end_col), conv))
+        })
+        .collect();
     (finalize_locations(locs).map(|v| (v, complete)), units)
 }
 
