@@ -320,7 +320,7 @@ fn diagnostics_of(
 /// from this (prod-code, m=20197).
 pub fn experimental_capabilities() -> Value {
     json!({ "ridx": {
-        "methods": { "ridx/expandMacro": 1, "ridx/safeDelete": 2, "ridx/status": 2, "ridx/syntaxTree": 1, "textDocument/diagnostic": 1 },
+        "methods": { "ridx/expandMacro": 1, "ridx/modulePath": 1, "ridx/safeDelete": 2, "ridx/status": 2, "ridx/structuralReplace": 1, "ridx/syntaxTree": 1, "textDocument/diagnostic": 1 },
         "requestOptions": { "minVersion": 1 },
         // `{"buildScripts": false}`: no build script or procedural macro runs (prod-code, m=20739).
         "initializationOptions": { "buildScripts": 1 }
@@ -349,6 +349,8 @@ mod tests {
         assert_eq!(ridx["methods"]["ridx/safeDelete"], 2, "{caps}");
         assert_eq!(ridx["methods"]["ridx/syntaxTree"], 1, "{caps}");
         assert_eq!(ridx["methods"]["ridx/expandMacro"], 1, "{caps}");
+        assert_eq!(ridx["methods"]["ridx/modulePath"], 1, "{caps}");
+        assert_eq!(ridx["methods"]["ridx/structuralReplace"], 1, "{caps}");
         assert_eq!(ridx["requestOptions"]["minVersion"], 1, "{caps}");
         // prod-code (m=20197): the pull's contract, which 0.3.10 and 0.3.11 did not have.
         assert_eq!(ridx["methods"]["textDocument/diagnostic"], 1, "{caps}");
