@@ -12,23 +12,40 @@
 //! definition, and a match counts only where its name resolves to the same one. `name(…)` then rewrites `m::name(…)`
 //! too, and leaves alone a call of another function of that name.
 
-use ridx_format::WorkspaceIndex;
+use ridx_format::{DefKind, WorkspaceIndex};
 use ridx_syntax::{parse, SyntaxKind as K, TokenKind as T};
 use std::collections::HashMap;
+use std::path::Path;
 
-/// The definition the index gives for the name at byte `at` of `text`, the text of `file` as indexed.
-pub(crate) fn definition_at(ws: &WorkspaceIndex, file: &str, text: &str, at: usize) -> Option<String> {
+/// One definition: its path, for messages, and what tells it from another of the same path (two versions of a
+/// dependency: review of f193e5be), the file and place it is declared at.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Target {
+    pub path: String,
+    id: String,
+}
+
+impl Target {
+    fn new(path: &str, file: &Path, line: u32, col: u32) -> Target {
+        Target { path: path.to_string(), id: format!("{}:{line}:{col}", ridx_format::canonicalize_best_effort(file).display()) }
+    }
+}
+
+/// The definition the index gives for the name at byte `at` of `text`, the text of `file` as indexed; none for a
+/// local binding.
+pub(crate) fn definition_at(ws: &WorkspaceIndex, file: &str, text: &str, at: usize) -> Option<Target> {
     let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
     let line = text[..at].matches('\n').count() as u32 + 1;
     let col = text[line_start..at].chars().count() as u32 + 1;
-    ws.find_definition_at(file, line, col).map(|d| d.path.to_string())
+    let d = ws.find_definition_at(file, line, col)?;
+    (d.kind != DefKind::Local).then(|| Target::new(d.path, &d.resolved_path(), d.start_line, d.start_col))
 }
 
 /// What each name of the pattern resolves to, worked out once per rule.
 pub(crate) struct Targets<'a> {
     ws: &'a WorkspaceIndex,
     context: (String, String),
-    known: HashMap<(String, bool), Result<Option<String>, String>>,
+    known: HashMap<(String, bool), Result<Option<Target>, String>>,
 }
 
 impl<'a> Targets<'a> {
@@ -40,29 +57,43 @@ impl<'a> Targets<'a> {
     /// The definition `name` of the pattern resolves to (a path's text, or a method's name): `Ok(None)` for a
     /// method the context file does not declare, which then matches by its name alone (`$a.unwrap()` rewrites the
     /// `unwrap` of every type, as rust-analyzer's does); `Err` for a path that names nothing, or several things
-    /// nothing in the context file tells apart.
-    pub(crate) fn of(&mut self, name: &str, method: bool) -> Result<Option<String>, String> {
+    /// nothing tells apart.
+    pub(crate) fn of(&mut self, name: &str, method: bool) -> Result<Option<Target>, String> {
         let key = (name.to_string(), method);
         if let Some(t) = self.known.get(&key) {
             return t.clone();
         }
-        let found = self.in_context(name, method).map(Some).ok_or(()).or_else(|_| if method { Ok(None) } else { self.by_name(name).map(Some) });
+        // A primitive type (`u8` of `Vec<u8>`) is no item of the index: matched by its name.
+        const PRIMITIVES: &[&str] = &[
+            "bool", "char", "str", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f16", "f32", "f64", "f128", "Self", "self", "super",
+            "crate",
+        ];
+        if !method && PRIMITIVES.contains(&name) {
+            return Ok(None);
+        }
+        let found = match self.in_context(name, method) {
+            Ok(Some(t)) => Ok(Some(t)),
+            Err(e) => Err(e),
+            Ok(None) if method => Ok(None),
+            Ok(None) => self.by_name(name).map(Some),
+        };
         self.known.insert(key, found.clone());
         found
     }
 
-    /// The definition a place of the context file spelling `name` as the pattern does resolves to: its declaration
-    /// (`fn name`), a call, a `use`.
-    fn in_context(&self, name: &str, method: bool) -> Option<String> {
+    /// What the places of the context file spelling `name` as the pattern does resolve to: its declarations (`fn
+    /// name`), calls, `use`s. Two different definitions there leave the name ambiguous (review of f193e5be).
+    fn in_context(&self, name: &str, method: bool) -> Result<Option<Target>, String> {
         let (file, text) = &self.context;
         let tree = parse(text);
         let last = name.rsplit("::").next().unwrap_or(name);
+        let mut found: Vec<Target> = Vec::new();
         for id in tree.descendants(tree.root()) {
             let at = match tree.kind(id) {
                 // A declaration of that name. A method only by its declaration: a call of it in the context file says
                 // which of the methods of that name the call's receiver has, not which the pattern means.
                 K::Name if tree.text(id) == last && name == last && (!method || tree.parent(id).is_some_and(|p| tree.kind(p) == K::Fn)) => tree.range(id).start,
-                K::Path if !method && super::matcher::segments(&tree, id) == name => {
+                K::Path if !method && super::rule::segments(&tree, id) == name => {
                     let Some(seg) = tree.children(id).filter(|&c| tree.kind(c) == K::PathSegment).last() else { continue };
                     match tree.own_tokens(seg).find(|(_, t)| matches!(t.kind, T::Ident | T::RawIdent)) {
                         Some((_, t)) => t.start as usize,
@@ -72,23 +103,43 @@ impl<'a> Targets<'a> {
                 _ => continue,
             };
             if let Some(def) = definition_at(self.ws, file, text, at) {
-                return Some(def);
+                if !found.contains(&def) {
+                    found.push(def);
+                }
             }
         }
-        None
+        match found.len() {
+            0 | 1 => Ok(found.pop()),
+            n => Err(format!(
+                "`{name}` of the pattern names {n} items in the context file ({}); qualify it, or give a context file that names one",
+                found.iter().map(|t| t.path.as_str()).collect::<Vec<_>>().join(", ")
+            )),
+        }
     }
 
     /// The one definition of the workspace and its dependencies whose path ends as `name` does.
-    fn by_name(&self, name: &str) -> Result<String, String> {
+    fn by_name(&self, name: &str) -> Result<Target, String> {
         let last = name.rsplit("::").next().unwrap_or(name);
-        let tail = format!("::{}", name.trim_start_matches("crate::").trim_start_matches("::"));
-        let mut paths: Vec<String> = self.ws.search_symbols(last).iter().filter(|s| s.name == last && s.path.ends_with(&tail)).map(|s| s.path.to_string()).collect();
-        paths.sort();
-        paths.dedup();
-        match paths.as_slice() {
+        let bare = name.trim_start_matches("crate::").trim_start_matches("::");
+        let tail = format!("::{bare}");
+        // A workspace crate's paths are kept relative to it (`a::f`), a dependency's with its crate (`dep::a::f`).
+        let mut found: Vec<Target> = self
+            .ws
+            .search_symbols(last)
+            .iter()
+            .filter(|s| s.name == last && (s.path == bare || s.path.ends_with(&tail)))
+            .map(|s| Target::new(s.path, &s.resolved_path(), s.span.start_line(), s.span.start_col()))
+            .collect();
+        found.sort();
+        found.dedup();
+        match found.as_slice() {
             [one] => Ok(one.clone()),
             [] => Err(format!("`{name}` of the pattern resolves to nothing the index holds; write it as the context file can name it")),
-            many => Err(format!("`{name}` of the pattern names {} items ({}); give a context file that names it, or qualify it", many.len(), many.join(", "))),
+            many => Err(format!(
+                "`{name}` of the pattern names {} items ({}); give a context file that names it, or qualify it",
+                many.len(),
+                many.iter().map(|t| t.path.as_str()).collect::<Vec<_>>().join(", ")
+            )),
         }
     }
 }

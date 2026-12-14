@@ -212,16 +212,21 @@ impl WorkspaceIndex {
     /// The fully qualified module `file_path` is (`app::engine`, the crate name alone for its root) in each crate of
     /// the index that compiles it, with whether that crate is a library, each path once. A module included with
     /// `#[path]` from outside its package is the module its crate declares, wherever the file lies.
+    /// Every crate that compiles the file counts, whichever owns it for other requests (a library including another
+    /// package's file with `#[path]`), and so does every module one crate makes of it (`#[path = "s.rs"] mod a;` and
+    /// `mod b;` of the same file): review of f193e5be.
     pub fn module_paths_of_file(&self, file_path: &str) -> Vec<(String, bool)> {
         let mut out: Vec<(String, bool)> = Vec::new();
-        for idx in self.reader_indices_for_file(file_path) {
-            let Some(rel) = self.module_of_file_in(idx, file_path) else { continue };
+        let compiling = (0..self.readers.len()).filter(|&i| self.target_file_id_for_reader(i, file_path).is_some());
+        for idx in compiling {
             let cname = self.readers[idx].crate_name();
-            let full = if rel.is_empty() { cname.to_string() } else { format!("{cname}::{rel}") };
             let lib = self.target_kinds.get(idx).copied().flatten().is_some_and(|k| k.is_lib());
-            match out.iter_mut().find(|(p, _)| *p == full) {
-                Some(seen) => seen.1 |= lib,
-                None => out.push((full, lib)),
+            for rel in self.modules_of_file_in(idx, file_path) {
+                let full = if rel.is_empty() { cname.to_string() } else { format!("{cname}::{rel}") };
+                match out.iter_mut().find(|(p, _)| *p == full) {
+                    Some(seen) => seen.1 |= lib,
+                    None => out.push((full, lib)),
+                }
             }
         }
         out
@@ -229,12 +234,19 @@ impl WorkspaceIndex {
 
     /// [`Self::module_of_file`] in the crate of reader `idx`.
     fn module_of_file_in(&self, idx: usize, file_path: &str) -> Option<String> {
+        self.modules_of_file_in(idx, file_path).into_iter().next()
+    }
+
+    /// The modules the crate of reader `idx` makes of `file_path`: the shallowest parents of its module-level items,
+    /// each once, in the order the index holds them.
+    fn modules_of_file_in(&self, idx: usize, file_path: &str) -> Vec<String> {
         use crate::format::DefKind;
         let reader = &self.readers[idx];
         let cname = reader.crate_name();
-        let fid = self.target_file_id_for_reader(idx, file_path)?;
+        let Some(fid) = self.target_file_id_for_reader(idx, file_path) else { return Vec::new() };
         let defs = reader.definitions();
-        let mut best: Option<String> = None;
+        let depth = |p: &str| p.matches("::").count() + usize::from(!p.is_empty());
+        let mut best: Vec<String> = Vec::new();
         for &(_, _, def_idx) in self.unit_match.defs_in_file_up_to(idx, fid, u32::MAX) {
             let Some(def) = defs.get(def_idx as usize) else { continue };
             let module_level = matches!(
@@ -250,8 +262,14 @@ impl WorkspaceIndex {
             if parent.contains(['<', ' ']) {
                 continue;
             }
-            if best.as_deref().is_none_or(|b| parent.matches("::").count() + usize::from(!parent.is_empty()) < b.matches("::").count() + usize::from(!b.is_empty())) {
-                best = Some(parent.to_string());
+            match best.first().map(|b| depth(b)) {
+                Some(d) if depth(parent) > d => {}
+                Some(d) if depth(parent) == d => {
+                    if !best.iter().any(|b| b == parent) {
+                        best.push(parent.to_string());
+                    }
+                }
+                _ => best = vec![parent.to_string()],
             }
         }
         best
