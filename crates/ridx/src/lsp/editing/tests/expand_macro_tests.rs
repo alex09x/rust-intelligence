@@ -144,10 +144,27 @@ fn test_the_fallback_takes_only_an_unshadowed_ungated_definition() {
         expand_macro_at(d, &file, d.rfind("m!").unwrap(), &ws, false)
     };
     assert_eq!(expand("macro_rules! m {\n    () => { 1u8 };\n}\npub fn g() -> u8 { m!() }\n"), Some(("m".to_string(), "1u8".to_string())));
+    // Issue #41: textual scope picks among definitions of the name, as the compiler does.
     assert_eq!(
         expand("macro_rules! m {\n    () => { 1u8 };\n}\npub fn g() -> u8 {\n    macro_rules! m {\n        () => { 2u8 };\n    }\n    m!()\n}\n"),
+        Some(("m".to_string(), "2u8".to_string())),
+        "shadowed in the block: the block's"
+    );
+    assert_eq!(
+        expand("macro_rules! m {\n    () => { 1u8 };\n}\npub fn g() -> u8 {\n    let x = m!();\n    macro_rules! m {\n        () => { 2u8 };\n    }\n    x\n}\n"),
+        Some(("m".to_string(), "1u8".to_string())),
+        "the block's comes after the call"
+    );
+    assert_eq!(
+        expand("macro_rules! m {\n    () => { 1u8 };\n}\npub fn h() {\n    macro_rules! m {\n        () => { 2u8 };\n    }\n}\npub fn g() -> u8 { m!() }\n"),
+        Some(("m".to_string(), "1u8".to_string())),
+        "another function's is not seen"
+    );
+    assert_eq!(expand("pub fn h() {\n    macro_rules! m {\n        () => { 2u8 };\n    }\n}\npub fn g() -> u8 { m!() }\n"), None, "none in scope");
+    assert_eq!(
+        expand("macro_rules! m {\n    () => { 1u8 };\n}\npub fn g() -> u8 {\n    #[cfg(any())]\n    macro_rules! m {\n        () => { 2u8 };\n    }\n    m!()\n}\n"),
         None,
-        "shadowed in the block"
+        "a `cfg` on one of them"
     );
     assert_eq!(expand("#[cfg(any())]\nmacro_rules! m {\n    () => { 2u8 };\n}\npub fn g() -> u8 { m!() }\n"), None, "compiled out");
 }

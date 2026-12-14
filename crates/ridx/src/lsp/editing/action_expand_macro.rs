@@ -161,23 +161,62 @@ fn definition(doc: &str, tree: &SyntaxTree<'_>, file: &str, name_at: usize, name
     if qualified || other_call || macro_use || super::assist_locals::macro_attribute(tree, &|_| false) {
         return None;
     }
-    // The one definition of that name in the file, at its top, before the call, under no attribute: a nearer one in a
-    // block may shadow it, a `cfg` may compile it out (review of b40e1834).
+    // The definition textual scope gives the call, as the compiler takes it: of the file's definitions of that name, the
+    // last one before the call whose scope (the file, an inline module's items, a block) holds the call. One in a block
+    // shadows the module's from there on; one in a block or a module the call is not in is not seen (issue #41). A
+    // `cfg` on any of them may compile one out, which the text does not tell (review of b40e1834): nothing then.
     let same_name: Vec<_> = tree
         .descendants(tree.root())
         .filter(|&c| tree.kind(c) == K::MacroRules)
         .filter(|&c| tree.child(c, K::Name).is_some_and(|n| ridx_syntax::sema_fn::norm_ident(tree.text(n)) == name))
         .collect();
-    let [def] = same_name.as_slice() else { return None };
-    let gated = tree
-        .children(*def)
-        .filter(|&c| tree.kind(c) == K::Attr)
-        .any(|a| tree.tokens_of(a).iter().any(|t| matches!(ridx_syntax::sema_fn::norm_ident(t.text(doc)), "cfg" | "cfg_attr")));
-    if tree.parent(*def) != Some(tree.root()) || tree.range(*def).end > name_at || gated {
+    let gated = |def: ridx_syntax::NodeId| {
+        let own = tree
+            .children(def)
+            .filter(|&c| tree.kind(c) == K::Attr)
+            .any(|a| tree.tokens_of(a).iter().any(|t| matches!(ridx_syntax::sema_fn::norm_ident(t.text(doc)), "cfg" | "cfg_attr")));
+        own || attributes_before(doc, tree.range(def).start).iter().any(|a| matches!(a.split(|c: char| !(c.is_alphanumeric() || c == '_')).next(), Some("cfg" | "cfg_attr")))
+    };
+    if same_name.iter().any(|&d| gated(d)) {
         return None;
     }
-    let body = tree.child(*def, K::TokenTree)?;
+    let in_scope = |def: ridx_syntax::NodeId| {
+        let scope = tree.ancestors(def).find(|&a| matches!(tree.kind(a), K::SourceFile | K::ItemList | K::BlockExpr));
+        tree.range(def).end <= name_at && scope.is_some_and(|s| s == tree.root() || tree.range(s).contains(&name_at))
+    };
+    let def = same_name.into_iter().filter(|&d| in_scope(d)).max_by_key(|&d| tree.range(d).start)?;
+    let body = tree.child(def, K::TokenTree)?;
     Some((tree.text(body).to_string(), None))
+}
+
+/// The outer attributes written right before byte `at` of `doc` (`#[cfg(any())]` before a statement's `macro_rules!`,
+/// which the tree may hold outside the definition's node), each as its content (`cfg(any())`), nearest first.
+fn attributes_before(doc: &str, at: usize) -> Vec<&str> {
+    let masked = mask_comments_and_strings(doc);
+    let mut out = Vec::new();
+    let mut end = masked[..at].trim_end().len();
+    while masked[..end].ends_with(']') {
+        let b = masked.as_bytes();
+        let mut depth = 0i32;
+        let mut open = None;
+        for i in (0..end).rev() {
+            match b[i] {
+                b']' => depth += 1,
+                b'[' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        open = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(open) = open.filter(|&o| o > 0 && b[o - 1] == b'#') else { break };
+        out.push(doc[open + 1..end - 1].trim());
+        end = masked[..open - 1].trim_end().len();
+    }
+    out
 }
 
 /// The name of the `macro_rules!` macro called around `cursor` and its expansion as source: fully expanded, so `None`
