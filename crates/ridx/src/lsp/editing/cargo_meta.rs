@@ -168,8 +168,23 @@ pub(crate) fn target_of(crate_root: &Path, crate_name: &str) -> Option<(String, 
 }
 
 /// The edition of the package holding `file`: of the package whose directory holds it most closely.
+/// A file Cargo gives no answer for (offline, a broken manifest) is not looked up again on every request: once a
+/// manifest above it changes, or 30 s on, for a manifest elsewhere it rests on (`package.workspace`) or a failure that
+/// passes (ocr reviews of 497ad33f and 4752ea2d).
 pub(crate) fn package_edition(file: &Path) -> Option<String> {
-    let j = metadata(file, true)?;
+    static FAILED: OnceLock<Mutex<HashMap<PathBuf, (String, std::time::Instant)>>> = OnceLock::new();
+    let manifests: Vec<PathBuf> = file.ancestors().skip(1).map(|d| d.join("Cargo.toml")).filter(|m| m.is_file()).collect();
+    let nearest = manifests.first()?.clone();
+    let key: String = manifests.iter().map(|m| fingerprint(m)).collect::<Vec<_>>().join("\u{1}");
+    let failed = FAILED.get_or_init(|| Mutex::new(HashMap::new()));
+    if failed.lock().ok()?.get(&nearest).is_some_and(|(k, at)| *k == key && at.elapsed() < std::time::Duration::from_secs(30)) {
+        return None;
+    }
+    let Some(j) = metadata(file, true) else {
+        failed.lock().ok()?.insert(nearest, (key, std::time::Instant::now()));
+        return None;
+    };
+    failed.lock().ok()?.remove(&nearest);
     let file = ridx_format::canonicalize_best_effort(file);
     j["packages"]
         .as_array()?

@@ -131,23 +131,38 @@ pub(crate) fn top_level_pieces(m: &str) -> Vec<&str> {
 /// Whether an expression needs no parentheses wherever it is spliced: no leading unary operator, no binary operator,
 /// cast or range outside brackets.
 pub(crate) fn is_atomic(expr: &str) -> bool {
-    if expr.starts_with(['-', '!', '*', '&']) {
+    if expr.starts_with(['-', '!', '*', '&', '{']) {
+        return false;
+    }
+    // A block-like expression (`if c { 1 } else { 2 }`) ends a statement where it starts one, so a `.abs()` after it
+    // is not applied to it (ocr review of 4752ea2d).
+    let first = expr.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+    if matches!(first, "if" | "match" | "loop" | "while" | "for" | "unsafe" | "async" | "const" | "return" | "break" | "continue" | "yield" | "become" | "let") {
         return false;
     }
     let b = expr.as_bytes();
-    let mut depth = 0i32;
+    let (mut depth, mut angles) = (0i32, 0i32);
     for i in 0..b.len() {
         match b[i] {
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => depth -= 1,
+            // A generic argument list opened after `::` (`f::<u8>()`), closed by its own `>` only: a later `>` is a
+            // comparison (`f::<u8>() > x`: ocr review of 4752ea2d).
+            b'<' if depth == 0 && (angles > 0 || expr[..i].ends_with("::")) => angles += 1,
+            b'>' if depth == 0 && angles > 0 && b.get(i.wrapping_sub(1)) != Some(&b'-') => angles -= 1,
+            _ if angles > 0 => {}
             b'+' | b'-' | b'*' | b'/' | b'%' | b'^' | b'|' | b'=' | b'<' | b'>' if depth == 0 => {
-                // A path's `::` and a generic argument list's `<`/`>` after `::` are no operators.
-                if (b[i] == b'<' && expr[..i].ends_with("::")) || (b[i] == b'>' && expr[..i].contains("::<")) || (b[i] == b'-' && b.get(i + 1) == Some(&b'>')) {
+                // A function type's `->` is no operator.
+                if b[i] == b'-' && b.get(i + 1) == Some(&b'>') {
+                    continue;
+                }
+                if b[i] == b'>' && i > 0 && b[i - 1] == b'-' {
                     continue;
                 }
                 return false;
             }
-            b'&' if depth == 0 && b.get(i + 1) == Some(&b'&') => return false,
+            // Past a leading `&`, one outside brackets is a binary `&` or `&&` (`a & b`: review of efa9c5e3).
+            b'&' if depth == 0 => return false,
             b'.' if depth == 0 && b.get(i + 1) == Some(&b'.') => return false,
             _ => {}
         }

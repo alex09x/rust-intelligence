@@ -45,7 +45,7 @@ pub fn dispatch(method: &str, msg: &Value, ws: Option<&WorkspaceIndex>, ov: &Ove
                     Some(s..e)
                 }
             };
-            Ok(Value::String(super::syntax_tree::syntax_tree_json(&text, range)))
+            Ok(Value::String(super::syntax_tree::syntax_tree_json(&text, range, super::syntax_tree::edition_2024(std::path::Path::new(&file)))))
         }
         // `{name, expansion}` of the macro called at the position, or `null` when ridx cannot expand it fully.
         "ridx/expandMacro" => {
@@ -64,9 +64,10 @@ pub fn dispatch(method: &str, msg: &Value, ws: Option<&WorkspaceIndex>, ov: &Ove
                 .zip(p["character"].as_u64().and_then(|c| u32::try_from(c).ok()))
                 .ok_or_else(|| LspError::invalid_params("Invalid position"))?;
             let cursor = super::editing::action_parse::utf16_pos_to_byte(&text, &starts, l, c).ok_or_else(|| LspError::invalid_params("Invalid position"))?;
-            // The definitions are read as saved: a buffer edited may hold another one (review of d2cb318a).
+            // A definition the index gives is read as saved: with a buffer edited, which may hold another one, only a
+            // definition of this very buffer answers (review of d2cb318a; issue #41).
             let edited = ov.open_file_paths().into_iter().any(|k| ov.get(&k).is_some_and(|o| o.is_dirty() || std::fs::read_to_string(&k).ok().as_deref() != Some(o.text.as_str())));
-            let expanded = ws.filter(|_| !edited).and_then(|ws| super::editing::action_inline_macro::expand_macro_at(&text, &file, cursor, ws));
+            let expanded = ws.and_then(|ws| super::editing::action_inline_macro::expand_macro_at(&text, &file, cursor, ws, edited));
             Ok(expanded.map_or(Value::Null, |(name, expansion)| serde_json::json!({ "name": name, "expansion": expansion })))
         }
         "ridx/structuralReplace" => super::editing::ssr::structural_replace(msg, ws, ov),

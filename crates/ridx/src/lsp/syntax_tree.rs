@@ -236,8 +236,9 @@ fn smallest(tree: &SyntaxTree<'_>, n: NodeId, r: &Range<usize>) -> Item {
     }
 }
 
-/// The tree of `src` as rust-analyzer's JSON, from the smallest node covering the byte range `range` when given.
-pub fn syntax_tree_json(src: &str, range: Option<Range<usize>>) -> String {
+/// The tree of `src` as rust-analyzer's JSON, from the smallest node covering the byte range `range` when given. In
+/// edition 2024 (`edition2024`) `gen` is a keyword, `GEN_KW`, as rust-analyzer lexes it there (issue #41).
+pub fn syntax_tree_json(src: &str, range: Option<Range<usize>>, edition2024: bool) -> String {
     let tree = ridx_syntax::parse(src);
     let root = match range {
         Some(r) => smallest(&tree, tree.root(), &r),
@@ -245,7 +246,36 @@ pub fn syntax_tree_json(src: &str, range: Option<Range<usize>>) -> String {
     };
     let mut out = String::new();
     write_tree(&tree, root, &mut out);
+    if edition2024 {
+        out = keywords_2024(&out, src);
+    }
     out
+}
+
+/// `json` with each `IDENT` token spelling `gen` in `src` a `GEN_KW`.
+fn keywords_2024(json: &str, src: &str) -> String {
+    const IDENT: &str = r#""kind":"IDENT","start":["#;
+    let mut out = String::with_capacity(json.len());
+    let mut rest = json;
+    while let Some(i) = rest.find(IDENT) {
+        let after = &rest[i + IDENT.len()..];
+        let start = after.split(',').next().and_then(|s| s.parse::<usize>().ok());
+        // The whole token is `gen`: its end is the next field (`gen\u{301}`, `general` and `r#gen` are other names).
+        let end = after.split(',').nth(3).and_then(|s| s.strip_prefix(r#""end":["#)).and_then(|s| s.parse::<usize>().ok());
+        let is_gen = start.zip(end).is_some_and(|(s, e)| src.get(s..e) == Some("gen"));
+        out.push_str(&rest[..i]);
+        out.push_str(if is_gen { r#""kind":"GEN_KW","start":["# } else { IDENT });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Whether the package holding `file` is of edition 2024 or later, as Cargo resolves its manifest (an inherited
+/// edition in either form, a `package.workspace` elsewhere, any TOML spelling: review of efa9c5e3); not when Cargo
+/// cannot tell.
+pub fn edition_2024(file: &std::path::Path) -> bool {
+    super::editing::cargo_meta::package_edition(file).is_some_and(|e| e.parse::<u32>().is_ok_and(|y| y >= 2024))
 }
 
 #[cfg(test)]
