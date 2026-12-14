@@ -121,6 +121,15 @@ fn test_an_index_another_process_published_after_initialize_answers() {
     on_nested["params"]["textDocument"]["uri"] = json!(format!("file://{}", nested.join("src/lib.rs").display()));
     assert!(l.intercept(on_nested, &mut out).is_some());
     assert!(l.mr.roots().any(|r| r == nested), "the nested root's index was loaded too");
+
+    // And a workspace-wide request, which names no document.
+    let other = root.join("other");
+    package(&other);
+    l.gate.folders.add_root(&other);
+    publish_index(&other);
+    let symbols = json!({ "jsonrpc": "2.0", "id": 5, "method": "workspace/symbol", "params": { "query": "a" } });
+    assert!(l.intercept(symbols, &mut out).is_some());
+    assert!(l.mr.roots().any(|r| r == other), "loaded before `workspace/symbol`");
 }
 
 /// A nested workspace whose own index failed is not hidden by the outer one loaded.

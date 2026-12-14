@@ -90,12 +90,11 @@ fn refresh<W: Write>(
     super::dispatch::reload_changed_index(writer, lifecycle, mr, ov)
 }
 
-/// Whether the innermost root of the session holding `file` has no index loaded: a loaded outer workspace does not
-/// stand for a nested one (ocr review of the #51 fix).
-fn unloaded_root_of(file: &Path, gate: &Gate, mr: &super::MultiRootWorkspace, reindex: &super::reindex::Reindexer) -> bool {
-    let file = ridx_format::canonicalize_best_effort(file);
-    let innermost = gate.folders.roots().into_iter().chain(reindex.roots()).filter(|r| file.starts_with(r)).max_by_key(|r| r.as_os_str().len());
-    innermost.is_some_and(|root| !mr.all_workspaces().filter_map(|ws| ws.workspace_root()).any(|r| ridx_format::canonicalize_best_effort(r) == root))
+/// Whether a root of the session has no index loaded: a loaded outer workspace does not stand for a nested one, and a
+/// workspace-wide request (`workspace/symbol`) names no document (ocr reviews of the #51 fix).
+fn any_unloaded_root(gate: &Gate, mr: &super::MultiRootWorkspace, reindex: &super::reindex::Reindexer) -> bool {
+    let loaded: HashSet<PathBuf> = mr.all_workspaces().filter_map(|ws| ws.workspace_root()).map(ridx_format::canonicalize_best_effort).collect();
+    gate.folders.roots().into_iter().chain(reindex.roots()).any(|root| !loaded.contains(&root))
 }
 
 /// The server loop's turn for waiting requests: after `shutdown` they are answered `-32600`; otherwise the indexes are
@@ -192,13 +191,11 @@ pub(crate) fn intercept<W: Write>(
         super::protocol::send_response(writer, &json!({ "jsonrpc": "2.0", "id": msg["id"], "result": result }))?;
         return Ok(None);
     }
-    // A document of a root with no index loaded, whose index another process published after `initialize`, is answered
-    // from that index: prod-code #51, a second server started while the first index was written opened none, built none
-    // of its own (one was there by `initialized`), and answered `null` to each request on it. A stat per root.
-    if let Some(uri) = msg["params"]["textDocument"]["uri"].as_str() {
-        if unloaded_root_of(Path::new(&super::protocol::uri_to_path(uri)), gate, mr, &lifecycle.reindex) {
-            refresh(gate, writer, lifecycle, mr, ov)?;
-        }
+    // A root with no index loaded, whose index another process published after `initialize`, answers from that index:
+    // prod-code #51, a second server started while the first index was written opened none, built none of its own (one
+    // was there by `initialized`), and answered `null` to each request on it. A stat per root not loaded.
+    if any_unloaded_root(gate, mr, &lifecycle.reindex) {
+        refresh(gate, writer, lifecycle, mr, ov)?;
     }
     // An index published since the run failed (by `ridx index` run by hand) answers: the refusal is judged on the
     // indexes refreshed first (review of b3d0d293).
