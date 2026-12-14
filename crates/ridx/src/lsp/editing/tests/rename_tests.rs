@@ -239,10 +239,72 @@ fn test_rename_special_shorthand_lifetime_alias_and_keyword_refusal() {
     // 4. Module file rename detection (`pub mod sub_mod;`)
     let src_lines: Vec<&str> = src_text.lines().collect();
     let mod_ren = detect_module_file_rename(lib_str, &src_lines, 1, "sub_mod", "renamed_mod").expect("detects sub_mod.rs");
-    assert!(mod_ren.0.ends_with("/src/sub_mod.rs"));
-    assert!(mod_ren.1.ends_with("/src/renamed_mod.rs"));
+    assert_eq!(mod_ren.len(), 1, "{mod_ren:?}");
+    assert!(mod_ren[0].0.ends_with("/src/sub_mod.rs"));
+    assert!(mod_ren[0].1.ends_with("/src/renamed_mod.rs"));
 
     let _ = fs::remove_dir_all(&temp_dir);
+}
+
+/// Issue #40: renaming `foo` moved `foo.rs` and left `foo/inner.rs`, where `mod inner;` of the new `bar.rs` does not
+/// look. The directory moves with the file; a `foo/mod.rs` module moves as its directory; a name taken on disk refuses
+/// the rename.
+#[test]
+fn test_a_module_rename_moves_its_directory_of_submodules() {
+    use crate::lsp::editing::rename_unindexed::detect_module_file_rename;
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    fs::create_dir_all(src.join("foo")).unwrap();
+    fs::write(src.join("foo.rs"), "pub mod inner;\n").unwrap();
+    fs::write(src.join("foo/inner.rs"), "pub fn f() {}\n").unwrap();
+    let lib = src.join("lib.rs");
+    let lines = ["pub mod foo;", "pub mod dir_mod;"];
+    let moves = detect_module_file_rename(lib.to_str().unwrap(), &lines, 1, "foo", "bar").unwrap();
+    let tails: Vec<(String, String)> = moves.iter().map(|(o, n)| (o.rsplit("/src/").next().unwrap().to_string(), n.rsplit("/src/").next().unwrap().to_string())).collect();
+    assert_eq!(tails, [("foo.rs".to_string(), "bar.rs".to_string()), ("foo".to_string(), "bar".to_string())], "the file, then its directory");
+
+    fs::create_dir_all(src.join("dir_mod")).unwrap();
+    fs::write(src.join("dir_mod/mod.rs"), "").unwrap();
+    let moves = detect_module_file_rename(lib.to_str().unwrap(), &lines, 2, "dir_mod", "renamed").unwrap();
+    assert_eq!(moves.len(), 1);
+    assert!(moves[0].0.ends_with("/src/dir_mod") && moves[0].1.ends_with("/src/renamed"), "{moves:?}");
+
+    fs::create_dir_all(src.join("bar")).unwrap();
+    let refused = detect_module_file_rename(lib.to_str().unwrap(), &lines, 1, "foo", "bar").unwrap_err();
+    assert!(refused.contains("already exists"), "{refused}");
+
+    // ocr review of ca7f5901: the same name moves nothing; the other layout taken refuses; a module inside an inline
+    // module lies below it; a crate root of any name has its modules beside it.
+    assert_eq!(detect_module_file_rename(lib.to_str().unwrap(), &lines, 1, "foo", "foo").unwrap(), Vec::new());
+    fs::write(src.join("solo.rs"), "").unwrap();
+    fs::create_dir_all(src.join("other")).unwrap();
+    fs::write(src.join("other/mod.rs"), "").unwrap();
+    let solo = ["pub mod solo;"];
+    assert!(detect_module_file_rename(lib.to_str().unwrap(), &solo, 1, "solo", "other").unwrap_err().contains("already exists"));
+    fs::create_dir_all(src.join("outer")).unwrap();
+    fs::write(src.join("outer/deep.rs"), "").unwrap();
+    let inline = ["pub mod outer {", "    pub mod deep;", "}"];
+    let moves = detect_module_file_rename(lib.to_str().unwrap(), &inline, 2, "deep", "shallow").unwrap();
+    assert!(moves.len() == 1 && moves[0].0.ends_with("/src/outer/deep.rs") && moves[0].1.ends_with("/src/outer/shallow.rs"), "{moves:?}");
+    let gated = ["#[path = \"elsewhere\"]", "pub mod outer {", "    pub mod deep;", "}"];
+    // ocr review of 32e0e526: below a `#[path]` inline module the file is not known: refused, not renamed in text only;
+    // a declaration on the line its inline module opens is inside it.
+    assert!(detect_module_file_rename(lib.to_str().unwrap(), &gated, 3, "deep", "shallow").unwrap_err().contains("#[path]"));
+    let one_line = ["pub mod outer { pub mod deep;", "}"];
+    let moves = detect_module_file_rename(lib.to_str().unwrap(), &one_line, 1, "deep", "shallow").unwrap();
+    assert!(moves.len() == 1 && moves[0].0.ends_with("/src/outer/deep.rs"), "{moves:?}");
+
+    fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[[bin]]\nname = \"server\"\npath = \"src/server.rs\"\n").unwrap();
+    fs::write(src.join("server.rs"), "mod solo;\nfn main() {}\n").unwrap();
+    let moves = detect_module_file_rename(src.join("server.rs").to_str().unwrap(), &["mod solo;"], 1, "solo", "alone").unwrap();
+    assert!(moves.len() == 1 && moves[0].0.ends_with("/src/solo.rs"), "{moves:?}");
+    // Without Cargo's answer (a manifest it cannot read), a `src/bin` target is a root as Cargo would find it.
+    fs::write(dir.path().join("Cargo.toml"), "[package\n").unwrap();
+    fs::create_dir_all(src.join("bin")).unwrap();
+    fs::write(src.join("bin/tool.rs"), "mod helper;\nfn main() {}\n").unwrap();
+    fs::write(src.join("bin/helper.rs"), "").unwrap();
+    let moves = detect_module_file_rename(src.join("bin/tool.rs").to_str().unwrap(), &["mod helper;"], 1, "helper", "aid").unwrap();
+    assert!(moves.len() == 1 && moves[0].0.ends_with("/src/bin/helper.rs"), "{moves:?}");
 }
 
 #[test]
