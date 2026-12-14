@@ -263,8 +263,9 @@ fn test_an_expr_fragment_and_an_edited_buffer() {
     // ocr review of 4752ea2d: a block-like expression, and a comparison after a turbofish, are not whole.
     assert!(!is_atomic("if c { 1 } else { 2 }") && !is_atomic("match x { _ => 1 }") && !is_atomic("f::<u8>() > x"));
     assert!(is_atomic("f::<Vec<u8>>()") && is_atomic("g::<fn() -> u8>()") && is_atomic("iffy") && is_atomic("a.b::<T>()"));
-    // prod-code #49: a block is one operand, `const { 7 }` of edition 2024 too.
-    assert!(is_atomic("const { 7 }") && is_atomic("unsafe { f() }") && is_atomic("{ 7 }") && is_atomic("async { 1 }"));
+    // prod-code #49: to expandMacro a block is one operand, `const { 7 }` of edition 2024 too, unless the expansion opens
+    // with it; inlining a macro, whose text must compile wherever the call stands, still takes none.
+    assert!(!is_atomic("const { 7 }") && !is_atomic("{ 7 }"));
     let block = saved.replace("choose!(1)", "choose!(const { 7 })");
     assert_eq!(expand_macro_at(&block, &file, at(&block), &ws, false), None, "`const {{ 7 }} + 10` ends a statement after the block");
     let alone =

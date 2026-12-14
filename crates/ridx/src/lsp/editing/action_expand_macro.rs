@@ -255,17 +255,27 @@ pub fn expand_macro_at(doc: &str, file: &str, cursor: usize, ws: &WorkspaceIndex
     }
     let (def_text, def_crate) = definition(doc, &tree, file, name_tok.start as usize, ridx_syntax::sema_fn::norm_ident(name), name_at > 0, ws, edited)?;
     let def = MacroRulesDef::parse_body(&def_text)?;
+    let mut blocks: Vec<Vec<String>> = Vec::new();
     match fragments_faithful(&def_text) {
         Fragments::Faithful => {}
         // An `expr` (`ty`, `path`, `literal`) fragment keeps its argument whole (`$x + 10` of `1 + 2` is `(1 + 2) + 10`),
         // which the text keeps only for an argument that is whole already (issue #41): each one the matcher binds, its
         // own delimiters stripped (`(($x:expr))` of `((1 + 2))` binds `1 + 2`: ocr review of 497ad33f).
-        Fragments::Grouped
-            if def.bound_fragments(&doc[open + 1..close - 1])?.iter().filter(|(grouped, _)| *grouped).all(|(_, text)| {
+        // A block (`const { 7 }`) is one operand too, unless the expansion opens with it (below: prod-code #49).
+        Fragments::Grouped => {
+            let bound = def.bound_fragments(&doc[open + 1..close - 1])?;
+            for (_, text) in bound.iter().filter(|(grouped, _)| *grouped) {
                 let masked = mask_comments_and_strings(text);
                 let trimmed = masked.trim();
-                trimmed.is_empty() || super::action_inline_macro_text::is_atomic(trimmed)
-            }) => {}
+                if trimmed.is_empty() || super::action_inline_macro_text::is_atomic(trimmed) {
+                    continue;
+                }
+                if !is_block(trimmed) {
+                    return None;
+                }
+                blocks.push(significant(text));
+            }
+        }
         _ => return None,
     }
     // The path as its significant tokens spell it (`crate /* c */ ::m!` is `crate::`: review of 94c450dc).
@@ -275,17 +285,28 @@ pub fn expand_macro_at(doc: &str, file: &str, cursor: usize, ws: &WorkspaceIndex
     // Fully expanded: no call `name!(..)` left, `r#name!` included; `a != b` is none.
     let toks: Vec<_> = ridx_syntax::lex(&expansion).into_iter().filter(|t| !t.is_trivia()).collect();
     let calls_again = toks.windows(3).any(|w| matches!(w[0].kind, T::Ident | T::RawIdent) && w[1].kind == T::Bang && matches!(w[2].kind, T::LParen | T::LBracket | T::LBrace));
-    // A block (`{ 7 }`, `const { 7 }`) that opens the expansion with more after it ends a statement where the call is
-    // one: `{ 7 } + 1` is not `m!({ 7 })` (ocr review of the #49 fix).
-    let keyword = |i: usize| toks.get(i).is_some_and(|t| matches!(t.text(&expansion), "const" | "unsafe" | "async" | "move"));
-    let open_at = (0..3).find(|&i| !keyword(i)).filter(|&i| toks.get(i).is_some_and(|t| t.kind == T::LBrace));
-    let block_then_more = open_at.is_some_and(|start| {
-        let mut depth = 0i32;
-        let close = toks[start..].iter().position(|t| {
-            depth += i32::from(matches!(t.kind, T::LBrace | T::LParen | T::LBracket)) - i32::from(matches!(t.kind, T::RBrace | T::RParen | T::RBracket));
-            depth == 0
-        });
-        close.is_some_and(|c| start + c + 1 < toks.len())
-    });
+    // A block fragment that opens the expansion with more after it ends a statement where the call is one: `{ 7 } + 1`
+    // is not `m!({ 7 })` (ocr reviews of the #49 fix). A transcriber's own block statements are not fragments.
+    let spelled: Vec<String> = toks.iter().map(|t| t.text(&expansion).to_string()).collect();
+    let block_then_more = blocks.iter().any(|b| spelled.len() > b.len() && spelled[..b.len()] == b[..]);
     (!expansion.is_empty() && !calls_again && !block_then_more).then(|| (name.to_string(), expansion))
+}
+
+/// Whether `expr` is one block expression: `{ … }`, or `const`, `unsafe`, `async` (`move`) before one.
+fn is_block(expr: &str) -> bool {
+    let toks = significant(expr);
+    let start = toks.iter().position(|t| !matches!(t.as_str(), "const" | "unsafe" | "async" | "move")).unwrap_or(toks.len());
+    if start > 2 || toks.get(start).map(String::as_str) != Some("{") {
+        return false;
+    }
+    let mut depth = 0i32;
+    toks[start..].iter().position(|t| {
+        depth += i32::from(matches!(t.as_str(), "{" | "(" | "[")) - i32::from(matches!(t.as_str(), "}" | ")" | "]"));
+        depth == 0
+    }) == Some(toks.len() - start - 1)
+}
+
+/// The significant tokens of `text`, as spelled.
+fn significant(text: &str) -> Vec<String> {
+    ridx_syntax::lex(text).into_iter().filter(|t| !t.is_trivia()).map(|t| t.text(text).to_string()).collect()
 }
