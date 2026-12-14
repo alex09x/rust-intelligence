@@ -127,12 +127,16 @@ pub(crate) fn container_path(path: &str, crate_name: &str, crate_root: bool, is_
     let segments = path_segments(path);
     let Some((_, holders)) = segments.split_last() else { return crate_name.to_string() };
     let mut out: Vec<String> = Vec::new();
+    // Whether the holder is an impl's type, which may name another crate's (`alloc::vec::Vec`); a module path of the
+    // crate never does, though a module may share a crate's name (ocr review of 34f2560d).
+    let mut impl_type = false;
     for seg in holders {
         let seg = seg.trim();
         if seg.starts_with('<') {
             // `<Foo as Bar>`: the type's own full path; `<T>`, a generic list only: nothing.
             if let Some(ty) = qualified_self_type(seg) {
                 out = vec![path_without_generics(ty).into_owned()];
+                impl_type = true;
             }
             continue;
         }
@@ -147,7 +151,7 @@ pub(crate) fn container_path(path: &str, crate_name: &str, crate_root: bool, is_
     // `alloc::vec::Vec`) is kept.
     let krate = crate_name.replace('-', "_");
     let first = joined.trim_start_matches("::").split("::").next().unwrap_or("");
-    if first == krate || first == "crate" || krate.is_empty() || is_crate(first) {
+    if first == krate || first == "crate" || krate.is_empty() || (impl_type && is_crate(first)) {
         joined.replacen("crate::", &format!("{krate}::"), usize::from(first == "crate" && !krate.is_empty()))
     } else {
         format!("{krate}::{joined}")

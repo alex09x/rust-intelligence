@@ -330,6 +330,8 @@ fn test_container_path_is_the_full_owner() {
     }
     assert_eq!(container_path("qualified_fixture", "qualified_fixture", true, known), "", "a crate root has no owner");
     assert_eq!(container_path("core::option::Option", "core", false, known), "core::option");
+    // A module of the crate named as another crate is still the crate's (ocr review of 34f2560d).
+    assert_eq!(container_path("std::io::f", "qualified_fixture", false, known), "qualified_fixture::std::io");
 }
 
 /// Issue #47: two items of one name on one line (`pub mod one { … fn twin() {} } pub mod two { … fn twin() {} }`) are
