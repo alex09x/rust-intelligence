@@ -237,8 +237,9 @@ impl WorkspaceIndex {
         self.modules_of_file_in(idx, file_path).into_iter().next()
     }
 
-    /// The modules the crate of reader `idx` makes of `file_path`: the shallowest parents of its module-level items,
-    /// each once, in the order the index holds them.
+    /// The modules the crate of reader `idx` makes of `file_path`: the parents of its module-level items that are no
+    /// inline module of another (`a::tests` of `a`), each once, shallowest first. A file included at two depths (`a`
+    /// and `outer::b`) is both (ocr review of 5bc919ae).
     fn modules_of_file_in(&self, idx: usize, file_path: &str) -> Vec<String> {
         use crate::format::DefKind;
         let reader = &self.readers[idx];
@@ -246,7 +247,7 @@ impl WorkspaceIndex {
         let Some(fid) = self.target_file_id_for_reader(idx, file_path) else { return Vec::new() };
         let defs = reader.definitions();
         let depth = |p: &str| p.matches("::").count() + usize::from(!p.is_empty());
-        let mut best: Vec<String> = Vec::new();
+        let mut parents: Vec<String> = Vec::new();
         for &(_, _, def_idx) in self.unit_match.defs_in_file_up_to(idx, fid, u32::MAX) {
             let Some(def) = defs.get(def_idx as usize) else { continue };
             let module_level = matches!(
@@ -259,17 +260,30 @@ impl WorkspaceIndex {
             let path = reader.get_str(def.path_offset());
             let rel = path.strip_prefix(cname).and_then(|r| r.strip_prefix("::")).unwrap_or(path);
             let parent = rel.rsplit_once("::").map_or("", |(p, _)| p);
-            if parent.contains(['<', ' ']) {
+            if parent.contains(['<', ' ']) || parents.iter().any(|p| p == parent) {
                 continue;
             }
-            match best.first().map(|b| depth(b)) {
-                Some(d) if depth(parent) > d => {}
-                Some(d) if depth(parent) == d => {
-                    if !best.iter().any(|b| b == parent) {
-                        best.push(parent.to_string());
-                    }
+            parents.push(parent.to_string());
+        }
+        parents.sort_by_key(|p| depth(p));
+        let mut best: Vec<String> = Vec::new();
+        for p in parents {
+            let inline = best.iter().any(|b| b.is_empty() || p.strip_prefix(b.as_str()).is_some_and(|r| r.starts_with("::")));
+            if !inline {
+                best.push(p);
+            }
+        }
+        if best.is_empty() {
+            // A module with no item of its own (only `use`s, or nothing): the module its place names, when the crate
+            // declares a module there (ocr review of 5bc919ae).
+            let full = self.module_path_for_reader(idx, file_path).unwrap_or_default();
+            let rel = if full == cname { Some(String::new()) } else { full.strip_prefix(cname).and_then(|r| r.strip_prefix("::")).map(str::to_string) };
+            if let Some(rel) = rel {
+                let rel_of = |p: &str| p.strip_prefix(cname).and_then(|r| r.strip_prefix("::")).unwrap_or(p).to_string();
+                let declared = rel.is_empty() || defs.iter().any(|d| DefKind::from(d.kind) == DefKind::Mod && rel_of(reader.get_str(d.path_offset())) == rel);
+                if declared {
+                    best.push(rel);
                 }
-                _ => best = vec![parent.to_string()],
             }
         }
         best

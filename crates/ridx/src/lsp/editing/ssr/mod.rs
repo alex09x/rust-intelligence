@@ -83,6 +83,9 @@ pub(crate) fn structural_replace(msg: &Value, ws: Option<&WorkspaceIndex>, ov: &
         for (name, method) in names(&r.pat, r.pat_root) {
             targets.of(&name, method).map_err(LspError::invalid_params)?;
         }
+        for (name, _) in names(&r.rep, r.rep_root).into_iter().filter(|(_, method)| !method) {
+            targets.of_replacement(&name).map_err(LspError::invalid_params)?;
+        }
     }
     // A source names every identifier of the pattern a match must spell as the pattern does, or it holds no match: a
     // path's qualifiers may be spelled otherwise (`f` for `longmod::f`: review of f193e5be).
@@ -257,8 +260,28 @@ impl Run<'_, '_, '_> {
                 edits.push((rep.range(id), if prec < needs { format!("({text})") } else { text }));
             } else if rep.kind(id) == K::Path && rep.parent(id).is_none_or(|p| rep.kind(p) != K::Path) && !rep.descendants(id).any(|d| rep.kind(d) == K::GenericArgList) {
                 let spelled = rule::segments(rep, id);
-                if let Some(n) = bound.names.iter().find(|n| !n.method && n.pattern == spelled && n.written != n.pattern) {
-                    edits.push((rep.range(id), n.written.clone()));
+                if let Some(n) = bound.names.iter().find(|n| !n.method && n.pattern == spelled) {
+                    if n.written != n.pattern {
+                        edits.push((rep.range(id), n.written.clone()));
+                    }
+                } else if rep.parent(id).is_none_or(|p| rule::placeholder_of(rep, p).is_none()) {
+                    // A path only the replacement writes names here what it names in the context, or it is written from
+                    // the crate root: `new` of `old($x) ==>> new($x)` may name nothing, or another `new`, in this file
+                    // (ocr review of 5bc919ae).
+                    if let Some(target) = self.targets.of_replacement(&spelled).map_err(LspError::invalid_params)? {
+                        if !self.fresh {
+                            return Err(LspError::invalid_params(format!(
+                                "{} changed since it was indexed, so what `{spelled}` names in it is not known: save it and let the index catch up",
+                                self.file
+                            )));
+                        }
+                        if !resolve::named_in(self.ws, self.file, self.tree.src, &spelled, &target) {
+                            let absolute = target
+                                .absolute(self.ws.crate_name_for_file(self.file))
+                                .ok_or_else(|| LspError::invalid_params(format!("`{spelled}` of the replacement cannot be named from {}: qualify it", self.file)))?;
+                            edits.push((rep.range(id), absolute));
+                        }
+                    }
                 }
             }
         }

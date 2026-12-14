@@ -59,6 +59,10 @@ fn test_rules_parse_or_say_why_not() {
     assert!(Rule::parse("f($x) ==>> ???").unwrap_err().contains("replacement"));
     assert!(Rule::parse("1 ==>> \"$\"").is_ok());
     assert!(Rule::parse("f(\"$x\") ==>> g()").is_ok(), "no placeholder in a string");
+    // ocr review of 5bc919ae: the separator and a constraint in a literal are text.
+    let quoted = Rule::parse("foo(\"==>>\") ==>> bar()").unwrap();
+    assert_eq!(quoted.readings[0].pattern.source.matches("==>>").count(), 1, "{quoted:?}");
+    assert!(Rule::parse("1 ==>> \"${value}\"").is_ok());
     let both = Rule::parse("&$t ==>> $t").unwrap();
     assert_eq!(both.readings.iter().map(|r| r.shape).collect::<Vec<_>>(), [Shape::Expr, Shape::Type]);
 }
@@ -107,6 +111,8 @@ fn test_a_file_mounted_twice_has_no_one_module_path() {
         (3, "/w/src/plain.rs", "plain::h", ridx_format::DefKind::Fn),
         (4, "/w/src/plain.rs", "plain::tests", ridx_format::DefKind::Mod),
         (5, "/w/src/plain.rs", "plain::tests::t", ridx_format::DefKind::Fn),
+        (6, "/w/src/deep.rs", "a::k", ridx_format::DefKind::Fn),
+        (7, "/w/src/deep.rs", "outer::b::k", ridx_format::DefKind::Fn),
     ] {
         w.add_definition(ridx_format::RawDefinition {
             def_id: id,
@@ -129,4 +135,7 @@ fn test_a_file_mounted_twice_has_no_one_module_path() {
     let two = crate::lsp::ridx_methods::module_path(Some(&ws), "/w/src/two.rs").unwrap_err();
     assert!(format!("{two:?}").contains("`c::x`, `c::y`"), "{two:?}");
     assert_eq!(crate::lsp::ridx_methods::module_path(Some(&ws), "/w/src/plain.rs").unwrap(), "c::plain");
+    // ocr review of 5bc919ae: mounted at two depths, `a` and `outer::b`, it is two modules too.
+    let deep = crate::lsp::ridx_methods::module_path(Some(&ws), "/w/src/deep.rs").unwrap_err();
+    assert!(format!("{deep:?}").contains("`c::a`, `c::outer::b`"), "{deep:?}");
 }

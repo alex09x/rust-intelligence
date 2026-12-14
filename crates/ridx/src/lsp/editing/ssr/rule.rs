@@ -76,7 +76,21 @@ pub(crate) struct Rule {
 impl Rule {
     /// The rule `text`, or why it is not one.
     pub(crate) fn parse(text: &str) -> Result<Rule, String> {
-        let (pattern, replacement) = text.split_once("==>>").ok_or("A structural rule is `pattern ==>> replacement`")?;
+        // The separator outside literals and comments: `foo("==>>") ==>> bar()` (ocr review of 5bc919ae), as punctuation
+        // tokens with nothing between them.
+        let toks = ridx_syntax::lex(text);
+        let sep = (0..toks.len())
+            .find_map(|i| {
+                let mut spelled = String::new();
+                let mut j = i;
+                while j < toks.len() && spelled.len() < 4 && (j == i || toks[j].start == toks[j - 1].end) && !toks[j].is_trivia() {
+                    spelled.push_str(toks[j].text(text));
+                    j += 1;
+                }
+                (spelled == "==>>" && toks[i].text(text).starts_with('=')).then(|| (toks[i].start as usize, toks[j - 1].end as usize))
+            })
+            .ok_or("A structural rule is `pattern ==>> replacement`")?;
+        let (pattern, replacement) = (&text[..sep.0], &text[sep.1..]);
         let (pattern, replacement) = (pattern.trim(), replacement.trim());
         if pattern.is_empty() {
             return Err("The rule's pattern is empty".into());
@@ -128,10 +142,11 @@ pub(crate) fn placeholder_of<'p>(tree: &'p SyntaxTree, id: NodeId) -> Option<&'p
 /// `text` with each `$name` outside literals and comments spelled as an identifier, and the names in order of
 /// first use (review of f193e5be: `1 ==>> "$"` is a rule).
 fn spell(text: &str) -> Result<(String, Vec<String>), String> {
-    if text.contains("${") {
+    let toks = ridx_syntax::lex(text);
+    // A constraint is `$` before `{` in the code, not in a literal: `1 ==>> "${value}"` is a rule (ocr review of 5bc919ae).
+    if toks.windows(2).any(|w| w[0].kind == T::Dollar && w[1].kind == T::LBrace && w[0].end == w[1].start) {
         return Err("Placeholder constraints (`${name:...}`) are not supported: use `$name`".into());
     }
-    let toks = ridx_syntax::lex(text);
     let mut out = String::with_capacity(text.len());
     let mut names: Vec<String> = Vec::new();
     let mut at = 0;

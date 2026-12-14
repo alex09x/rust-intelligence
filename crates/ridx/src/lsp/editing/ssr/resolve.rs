@@ -19,15 +19,48 @@ use std::path::Path;
 
 /// One definition: its path, for messages, and what tells it from another of the same path (two versions of a
 /// dependency: review of f193e5be), the file and place it is declared at.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug)]
 pub(crate) struct Target {
     pub path: String,
     id: String,
+    /// The crate declaring it, as a path names it (`my_dep`), and whether it is a dependency, whose paths the index
+    /// keeps with the crate first (`my_dep::a::f`; a workspace crate's are relative to it, `a::f`), when known.
+    krate: Option<(String, bool)>,
+}
+
+// One definition is one place, whichever lookup found it and its crate.
+impl PartialEq for Target {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.path, &self.id) == (&other.path, &other.id)
+    }
+}
+impl Eq for Target {}
+impl PartialOrd for Target {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Target {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (&self.path, &self.id).cmp(&(&other.path, &other.id))
+    }
 }
 
 impl Target {
-    fn new(path: &str, file: &Path, line: u32, col: u32) -> Target {
-        Target { path: path.to_string(), id: format!("{}:{line}:{col}", ridx_format::canonicalize_best_effort(file).display()) }
+    fn new(ws: &WorkspaceIndex, path: &str, file: &Path, line: u32, col: u32) -> Target {
+        let id = format!("{}:{line}:{col}", ridx_format::canonicalize_best_effort(file).display());
+        let f = file.to_string_lossy();
+        let idx = ws.reader_index_for_file(&f).or_else(|| ws.candidate_reader_indices_for_file(&f).into_iter().next());
+        let krate = idx.and_then(|i| Some((ws.readers().get(i)?.crate_name().replace('-', "_"), ws.is_reader_dependency(i))));
+        Target { path: path.to_string(), id, krate }
+    }
+
+    /// The path naming it from anywhere in a file of the crate `from`: `crate::a::f` there, `::dep::a::f` elsewhere.
+    pub(crate) fn absolute(&self, from: Option<&str>) -> Option<String> {
+        let (krate, dep) = self.krate.as_ref()?;
+        let krate = krate.as_str();
+        let rel = if *dep { self.path.strip_prefix(krate)?.strip_prefix("::")? } else { self.path.as_str() };
+        Some(if from.map(|f| f.replace('-', "_")).as_deref() == Some(krate) { format!("crate::{rel}") } else { format!("::{krate}::{rel}") })
     }
 }
 
@@ -38,7 +71,7 @@ pub(crate) fn definition_at(ws: &WorkspaceIndex, file: &str, text: &str, at: usi
     let line = text[..at].matches('\n').count() as u32 + 1;
     let col = text[line_start..at].chars().count() as u32 + 1;
     let d = ws.find_definition_at(file, line, col)?;
-    (d.kind != DefKind::Local).then(|| Target::new(d.path, &d.resolved_path(), d.start_line, d.start_col))
+    (d.kind != DefKind::Local).then(|| Target::new(ws, d.path, &d.resolved_path(), d.start_line, d.start_col))
 }
 
 /// What each name of the pattern resolves to, worked out once per rule.
@@ -59,23 +92,41 @@ impl<'a> Targets<'a> {
     /// `unwrap` of every type, as rust-analyzer's does); `Err` for a path that names nothing, or several things
     /// nothing tells apart.
     pub(crate) fn of(&mut self, name: &str, method: bool) -> Result<Option<Target>, String> {
-        let key = (name.to_string(), method);
-        if let Some(t) = self.known.get(&key) {
-            return t.clone();
+        match self.lookup(name, method)? {
+            None if !method && !Self::primitive(name) => Err(format!("`{name}` of the pattern resolves to nothing the index holds; write it as the context file can name it")),
+            found => Ok(found),
         }
-        // A primitive type (`u8` of `Vec<u8>`) is no item of the index: matched by its name.
+    }
+
+    /// What a path only the replacement writes names, resolved as the pattern's are; `Ok(None)` for one naming nothing
+    /// the index holds, left as written (ocr review of 5bc919ae).
+    pub(crate) fn of_replacement(&mut self, name: &str) -> Result<Option<Target>, String> {
+        self.lookup(name, false)
+    }
+
+    /// A primitive type (`u8` of `Vec<u8>`) is no item of the index: matched by its name.
+    fn primitive(name: &str) -> bool {
         const PRIMITIVES: &[&str] = &[
             "bool", "char", "str", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f16", "f32", "f64", "f128", "Self", "self", "super",
             "crate",
         ];
-        if !method && PRIMITIVES.contains(&name) {
+        PRIMITIVES.contains(&name)
+    }
+
+    /// What `name` resolves to, `Ok(None)` for nothing, worked out once.
+    fn lookup(&mut self, name: &str, method: bool) -> Result<Option<Target>, String> {
+        let key = (name.to_string(), method);
+        if let Some(t) = self.known.get(&key) {
+            return t.clone();
+        }
+        if !method && Self::primitive(name) {
             return Ok(None);
         }
         let found = match self.in_context(name, method) {
             Ok(Some(t)) => Ok(Some(t)),
             Err(e) => Err(e),
             Ok(None) if method => Ok(None),
-            Ok(None) => self.by_name(name).map(Some),
+            Ok(None) => self.by_name(name),
         };
         self.known.insert(key, found.clone());
         found
@@ -118,7 +169,7 @@ impl<'a> Targets<'a> {
     }
 
     /// The one definition of the workspace and its dependencies whose path ends as `name` does.
-    fn by_name(&self, name: &str) -> Result<Target, String> {
+    fn by_name(&self, name: &str) -> Result<Option<Target>, String> {
         let last = name.rsplit("::").next().unwrap_or(name);
         let bare = name.trim_start_matches("crate::").trim_start_matches("::");
         let tail = format!("::{bare}");
@@ -128,13 +179,13 @@ impl<'a> Targets<'a> {
             .search_symbols(last)
             .iter()
             .filter(|s| s.name == last && (s.path == bare || s.path.ends_with(&tail)))
-            .map(|s| Target::new(s.path, &s.resolved_path(), s.span.start_line(), s.span.start_col()))
+            .map(|s| Target::new(self.ws, s.path, &s.resolved_path(), s.span.start_line(), s.span.start_col()))
             .collect();
         found.sort();
         found.dedup();
         match found.as_slice() {
-            [one] => Ok(one.clone()),
-            [] => Err(format!("`{name}` of the pattern resolves to nothing the index holds; write it as the context file can name it")),
+            [one] => Ok(Some(one.clone())),
+            [] => Ok(None),
             many => Err(format!(
                 "`{name}` of the pattern names {} items ({}); give a context file that names it, or qualify it",
                 many.len(),
@@ -142,4 +193,15 @@ impl<'a> Targets<'a> {
             )),
         }
     }
+}
+
+/// Whether `text`, the text of `file` as indexed, names `target` as `name` somewhere: a path spelled so that resolves to
+/// it.
+pub(crate) fn named_in(ws: &WorkspaceIndex, file: &str, text: &str, name: &str, target: &Target) -> bool {
+    let tree = parse(text);
+    let named = tree.descendants(tree.root()).filter(|&id| tree.kind(id) == K::Path && super::rule::segments(&tree, id) == name).any(|id| {
+        let Some(seg) = tree.children(id).filter(|&c| tree.kind(c) == K::PathSegment).last() else { return false };
+        tree.own_tokens(seg).find(|(_, t)| matches!(t.kind, T::Ident | T::RawIdent)).is_some_and(|(_, t)| definition_at(ws, file, text, t.start as usize).as_ref() == Some(target))
+    });
+    named
 }
