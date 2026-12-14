@@ -107,7 +107,19 @@ fn run(manifest: &Path) -> Option<Value> {
 fn declared_edition(manifest: &Path) -> Option<String> {
     let text = std::fs::read_to_string(manifest).ok()?;
     let mut table = String::new();
+    // A multiline string's lines are no keys (`description = """ … edition = "2015" … """`: ocr review of the #41 fix).
+    let mut open: Option<&str> = None;
     for line in text.lines() {
+        if let Some(delim) = open {
+            if line.contains(delim) {
+                open = None;
+            }
+            continue;
+        }
+        if let Some(delim) = ["\"\"\"", "'''"].into_iter().find(|d| line.matches(d).count() % 2 == 1) {
+            open = Some(delim);
+            continue;
+        }
         let line = line.split('#').next().unwrap_or("").trim();
         if let Some(header) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             table = header.trim().to_string();

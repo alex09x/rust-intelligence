@@ -295,6 +295,9 @@ fn test_gen_is_a_keyword_in_edition_2024() {
     std::fs::write(unread.join("Cargo.toml"), "[package]\nname = \"unread\"\nversion = \"0.1.0\"\nedition = \"2024\" # current\n\n[lib]\npath = 5\n").unwrap();
     assert!(edition_2024(&unread.join("src/lib.rs")), "written in `[package]`");
     assert!(edition_2024(&unread.join("src/lib.rs")), "and with the failure kept");
+    let described = "[package]\nname = \"unread\"\ndescription = \"\"\"\nedition = \"2015\"\n\"\"\"\nedition = \"2024\"\n\n[lib]\npath = 5\n";
+    std::fs::write(unread.join("Cargo.toml"), described).unwrap();
+    assert!(edition_2024(&unread.join("src/lib.rs")), "not a line of a multiline string");
     std::fs::write(unread.join("Cargo.toml"), "package.name = \"unread\"\npackage.edition = '2024'\n\n[lib]\npath = 5\n").unwrap();
     assert!(edition_2024(&unread.join("src/lib.rs")), "dotted");
     std::fs::write(unread.join("Cargo.toml"), "[package]\nname = \"unread\"\nedition.workspace = true\n\n[lib]\npath = 5\n").unwrap();
