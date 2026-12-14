@@ -275,5 +275,17 @@ pub fn expand_macro_at(doc: &str, file: &str, cursor: usize, ws: &WorkspaceIndex
     // Fully expanded: no call `name!(..)` left, `r#name!` included; `a != b` is none.
     let toks: Vec<_> = ridx_syntax::lex(&expansion).into_iter().filter(|t| !t.is_trivia()).collect();
     let calls_again = toks.windows(3).any(|w| matches!(w[0].kind, T::Ident | T::RawIdent) && w[1].kind == T::Bang && matches!(w[2].kind, T::LParen | T::LBracket | T::LBrace));
-    (!expansion.is_empty() && !calls_again).then(|| (name.to_string(), expansion))
+    // A block (`{ 7 }`, `const { 7 }`) that opens the expansion with more after it ends a statement where the call is
+    // one: `{ 7 } + 1` is not `m!({ 7 })` (ocr review of the #49 fix).
+    let keyword = |i: usize| toks.get(i).is_some_and(|t| matches!(t.text(&expansion), "const" | "unsafe" | "async" | "move"));
+    let open_at = (0..3).find(|&i| !keyword(i)).filter(|&i| toks.get(i).is_some_and(|t| t.kind == T::LBrace));
+    let block_then_more = open_at.is_some_and(|start| {
+        let mut depth = 0i32;
+        let close = toks[start..].iter().position(|t| {
+            depth += i32::from(matches!(t.kind, T::LBrace | T::LParen | T::LBracket)) - i32::from(matches!(t.kind, T::RBrace | T::RParen | T::RBracket));
+            depth == 0
+        });
+        close.is_some_and(|c| start + c + 1 < toks.len())
+    });
+    (!expansion.is_empty() && !calls_again && !block_then_more).then(|| (name.to_string(), expansion))
 }

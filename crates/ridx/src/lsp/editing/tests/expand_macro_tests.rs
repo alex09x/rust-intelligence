@@ -266,7 +266,13 @@ fn test_an_expr_fragment_and_an_edited_buffer() {
     // prod-code #49: a block is one operand, `const { 7 }` of edition 2024 too.
     assert!(is_atomic("const { 7 }") && is_atomic("unsafe { f() }") && is_atomic("{ 7 }") && is_atomic("async { 1 }"));
     let block = saved.replace("choose!(1)", "choose!(const { 7 })");
-    assert_eq!(expand_macro_at(&block, &file, at(&block), &ws, false), Some(("choose".to_string(), "const { 7 } + 10".to_string())));
+    assert_eq!(expand_macro_at(&block, &file, at(&block), &ws, false), None, "`const {{ 7 }} + 10` ends a statement after the block");
+    let alone =
+        "macro_rules! same {\n    ($x:expr) => { $x };\n}\nmacro_rules! tail {\n    ($x:expr) => { 1 + $x };\n}\npub fn g() -> i32 { same!(const { 7 }) + tail!(unsafe { 2 }) }\n";
+    let (_b, bfile, bws) = indexed(alone, &[("same", 1), ("tail", 4)]);
+    let call = |s: &str| expand_macro_at(alone, &bfile, alone.find(s).unwrap(), &bws, false);
+    assert_eq!(call("same!("), Some(("same".to_string(), "const { 7 }".to_string())));
+    assert_eq!(call("tail!("), Some(("tail".to_string(), "1 + unsafe { 2 }".to_string())));
     // prod-code (m=26516): an `expr` in a type's array length, a `ty` that is a name.
     let more = "macro_rules! cap {\n    ($n:expr) => { [usize; $n] };\n}\nmacro_rules! identity {\n    ($ty:ty) => { ($ty, [u8; { let A = 1; A }]) };\n}\nconst N: usize = 2;\npub struct A;\npub fn f(_: cap!(N), _: identity!(A), _: identity!(dyn Fn() + Send)) {}\n";
     let (_m, mfile, mws) = indexed(more, &[("cap", 1), ("identity", 4)]);
