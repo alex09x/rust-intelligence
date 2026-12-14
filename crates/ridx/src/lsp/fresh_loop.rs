@@ -74,7 +74,7 @@ fn refresh<W: Write>(
     mr: &mut super::MultiRootWorkspace,
     ov: &mut crate::overlay::OverlayManager,
 ) -> io::Result<()> {
-    let loaded: HashSet<PathBuf> = mr.all_workspaces().filter_map(|ws| ws.workspace_root()).map(ridx_format::canonicalize_best_effort).collect();
+    let loaded: HashSet<PathBuf> = mr.roots().map(ridx_format::canonicalize_best_effort).collect();
     let mut added = false;
     for root in gate.folders.roots().into_iter().chain(lifecycle.reindex.roots()) {
         if !loaded.contains(&root) && root.join("target/ridx/ridx_manifest.json").is_file() && mr.add_root(root.clone()) {
@@ -93,7 +93,7 @@ fn refresh<W: Write>(
 /// Whether a root of the session has no index loaded: a loaded outer workspace does not stand for a nested one, and a
 /// workspace-wide request (`workspace/symbol`) names no document (ocr reviews of the #51 fix).
 fn any_unloaded_root(gate: &Gate, mr: &super::MultiRootWorkspace, reindex: &super::reindex::Reindexer) -> bool {
-    let loaded: HashSet<PathBuf> = mr.all_workspaces().filter_map(|ws| ws.workspace_root()).map(ridx_format::canonicalize_best_effort).collect();
+    let loaded: HashSet<PathBuf> = mr.roots().map(ridx_format::canonicalize_best_effort).collect();
     gate.folders.roots().into_iter().chain(reindex.roots()).any(|root| !loaded.contains(&root))
 }
 
