@@ -9,10 +9,10 @@
  */
 
 //! A structural rule, `pattern ==>> replacement`, as rust-analyzer writes it: `$name` is a placeholder the pattern
-//! binds to a whole expression (or type) and the replacement uses. The pattern is parsed as Rust, with each
-//! placeholder spelled as an identifier the parser takes for a path.
+//! binds to a whole expression (or type) and the replacement uses. Both sides are parsed as Rust, with each
+//! placeholder spelled as an identifier the parser takes for a path; a `$` in a literal or a comment is text.
 
-use ridx_syntax::{parse, NodeId, SyntaxKind as K, SyntaxTree};
+use ridx_syntax::{parse, NodeId, SyntaxKind as K, SyntaxTree, TokenKind as T};
 
 /// The identifier a placeholder `$name` is parsed as.
 const PREFIX: &str = "__ridx_ph_";
@@ -24,14 +24,53 @@ pub(crate) enum Shape {
     Type,
 }
 
-/// A rule parsed: the pattern's Rust source (wrapped so it parses), the byte range of the pattern in it, its shape,
-/// and the replacement as written.
-#[derive(Debug)]
-pub(crate) struct Rule {
+/// Rust source wrapped so a fragment of one shape parses, and the fragment's byte range in it.
+#[derive(Debug, Clone)]
+pub(crate) struct Fragment {
     pub source: String,
     pub at: std::ops::Range<usize>,
+}
+
+impl Fragment {
+    fn new(shape: Shape, spelled: &str) -> Fragment {
+        let (before, after) = match shape {
+            Shape::Expr => ("fn __ridx_ssr() {\n", "\n;}\n"),
+            Shape::Type => ("type __RidxSsr = ", ";\n"),
+        };
+        Fragment { source: format!("{before}{spelled}{after}"), at: before.len()..before.len() + spelled.len() }
+    }
+
+    /// The fragment's node in `tree` (the tree of [`Fragment::source`]), when it parses whole as one `shape`.
+    pub(crate) fn root(&self, tree: &SyntaxTree, shape: Shape) -> Option<NodeId> {
+        let wanted = |k: K| match shape {
+            Shape::Expr => k.is_expr(),
+            Shape::Type => k.is_type(),
+        };
+        tree.descendants(tree.root()).find(|&n| wanted(tree.kind(n)) && tree.range(n) == self.at)
+    }
+
+    fn parses(&self, shape: Shape) -> Option<K> {
+        let tree = parse(&self.source);
+        if tree.errors().next().is_some() {
+            return None;
+        }
+        self.root(&tree, shape).map(|r| tree.kind(r))
+    }
+}
+
+/// One reading of the rule: the pattern and the replacement, both of one shape.
+#[derive(Debug, Clone)]
+pub(crate) struct Reading {
     pub shape: Shape,
-    pub replacement: String,
+    pub pattern: Fragment,
+    pub replacement: Fragment,
+}
+
+/// A rule parsed: each shape both of its sides parse as (`&$t ==>> $t` is an expression and a type), the type
+/// first when the expression reads `Vec<$t>` as comparisons.
+#[derive(Debug)]
+pub(crate) struct Rule {
+    pub readings: Vec<Reading>,
 }
 
 impl Rule {
@@ -42,40 +81,34 @@ impl Rule {
         if pattern.is_empty() {
             return Err("The rule's pattern is empty".into());
         }
-        if text.contains("${") {
-            return Err("Placeholder constraints (`${name:...}`) are not supported: use `$name`".into());
-        }
         let (spelled, placeholders) = spell(pattern)?;
-        let (_, used) = spell(replacement)?;
+        let (spelled_replacement, used) = spell(replacement)?;
         if let Some(missing) = used.iter().find(|u| !placeholders.contains(u)) {
             return Err(format!("The replacement uses `${missing}`, which the pattern does not bind"));
         }
-        let mut parsed: Vec<(Rule, K)> = Vec::new();
-        for (shape, before, after) in [(Shape::Expr, "fn __ridx_ssr() {\n", "\n;}\n"), (Shape::Type, "type __RidxSsr = ", ";\n")] {
-            let source = format!("{before}{spelled}{after}");
-            let at = before.len()..before.len() + spelled.len();
-            let rule = Rule { source, at, shape, replacement: replacement.to_string() };
-            let tree = parse(&rule.source);
-            if tree.errors().next().is_none() {
-                if let Some(root) = rule.root(&tree) {
-                    let kind = tree.kind(root);
-                    parsed.push((rule, kind));
-                }
+        let mut readings: Vec<(Reading, K)> = Vec::new();
+        let mut pattern_parses = false;
+        for shape in [Shape::Expr, Shape::Type] {
+            let pat = Fragment::new(shape, &spelled);
+            let Some(kind) = pat.parses(shape) else { continue };
+            pattern_parses = true;
+            // The replacement must be Rust of the same shape (review of f193e5be: `f($x) ==>> ???` gave `???`).
+            let rep = Fragment::new(shape, &spelled_replacement);
+            if rep.parses(shape).is_some() {
+                readings.push((Reading { shape, pattern: pat, replacement: rep }, kind));
             }
         }
+        if !pattern_parses {
+            return Err(format!("The pattern `{pattern}` is neither one Rust expression nor one type"));
+        }
+        if readings.is_empty() {
+            return Err(format!("The replacement `{replacement}` is not one Rust expression or type of the pattern's shape"));
+        }
         // `Vec<$t>` reads as a chain of comparisons too: a type, when it is one.
-        let prefer_type = parsed.len() == 2 && parsed[0].1 == K::BinExpr;
-        let pick = if prefer_type { parsed.pop() } else { parsed.into_iter().next() };
-        pick.map(|(rule, _)| rule).ok_or_else(|| format!("The pattern `{pattern}` is neither one Rust expression nor one type"))
-    }
-
-    /// The pattern's node in `tree` (the tree of [`Rule::source`]).
-    pub(crate) fn root(&self, tree: &SyntaxTree) -> Option<NodeId> {
-        let wanted = |k: K| match self.shape {
-            Shape::Expr => k.is_expr(),
-            Shape::Type => k.is_type(),
-        };
-        tree.descendants(tree.root()).find(|&n| wanted(tree.kind(n)) && tree.range(n) == self.at)
+        if readings.len() == 2 && readings[0].1 == K::BinExpr {
+            readings.remove(0);
+        }
+        Ok(Rule { readings: readings.into_iter().map(|(r, _)| r).collect() })
     }
 }
 
@@ -84,84 +117,116 @@ pub(crate) fn placeholder(ident: &str) -> Option<&str> {
     ident.strip_prefix(PREFIX)
 }
 
-/// `text` with each `$name` spelled as an identifier, and the names in order of first use.
+/// The placeholder node `id` of a fragment's tree is, if it is one: a path of one segment spelled as a placeholder.
+pub(crate) fn placeholder_of<'p>(tree: &'p SyntaxTree, id: NodeId) -> Option<&'p str> {
+    if !matches!(tree.kind(id), K::PathExpr | K::PathType) {
+        return None;
+    }
+    placeholder(tree.text(id))
+}
+
+/// `text` with each `$name` outside literals and comments spelled as an identifier, and the names in order of
+/// first use (review of f193e5be: `1 ==>> "$"` is a rule).
 fn spell(text: &str) -> Result<(String, Vec<String>), String> {
+    if text.contains("${") {
+        return Err("Placeholder constraints (`${name:...}`) are not supported: use `$name`".into());
+    }
+    let toks = ridx_syntax::lex(text);
     let mut out = String::with_capacity(text.len());
     let mut names: Vec<String> = Vec::new();
-    let mut chars = text.char_indices().peekable();
-    while let Some((_, c)) = chars.next() {
-        if c != '$' {
-            out.push(c);
+    let mut at = 0;
+    let mut i = 0;
+    while i < toks.len() {
+        let t = toks[i];
+        if t.kind != T::Dollar {
+            i += 1;
             continue;
         }
-        let mut name = String::new();
-        while let Some(&(_, n)) = chars.peek() {
-            if !(n.is_alphanumeric() || n == '_') {
-                break;
-            }
-            name.push(n);
-            chars.next();
-        }
-        if name.is_empty() {
-            return Err("A `$` in the rule names no placeholder".into());
-        }
+        let name = toks.get(i + 1).filter(|n| n.start == t.end && matches!(n.kind, T::Ident | T::RawIdent)).map(|n| n.text(text));
+        let Some(name) = name else { return Err("A `$` in the rule names no placeholder".into()) };
+        out.push_str(&text[at..t.start as usize]);
         out.push_str(PREFIX);
-        out.push_str(&name);
-        if !names.contains(&name) {
-            names.push(name);
+        out.push_str(name);
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_string());
         }
+        at = toks[i + 1].end as usize;
+        i += 2;
     }
+    out.push_str(&text[at..]);
     Ok((out, names))
 }
 
-/// The replacement with each `$name` taken from `value`.
-pub(crate) fn fill(replacement: &str, mut value: impl FnMut(&str, Slot) -> String) -> String {
-    let mut out = String::with_capacity(replacement.len());
-    let mut i = 0;
-    while i < replacement.len() {
-        let c = replacement[i..].chars().next().unwrap_or(' ');
-        if c != '$' {
-            out.push(c);
-            i += c.len_utf8();
-            continue;
+/// How tightly an expression holds together, as Rust's precedence ranks it: 100 for one no operator splits (a path,
+/// a call, a method call, a literal, parentheses), down to 10 for an assignment and 0 for a closure, `return`, ..
+pub(crate) fn precedence(tree: &SyntaxTree, id: NodeId) -> u8 {
+    match tree.kind(id) {
+        K::PrefixExpr | K::RefExpr => 90,
+        K::CastExpr => 80,
+        K::BinExpr => binary(&operator(tree, id)),
+        K::RangeExpr => 20,
+        K::ClosureExpr | K::ReturnExpr | K::BreakExpr | K::YieldExpr | K::BecomeExpr | K::LetExpr => 0,
+        k if k.is_type() => 100,
+        _ => 100,
+    }
+}
+
+/// The operator of a binary expression `id`, its own significant tokens (`>` `>` of `a >> b` too).
+pub(crate) fn operator(tree: &SyntaxTree, id: NodeId) -> String {
+    tree.own_tokens(id).filter(|(_, t)| !t.is_trivia()).map(|(_, t)| t.text(tree.src)).collect()
+}
+
+fn binary(op: &str) -> u8 {
+    match op {
+        "*" | "/" | "%" => 70,
+        "+" | "-" => 60,
+        "<<" | ">>" => 55,
+        "&" => 50,
+        "^" => 45,
+        "|" => 40,
+        "==" | "!=" | "<" | ">" | "<=" | ">=" => 35,
+        "&&" => 30,
+        "||" => 25,
+        _ => 10,
+    }
+}
+
+/// The least precedence an expression needs to stand as child `child` of `parent` without parentheses; 0 where any
+/// expression fits (an argument, a binding's value, a block's tail).
+pub(crate) fn needed(tree: &SyntaxTree, parent: NodeId, child: NodeId) -> u8 {
+    let first = tree.children(parent).find(|&c| tree.kind(c).is_expr()) == Some(child);
+    match tree.kind(parent) {
+        K::MethodCallExpr | K::CallExpr | K::FieldExpr | K::TryExpr | K::AwaitExpr | K::IndexExpr if first => 100,
+        K::PrefixExpr | K::RefExpr => 90,
+        K::CastExpr => 80,
+        K::BinExpr => {
+            let p = binary(&operator(tree, parent));
+            match p {
+                // Assignment groups to the right; comparisons do not chain.
+                10 => p + u8::from(first),
+                35 => p + 1,
+                _ => p + u8::from(!first),
+            }
         }
-        let start = i + 1;
-        let end = replacement[start..].char_indices().find(|&(_, n)| !(n.is_alphanumeric() || n == '_')).map_or(replacement.len(), |(j, _)| start + j);
-        let before = replacement[..i].trim_end().chars().last();
-        let after = replacement[end..].trim_start().chars().next();
-        // A whole slot (an argument, a binding's value) takes any expression; a part of a bigger one (a receiver, an
-        // operand) needs one that binds tighter.
-        let whole = before.is_none_or(|b| matches!(b, '(' | ',' | '{' | '[' | '=' | '>')) && after.is_none_or(|a| matches!(a, ')' | ',' | '}' | ']' | ';'));
-        out.push_str(&value(&replacement[start..end], if whole { Slot::Whole } else { Slot::Part }));
-        i = end;
+        K::RangeExpr => 21,
+        _ => 0,
     }
-    out
 }
 
-/// `replacement` with each whole path spelled `from` (not part of a longer path, a placeholder or a field) spelled
-/// `to`.
-pub(crate) fn respell(replacement: &str, from: &str, to: &str) -> String {
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
-    let mut out = String::with_capacity(replacement.len());
-    let mut rest = replacement;
-    let mut consumed = 0;
-    while let Some(i) = rest.find(from) {
-        let at = consumed + i;
-        let before = replacement[..at].chars().last();
-        let after = &replacement[at + from.len()..];
-        let whole = before.is_none_or(|b| !ident(b) && b != '$' && b != '.' && b != ':') && !after.starts_with(ident) && !after.starts_with("::");
-        out.push_str(&rest[..i]);
-        out.push_str(if whole { to } else { from });
-        rest = &rest[i + from.len()..];
-        consumed = at + from.len();
+/// The precedence of `text` read as one expression (100 for a type, or text that is not one expression).
+pub(crate) fn precedence_of(text: &str, shape: Shape) -> u8 {
+    if shape == Shape::Type {
+        return 100;
     }
-    out.push_str(rest);
-    out
+    let frag = Fragment::new(Shape::Expr, text);
+    let tree = parse(&frag.source);
+    frag.root(&tree, Shape::Expr).map_or(100, |r| precedence(&tree, r))
 }
 
-/// Where a placeholder stands in the replacement.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Slot {
-    Whole,
-    Part,
+/// A path of a fragment's tree as its names spell it, without generic arguments (`Option` of `Option<u8>`, `a::B::new`
+/// of `a::B::<u8>::new`).
+pub(crate) fn segments(tree: &SyntaxTree, path: NodeId) -> String {
+    let lead = tree.tokens_of(path).iter().find(|t| !t.is_trivia()).is_some_and(|t| t.kind == T::Colon);
+    let names: Vec<&str> = tree.children(path).filter(|&c| tree.kind(c) == K::PathSegment).filter_map(|seg| tree.own_tokens(seg).next().map(|(_, t)| t.text(tree.src))).collect();
+    format!("{}{}", if lead { "::" } else { "" }, names.join("::"))
 }

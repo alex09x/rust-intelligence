@@ -12,7 +12,7 @@
 //! aside, each placeholder taking a whole expression (or type) and a placeholder used twice taking the same text twice.
 //! A path or a method name is matched by its last name here; what it resolves to is checked after (`resolve`).
 
-use super::rule::placeholder;
+use super::rule::{placeholder_of, segments};
 use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree, Token, TokenKind as T};
 
 /// A name of the pattern that the match must resolve as the pattern's does: the pattern's spelling of it (a path's
@@ -61,14 +61,6 @@ fn elements(tree: &SyntaxTree, id: NodeId) -> Vec<El> {
         i += 1;
     }
     out
-}
-
-/// The placeholder `id` of the pattern is, if it is one: a path of one segment spelled as a placeholder.
-fn placeholder_of<'p>(pat: &'p SyntaxTree, id: NodeId) -> Option<&'p str> {
-    if !matches!(pat.kind(id), K::PathExpr | K::PathType) {
-        return None;
-    }
-    placeholder(pat.text(id))
 }
 
 /// The text of `id` with its trivia dropped, for comparing two bindings of one placeholder.
@@ -123,11 +115,14 @@ pub(crate) fn matches(pat: &SyntaxTree, pat_node: NodeId, src: &SyntaxTree, node
     true
 }
 
-/// A path of the pattern and one of the source: the same last name (and generic arguments, if the pattern has any).
-/// The rest may be spelled otherwise (`name` and `m::name`); what both resolve to decides.
+/// A path of the pattern and one of the source: the same last name, and each generic argument list the pattern gives
+/// matched by the source's segment in its place, counted from the last (`Foo::<$t>::new` binds `$t` from
+/// `Foo::<u8>::new`; `Foo::<u8>::new` does not match `Foo::<String>::new`: review of f193e5be). The rest may be
+/// spelled otherwise (`name` and `m::name`); what both resolve to decides.
 fn paths_match(pat: &SyntaxTree, pat_path: NodeId, src: &SyntaxTree, path: NodeId, bound: &mut Bound) -> bool {
-    let last = |t: &SyntaxTree, p: NodeId| t.children(p).filter(|&c| t.kind(c) == K::PathSegment).last();
-    let (Some(ps), Some(ss)) = (last(pat, pat_path), last(src, path)) else { return false };
+    let segs = |t: &SyntaxTree, p: NodeId| t.children(p).filter(|&c| t.kind(c) == K::PathSegment).collect::<Vec<_>>();
+    let (psegs, ssegs) = (segs(pat, pat_path), segs(src, path));
+    let (Some(&ps), Some(&ss)) = (psegs.last(), ssegs.last()) else { return false };
     let name = |t: &SyntaxTree, seg: NodeId| {
         t.own_tokens(seg).find(|(_, tok)| matches!(tok.kind, T::Ident | T::RawIdent | T::SelfType | T::SelfKw | T::Super | T::Crate)).map(|(_, tok)| tok)
     };
@@ -135,20 +130,14 @@ fn paths_match(pat: &SyntaxTree, pat_path: NodeId, src: &SyntaxTree, path: NodeI
     if pn.text(pat.src) != sn.text(src.src) {
         return false;
     }
-    // Generic arguments the pattern gives are matched as the rest of it is: `Option<$t>` binds `$t`.
-    if let Some(pa) = pat.child(ps, K::GenericArgList) {
-        match src.child(ss, K::GenericArgList) {
+    for (i, &pseg) in psegs.iter().rev().enumerate() {
+        let Some(pa) = pat.child(pseg, K::GenericArgList) else { continue };
+        let sa = ssegs.len().checked_sub(i + 1).and_then(|j| src.child(ssegs[j], K::GenericArgList));
+        match sa {
             Some(sa) if matches(pat, pa, src, sa, bound) => {}
             _ => return false,
         }
     }
     bound.names.push(Name { pattern: segments(pat, pat_path), method: false, at: sn.start as usize, written: segments(src, path) });
     true
-}
-
-/// A path's names without its generic arguments (`Option` of `Option<u8>`, `a::B::new` of `a::B::<u8>::new`).
-pub(crate) fn segments(tree: &SyntaxTree, path: NodeId) -> String {
-    let lead = tree.tokens_of(path).iter().find(|t| !t.is_trivia()).is_some_and(|t| t.kind == T::Colon);
-    let names: Vec<&str> = tree.children(path).filter(|&c| tree.kind(c) == K::PathSegment).filter_map(|seg| tree.own_tokens(seg).next().map(|(_, t)| t.text(tree.src))).collect();
-    format!("{}{}", if lead { "::" } else { "" }, names.join("::"))
 }
