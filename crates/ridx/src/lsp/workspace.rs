@@ -49,6 +49,12 @@ impl MultiRootWorkspace {
         Some(&self.roots[at].1)
     }
 
+    /// Compare disk edits against the published source, even while a session
+    /// index still contains a buffer the editor just closed.
+    pub(crate) fn published_hash(&self, root: &Path, file: &str) -> Option<u64> {
+        self.published.iter().find(|(r, _)| r == root)?.1.source_hash_for_file(file)
+    }
+
     /// The published index of `root` kept while a session index answered, if any.
     pub fn take_published(&mut self, root: &Path) -> Option<WorkspaceIndex> {
         let at = self.published.iter().position(|(r, _)| r == root)?;

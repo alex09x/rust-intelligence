@@ -45,6 +45,7 @@ struct RootState {
     /// The last edit not yet compiled.
     changed_at: Option<Instant>,
     building: bool,
+    failure: Option<String>,
     /// Counts the changes of base: a session built before one is dropped.
     epoch: u64,
     /// The session directory answering, and the published index it was built on.
@@ -57,7 +58,7 @@ impl Default for RootState {
     fn default() -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self { id, changed_at: None, building: false, epoch: 0, current: None, swept: false }
+        Self { id, changed_at: None, building: false, failure: None, epoch: 0, current: None, swept: false }
     }
 }
 
@@ -113,78 +114,6 @@ impl SessionIndexer {
             return;
         }
         self.roots.lock().unwrap_or_else(|e| e.into_inner()).entry(root.to_path_buf()).or_default().changed_at = Some(Instant::now());
-    }
-
-    /// Starts the build of every root whose buffers have been quiet long enough, with `edited(root)`: the edited
-    /// buffers of that root. Returns the roots with no edited buffer left whose session index answers or is being
-    /// built: they go back to the published index, and a build in flight is dropped (review of ca0c1ec7: a buffer
-    /// reverted or closed kept answering from its discarded text).
-    pub fn start_due(&self, edited: impl Fn(&Path) -> Vec<Snapshot>) -> Vec<PathBuf> {
-        let mut retire = Vec::new();
-        let mut roots = self.roots.lock().unwrap_or_else(|e| e.into_inner());
-        for (root, st) in roots.iter_mut() {
-            if !st.changed_at.is_some_and(|t| t.elapsed() >= QUIET) {
-                continue;
-            }
-            let buffers = edited(root);
-            if st.building {
-                // The edit waits for the build in flight, unless nothing is edited any more: then that build is dropped.
-                if buffers.is_empty() {
-                    st.changed_at = None;
-                    st.epoch += 1;
-                    retire.push(root.clone());
-                }
-                continue;
-            }
-            st.changed_at = None;
-            if buffers.is_empty() {
-                // Also a build done but not loaded yet is of a text nobody edits any more (review of 11310378).
-                st.epoch += 1;
-                if st.current.is_some() {
-                    retire.push(root.clone());
-                }
-                continue;
-            }
-            st.building = true;
-            if !std::mem::replace(&mut st.swept, true) {
-                super::session_loop::sweep_ended_servers(&root.join("target/ridx/sessions"));
-            }
-            let n = {
-                let mut c = self.count.lock().unwrap_or_else(|e| e.into_inner());
-                *c += 1;
-                *c
-            };
-            let dir = root.join("target/ridx/sessions").join(format!("{}-{n}", std::process::id()));
-            let (epoch, id, stamp) = (st.epoch, st.id, published_stamp(root));
-            let (root, roots, built) = (root.clone(), Arc::clone(&self.roots), Arc::clone(&self.built));
-            std::thread::spawn(move || {
-                let started = Instant::now();
-                let texts: Vec<(PathBuf, String)> = buffers.iter().map(|b| (b.path.clone(), b.text.clone())).collect();
-                let result = crate::indexer::session::build_session_index(&root, &dir, &texts);
-                let msg = match &result {
-                    Ok(_) => format!("session index of {} ({} buffer(s)) in {:.0} ms", root.display(), buffers.len(), started.elapsed().as_secs_f64() * 1000.0),
-                    Err(e) => format!("no session index of {}: {e}", root.display()),
-                };
-                crate::lsp::logger::log_info(&msg);
-                if let Some(st) = roots.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&root).filter(|st| st.id == id) {
-                    st.building = false;
-                    // A run of `ridx index` held the published index: tried again once the buffers are quiet again.
-                    if result.as_ref().is_err_and(|e| e == crate::indexer::session::BUSY) {
-                        st.changed_at.get_or_insert_with(Instant::now);
-                    }
-                }
-                match result {
-                    Ok(out) => {
-                        let index = ridx_format::WorkspaceIndex::open(&out.dir).ok();
-                        built.lock().unwrap_or_else(|e| e.into_inner()).push(SessionBuilt { root, dir: out.dir, buffers, stamp, report: out.report, index, epoch, id });
-                    }
-                    Err(_) => {
-                        let _ = std::fs::remove_dir_all(&dir);
-                    }
-                }
-            });
-        }
-        retire
     }
 
     /// The session indexes built since the last call on the current base; one built before a change of base is dropped.
@@ -276,6 +205,9 @@ impl SessionIndexer {
         }
     }
 }
+
+#[path = "session_build.rs"]
+mod build;
 
 /// `RIDX_SESSION_INDEX=0` turns session indexes off.
 fn session_off() -> bool {
