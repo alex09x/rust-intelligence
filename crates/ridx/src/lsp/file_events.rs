@@ -1,0 +1,131 @@
+/*
+ * Rust Intelligence — compiler-backed Rust code intelligence
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/rust-intelligence
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
+use super::*;
+use crate::lsp::{dispatch::workspace_root_of, presentation::flycheck::FlycheckState, protocol::uri_to_path, MultiRootWorkspace};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Cargo may write the lock while building the very index that records its
+/// digest. Check that digest outside the reindex mutex, only for lock events.
+pub(super) fn published_lock(root: &Path) -> Option<u64> {
+    #[derive(serde::Deserialize)]
+    struct Manifest {
+        cargo_lock_hash: String,
+    }
+    let manifest: Manifest = serde_json::from_slice(&std::fs::read(root.join(MANIFEST)).ok()?).ok()?;
+    u64::from_str_radix(&manifest.cargo_lock_hash, 16).ok()
+}
+
+impl RootState {
+    pub(super) fn cover_generated_lock(&mut self, lock: &Path, published: Option<u64>) {
+        if published.is_some() && self.seen.get(lock) == Some(&published) && self.changed.get(lock).is_some_and(|&run| run > self.run) {
+            self.changed.insert(lock.to_owned(), self.run);
+            if self.changed.values().all(|&run| run <= self.run) {
+                self.pending = self.run;
+                self.again = false;
+            }
+        }
+    }
+}
+
+// Include the handoff from the message loop to the hashing thread in server status.
+// A panic or an early return must also release the reservation.
+struct Batch(Arc<AtomicUsize>);
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
+impl Reindexer {
+    pub(crate) fn receiving_changes(&self) -> bool {
+        self.batches.load(Ordering::Acquire) != 0
+    }
+
+    pub(crate) fn saved(&self, root: &Path, file: &Path, flycheck: &FlycheckState) {
+        let file = ridx_format::canonicalize_best_effort(file);
+        if file.strip_prefix(root).unwrap_or(&file).components().any(|c| c.as_os_str() == "target") {
+            return;
+        }
+        self.trigger_for_change(root, &file);
+        if flycheck.mark_saved_for_check(&file) {
+            flycheck.trigger_check(root);
+        }
+    }
+
+    pub(crate) fn watched(&self, msg: &Value, mr: &MultiRootWorkspace, flycheck: Arc<FlycheckState>) {
+        let changes: Vec<_> = msg["params"]["changes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|change| {
+                let file = PathBuf::from(uri_to_path(change["uri"].as_str()?));
+                Some((workspace_root_of(mr, self, &file)?, file))
+            })
+            .collect();
+        if changes.is_empty() {
+            return;
+        }
+        let reindex = self.clone();
+        self.batches.fetch_add(1, Ordering::Release);
+        let batch = Batch(self.batches.clone());
+        // Zed can report a whole tree on rescan. Keep its disk reads off the server loop.
+        std::thread::spawn(move || {
+            let _batch = batch;
+            let mut roots = Vec::new();
+            for (root, file) in changes {
+                let file = ridx_format::canonicalize_best_effort(&file);
+                reindex.trigger_for_change(&root, &file);
+                if is_checked_source(&root, &file) && flycheck.mark_changed_for_check(&file) && !roots.contains(&root) {
+                    roots.push(root);
+                }
+            }
+            if !roots.is_empty() {
+                flycheck.trigger_checks(roots);
+            }
+        });
+    }
+
+    pub(crate) fn updating_file(&self, file: &Path) -> bool {
+        self.roots.lock().unwrap_or_else(|e| e.into_inner()).values().any(|s| s.changed.contains_key(file) && (s.running_since.is_some() || s.opened.is_some()))
+    }
+}
+
+/// The `client/registerCapability` request asking the client to report changes of the files the index is built
+/// from, as rust-analyzer registers them.
+pub fn watch_registration(id: Value) -> Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "client/registerCapability",
+        "params": { "registrations": [{
+            "id": "ridx-watched-files",
+            "method": "workspace/didChangeWatchedFiles",
+            "registerOptions": { "watchers": [{ "globPattern": "**/*.rs" }, { "globPattern": "**/Cargo.toml" }, { "globPattern": "**/Cargo.lock" }] }
+        }] }
+    })
+}
+
+/// Whether a watched-file event for `file` under `root` is about a Rust source the compiler checks: not one in a build
+/// directory (the index's own snapshots under `target/`).
+pub fn is_checked_source(root: &Path, file: &Path) -> bool {
+    file.extension().is_some_and(|e| e == "rs") && !file.strip_prefix(root).unwrap_or(file).components().any(|c| c.as_os_str() == "target")
+}
+
+/// The `workspace/*/refresh` requests a client announces in its workspace capabilities, sent once a reindex is
+/// loaded: what it shows from the old index is fetched again only when it is told.
+pub fn refresh_methods(workspace_caps: &Value) -> Vec<&'static str> {
+    [("inlayHint", "workspace/inlayHint/refresh"), ("semanticTokens", "workspace/semanticTokens/refresh"), ("codeLens", "workspace/codeLens/refresh")]
+        .into_iter()
+        .filter(|(cap, _)| workspace_caps[cap]["refreshSupport"].as_bool() == Some(true))
+        .map(|(_, method)| method)
+        .collect()
+}

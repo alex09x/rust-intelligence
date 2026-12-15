@@ -32,6 +32,7 @@ pub(crate) const PINNED: &str = "__ridxPinned";
 pub struct Gate {
     pub waiting: Waiting,
     folders: Folders,
+    reporting: client_sync::Reporting,
 }
 
 impl Gate {
@@ -40,20 +41,6 @@ impl Gate {
             super::protocol::send_response(writer, &answer)?;
         }
         Ok(())
-    }
-
-    /// `initialize` was accepted: its folders, and the root of the current directory the server took when it named
-    /// none, are the roots of the session (review of 8a28e8ff: a rejected `initialize` added its folders, and the
-    /// current directory's root was none).
-    pub fn initialized(&mut self, msg: &Value, reindex: &super::reindex::Reindexer) {
-        self.folders.add_initialize(msg);
-        let known = self.folders.roots();
-        for root in reindex.queued_roots() {
-            let root = ridx_format::canonicalize_best_effort(&root);
-            if !known.contains(&root) {
-                self.folders.add_root(&root);
-            }
-        }
     }
 }
 
@@ -90,12 +77,10 @@ fn refresh<W: Write>(
     super::dispatch::reload_changed_index(writer, lifecycle, mr, ov)
 }
 
-/// Whether a root of the session has no index loaded: a loaded outer workspace does not stand for a nested one, and a
-/// workspace-wide request (`workspace/symbol`) names no document (ocr reviews of the #51 fix).
-fn any_unloaded_root(gate: &Gate, mr: &super::MultiRootWorkspace, reindex: &super::reindex::Reindexer) -> bool {
-    let loaded: HashSet<PathBuf> = mr.roots().map(ridx_format::canonicalize_best_effort).collect();
-    gate.folders.roots().into_iter().chain(reindex.roots()).any(|root| !loaded.contains(&root))
-}
+#[path = "client_sync.rs"]
+mod client_sync;
+use client_sync::any_unloaded_root;
+pub(crate) use client_sync::first_index_of;
 
 /// The server loop's turn for waiting requests: after `shutdown` they are answered `-32600`; otherwise the indexes are
 /// refreshed and the ended or covered ones come out. Returns the requests to dispatch (through `intercept` again).
@@ -126,7 +111,7 @@ pub(crate) fn release_waiting<W: Write>(
         ov,
         indexed_hash: &|f| answering_hash(mr, f),
         diagnostics: &|f| diagnostics_of(fc, ov, mr, &lifecycle.reindex, f),
-        first_index: &|f| first_index_of(f, mr, &lifecycle.reindex),
+        first_index: &|f| client_sync::waiting_for_file(f, mr, ov, &lifecycle.reindex, session),
     };
     // A pull held while the workspace its file belongs to changed (a nested folder added) has that one compile it now:
     // it is not asked again (review of 775998ea).
@@ -206,6 +191,7 @@ pub(crate) fn intercept<W: Write>(
             return Ok(None);
         }
     }
+    client_sync::check_disk(&mut msg, lifecycle, mr, ov);
     // A request at a position of a document whose root has no index yet waits for its first one (`fresh::FIRST_INDEX`).
     let first = |msg: &Value, mr: &super::MultiRootWorkspace| {
         msg["params"]["textDocument"]["uri"].as_str().is_some_and(|u| first_index_of(&super::protocol::uri_to_path(u), mr, &lifecycle.reindex))
@@ -231,7 +217,7 @@ pub(crate) fn intercept<W: Write>(
         ov,
         indexed_hash: &|f| answering_hash(mr, f),
         diagnostics: &|f| diagnostics_of(fc, ov, mr, &lifecycle.reindex, f),
-        first_index: &|f| first_index_of(f, mr, &lifecycle.reindex),
+        first_index: &|f| client_sync::waiting_for_file(f, mr, ov, &lifecycle.reindex, session),
     };
     // A `textDocument/diagnostic` whose version compiled without diagnostics is told so now (prod-code, m=20178).
     if let Some(answer) = super::fresh::unavailable(&msg, &cov) {
@@ -240,13 +226,6 @@ pub(crate) fn intercept<W: Write>(
     }
     demand(&msg, &cov, mr, &lifecycle.reindex, session, true);
     Ok(gate.waiting.admit(msg, &cov, deadline))
-}
-
-/// Whether `file`'s root is being indexed for the first time this session and no loaded index holds the file.
-pub(crate) fn first_index_of(file: &str, mr: &super::MultiRootWorkspace, reindex: &super::reindex::Reindexer) -> bool {
-    let file = ridx_format::canonicalize_best_effort(Path::new(file));
-    let held = mr.all_workspaces().filter_map(|ws| ws.workspace_root()).any(|r| file.starts_with(ridx_format::canonicalize_best_effort(r)));
-    !held && reindex.root_for(&file).is_some_and(|root| reindex.status_of(&root).0)
 }
 
 /// A pull waiting for the diagnostics of a buffer as saved has the sessions compile it: only a compile of its very

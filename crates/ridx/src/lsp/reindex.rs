@@ -69,6 +69,7 @@ pub struct Reindexer {
     ended: Arc<Mutex<Vec<PathBuf>>>,
     /// Workspace folders from `initialize`, indexed once the client is `initialized` (its progress then shows).
     queued: Arc<Mutex<Vec<PathBuf>>>,
+    batches: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Reindexer {
@@ -248,12 +249,7 @@ impl Reindexer {
         if reindex_off() || !(root.join(MANIFEST).is_file() || first_index_asked) {
             return;
         }
-        let content = std::fs::read(&changed).ok().map(|b| {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            b.hash(&mut h);
-            h.finish()
-        });
+        let content = std::fs::read(&changed).ok().map(|b| ridx_format::fnv1a_64(&b));
         self.start(&root, Some((changed, content)));
     }
 
@@ -277,11 +273,13 @@ impl Reindexer {
             let ok = index_command(&exe, &root).stderr(out).status().is_ok_and(|s| s.success());
             let msg = format!("reindexed {} in {:.1} s ({}; log {})", root.display(), started.elapsed().as_secs_f64(), if ok { "ok" } else { "failed" }, log.display());
             crate::lsp::logger::log_info(&msg);
-            let error = (!ok).then(|| failure_reason(&log));
-            let index = if ok {
-                ridx_format::WorkspaceIndex::open(&root).map_err(|e| crate::lsp::logger::log_info(&format!("the index of {} did not open after its run: {e}", root.display()))).ok()
+            let (index, error) = if ok {
+                match ridx_format::WorkspaceIndex::open(&root) {
+                    Ok(ws) => (Some(ws), None),
+                    Err(e) => (None, Some(format!("could not load the index of {}: {e}", root.display()))),
+                }
             } else {
-                None
+                (None, Some(failure_reason(&log)))
             };
             if !Self::end_run(&roots, &finished, &ended, &root, registration, error, index) {
                 break;
@@ -293,11 +291,17 @@ impl Reindexer {
     /// registration to start it under, or `None` when none starts (one runs, and another is queued after it, or this
     /// content is read already).
     fn record(&self, root: &Path, change: Option<(PathBuf, Option<u64>)>) -> Option<u64> {
+        let published = change.as_ref().filter(|(file, _)| *file == root.join("Cargo.lock")).and_then(|_| events::published_lock(root));
         let mut roots = self.roots.lock().unwrap_or_else(|e| e.into_inner());
         let st =
             roots.entry(root.to_path_buf()).or_insert_with(|| RootState { registration: REGISTRATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed), ..RootState::default() });
         if let Some((file, content)) = change {
-            if st.seen.get(&file) == Some(&content) {
+            if published.is_some() && st.running_since.is_none() && st.last_error.is_none() {
+                if published == content {
+                    st.seen.insert(file, content);
+                    return None;
+                }
+            } else if st.seen.get(&file) == Some(&content) {
                 return None;
             }
             // The next run reads it: the one queued after a run, or the one starting now.
@@ -325,10 +329,14 @@ impl Reindexer {
         error: Option<String>,
         index: Option<ridx_format::WorkspaceIndex>,
     ) -> bool {
+        let lock = root.join("Cargo.lock");
+        let check_lock = error.is_none() && roots.lock().unwrap_or_else(|e| e.into_inner()).get(root).is_some_and(|s| s.again && s.changed.contains_key(&lock));
+        let published = check_lock.then(|| events::published_lock(root)).flatten();
         let mut roots = roots.lock().unwrap_or_else(|e| e.into_inner());
         // A folder the client removed meanwhile (`forget`), even if added again since, is neither loaded nor run again.
         let Some(st) = roots.get_mut(root).filter(|st| st.registration == registration) else { return false };
         if error.is_none() {
+            st.cover_generated_lock(&lock, published);
             st.opened = index;
             finished.lock().unwrap_or_else(|e| e.into_inner()).push((root.to_path_buf(), st.run));
         }
@@ -345,36 +353,9 @@ impl Reindexer {
     }
 }
 
-/// The `client/registerCapability` request asking the client to report changes of the files the index is built
-/// from, as rust-analyzer registers them.
-pub fn watch_registration(id: Value) -> Value {
-    serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "method": "client/registerCapability",
-        "params": { "registrations": [{
-            "id": "ridx-watched-files",
-            "method": "workspace/didChangeWatchedFiles",
-            "registerOptions": { "watchers": [{ "globPattern": "**/*.rs" }, { "globPattern": "**/Cargo.toml" }, { "globPattern": "**/Cargo.lock" }] }
-        }] }
-    })
-}
-
-/// Whether a watched-file event for `file` under `root` is about a Rust source the compiler checks: not one in a build
-/// directory (the index's own snapshots under `target/`).
-pub fn is_checked_source(root: &Path, file: &Path) -> bool {
-    file.extension().is_some_and(|e| e == "rs") && !file.strip_prefix(root).unwrap_or(file).components().any(|c| c.as_os_str() == "target")
-}
-
-/// The `workspace/*/refresh` requests a client announces in its workspace capabilities, sent once a reindex is
-/// loaded: what it shows from the old index is fetched again only when it is told.
-pub fn refresh_methods(workspace_caps: &Value) -> Vec<&'static str> {
-    [("inlayHint", "workspace/inlayHint/refresh"), ("semanticTokens", "workspace/semanticTokens/refresh"), ("codeLens", "workspace/codeLens/refresh")]
-        .into_iter()
-        .filter(|(cap, _)| workspace_caps[cap]["refreshSupport"].as_bool() == Some(true))
-        .map(|(_, method)| method)
-        .collect()
-}
+#[path = "file_events.rs"]
+mod events;
+pub use events::{is_checked_source, refresh_methods, watch_registration};
 
 fn reindex_off() -> bool {
     std::env::var("RIDX_REINDEX_ON_SAVE").is_ok_and(|v| v == "0")

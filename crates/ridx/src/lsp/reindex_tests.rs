@@ -13,6 +13,30 @@
 use super::*;
 
 #[test]
+fn generated_lock_does_not_queue_a_second_index_but_an_edit_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let manifest = root.join(MANIFEST);
+    std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    std::fs::write(&manifest, r#"{"cargo_lock_hash":"0000000000000001"}"#).unwrap();
+    let lock = root.join("Cargo.lock");
+    for (hash, source, again) in [(1, false, false), (2, false, true), (1, true, true)] {
+        let re = Reindexer::new();
+        let id = re.record(root, None).unwrap();
+        assert!(re.record(root, Some((lock.clone(), Some(hash)))).is_none());
+        if source {
+            assert!(re.record(root, Some((root.join("lib.rs"), Some(3)))).is_none());
+        }
+        assert_eq!(Reindexer::end_run(&re.roots, &re.finished, &re.ended, root, id, None, None), again);
+        re.take_finished();
+        assert_eq!(re.pending_of(root), again);
+    }
+    let re = Reindexer::new();
+    assert!(re.record(root, Some((lock.clone(), Some(1)))).is_none());
+    assert!(re.record(root, Some((lock, Some(2)))).is_some());
+}
+
+#[test]
 fn test_only_an_indexed_workspace_is_reindexed_and_never_from_a_test_binary() {
     let dir = tempfile::tempdir().unwrap();
     let r = Reindexer::new();
@@ -50,10 +74,12 @@ fn test_each_text_of_a_source_is_checked_once() {
     std::fs::write(&src, "pub fn a() {}\n").unwrap();
     assert!(fc.mark_saved_for_check(&src), "a save: checked");
     assert!(!fc.mark_changed_for_check(&src), "its watched-file event after didSave: not again");
-    assert!(fc.mark_saved_for_check(&src), "saved again: checked again, as rust-analyzer does");
+    assert!(!fc.mark_saved_for_check(&src), "a duplicate save must not restart the same check");
     std::fs::write(&src, "pub fn a() { let y = 2; }\n").unwrap();
     assert!(fc.mark_changed_for_check(&src), "Zed's watched-file event before didSave");
     assert!(!fc.mark_saved_for_check(&src), "then its didSave: the check of this text is running");
+    assert!(!fc.mark_saved_for_check(&src));
+    assert!(!fc.mark_changed_for_check(&src));
     std::fs::write(&src, "pub fn a() { let x = 1; }\n").unwrap();
     assert!(fc.mark_changed_for_check(&src), "a checkout, reloaded into the buffer or not");
     std::fs::remove_file(&src).unwrap();

@@ -18,6 +18,30 @@ fn format_lsp_msg(val: &serde_json::Value) -> String {
 }
 
 #[test]
+fn server_status_requires_opt_in_and_initialized_notification() {
+    for (opt_in, initialized) in [(false, true), (true, false), (true, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let uri = format!("file://{}", dir.path().display());
+        let mut input = format_lsp_msg(&json!({
+            "jsonrpc":"2.0", "id":1, "method":"initialize",
+            "params":{"rootUri":uri, "capabilities":{"experimental":{"serverStatusNotification":opt_in}}}
+        }));
+        if initialized {
+            input.push_str(&format_lsp_msg(&json!({"jsonrpc":"2.0","method":"initialized","params":{}})));
+        }
+        for id in 2..5 {
+            input.push_str(&format_lsp_msg(&json!({"jsonrpc":"2.0","id":id,"method":"ridx/status","params":{}})));
+        }
+        let mut output = Vec::new();
+        run_lsp_server_stream(Cursor::new(input.into_bytes()), &mut output, None).unwrap();
+        let out = String::from_utf8(output).unwrap();
+        assert_eq!(out.matches("experimental/serverStatus").count(), usize::from(opt_in && initialized), "{out}");
+        assert!(!out.contains("$/progress"));
+        assert!(!out.contains("\"quiescent\":true"), "no index loaded");
+    }
+}
+
+#[test]
 fn test_lsp_server_stream_lifecycle_and_methods() {
     let mut input = String::new();
 
