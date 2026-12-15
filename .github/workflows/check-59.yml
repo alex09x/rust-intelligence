@@ -1,0 +1,72 @@
+# Rust Intelligence — Windows inlay comparison for issue 59
+# Copyright (c) 2026 Alexander Panasenko
+# Contact: alex@prod.codes
+# Author: https://prod.codes/about/
+# Project: https://github.com/alex09x/rust-intelligence
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+name: Windows inlay comparison
+on:
+  push:
+    branches: [check-59-windows]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    env:
+      RUSTUP_TOOLCHAIN: 1.98.1-x86_64-pc-windows-msvc
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+          ref: 34b7e34724c4515b72cb8fb66effae3474ca642b
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: HKMV/devroute
+          ref: f0411a7675479a15f953255a26c65aa22368e1f8
+          path: corpus
+          persist-credentials: false
+      - name: Install the pinned compiler and its sources
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustc-dev,rust-src,llvm-tools-preview
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustc -vV
+          "$(rustc --print sysroot)\bin" >> $env:GITHUB_PATH
+      - name: Build both candidate binaries with the release flags
+        working-directory: candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/ridx --remap-path-prefix=$HOME=/home"
+          export RIDX_BUILD_DIRTY=false
+          cargo build --release --locked -p ridx -p ridx-driver
+      - name: Verify and unpack the published Windows pair
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/alex09x/rust-intelligence/releases/download/v0.3.27/ridx-x86_64-pc-windows-msvc.zip'
+          Invoke-WebRequest $url -OutFile baseline.zip
+          if ((Get-FileHash baseline.zip).Hash -ne '689b3cf25cbcad7ff32986aaa0885b8c338aabef1e936635fe47e2ad3f1e3e65') { throw 'Unexpected archive hash' }
+          Expand-Archive baseline.zip baseline
+      - name: Fetch locked dependencies before timing either pair
+        working-directory: corpus
+        run: cargo fetch --locked
+      - name: Compare fresh and restarted sessions
+        run: python -u harness/tools/release/check_59.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: inlay-59
+          path: results/*.json
+          if-no-files-found: ignore
+          retention-days: 14
