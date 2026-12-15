@@ -41,6 +41,7 @@ mod attr_refs;
 mod broken_crate;
 mod buffers;
 mod build_index;
+mod callable_hints;
 pub(crate) mod cfg_extract;
 mod crate_items;
 pub(crate) mod expr_ty_dump;

@@ -56,7 +56,7 @@ pub use self::header_legacy::{HeaderV2, HEADER_V3_SIZE, HEADER_V4_SIZE};
 pub use self::impl_item::{AssocTyEntry, ImplEntry, SimplifiedSelfKind, IMPL_FLAG_CONST, IMPL_FLAG_NEGATIVE, IMPL_FLAG_RESERVATION, IMPL_FLAG_TRAIT, IMPL_FLAG_UNSAFE};
 pub use self::lang_item::{LangItemEntry, LangItemKind};
 pub use self::macro_item::{MacroDefEntry, MacroDelim, MacroEdition, MACRO_FLAG_BUILTIN, MACRO_FLAG_EXPORTED, MACRO_FLAG_LOCAL_INNER, MACRO_FLAG_MACRO_RULES};
-pub use self::notes::{NoteEntry, NOTE_CALL_ARGS, NOTE_LAYOUT};
+pub use self::notes::{NoteEntry, NOTE_CALL_ARGS, NOTE_CLOSURE_PARAMS, NOTE_INLAY_TYPE, NOTE_LAYOUT};
 pub use self::ty::{FnSigEntry, TyBoundEntry, TyDefEntry, TyEntry, TyTag};
 pub use self::ty_prim::{
     ConstArg, FloatTyWidth, FnAbiKind, GenericArgWord, IntTyWidth, TyDefId, TyId, TyMutability, UintTyWidth, BOUND_FLAG_MAYBE, FN_FLAG_ASYNC, FN_FLAG_CONST, FN_FLAG_HAS_SELF,

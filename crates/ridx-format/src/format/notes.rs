@@ -16,6 +16,10 @@ use super::Span;
 pub const NOTE_CALL_ARGS: u32 = 1;
 /// The memory layout of a type, field, variant or binding, at its name: `size = 8, align = 0x8, no Drop`.
 pub const NOTE_LAYOUT: u32 = 2;
+/// Comma-separated bindings for a closure call, with empty slots for patterns.
+pub const NOTE_CLOSURE_PARAMS: u32 = 3;
+/// Display-only type at the end of an expression or binding with an anonymous type.
+pub const NOTE_INLAY_TYPE: u32 = 4;
 
 /// A note record: the text a span carries, by kind.
 #[repr(C)]
@@ -25,7 +29,7 @@ pub struct NoteEntry {
     pub span: Span,
     /// Offset in the string pool of the note's text.
     pub text_offset: u32,
-    /// `NOTE_CALL_ARGS` or `NOTE_LAYOUT`.
+    /// One of the `NOTE_*` constants.
     pub kind: u32,
 }
 

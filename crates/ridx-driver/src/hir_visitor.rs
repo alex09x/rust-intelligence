@@ -248,6 +248,7 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
     fn visit_expr(&mut self, expr: &'tcx hir::Expr<'tcx>) {
         if let Some(typeck) = self.typeck {
             match expr.kind {
+                hir::ExprKind::Call(callee, _) => self.note_closure_call(callee),
                 hir::ExprKind::MethodCall(segment, ..) => {
                     if let Some(def_id) = typeck.type_dependent_def_id(expr.hir_id) {
                         let final_def_id = self.resolve_trait_instance(expr.hir_id, def_id).unwrap_or(def_id);
@@ -303,10 +304,11 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
                     // In a crate with errors a type that failed is `{type error}`: left out, not a type to show.
                     if let Some(ty) = typeck.expr_ty_opt(expr).filter(|t| !rustc_middle::ty::TypeVisitableExt::references_error(t)) {
                         let owner_path = resolve_owner_from_ty(self.tcx, ty, self.current_param_env());
-                        self.writer.add_type_with_owner(
-                            RawType { file, start_line: s_line, start_col: s_col, end_line: e_line, end_col: e_col, type_name: sanitize_type_name(&ty.to_string()) },
-                            owner_path,
-                        );
+                        let type_name = sanitize_type_name(&ty.to_string());
+                        if matches!(expr.kind, hir::ExprKind::MethodCall(..)) && type_name.contains("{closure") {
+                            self.note_anonymous_type(expr.span, ty);
+                        }
+                        self.writer.add_type_with_owner(RawType { file, start_line: s_line, start_col: s_col, end_line: e_line, end_col: e_col, type_name }, owner_path);
                     }
                 }
             }
@@ -322,10 +324,11 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
                         if let Some((file, s_line, s_col, e_line, e_col, _)) = resolve_span_coords(self.tcx, pat.span, self.package_root.as_deref()) {
                             let ty = typeck.pat_ty(pat);
                             let owner_path = resolve_owner_from_ty(self.tcx, ty, self.current_param_env());
-                            self.writer.add_type_with_owner(
-                                RawType { file, start_line: s_line, start_col: s_col, end_line: e_line, end_col: e_col, type_name: sanitize_type_name(&ty.to_string()) },
-                                owner_path,
-                            );
+                            let type_name = sanitize_type_name(&ty.to_string());
+                            if type_name.contains("{closure") {
+                                self.note_anonymous_type(pat.span, ty);
+                            }
+                            self.writer.add_type_with_owner(RawType { file, start_line: s_line, start_col: s_col, end_line: e_line, end_col: e_col, type_name }, owner_path);
                             self.note_binding_layout(pat, ty);
                         }
                     }

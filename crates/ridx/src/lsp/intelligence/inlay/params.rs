@@ -19,7 +19,8 @@ use std::collections::HashMap;
 /// the index records each call on the line it compiled it at.
 pub fn parameter_hints(src: &SourceMap<'_>, ws: &WorkspaceIndex, file: &str, lines: (u32, u32), to_index: &dyn Fn(u32) -> Option<u32>) -> Vec<Hint> {
     let mut out = Vec::new();
-    let mut names_cache: HashMap<(String, u32), Option<Vec<Option<String>>>> = HashMap::new();
+    let mut names_cache = HashMap::new();
+    let pairs = ws.resolved_reader_file_ids(file);
     let (Some(from), to) = (src.line_start(lines.0 as usize), src.line_start(lines.1 as usize + 1).unwrap_or(src.masked.len())) else { return out };
     let m = src.masked;
     let b = m.as_bytes();
@@ -47,16 +48,29 @@ pub fn parameter_hints(src: &SourceMap<'_>, ws: &WorkspaceIndex, file: &str, lin
         }
         let (l0, c0) = src.line_col(name_start);
         let Some(index_line) = to_index(l0 + 1) else { continue };
-        let Some(hover) = ws.hover_at(file, index_line, c0 + 1) else { continue };
-        let Some(def) = hover.definition else { continue };
-        if !matches!(def.kind, DefKind::Fn | DefKind::AssocFn) || def.name.rsplit("::").next() != Some(name) {
-            continue;
-        }
-        let key = (def.file.to_string(), def.start_line);
-        let params = names_cache.entry(key).or_insert_with(|| param_names(&def)).clone();
-        let Some(mut params) = params else { continue };
+        let closure;
+        let mut params = if let Some(names) = ws.note_in(&pairs, index_line, c0 + 1, ridx_format::NOTE_CLOSURE_PARAMS) {
+            closure = names.split(',').map(|s| (!s.is_empty()).then(|| s.to_owned())).collect::<Vec<_>>();
+            closure.as_slice()
+        } else {
+            let Some(def) = ws.indexed_callee(&pairs, file, index_line, c0 + 1) else { continue };
+            if !matches!(def.kind, DefKind::Fn | DefKind::AssocFn) || def.name.rsplit("::").next() != Some(name) {
+                continue;
+            }
+            // An entire impl can share the coordinates of one macro invocation.
+            let key = (def.reader_idx, def.file, def.start_line, def.start_col, def.path, def.name);
+            let names = names_cache.entry(key).or_insert_with(|| {
+                if def.is_macro_expansion {
+                    ws.find_trait_item_declaration(&def).and_then(|decl| param_names(&decl))
+                } else {
+                    param_names(&def)
+                }
+            });
+            let Some(names) = names.as_deref() else { continue };
+            names
+        };
         if is_method && params.first().is_some_and(|p| p.as_deref() == Some("self")) {
-            params.remove(0);
+            params = &params[1..];
         }
         let n_params = params.len();
         for ((a_start, a_end), p) in args.iter().zip(params.iter()) {
@@ -76,7 +90,7 @@ pub fn parameter_hints(src: &SourceMap<'_>, ws: &WorkspaceIndex, file: &str, lin
 }
 
 /// The callee name right before the `(` at `open` (past a turbofish), and whether it is a method call; `None` for
-/// declarations, keywords, macros and constructors.
+/// declarations, keywords and macros. The index distinguishes constructors from uppercase functions.
 fn callee_before(m: &str, open: usize) -> Option<(usize, usize, bool)> {
     let mut end = open;
     let before = m[..open].trim_end();
@@ -104,7 +118,7 @@ fn callee_before(m: &str, open: usize) -> Option<(usize, usize, bool)> {
     let head = &m[..end];
     let start = head.rfind(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(0, |p| p + 1);
     let name = &m[start..end];
-    if name.is_empty() || name.as_bytes()[0].is_ascii_digit() || name.as_bytes()[0].is_ascii_uppercase() {
+    if name.is_empty() || name.as_bytes()[0].is_ascii_digit() {
         return None;
     }
     if matches!(
@@ -220,7 +234,7 @@ fn should_hide(param: &str, arg: &str, fn_name: &str, n_params: usize) -> bool {
 
 /// The names an argument expression goes by, as rust-analyzer collects them: the segments of a field/method chain
 /// (`subs.iter().map(..).collect()` → `subs`, `iter`, `map`, `collect`), a path's last segment or a macro's name.
-/// A call of a function (`f(x)`) or a literal has none.
+/// A direct call names its callee.
 fn argument_names(arg: &str) -> Vec<String> {
     let a = arg.trim();
     let a = a.split(" as ").next().unwrap_or(a).trim();
@@ -248,17 +262,19 @@ fn argument_names(arg: &str) -> Vec<String> {
         let last = head.rsplit("::").next().unwrap_or(head);
         (!last.is_empty() && last.chars().all(|c| c.is_alphanumeric() || c == '_')).then(|| last.to_string())
     };
-    if parts.len() == 1 {
-        // A lone call of a function names nothing; a macro, path or field names itself.
-        let p = parts[0].trim();
-        if p.ends_with(')') && !p.split('(').next().unwrap_or("").ends_with('!') {
-            return Vec::new();
-        }
-    }
     parts.into_iter().filter_map(name_of).collect()
 }
 
 fn argument_like_param(arg: &str, param: &str) -> bool {
+    let expr = arg.trim_start_matches(['&', '*']).trim_start_matches("mut ").trim();
+    // For a qualified path (including a direct call), only the full final
+    // segment counts. A suffix of view::current_pal() does not name pal.
+    let path = expr.split_once('(').filter(|(_, tail)| tail.ends_with(')')).map_or(expr, |(head, _)| head.trim_end());
+    if let Some((_, last)) = path.rsplit_once("::") {
+        if path.split("::").all(|s| s.chars().all(|c| c.is_alphanumeric() || c == '_')) {
+            return last.eq_ignore_ascii_case(param);
+        }
+    }
     argument_names(arg).iter().any(|a| name_like_param(a, param) || name_like_param(param, a))
 }
 
@@ -326,6 +342,14 @@ mod tests {
         assert!(!should_hide("ty", "&field.kind()", "f", 2));
         assert!(!should_hide("len", "5", "f", 2));
         assert!(!should_hide("name", "!name", "f", 2));
+        assert!(should_hide("row_h", "SITE_ROW_H", "f", 2));
+        assert!(!should_hide("row_h", "view::SITE_ROW_H", "f", 2));
+        assert!(should_hide("row_h", "view::ROW_H", "f", 2));
+        assert!(should_hide("content_h", "content_h(a, b)", "f", 2));
+        assert!(should_hide("manual", "manual_addr()", "f", 2));
+        assert!(!should_hide("pal", "view::current_pal()", "f", 2));
+        assert!(should_hide("pal", "view::pal()", "f", 2));
+        assert!(!should_hide("manual", "manuals()", "f", 2));
     }
 
     #[test]
@@ -339,6 +363,6 @@ mod tests {
         assert_eq!(callee_before(m, o2).map(|(s, e, me)| (&m[s..e], me)), Some(("bar", true)));
         assert!(callee_before(m, m.find("(y").unwrap()).is_none());
         assert!(callee_before(m, m.find("!(").unwrap() + 1).is_none());
-        assert!(callee_before(m, m.find("(2)").unwrap()).is_none());
+        assert!(callee_before(m, m.find("(2)").unwrap()).is_some());
     }
 }

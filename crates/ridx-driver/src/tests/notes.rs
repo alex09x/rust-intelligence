@@ -23,7 +23,16 @@ fn test_driver_writes_call_args_and_layout_notes() {
     let code = "pub struct Circle {\n    pub radius: f64,\n}\n\
 pub fn render<T: std::fmt::Display>(value: &T) -> String {\n    format!(\"{value}\")\n}\n\
 pub fn run() -> usize {\n    let names: Vec<String> = Vec::new();\n    render(&1.5f64).len() + names.len()\n}\n";
-    fs::write(&src_file, code).unwrap();
+    let extra = r#"
+pub fn calls() {
+    let mut total = 0;
+    let mut add = |(_, value): (i32, i32), amount: i32| total += value + amount;
+    add((0, 1), 2);
+    let iter = [1, 2].into_iter().map(|n| n > 0);
+    let _ = iter.count();
+}
+"#;
+    fs::write(&src_file, format!("{code}{extra}")).unwrap();
     let out_dir = temp_dir.join("out");
     fs::create_dir_all(out_dir.join(".deps")).unwrap();
     let rmeta_file = temp_dir.join("libws_notes.rmeta");
@@ -51,6 +60,10 @@ pub fn run() -> usize {\n    let names: Vec<String> = Vec::new();\n    render(&1
     let reader = ridx_format::IndexReader::open(&out_ridx).unwrap();
     let file_id = reader.find_file_id("lib.rs").or_else(|| reader.find_file_id(src_file.to_str().unwrap())).expect("file id");
     let all: Vec<(u32, u32, u32, &str)> = reader.notes().iter().map(|n| (n.span().start_line(), n.span().start_col(), n.kind(), reader.get_str(n.text_offset()))).collect();
+    let has = |kind, text| all.iter().any(|n| n.2 == kind && n.3 == text);
+    assert!(has(ridx_format::NOTE_CLOSURE_PARAMS, ",amount"), "{all:?}");
+    assert!(has(ridx_format::NOTE_INLAY_TYPE, "impl FnMut((i32, i32), i32)"), "{all:?}");
+    assert!(has(ridx_format::NOTE_INLAY_TYPE, "impl Iterator<Item = bool>"), "{all:?}");
     assert_eq!(reader.note_at(file_id, 1, 12, NOTE_LAYOUT), Some("size = 8, align = 0x8, no Drop"), "struct layout; notes: {all:?}");
     assert_eq!(reader.note_at(file_id, 2, 9, NOTE_LAYOUT), Some("size = 8, align = 0x8, offset = 0x0, no Drop"), "field layout; notes: {all:?}");
     assert_eq!(reader.note_at(file_id, 9, 5, NOTE_CALL_ARGS), Some("`T` = `f64`"), "free fn call; notes: {all:?}");
