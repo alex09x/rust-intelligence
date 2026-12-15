@@ -39,6 +39,13 @@ configured for rust-analyzer can start it unchanged.
   `end` alone never means success: when a run under it failed, its `message` says so (`Indexing failed:
   <root>: <error>`, a run that started and failed between the server's looks included; **available since 0.3.10**), but
   only `ridx/status` tells per root which index is loaded.
+- Set `capabilities.experimental.serverStatusNotification` to `true` to receive
+  `experimental/serverStatus` after `initialized` and on state changes. This subscription works
+  independently of `window.workDoneProgress`. Wait for `health: "ok"` and `quiescent: true`.
+  The server waits for the roots' indexes to load and for queued changes, buffer builds and
+  checks to finish. An indexing failure reports `health: "error"` with a message. A cold build
+  may take longer than a client's first request timeout. Retry after the ready notification.
+  **available since 0.3.28**
 - A root whose index failed and has none loaded (`indexed: false`, `error` set) refuses the requests the index
   alone answers (`definition`, `declaration`, `typeDefinition`, `implementation`, `references`, `rename`,
   `prepareRename`, `prepareCallHierarchy`, `prepareTypeHierarchy`) with `-32803` and
@@ -50,6 +57,10 @@ configured for rust-analyzer can start it unchanged.
   file, so a nested workspace whose index failed is refused even inside a loaded outer one. **available since 0.3.10**
 - A save, or a watched-file change of a source, starts a background reindex of the changed crates; the
   same progress token reports it. **available**
+- Since 0.3.28 a document query such as hover can detect a disk edit to a closed, indexed
+  Rust source in the workspace. Send `workspace/didChangeWatchedFiles` for manifest changes.
+  For documents held open, send `textDocument/didChange` with the new version and text, or
+  close and reopen the document. Disk changes never silently replace a client's open buffer.
 - `$/cancelRequest` is honoured for a request read and not answered yet (queued, or waiting for `minVersion`); one for a request answered already, or never sent, is ignored, so an id can be reused. **available** For long-running requests: **planned**.
 
 ## 3. Code that does not compile
