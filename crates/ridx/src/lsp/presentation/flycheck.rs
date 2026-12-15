@@ -96,7 +96,13 @@ impl FlycheckState {
 
     /// A save and its file notifications can arrive in either order, more than once.
     pub fn mark_saved_for_check(&self, file: &Path) -> bool {
-        self.mark_changed_for_check(file)
+        if self.mark_changed_for_check(file) {
+            return true;
+        }
+        // An explicit save can clear diagnostics caused by another file or a
+        // changed build environment. Never interrupt the check still handling this save.
+        let uri = crate::lsp::protocol::path_to_uri(&file.to_string_lossy());
+        self.latest_diagnostics.lock().unwrap().contains_key(&uri) && !self.queue.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|root| file.starts_with(root))
     }
 
     /// Whether a watched-file event for `file` starts a check: when its text on disk is not the one last checked

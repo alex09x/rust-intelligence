@@ -75,6 +75,12 @@ fn test_each_text_of_a_source_is_checked_once() {
     assert!(fc.mark_saved_for_check(&src), "a save: checked");
     assert!(!fc.mark_changed_for_check(&src), "its watched-file event after didSave: not again");
     assert!(!fc.mark_saved_for_check(&src), "a duplicate save must not restart the same check");
+    let uri = crate::lsp::protocol::path_to_uri(src.to_str().unwrap());
+    fc.set_latest_diagnostics(&uri, vec![serde_json::json!({"message":"previous error"})]);
+    assert!(!fc.mark_changed_for_check(&src), "a delayed watch event cannot request a retry");
+    assert!(fc.mark_saved_for_check(&src), "an explicit save retries a completed check with diagnostics");
+    fc.set_latest_diagnostics(&uri, Vec::new());
+    assert!(!fc.mark_saved_for_check(&src), "a successful retry has nothing to clear");
     std::fs::write(&src, "pub fn a() { let y = 2; }\n").unwrap();
     assert!(fc.mark_changed_for_check(&src), "Zed's watched-file event before didSave");
     assert!(!fc.mark_saved_for_check(&src), "then its didSave: the check of this text is running");

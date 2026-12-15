@@ -142,7 +142,10 @@ pub(super) fn check_disk(msg: &mut Value, lc: &mut LifecycleManager, mr: &MultiR
     let Some(change) = stale_source(&file, mr, ov) else { return };
     lc.conv.invalidate(&file);
     if let Change::Disk(root, path) = change {
-        lc.reindex.saved(root, &path, &lc.flycheck);
+        lc.reindex.trigger_for_change(root, &path);
+        if lc.flycheck.mark_changed_for_check(&path) {
+            lc.flycheck.trigger_check(root);
+        }
     }
     if fresh::wanted(msg).is_none() {
         msg[fresh::FIRST_INDEX] = json!(true);
