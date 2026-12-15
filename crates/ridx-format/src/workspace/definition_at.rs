@@ -17,6 +17,12 @@ use crate::format::{DefEntry, DefKind, RefEntry};
 use crate::reader::{is_synthetic_def_name, span_strictly_inside, ResolvedDefinition};
 
 impl WorkspaceIndex {
+    /// Only a compiled reference can supply argument names. A source-path fallback
+    /// would also resolve calls the compiler removed under cfg.
+    pub fn indexed_callee<'a>(&'a self, pairs: &[(usize, u32)], file: &str, line: u32, col: u32) -> Option<ResolvedDefinition<'a>> {
+        self.find_indexed_definition_candidates_in_pairs(pairs, file, line, col).0
+    }
+
     /// Resolves a definition at `(file_id, line, col)` in `reader_idx`. A pre-looked-up
     /// `inner_ref` answers unless a definition at the cursor lies inside its span (an item written
     /// inside a macro invocation or a generated call whose reference spans it); without a

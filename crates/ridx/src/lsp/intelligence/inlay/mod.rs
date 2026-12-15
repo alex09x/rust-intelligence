@@ -120,8 +120,13 @@ pub fn handle_inlay_hint(msg: &Value, workspace: Option<&WorkspaceIndex>, overla
     let types: Vec<TypeSpan<'_>> = workspace
         .filter(|_| !unmappable)
         .map(|ws| {
+            let pairs = ws.resolved_reader_file_ids(&file);
             ws.types_in_lines(&file, 1, index_lines)
                 .into_iter()
+                .map(|(start, end, ty)| {
+                    let label = ty.contains("{closure").then(|| ws.note_in(&pairs, end.0, end.1, ridx_format::NOTE_INLAY_TYPE)).flatten();
+                    (start, end, label.unwrap_or(ty))
+                })
                 .filter_map(|(start, end, ty)| match &line_map {
                     Some(lm) => Some(TypeSpan { start: (lm.to_live(start.0)?, start.1), end: (lm.to_live(end.0)?, end.1), ty }),
                     None => Some(TypeSpan { start, end, ty }),

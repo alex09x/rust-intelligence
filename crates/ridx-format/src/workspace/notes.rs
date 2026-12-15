@@ -16,7 +16,12 @@ use crate::reader::ResolvedDefinition;
 impl WorkspaceIndex {
     /// The `kind` note whose span starts at `(line, col)` of `file` (an absolute or workspace path).
     pub fn note_at(&self, file: &str, line: u32, col: u32, kind: u32) -> Option<&str> {
-        self.resolved_reader_file_ids(file).into_iter().find_map(|(idx, file_id)| self.readers.get(idx)?.note_at(file_id, line, col, kind))
+        self.note_in(&self.resolved_reader_file_ids(file), line, col, kind)
+    }
+
+    /// Reuse the file lookup when reading many notes in one document.
+    pub fn note_in(&self, pairs: &[(usize, u32)], line: u32, col: u32, kind: u32) -> Option<&str> {
+        pairs.iter().find_map(|&(idx, file_id)| self.readers.get(idx)?.note_at(file_id, line, col, kind))
     }
 
     /// The `kind` note at the name of definition `d`, read from the shard that defines it.
