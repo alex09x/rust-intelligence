@@ -1,0 +1,93 @@
+# rust-intelligence — publish the four public crates from a GitHub release
+# Copyright (c) 2026 Alexander Panasenko
+# Contact: alex@prod.codes
+# Author: https://prod.codes/about/
+# Project: https://github.com/alex09x/rust-intelligence
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+name: Publish to crates.io
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag to resume (v0.3.29)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.event.release.tag_name }}
+
+concurrency:
+  group: crates-io-${{ inputs.tag || github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v') && !startsWith(github.event.release.tag_name, 'vscode-') && !github.event.release.prerelease)
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - name: Resolve a published release on main
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh api "repos/$GH_REPO/releases/tags/$TAG" | jq -e --arg tag "$TAG" '.tag_name == $tag and (.draft or .prerelease | not)'
+          sha=$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)
+          [[ "$GITHUB_EVENT_NAME" != release || "$GITHUB_SHA" == "$sha" ]]
+          test "$(gh api "repos/$GH_REPO/compare/$sha...main" --jq .merge_base_commit.sha)" = "$sha"
+          echo "commit=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.source.outputs.commit }}
+          persist-credentials: false
+      - name: Check versions and build the packages without publishing credentials
+        run: |
+          set -euo pipefail
+          rustup show active-toolchain || rustup toolchain install
+          cargo metadata --no-deps --locked --format-version 1 |
+            jq -e --arg version "${TAG#v}" '
+              [.packages[] | select(.publish != [])] |
+              (map(.name) | sort) == ["ridx", "ridx-driver", "ridx-format", "ridx-syntax"] and all(.version == $version)'
+          cargo package --workspace --exclude ridx-test-support --locked
+
+  publish:
+    needs: verify
+    environment: crates-io
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      - name: Publish dependencies first and skip versions already uploaded
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          set -euo pipefail
+          for crate in ridx-format ridx-syntax ridx-driver ridx; do
+            index=$(curl --fail --silent --show-error --retry 3 "https://index.crates.io/ri/dx/$crate")
+            if jq -se --arg v "${TAG#v}" 'any(.vers == $v)' <<<"$index" >/dev/null; then
+              echo "$crate ${TAG#v} is already on crates.io"
+              continue
+            fi
+            cargo publish --locked --no-verify -p "$crate"
+          done
