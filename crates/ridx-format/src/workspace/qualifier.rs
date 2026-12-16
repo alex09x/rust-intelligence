@@ -19,10 +19,52 @@
 
 use super::prelude::prelude_candidate_paths;
 use super::WorkspaceIndex;
-use crate::format::{DefEntry, DefKind};
+use crate::format::{DefEntry, DefKind, ItemVis, UseOwner};
 use crate::reader::ResolvedDefinition;
 
 impl WorkspaceIndex {
+    // rustc flattens public reexports in the module's use table. An item
+    // exported through several globs need not have a definition at module::name.
+    fn glob_export(&self, from: usize, import: u32, module: &str, name: &str) -> Option<ResolvedDefinition<'_>> {
+        let (krate, path) = module.split_once("::").unwrap_or((module, ""));
+        let modules = self.readers_for_crate_fast(krate);
+        // A crate name alone cannot select between versions or build targets.
+        let source = &self.readers[from];
+        let unit = if modules.len() > 1 && krate != source.crate_name() {
+            let glob = source.uses_iter().find(|u| u.def_index == Some(import) && u.is_glob())?;
+            Some(source.ty_arena().def(glob.type_def?)?.extern_unit?)
+        } else {
+            None
+        };
+        for &idx in modules.iter() {
+            if (krate == source.crate_name() && idx != from) || unit.is_some_and(|key| self.unit_keys.get(idx).and_then(|s| s.as_deref()) != Some(key)) {
+                continue;
+            }
+            let reader = &self.readers[idx];
+            let owner = if path.is_empty() {
+                UseOwner::CrateRoot
+            } else {
+                let Some(id) = reader.definition_index_by_path(path) else { continue };
+                UseOwner::Def(id)
+            };
+            let Some(binding) = reader.use_by_name(owner, name).filter(|u| u.vis == ItemVis::Public) else { continue };
+            let Some(target) = binding.type_def.and_then(|id| reader.ty_arena().def(id)) else { continue };
+            if let Some(local) = target.local_def_idx {
+                return self.resolve_file_item(idx, reader.definitions().get(local as usize)?, None);
+            }
+            if let Some(unit) = target.extern_unit {
+                for &other in self.readers_for_unit_fast(unit).iter() {
+                    let dest = &self.readers[other];
+                    let relative = target.path.strip_prefix(dest.crate_name()).and_then(|s| s.strip_prefix("::")).unwrap_or(target.path);
+                    if let Some(def) = dest.find_definition_by_path(relative) {
+                        return self.resolve_file_item(other, def, None);
+                    }
+                }
+            }
+        }
+        None
+    }
+
     fn resolve_file_item<'a>(&'a self, idx: usize, def: &'a DefEntry, rest_opt: Option<&str>) -> Option<ResolvedDefinition<'a>> {
         let kind = DefKind::from(def.kind);
         if kind == DefKind::Use {
@@ -141,7 +183,8 @@ impl WorkspaceIndex {
                 // Glob imports declared in `file`: `use X::*` (and `use super::*`)
                 if !is_sysroot && !is_dep_crate {
                     let cname = reader.crate_name();
-                    for def in file_defs.iter().filter_map(|&(_, _, di)| defs.get(di as usize)) {
+                    for &(_, _, di) in file_defs {
+                        let Some(def) = defs.get(di as usize) else { continue };
                         if DefKind::from(def.kind) == DefKind::Use {
                             let name = reader.get_str(def.name_offset());
                             let path = reader.get_str(def.path_offset());
@@ -190,7 +233,7 @@ impl WorkspaceIndex {
 
                                 if !glob_target.is_empty() && seen_globs.insert(glob_target.clone()) {
                                     let probe = format!("{glob_target}::{first_seg}");
-                                    if let Some(mut found) = self.find_definition_by_path(&probe) {
+                                    if let Some(mut found) = self.glob_export(idx, di, &glob_target, first_seg).or_else(|| self.find_definition_by_path(&probe)) {
                                         if found.kind == DefKind::Use {
                                             let target = found
                                                 .signature

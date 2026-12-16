@@ -14,6 +14,10 @@ use crate::format::*;
 impl<B: AsRef<[u8]>> IndexReader<B> {
     /// Find a definition by its canonical path (e.g. `stdx::panic_context::enter`).
     pub fn find_definition_by_path(&self, path: &str) -> Option<&DefEntry> {
+        self.definitions().get(self.definition_index_by_path(path)? as usize)
+    }
+
+    pub(crate) fn definition_index_by_path(&self, path: &str) -> Option<u32> {
         let hash = fnv1a_64(path.as_bytes());
         let defs_hash = self.defs_by_hash();
         let defs = self.definitions();
@@ -28,7 +32,7 @@ impl<B: AsRef<[u8]>> IndexReader<B> {
             while i < defs_hash.len() && defs_hash[i].hash() == hash {
                 let def = &defs[defs_hash[i].index() as usize];
                 if self.get_str(def.path_offset()) == path {
-                    return Some(def);
+                    return Some(defs_hash[i].index());
                 }
                 i += 1;
             }

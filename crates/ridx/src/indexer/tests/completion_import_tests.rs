@@ -19,6 +19,57 @@ use crate::indexer::driver::find_driver_binary;
 use crate::indexer::orchestrate::try_run_indexing;
 use serde_json::Value;
 
+#[test]
+fn variants_from_a_glob_reexport_in_an_unsaved_buffer() {
+    let _lock = lock_indexer_test();
+    let Some(driver) = find_driver_binary() else { return };
+    let dir = new_test_dir("ridx_glob_variants");
+    let (ws, cas) = (dir.0.join("ws"), dir.0.join("cas"));
+    let app = r#"use native::prelude::*;
+macro_rules! scene { ($e:expr) => { $e }; }
+pub fn inside() -> Shade { scene!(Shade::Inherited) }
+pub fn plain() -> Shade { Shade::Inherited }
+"#;
+    write_native_and_app(&ws, app);
+    write(
+        &ws,
+        "native/src/lib.rs",
+        r#"
+mod palette { pub enum Tone { Inherited, Hidden, Visible } }
+pub mod colors { pub use crate::palette::Tone as Shade; }
+pub mod paint { pub use crate::colors::*; }
+pub mod theme { pub use crate::paint::*; }
+pub mod prelude { pub use crate::theme::*; }
+pub mod unrelated { pub enum Shade { Incorrect } }
+"#,
+    );
+    let lib = ws.join("app/src/lib.rs");
+    for saved in [app.to_owned(), format!("use native::prelude::Shade;\n{app}")] {
+        std::fs::write(&lib, &saved).unwrap();
+        try_run_indexing(index_opts(&ws, &cas, &driver)).expect("index");
+        let mut server = Server::start(&ws);
+        let uri = server.open(&lib);
+        let mut version = 1;
+        for (line, text) in saved.lines().enumerate().filter(|(_, s)| s.contains("Shade::Inherited")) {
+            for (prefix, expected) in [("", &["Hidden", "Inherited", "Visible"][..]), ("In", &["Inherited"]), ("Hi", &["Hidden"]), ("V", &["Visible"])] {
+                let edited = saved.replace(text, &text.replace("Shade::Inherited", &format!("Shade::{prefix}")));
+                version += 1;
+                server.notify(serde_json::json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":edited}]}}));
+                let column = text.find("Inherited").unwrap() + prefix.len();
+                for context in [serde_json::json!({"triggerKind":1}), serde_json::json!({"triggerKind":2,"triggerCharacter":":"})] {
+                    let response = server.send(serde_json::json!({"method":"textDocument/completion","params":{
+                        "textDocument":{"uri":uri},"position":{"line":line,"character":column},"context":context
+                    }}));
+                    let items = response["result"]["items"].as_array().unwrap();
+                    let mut labels: Vec<_> = items.iter().filter(|i| i["kind"] == 20).map(|i| i["label"].as_str().unwrap()).collect();
+                    labels.sort_unstable();
+                    assert_eq!(labels, expected, "{text} prefix={prefix} {context}");
+                }
+            }
+        }
+    }
+}
+
 /// `(label, import)` of each item: the `use` its additional edit writes, if any.
 fn offered(items: &[Value]) -> Vec<(String, Option<String>)> {
     items
