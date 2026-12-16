@@ -22,6 +22,7 @@ pub(crate) mod uses;
 use std::collections::HashMap;
 
 use ridx_format::{FloatTyWidth, FnAbiKind, IndexWriter, IntTyWidth, RawGenericArg, RawTy, RawTyDef, TyDefId, TyId, TyMutability, UintTyWidth, LIFETIME_ELIDED, LIFETIME_STATIC};
+use rustc_middle::ty::consts::ConstExt;
 use rustc_middle::ty::{self, FloatTy, IntTy, Mutability, Ty, TyCtxt, TyKind, UintTy};
 use rustc_span::def_id::{CrateNum, DefId};
 
@@ -130,7 +131,7 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
             }
             TyKind::FnDef(did, args) => {
                 let def = self.lower_def(did, writer);
-                let (owned_args, exprs) = self.lower_generic_args(args, writer);
+                let (owned_args, exprs) = self.lower_generic_args(args.skip_binder(), writer);
                 let raw_args = build_raw_generic_args(&owned_args, &exprs);
                 writer.intern_ty(RawTy::FnDef { def, args: &raw_args })
             }

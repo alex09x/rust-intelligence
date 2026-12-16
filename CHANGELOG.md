@@ -4,6 +4,12 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- Completing `Visibility::` with `use bevy::prelude::*;` now shows the enum variants, including inside `bsn!`. The fix applies to nested glob reexports in any crate (#62).
+
+### Changed
+- The indexer and compiler driver now use Rust 1.100.0 (#63). This lets the driver compile projects that require that Rust version. Each new release archive records the compiler version its driver needs. The installers read it after verifying the archive, including when switching between versions.
+
 ## [0.3.28] - 2026-12-15
 
 ### Added

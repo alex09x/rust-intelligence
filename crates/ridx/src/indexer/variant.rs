@@ -103,6 +103,8 @@ pub fn compute_variant_id_with_env(
     }
 
     // 6. Toolchain version and host details via rustc -Vv
+    // The driver's pinned compiler can change independently of the project's rustc.
+    super::cargo::driver_toolchain().hash(&mut hasher);
     if let Ok(out) = Command::new("rustc").arg("-Vv").output() {
         if out.status.success() {
             out.stdout.hash(&mut hasher);

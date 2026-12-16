@@ -112,6 +112,7 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
     let active_before = fs::read(base_out_dir.join("ridx_manifest.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .filter(|m| m["driver_toolchain"].as_str() == super::cargo::driver_toolchain().as_deref())
         .and_then(|m| m["variant_dir"].as_str().map(|d| base_out_dir.join(d)))
         .filter(|d| d.is_dir());
     let previous_variant = active_before.clone().filter(|d| d != &variant_out_dir);

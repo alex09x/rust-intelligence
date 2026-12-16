@@ -198,6 +198,8 @@ pub struct VariantManifest {
     #[serde(default)]
     pub extractor_version: Option<String>,
     #[serde(default)]
+    pub driver_toolchain: Option<String>,
+    #[serde(default)]
     pub active_variant_id: String,
     #[serde(default)]
     pub variant_dir: String,

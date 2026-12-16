@@ -104,21 +104,21 @@ On Windows, in PowerShell:
 powershell -ExecutionPolicy Bypass -c "irm https://rust-intelligence.com/install.ps1 | iex"
 ```
 
-The installer adds Rust 1.98.1, the toolchain `ridx-driver` runs inside (it links to that compiler's
+The installer adds Rust 1.100.0, the toolchain `ridx-driver` runs inside (it links to that compiler's
 libraries; your own projects keep any toolchain, ridx runs the index build with the right one), downloads
 the release archive for your platform from GitHub, checks its SHA-256 and puts `ridx` and `ridx-driver`
 into `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows, added to your PATH; `RIDX_INSTALL_DIR` changes
 it, `RIDX_VERSION=v0.3.14` pins a release).
 
-Or from [crates.io](https://crates.io/crates/ridx). Build both binaries with Rust 1.98.1: `ridx-driver` links that
+Or from [crates.io](https://crates.io/crates/ridx). Build both binaries with Rust 1.100.0: `ridx-driver` links that
 compiler's own libraries, so it needs `rustc-dev` and these two flags, and `ridx` runs the index build on the
 toolchain it was built with. From a checkout, add `--path crates/ridx` and `--path crates/ridx-driver` instead of
 the crate names.
 
 ```bash
-rustup toolchain install 1.98.1 --profile minimal --component rustc-dev,rust-src
-cargo +1.98.1 install ridx
-RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.98.1 install ridx-driver
+rustup toolchain install 1.100.0 --profile minimal --component rustc-dev,rust-src
+cargo +1.100.0 install ridx
+RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.100.0 install ridx-driver
 ```
 
 Then open a Cargo workspace in your editor. With no index yet, `ridx` builds one on first use and reports

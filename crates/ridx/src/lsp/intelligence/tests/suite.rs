@@ -139,7 +139,8 @@ fn test_a_primitive_type_goes_to_its_docs_in_core() {
     let docs = std::fs::read_to_string(super::super::super::protocol::uri_to_path(def["uri"].as_str().unwrap())).unwrap();
     let line = docs.lines().nth(def["range"]["start"]["line"].as_u64().unwrap() as usize).unwrap();
     let (s, e) = (def["range"]["start"]["character"].as_u64().unwrap() as usize, def["range"]["end"]["character"].as_u64().unwrap() as usize);
-    assert_eq!(&line[s..e], "prim_usize");
+    assert_eq!(&line[s..e], "usize");
+    assert_eq!(line.trim(), "#[rustc_doc_primitive = \"usize\"]");
 
     let hover = handle_hover(&req(1, 19), Some(&ws), &overlay_mgr, &mut conv).unwrap();
     let text = hover["contents"]["value"].as_str().unwrap();

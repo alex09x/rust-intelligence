@@ -13,7 +13,7 @@
 
 import * as vscode from "vscode";
 import { LanguageClient, LanguageClientOptions, ServerOptions } from "vscode-languageclient/node";
-import { findRidx, installRidx, isOlder, latestRelease, parseVersion, releaseTarget, ridxVersion, TOOLCHAIN } from "./install";
+import { findRidx, installRidx, isOlder, latestRelease, parseVersion, releaseTarget, ridxVersion } from "./install";
 
 const RUST_ANALYZER = "rust-lang.rust-analyzer";
 let client: LanguageClient | undefined;
@@ -124,7 +124,7 @@ async function offerInstall(context: vscode.ExtensionContext): Promise<string | 
     return undefined;
   }
   const choice = await vscode.window.showInformationMessage(
-    `Rust Intelligence needs ridx. Install the latest release from GitHub (checked against its SHA-256) and Rust ${TOOLCHAIN} for ridx-driver through rustup?`,
+    "Rust Intelligence needs ridx. Install the latest release from GitHub (checked against its SHA-256) and the matching Rust toolchain through rustup?",
     "Install",
     "Set path…",
   );

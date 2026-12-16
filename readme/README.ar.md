@@ -1,7 +1,7 @@
-<!-- translation-source: f78e0879ff9babbdaefa2c12d6906025956121ec -->
+<!-- translation-source: 89ca9c1ee790ec712c65ff8a236de22d02939f7a -->
 
 > [!NOTE]
-> هذه ترجمة لملف README الإنجليزي عند الإيداع [f78e087](https://github.com/alex09x/rust-intelligence/blob/f78e0879ff9babbdaefa2c12d6906025956121ec/README.md). النسخة المرجعية والأحدث هي [ملف README باللغة الإنجليزية](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> هذه ترجمة لملف README الإنجليزي عند الإيداع [89ca9c1](https://github.com/alex09x/rust-intelligence/blob/89ca9c1ee790ec712c65ff8a236de22d02939f7a/README.md). النسخة المرجعية والأحدث هي [ملف README باللغة الإنجليزية](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -123,21 +123,21 @@ powershell -ExecutionPolicy Bypass -c "irm https://rust-intelligence.com/install
 
 <div dir="rtl">
 
-يضيف المثبّت Rust 1.98.1، وهي سلسلة الأدوات التي يعمل داخلها `ridx-driver` (يرتبط بمكتبات ذلك المترجم؛ تحتفظ
+يضيف المثبّت Rust 1.100.0، وهي سلسلة الأدوات التي يعمل داخلها `ridx-driver` (يرتبط بمكتبات ذلك المترجم؛ تحتفظ
 مشاريعك بأي سلسلة أدوات، ويبني ridx الفهرس بالسلسلة الصحيحة)، وينزّل من GitHub أرشيف الإصدار لمنصتك، ويتحقق من
 SHA-256 الخاص به، ويضع `ridx` و`ridx-driver` في `~/.local/bin` (وعلى Windows في `%USERPROFILE%\.local\bin`
 ويضيفه إلى PATH؛ يغيّره `RIDX_INSTALL_DIR`، ويثبّت `RIDX_VERSION=v0.3.14` إصدارًا محددًا).
 
-أو من [crates.io](https://crates.io/crates/ridx). ابنِ الملفين التنفيذيين بـ Rust 1.98.1: يرتبط `ridx-driver` بمكتبات ذلك المترجم نفسه، لذا يحتاج إلى `rustc-dev` وإلى هذين الخيارين، ويشغّل `ridx` بناء الفهرس بسلسلة الأدوات التي بُني بها. من نسخة مستنسخة من المستودع، استخدم `--path crates/ridx` و`--path crates/ridx-driver` بدل اسمي الحزمتين.
+أو من [crates.io](https://crates.io/crates/ridx). ابنِ الملفين التنفيذيين بـ Rust 1.100.0: يرتبط `ridx-driver` بمكتبات ذلك المترجم نفسه، لذا يحتاج إلى `rustc-dev` وإلى هذين الخيارين، ويشغّل `ridx` بناء الفهرس بسلسلة الأدوات التي بُني بها. من نسخة مستنسخة من المستودع، استخدم `--path crates/ridx` و`--path crates/ridx-driver` بدل اسمي الحزمتين.
 
 </div>
 
 <div dir="ltr">
 
 ```bash
-rustup toolchain install 1.98.1 --profile minimal --component rustc-dev,rust-src
-cargo +1.98.1 install ridx
-RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.98.1 install ridx-driver
+rustup toolchain install 1.100.0 --profile minimal --component rustc-dev,rust-src
+cargo +1.100.0 install ridx
+RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.100.0 install ridx-driver
 ```
 
 </div>

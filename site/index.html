@@ -171,7 +171,7 @@
     <div class="card prob"><b>Answers come from the last build</b><span>Navigation, references and types come from what rustc recorded. Code typed since then is answered from the open buffer and catches up when the project builds again; a crate that fails to build keeps its last good index.</span></div>
     <div class="card prob"><b>The active cfg only</b><span>Like <span class="mono">cargo check</span>, the index sees one target and one feature set. Code behind other <span class="mono">#[cfg]</span>s or features is not indexed.</span></div>
     <div class="card prob"><b>First index takes a build</b><span>The first time, ridx runs <span class="mono">cargo check</span> with its driver: minutes on a large workspace. Dependencies are indexed once and shared by every project on the machine.</span></div>
-    <div class="card prob"><b>One compiler version for the driver</b><span>ridx-driver links to the Rust 1.98.1 compiler, so keep that toolchain installed; your own projects can use any toolchain.</span></div>
+    <div class="card prob"><b>One compiler version for the driver</b><span>ridx-driver links to the Rust 1.100.0 compiler, so keep that toolchain installed; your own projects can use any toolchain.</span></div>
   </div>
 </section>
 
@@ -182,11 +182,11 @@
 
 <section id="start" class="wrap sec">
   <div class="head"><span class="eye">Quickstart</span><h2 class="h2">One command, then point your editor at it</h2>
-    <p class="lead">Linux (x86_64, arm64), macOS (Apple Silicon, Intel) and Windows (x86_64), with <a href="https://rustup.rs">rustup</a>. The installer adds Rust 1.98.1, the compiler ridx-driver runs on (your projects keep their own toolchain), checks the release archive's SHA-256 and puts <span class="mono">ridx</span> and <span class="mono">ridx-driver</span> into <span class="mono">~/.local/bin</span>. Open a Cargo workspace and ridx indexes it on first use; your editor shows the progress.</p></div>
+    <p class="lead">Linux (x86_64, arm64), macOS (Apple Silicon, Intel) and Windows (x86_64), with <a href="https://rustup.rs">rustup</a>. The installer adds Rust 1.100.0, the compiler ridx-driver runs on (your projects keep their own toolchain), checks the release archive's SHA-256 and puts <span class="mono">ridx</span> and <span class="mono">ridx-driver</span> into <span class="mono">~/.local/bin</span>. Open a Cargo workspace and ridx indexes it on first use; your editor shows the progress.</p></div>
   <div class="card code"><button class="chip copy" data-copy="install">Copy</button><pre id="install">curl -fsSL https://rust-intelligence.com/install.sh | sh</pre></div>
   <div class="card code"><button class="chip copy" data-copy="install-win">Copy</button><pre id="install-win"><span class="mute"># Windows, in PowerShell</span>
 powershell -ExecutionPolicy Bypass -c "irm https://rust-intelligence.com/install.ps1 | iex"</pre></div>
-  <p class="mute" style="margin:0;font-size:14px;line-height:1.6">Prefer to build it? From <a href="https://crates.io/crates/ridx">crates.io</a>: <span class="mono">rustup toolchain install 1.98.1 --profile minimal --component rustc-dev,rust-src</span>, then <span class="mono">cargo +1.98.1 install ridx</span> and <span class="mono">RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.98.1 install ridx-driver</span> (the driver links the compiler's own libraries). If a desktop editor cannot find <span class="mono">ridx</span>, give it the full path from <span class="mono">which ridx</span>.</p>
+  <p class="mute" style="margin:0;font-size:14px;line-height:1.6">Prefer to build it? From <a href="https://crates.io/crates/ridx">crates.io</a>: <span class="mono">rustup toolchain install 1.100.0 --profile minimal --component rustc-dev,rust-src</span>, then <span class="mono">cargo +1.100.0 install ridx</span> and <span class="mono">RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.100.0 install ridx-driver</span> (the driver links the compiler's own libraries). If a desktop editor cannot find <span class="mono">ridx</span>, give it the full path from <span class="mono">which ridx</span>.</p>
   <div class="chips" id="ed-tabs"></div>
   <div class="card code"><button class="chip copy" data-copy="ed-code">Copy</button><pre id="ed-code"></pre></div>
 </section>

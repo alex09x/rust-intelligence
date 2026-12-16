@@ -9,8 +9,8 @@
  */
 
 //! Primitive types (`usize`, `str`, `f64`, …). No item declares them, so the index keeps no definition and a click on
-//! `usize` in Zed did nothing. As in rust-analyzer, a definition goes to their documentation module in `core`
-//! (`mod prim_usize {}` in `core/src/primitive_docs.rs`) and hover shows its docs.
+//! `usize` in Zed did nothing. A definition goes to the primitive's name in `core/src/primitive_docs.rs`
+//! and hover shows its docs.
 
 use crate::lsp::protocol::path_to_uri;
 use serde_json::{json, Value};
@@ -90,13 +90,20 @@ fn in_string_or_comment(chars: &[char], at: usize) -> bool {
     in_str || in_block
 }
 
-/// The documentation of primitive `name` in `primitive_docs.rs` (`text`): the `///` lines above `mod prim_<name> {}`,
-/// past its attributes.
+/// Rust 1.100 attaches primitive docs to anonymous constants. The name in the attribute
+/// is the navigation target there. Earlier versions have a named module.
 fn parse_primitive_doc(text: &str, name: &str) -> Option<(u32, u32, u32, String)> {
     let lines: Vec<&str> = text.lines().collect();
     let module = format!("mod prim_{name} {{}}");
-    let at = lines.iter().position(|l| l.trim() == module)?;
-    let start = lines[at].find("prim_")? as u32;
+    let (at, target, start, len) = if let Some(at) = lines.iter().position(|l| l.trim() == module) {
+        (at, at, lines[at].find("prim_")?, "prim_".len() + name.len())
+    } else {
+        let attr = format!("#[rustc_doc_primitive = \"{name}\"]");
+        let target = lines.iter().position(|l| l.trim() == attr)?;
+        let mut block = lines[target + 1..].iter().map(|l| l.trim()).take_while(|l| !l.starts_with("#[rustc_doc_primitive"));
+        let at = target + 1 + block.position(|l| l == "const _: () = ();")?;
+        (at, target, lines[target].find('"')? + 1, name.len())
+    };
     let mut docs = Vec::new();
     for l in lines[..at].iter().rev().map(|l| l.trim()) {
         if let Some(d) = l.strip_prefix("///") {
@@ -108,10 +115,10 @@ fn parse_primitive_doc(text: &str, name: &str) -> Option<(u32, u32, u32, String)
         }
     }
     docs.reverse();
-    Some((at as u32, start, start + "prim_".len() as u32 + name.len() as u32, docs.join("\n")))
+    Some((target as u32, start as u32, (start + len) as u32, docs.join("\n")))
 }
 
-/// `name`'s documentation module in the standard library sources the index was built from, read once per name.
+/// `name`'s documentation in the standard library sources the index was built from, read once per name.
 pub(crate) fn primitive_doc(name: &str) -> Option<PrimitiveDoc> {
     static CACHE: OnceLock<Mutex<HashMap<String, Option<PrimitiveDoc>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
@@ -203,5 +210,9 @@ mod tests {
         assert_eq!(docs, "The pointer-sized unsigned integer type.\n\nThe size of this primitive.");
         assert_eq!(parse_primitive_doc(text, "isize").unwrap().3, "The signed one.");
         assert!(parse_primitive_doc(text, "u8").is_none());
+        let current = text.replace("mod prim_usize {}", "const _: () = ();");
+        let (line, start, end, current_docs) = parse_primitive_doc(&current, "usize").unwrap();
+        assert_eq!(&current.lines().nth(line as usize).unwrap()[start as usize..end as usize], "usize");
+        assert_eq!(current_docs, docs);
     }
 }

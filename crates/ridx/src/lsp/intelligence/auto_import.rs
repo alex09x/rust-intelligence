@@ -216,11 +216,7 @@ fn check_use_item(prefix: &str, item: &str, target_path: &str, target_name: &str
     }
 
     let leaf_name = full.rsplit("::").next().unwrap_or(&full);
-    if leaf_name == target_name && (full == target_path || full == target_name) {
-        return true;
-    }
-
-    false
+    leaf_name == target_name && (full == target_path || full == target_name)
 }
 
 fn extract_use_statements(doc_text: &str) -> Vec<String> {

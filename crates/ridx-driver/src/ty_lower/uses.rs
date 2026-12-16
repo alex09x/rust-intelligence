@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use ridx_format::{IndexWriter, ItemVis, RawUse, TyDefId, UseOwner, UsePrimTy, USE_FLAG_EXTERN_CRATE, USE_FLAG_GLOB, USE_FLAG_PRELUDE, USE_FLAG_REEXPORT, USE_FLAG_UNDERSCORE};
 use rustc_hir as hir;
 use rustc_hir::def::{DefKind, Res};
-use rustc_middle::metadata::{ModChild, Reexport};
+use rustc_middle::middle::resolve::{ModChild, Reexport};
 use rustc_middle::ty::{self, FloatTy, IntTy, TyCtxt, UintTy};
 use rustc_span::def_id::{CrateNum, DefId, LocalDefId, CRATE_DEF_ID, LOCAL_CRATE};
 use rustc_span::edition::Edition;
@@ -93,6 +93,7 @@ fn mod_child_vis(tcx: TyCtxt<'_>, mod_did: DefId, child: &ModChild) -> ItemVis {
     match child.vis {
         ty::Visibility::Public => ItemVis::Public,
         ty::Visibility::Restricted(vis_mod) => {
+            let vis_mod = vis_mod.to_def_id();
             if !mod_did.is_crate_root() {
                 if vis_mod.is_crate_root() {
                     ItemVis::Crate
@@ -132,7 +133,7 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
                     | DefKind::AssocTy
                     | DefKind::OpaqueTy
                     | DefKind::TyParam => (Some(self.lower_def(norm, writer)), None, None, UsePrimTy::None),
-                    DefKind::Fn | DefKind::Const { .. } | DefKind::Static { .. } | DefKind::Ctor(..) | DefKind::AssocFn | DefKind::AssocConst { .. } | DefKind::ConstParam => {
+                    DefKind::Fn | DefKind::Const | DefKind::Static { .. } | DefKind::Ctor(..) | DefKind::AssocFn | DefKind::AssocConst | DefKind::ConstParam => {
                         (None, Some(self.lower_def(norm, writer)), None, UsePrimTy::None)
                     }
                     DefKind::Macro(..) => (None, None, Some(self.lower_def(norm, writer)), UsePrimTy::None),
@@ -168,7 +169,7 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
         let mut std_imports_cnum: Option<CrateNum> = None;
         let mut emitted_prelude = false;
 
-        for local_did in tcx.hir_crate_items(()).definitions() {
+        for local_did in crate::crate_items::definitions(tcx) {
             let kind = tcx.def_kind(local_did);
             let did = local_did.to_def_id();
             match kind {
@@ -178,14 +179,15 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
                     }
                 }
                 DefKind::Use => {
-                    let Some(owner) = resolve_use_owner(tcx, did, self.local_def_indices) else { continue };
-                    let hir::Node::Item(item) = tcx.hir_node_by_def_id(local_did) else { continue };
-                    let hir::ItemKind::Use(use_path, use_kind) = &item.kind else { continue };
-                    let vis = def_visibility(tcx, did, kind);
+                    let Some((item, tree)) = crate::crate_items::import(tcx, local_did) else { continue };
+                    let item_did = item.owner_id.def_id.to_def_id();
+                    let Some(owner) = resolve_use_owner(tcx, item_did, self.local_def_indices) else { continue };
+                    let use_path = tree.prefix;
+                    let vis = def_visibility(tcx, item_did, kind);
                     let def_index = self.local_def_indices.get(&did).copied();
                     let mut flags = if vis != ItemVis::Private { USE_FLAG_REEXPORT } else { 0 };
-                    match *use_kind {
-                        hir::UseKind::ListStem => {}
+                    match tree.kind {
+                        hir::UseKind::Nested { .. } => {}
                         hir::UseKind::Glob => {
                             flags |= USE_FLAG_GLOB;
                             let is_prelude = owner == UseOwner::CrateRoot

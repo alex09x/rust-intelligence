@@ -1,7 +1,7 @@
-<!-- translation-source: f78e0879ff9babbdaefa2c12d6906025956121ec -->
+<!-- translation-source: 89ca9c1ee790ec712c65ff8a236de22d02939f7a -->
 
 > [!NOTE]
-> Ceci est une traduction du README anglais au commit [f78e087](https://github.com/alex09x/rust-intelligence/blob/f78e0879ff9babbdaefa2c12d6906025956121ec/README.md). La version de référence, et la plus à jour, est le [README en anglais](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Ceci est une traduction du README anglais au commit [89ca9c1](https://github.com/alex09x/rust-intelligence/blob/89ca9c1ee790ec712c65ff8a236de22d02939f7a/README.md). La version de référence, et la plus à jour, est le [README en anglais](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -107,21 +107,21 @@ Sous Windows, dans PowerShell :
 powershell -ExecutionPolicy Bypass -c "irm https://rust-intelligence.com/install.ps1 | iex"
 ```
 
-L'installeur ajoute Rust 1.98.1, la toolchain dans laquelle s'exécute `ridx-driver` (il se lie aux bibliothèques de
+L'installeur ajoute Rust 1.100.0, la toolchain dans laquelle s'exécute `ridx-driver` (il se lie aux bibliothèques de
 ce compilateur ; vos projets gardent n'importe quelle toolchain, ridx construit l'index avec la bonne), télécharge
 depuis GitHub l'archive de la version pour votre plateforme, vérifie son SHA-256 et place `ridx` et `ridx-driver`
 dans `~/.local/bin` (sous Windows, `%USERPROFILE%\.local\bin`, qu'il ajoute à votre PATH ; `RIDX_INSTALL_DIR`
 le change, `RIDX_VERSION=v0.3.14` fixe une version).
 
-Ou depuis [crates.io](https://crates.io/crates/ridx). Compilez les deux binaires avec Rust 1.98.1 : `ridx-driver` se
+Ou depuis [crates.io](https://crates.io/crates/ridx). Compilez les deux binaires avec Rust 1.100.0 : `ridx-driver` se
 lie aux bibliothèques de ce compilateur, il lui faut donc `rustc-dev` et ces deux options, et `ridx` construit
 l'index avec la toolchain qui l'a compilé. Depuis un clone du dépôt, utilisez `--path crates/ridx` et
 `--path crates/ridx-driver` à la place des noms de crates.
 
 ```bash
-rustup toolchain install 1.98.1 --profile minimal --component rustc-dev,rust-src
-cargo +1.98.1 install ridx
-RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.98.1 install ridx-driver
+rustup toolchain install 1.100.0 --profile minimal --component rustc-dev,rust-src
+cargo +1.100.0 install ridx
+RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.100.0 install ridx-driver
 ```
 
 Ouvrez ensuite un workspace Cargo dans votre éditeur. S'il n'y a pas encore d'index, `ridx` en construit un à la

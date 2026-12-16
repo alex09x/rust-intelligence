@@ -213,8 +213,23 @@ pub(super) fn prune_invalidated_artifacts(
     }
 
     let cargo_prof = if profile_name == "release" { "release" } else { "debug" };
-    let fp_dirs = [cargo_target_dir.join(cargo_prof).join(".fingerprint"), cargo_target_dir.join(&graph.effective_target).join(cargo_prof).join(".fingerprint")];
-    for fp_dir in &fp_dirs {
+    for profile in [cargo_target_dir.join(cargo_prof), cargo_target_dir.join(&graph.effective_target).join(cargo_prof)] {
+        // Cargo 1.100 stores each unit's fingerprint beside its outputs. Keep those outputs
+        // and match the package directory exactly, including hyphens.
+        let build = profile.join("build");
+        for node in invalidated_pkg_ids.iter().filter_map(|id| graph.nodes.get(id)) {
+            let package = build.join(&node.name);
+            if package.parent() != Some(build.as_path()) || package.is_symlink() {
+                continue;
+            }
+            let Ok(units) = fs::read_dir(package) else { continue };
+            for unit in units.flatten() {
+                if unit.file_type().is_ok_and(|t| t.is_dir()) && is_fingerprint_of(&unit.file_name().to_string_lossy(), "") {
+                    let _ = fs::remove_dir_all(unit.path().join("fingerprint"));
+                }
+            }
+        }
+        let fp_dir = profile.join(".fingerprint");
         let Ok(entries) = fs::read_dir(fp_dir) else { continue };
         for entry in entries.flatten() {
             let fname = entry.file_name();

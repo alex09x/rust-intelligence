@@ -20,14 +20,23 @@ use ridx_format::STAND_IN_PREFIX;
 /// `<crate><extra>.d` beside it) still names it. A later build of the real crate rewrote that dep-info.
 pub fn active(cargo_target_dir: &Path) -> Vec<String> {
     let mut found = Vec::new();
-    // <target>/[<triple>/]<profile>/deps
+    // Callers pass either a variant directory or the parent of all variants.
     let mut stack = vec![(cargo_target_dir.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = stack.pop() {
-        for path in fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()) {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-            if path.is_dir() {
-                if depth < 3 {
-                    stack.push((path.clone(), depth + 1));
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                if matches!(name, "debug" | "release") {
+                    // Old Cargo used deps. Cargo 1.100 writes build/<package>/<hash>/out.
+                    stack.push((path.join("deps"), 3));
+                    for pkg in directories(&path.join("build")) {
+                        for unit in directories(&pkg) {
+                            stack.push((unit.join("out"), 3));
+                        }
+                    }
+                } else if depth < 2 {
+                    stack.push((path, depth + 1));
                 }
                 continue;
             }
@@ -42,6 +51,10 @@ pub fn active(cargo_target_dir: &Path) -> Vec<String> {
     found.sort();
     found.dedup();
     found
+}
+
+fn directories(root: &Path) -> impl Iterator<Item = std::path::PathBuf> {
+    fs::read_dir(root).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path())
 }
 
 #[cfg(test)]
@@ -61,6 +74,11 @@ mod tests {
         fs::write(deps.join("ridx-stand-in-toml-99.rs"), "").unwrap();
         fs::write(deps.join("toml-99.d"), "libtoml-99.rmeta: /registry/toml/src/lib.rs\n").unwrap();
         assert_eq!(active(&root), vec!["trybuild".to_string()]);
+        let out = root.join("dev-123/host-triple/release/build/broken/0123456789abcdef/out");
+        fs::create_dir_all(&out).unwrap();
+        fs::write(out.join("ridx-stand-in-broken-99.rs"), "").unwrap();
+        fs::write(out.join("broken-99.d"), "libbroken-99.rmeta: ridx-stand-in-broken-99.rs\n").unwrap();
+        assert_eq!(active(&root), vec!["broken".to_string(), "trybuild".to_string()]);
         let _ = fs::remove_dir_all(&root);
     }
 }

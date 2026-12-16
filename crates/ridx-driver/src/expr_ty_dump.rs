@@ -68,7 +68,7 @@ pub(crate) fn collect_crate_expr_types<'tcx>(
 
     for local_did in tcx.hir_body_owners() {
         let kind = tcx.def_kind(local_did);
-        if !matches!(kind, HirDefKind::Fn | HirDefKind::AssocFn | HirDefKind::Const { .. } | HirDefKind::Static { .. }) {
+        if !matches!(kind, HirDefKind::Fn | HirDefKind::AssocFn | HirDefKind::Const | HirDefKind::Static { .. }) {
             continue;
         }
         if tcx.def_span(local_did).from_expansion() || !tcx.has_typeck_results(local_did) {

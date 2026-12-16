@@ -8,7 +8,7 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! Lowering of `tcx.generics_of`, `tcx.predicates_of`, `tcx.explicit_super_predicates_of`,
+//! Lowering of `tcx.generics_of`, `tcx.clauses_of`, `tcx.explicit_super_clauses_of`,
 //! `tcx.explicit_item_bounds`, and trait default `AssocTy` RHS types into `.ridx` v5
 //! (`GenericParamEntry`, `WherePredEntry`, and `DefTyEntry` with `DEF_TY_FLAG_DEFAULT_ASSOC`).
 
@@ -114,9 +114,9 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
         };
 
         if kind == DefKind::Trait {
-            push_clauses(self.tcx.explicit_super_predicates_of(did).skip_binder());
+            push_clauses(self.tcx.explicit_super_clauses_of(did).skip_binder());
         }
-        push_clauses(self.tcx.predicates_of(did).predicates);
+        push_clauses(self.tcx.clauses_of(did).clauses);
         if kind == DefKind::AssocTy && self.tcx.def_kind(self.tcx.parent(did)) == DefKind::Trait {
             push_clauses(self.tcx.explicit_item_bounds(did).skip_binder());
         }
@@ -138,7 +138,7 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
                     if Some(trait_did) == meta_sized_did || Some(trait_did) == pointee_sized_did {
                         continue;
                     }
-                    let is_pos = matches!(tp.polarity, ty::PredicatePolarity::Positive);
+                    let is_pos = matches!(tp.polarity, ty::ClausePolarity::Positive);
                     if is_pos && kind == DefKind::Trait && trait_did == did {
                         if let ty::TyKind::Param(p) = *tp.self_ty().kind() {
                             if p.index == 0 {
@@ -182,11 +182,11 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
                         }
                     }
                 }
-                ty::ClauseKind::TypeOutlives(ty::OutlivesPredicate(lhs, reg)) => {
+                ty::ClauseKind::TypeOutlives(ty::OutlivesClause(lhs, reg)) => {
                     let lhs_ty = self.lower_ty(lhs, writer);
                     owned_preds.push(OwnedPred::TypeOutlives { lhs_ty, region: lower_region(reg), flags: base_flags });
                 }
-                ty::ClauseKind::RegionOutlives(ty::OutlivesPredicate(r1, r2)) => {
+                ty::ClauseKind::RegionOutlives(ty::OutlivesClause(r1, r2)) => {
                     owned_preds.push(OwnedPred::RegionOutlives { lhs_region: lower_region(r1), rhs_region: lower_region(r2), flags: base_flags });
                 }
                 _ => {}

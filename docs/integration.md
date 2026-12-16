@@ -280,5 +280,8 @@ A caller that wants a sandbox starts `ridx` in it with a scrubbed environment.
 
 ## 10. Requirements
 
-`ridx` and `ridx-driver` are built with Rust 1.98.1 and run the index build on that toolchain, which must be
-installed with `rustc-dev` and `rust-src`. See the [README](../README.md#install).
+`ridx` and `ridx-driver` are built with Rust 1.100.0. Install both binaries from the same release.
+The driver links to that compiler's internal libraries. The prebuilt binaries need the matching
+toolchain and `rust-src`. Building from source also requires `rustc-dev`. The installer reads
+the exact compiler version from the verified archive without changing your project's toolchain.
+See the [README](../README.md#install).
