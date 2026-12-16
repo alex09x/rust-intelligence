@@ -4,7 +4,11 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.29] - 2026-12-15
+
 ### Fixed
+- Go to Definition and hover find primitive types such as `usize` in the Rust 1.100 standard library sources.
+- Reindexing after a compiler upgrade keeps the old and new sets of definitions separate. Cargo 1.100 users can also see which dependencies failed to build when ridx indexed the rest of the workspace.
 - Completing `Visibility::` with `use bevy::prelude::*;` now shows the enum variants, including inside `bsn!`. The fix applies to nested glob reexports in any crate (#62).
 
 ### Changed
