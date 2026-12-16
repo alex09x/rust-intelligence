@@ -1,7 +1,7 @@
-<!-- translation-source: 89ca9c1ee790ec712c65ff8a236de22d02939f7a -->
+<!-- translation-source: f0e835475b48e45339d12af5944ec691ce52db30 -->
 
 > [!NOTE]
-> Это перевод англоязычного README на коммите [89ca9c1](https://github.com/alex09x/rust-intelligence/blob/89ca9c1ee790ec712c65ff8a236de22d02939f7a/README.md). Каноническая и самая актуальная версия — [README на английском](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Это перевод англоязычного README на коммите [f0e8354](https://github.com/alex09x/rust-intelligence/blob/f0e835475b48e45339d12af5944ec691ce52db30/README.md). Каноническая и самая актуальная версия — [README на английском](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -241,19 +241,19 @@ cargo test --workspace
 ## Цитирование
 
 Если вы используете ridx в исследованиях или документации, пожалуйста, цитируйте архивный релиз в Zenodo:
-[10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) — для проекта (ведёт на последнюю версию), [10.5281/zenodo.25029048](https://doi.org/10.5281/zenodo.25029048) — ровно для 0.3.27.
+[10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) — для проекта (ведёт на последнюю версию), [10.5281/zenodo.25305164](https://doi.org/10.5281/zenodo.25305164) — ровно для 0.3.29.
 [`CITATION.cff`](../CITATION.cff) содержит метаданные, которые использует кнопка GitHub «Cite this repository».
 
 ```bibtex
-@software{panasenko_2026_25029048,
+@software{panasenko_2026_25305164,
   author    = {Panasenko, Alexander},
   title     = {Rust Intelligence (ridx) — a Rust language server answering from a compiler-built on-disk index},
   month     = dec,
   year      = 2026,
   publisher = {Zenodo},
-  version   = {0.3.27},
-  doi       = {10.5281/zenodo.25029048},
-  url       = {https://doi.org/10.5281/zenodo.25029048},
+  version   = {0.3.29},
+  doi       = {10.5281/zenodo.25305164},
+  url       = {https://doi.org/10.5281/zenodo.25305164},
 }
 ```
 
