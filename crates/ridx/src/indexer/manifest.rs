@@ -51,6 +51,7 @@ pub fn publish_manifest(params: ManifestParams<'_>) -> Result<(), String> {
         "format_version": ridx_format::CURRENT_FORMAT_VERSION,
         "generation": next_gen,
         "extractor_version": ridx_format::EXTRACTOR_VERSION,
+        "driver_toolchain": super::cargo::driver_toolchain(),
         "active_variant_id": params.variant_id,
         "variant_dir": params.variant_rel_dir,
         "base_out_dir": params.base_out_dir.display().to_string(),

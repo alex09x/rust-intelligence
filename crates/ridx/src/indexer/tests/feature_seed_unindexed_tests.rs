@@ -57,6 +57,7 @@ fn ws(name: &str, indexed: &[(&str, &str)]) -> Ws {
     }
     let vm = serde_json::json!({
         "version": "2.0", "format_version": ridx_format::CURRENT_FORMAT_VERSION, "generation": 1,
+        "driver_toolchain": crate::indexer::cargo::driver_toolchain(),
         "active_variant_id": "v_prev", "variant_dir": "variants/v_prev", "profile": "dev",
         "target": serde_json::Value::Null, "crate_features": {}
     });
@@ -167,10 +168,18 @@ fn test_a_package_checked_again_prunes_only_its_own_fingerprints() {
     for d in ["regex-0123456789abcdef", "regex-syntax-fedcba9876543210"] {
         fs::create_dir_all(fp.join(d)).unwrap();
     }
+    let build = w.cargo_tgt.join("debug/build");
+    for pkg in ["regex", "regex-syntax"] {
+        fs::create_dir_all(build.join(pkg).join("0123456789abcdef/fingerprint")).unwrap();
+    }
+    fs::create_dir_all(build.join("regex/0123456789abcdef/out")).unwrap();
     let s = seed_unaffected_and_prune_invalidated(&g, &w.base_out, &w.cur, Some(&w.prev), &w.cargo_tgt, "dev", None);
     assert!(s.invalidated_pkg_ids.contains("regex"), "{s:?}");
     assert!(s.seeded_pkg_ids.contains("regex-syntax"), "{s:?}");
     assert!(!fp.join("regex-0123456789abcdef").exists(), "the checked package's fingerprint is pruned");
+    assert!(!build.join("regex/0123456789abcdef/fingerprint").exists());
+    assert!(build.join("regex/0123456789abcdef/out").exists());
+    assert!(build.join("regex-syntax/0123456789abcdef/fingerprint").exists());
     assert!(fp.join("regex-syntax-fedcba9876543210").exists(), "another package whose name starts the same keeps its fingerprint");
 }
 

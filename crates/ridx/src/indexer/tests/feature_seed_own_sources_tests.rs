@@ -37,6 +37,7 @@ fn test_a_sidecar_without_the_hash_of_an_own_source_is_checked_again() {
     fs::write(&shard, b"ridx-stub").unwrap();
     let vm = serde_json::json!({
         "version": "2.0", "format_version": ridx_format::CURRENT_FORMAT_VERSION, "generation": 1,
+        "driver_toolchain": crate::indexer::cargo::driver_toolchain(),
         "active_variant_id": "v_prev", "variant_dir": "variants/v_prev", "profile": "dev",
         "target": serde_json::Value::Null, "crate_features": { "pkg": [] }
     });

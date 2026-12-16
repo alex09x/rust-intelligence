@@ -237,6 +237,10 @@ impl ResolvedFeatureGraph {
 /// so Cargo incremental fingerprints survive feature toggles while isolating incompatible toolchains/targets.
 pub fn compute_shared_cargo_cache_id(profile: &str, effective_target: Option<&str>) -> String {
     let mut buf = format!("{}:{}:v{}:ext{}", profile, effective_target.unwrap_or("host"), ridx_format::CURRENT_FORMAT_VERSION, ridx_format::EXTRACTOR_VERSION,);
+    if let Some(driver) = super::cargo::driver_toolchain() {
+        buf.push_str(":driver=");
+        buf.push_str(&driver);
+    }
     if let Ok(rf) = std::env::var("RUSTFLAGS") {
         buf.push_str(":rf=");
         buf.push_str(&rf);
@@ -300,10 +304,11 @@ pub fn seed_unaffected_and_prune_invalidated(
     #[allow(clippy::type_complexity)]
     let mut sidecars_by_root: HashMap<PathBuf, Vec<(PathBuf, PathBuf, serde_json::Value)>> = HashMap::new();
     let mut vm_by_vdir: HashMap<PathBuf, ridx_format::VariantManifest> = HashMap::new();
+    let driver = super::cargo::driver_toolchain();
     for vdir in &cand_dirs {
         let Ok(vm_bytes) = fs::read(vdir.join("variant_manifest.json")) else { continue };
         let Ok(vm) = serde_json::from_slice::<ridx_format::VariantManifest>(&vm_bytes) else { continue };
-        if vm.profile != profile_name || vm.format_version != ridx_format::CURRENT_FORMAT_VERSION {
+        if vm.driver_toolchain != driver || vm.profile != profile_name || vm.format_version != ridx_format::CURRENT_FORMAT_VERSION {
             continue;
         }
         if vm.target.as_deref().is_some_and(|t| !t.is_empty() && t != "host" && t != graph.effective_target) {

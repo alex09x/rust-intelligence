@@ -46,6 +46,7 @@ fn many_targets(name: &str, stale: bool) -> (TestDir, PathBuf, PathBuf, PathBuf,
     let hash = |f: &str| ridx_format::normalized_source_hash(&fs::read(pkg.join(f)).unwrap());
     let vm = serde_json::json!({
         "version": "2.0", "format_version": ridx_format::CURRENT_FORMAT_VERSION, "generation": 1,
+        "driver_toolchain": crate::indexer::cargo::driver_toolchain(),
         "active_variant_id": "v_prev", "variant_dir": "variants/v_prev", "profile": "dev",
         "target": serde_json::Value::Null, "crate_features": { "pkg": [] }
     });
@@ -92,6 +93,18 @@ fn many_targets(name: &str, stale: bool) -> (TestDir, PathBuf, PathBuf, PathBuf,
 
 fn seed(base_out: &Path, prev: &Path, cur: &Path, graph: &ResolvedFeatureGraph) -> crate::indexer::feature_graph::SeedSummary {
     seed_unaffected_and_prune_invalidated(graph, base_out, cur, Some(prev), &base_out.join("cargo_tgt"), "dev", None)
+}
+
+#[test]
+fn a_different_driver_toolchain_cannot_seed_the_next_index() {
+    let _lock = lock_indexer_test();
+    let (_dir, base_out, prev, cur, graph) = many_targets("ridx_seed_old_driver", false);
+    let path = prev.join("variant_manifest.json");
+    let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["driver_toolchain"] = "1.98.1-other-host".into();
+    fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let s = seed(&base_out, &prev, &cur, &graph);
+    assert!(s.seeded_pkg_ids.is_empty(), "{s:?}");
 }
 
 #[test]
