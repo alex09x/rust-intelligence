@@ -30,7 +30,7 @@ jobs:
       - name: Install Rust toolchain (pinned in rust-toolchain.toml)
         uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.98.1
+          toolchain: 1.100.0
           components: rustfmt, clippy, rustc-dev, llvm-tools-preview, rust-src
 
       - name: Configure sysroot shared library path for prefer-dynamic

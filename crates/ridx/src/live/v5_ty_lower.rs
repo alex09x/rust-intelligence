@@ -102,9 +102,9 @@ impl ParamRemap {
         let Ok(r16) = u16::try_from(raw_idx) else {
             return InferTyId::UNKNOWN;
         };
-        for i in 0..self.len {
-            if self.slots[i].raw_idx == r16 {
-                return self.slots[i].mapped_ty;
+        for slot in &self.slots[..self.len] {
+            if slot.raw_idx == r16 {
+                return slot.mapped_ty;
             }
         }
         InferTyId::UNKNOWN

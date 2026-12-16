@@ -48,7 +48,7 @@ pub fn ensure_fresh_driver() -> PathBuf {
     DRIVER_BIN
         .get_or_init(|| {
             let root = repo_root();
-            let toolchain = std::env::var("RIDX_L2_TOOLCHAIN").unwrap_or_else(|_| "1.98.1".to_string());
+            let toolchain = std::env::var("RIDX_L2_TOOLCHAIN").unwrap_or_else(|_| "1.100.0".to_string());
             let rustup = std::env::var("RUSTUP").unwrap_or_else(|_| "rustup".to_string());
             let base_target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target"));
             let target_dir = base_target.join("ridx-l2-driver");

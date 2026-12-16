@@ -159,7 +159,7 @@ ridx index .    # or build the index from the shell</code></pre>
         later builds redo only what changed.</li>
       <li><strong>One configuration.</strong> Like <code>cargo check</code>, the index sees one target and one feature
         set; code behind other <code>#[cfg]</code>s is not indexed.</li>
-      <li><strong>A pinned compiler for the driver.</strong> The driver links to the Rust 1.98.1 compiler, which the
+      <li><strong>A pinned compiler for the driver.</strong> The driver links to the Rust 1.100.0 compiler, which the
         installer adds; your projects keep their own toolchain.</li>
     </ul>
     <p>If those limits matter more to you than memory, the rust-analyzer settings above are the better route.</p>

@@ -11,7 +11,7 @@
 //! Unified inherent and trait `impl` header (`ImplEntry`) and associated type binding
 //! (`AssocTyEntry`) extraction from `TyCtxt` across workspace, dependency, and sysroot shards.
 
-use ridx_format::{IndexWriter, RawAssocTy, RawImpl, TyId, IMPL_FLAG_CONST, IMPL_FLAG_NEGATIVE, IMPL_FLAG_RESERVATION, IMPL_FLAG_TRAIT, IMPL_FLAG_UNSAFE};
+use ridx_format::{IndexWriter, RawAssocTy, RawImpl, TyId, IMPL_FLAG_CONST, IMPL_FLAG_NEGATIVE, IMPL_FLAG_TRAIT, IMPL_FLAG_UNSAFE};
 use rustc_hir as hir;
 use rustc_hir::def::DefKind;
 use rustc_middle::ty;
@@ -47,7 +47,6 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
             match hdr.polarity {
                 ty::ImplPolarity::Positive => {}
                 ty::ImplPolarity::Negative => fl |= IMPL_FLAG_NEGATIVE,
-                ty::ImplPolarity::Reservation => fl |= IMPL_FLAG_RESERVATION,
             }
             if hdr.safety.is_unsafe() {
                 fl |= IMPL_FLAG_UNSAFE;
@@ -80,7 +79,7 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
                     let a_def_idx = self.local_def_indices.get(&assoc_did).copied();
                     owned_assocs.push((a_def_idx, name_sym.to_string(), rhs));
                 }
-                DefKind::AssocFn | DefKind::AssocConst { .. } => {
+                DefKind::AssocFn | DefKind::AssocConst => {
                     if let Some(&d_idx) = self.local_def_indices.get(&assoc_did) {
                         assoc_defs.push(d_idx);
                     }

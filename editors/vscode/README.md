@@ -11,7 +11,7 @@ progress in the status bar.
 Install the extension, open a Cargo workspace. If `ridx` is not found (the `rustIntelligence.server.path` setting,
 then `PATH`, `~/.cargo/bin`, `~/.local/bin`), the extension offers to install it: it asks first, then downloads the
 latest GitHub release for your platform, checks it against the release's SHA-256 and runs
-`rustup toolchain install 1.98.1 --profile minimal --component rust-src` (the compiler `ridx-driver` links to; your
+`rustup toolchain install 1.100.0 --profile minimal --component rust-src` (the compiler `ridx-driver` links to; your
 projects keep their own toolchain).
 
 Prebuilt binaries exist for Linux on x86_64 and arm64, macOS on Apple Silicon and Intel, and Windows on x86_64. On

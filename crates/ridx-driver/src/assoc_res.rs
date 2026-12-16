@@ -41,7 +41,7 @@ pub(crate) fn trait_assoc_ty(tcx: TyCtxt<'_>, tr: DefId, name: Symbol) -> Option
         if let Some(d) = tcx.associated_item_def_ids(t).iter().copied().find(|&d| tcx.def_kind(d) == DefKind::AssocTy && tcx.opt_item_name(d) == Some(name)) {
             return Some(d);
         }
-        for (clause, _) in tcx.explicit_super_predicates_of(t).skip_binder() {
+        for (clause, _) in tcx.explicit_super_clauses_of(t).skip_binder() {
             if let ClauseKind::Trait(tp) = clause.kind().skip_binder() {
                 if !traits.contains(&tp.trait_ref.def_id) {
                     traits.push(tp.trait_ref.def_id);
@@ -56,16 +56,16 @@ pub(crate) fn trait_assoc_ty(tcx: TyCtxt<'_>, tr: DefId, name: Symbol) -> Option
 fn param_bounds(tcx: TyCtxt<'_>, param: DefId) -> Vec<DefId> {
     let Some(param_name) = tcx.opt_item_name(param) else { return Vec::new() };
     let mut out = Vec::new();
-    let mut cur = Some(tcx.predicates_of(tcx.parent(param)));
+    let mut cur = Some(tcx.clauses_of(tcx.parent(param)));
     while let Some(preds) = cur {
-        for &(clause, _) in preds.predicates {
+        for &(clause, _) in preds.clauses {
             if let ClauseKind::Trait(tp) = clause.kind().skip_binder() {
                 if matches!(tp.self_ty().kind(), TyKind::Param(p) if p.name == param_name) && !out.contains(&tp.trait_ref.def_id) {
                     out.push(tp.trait_ref.def_id);
                 }
             }
         }
-        cur = preds.parent.map(|p| tcx.predicates_of(p));
+        cur = preds.parent.map(|p| tcx.clauses_of(p));
     }
     out
 }

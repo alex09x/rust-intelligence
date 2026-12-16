@@ -10,8 +10,39 @@
 
 use super::*;
 
+// Nested imports have their own definition ids but are no longer HIR owners.
+// Both the definition and use tables need every leaf, including grouped globs.
+pub(crate) fn definitions(tcx: TyCtxt<'_>) -> Vec<hir::def_id::LocalDefId> {
+    fn collect(tree: &hir::UseTree<'_>, out: &mut Vec<hir::def_id::LocalDefId>) {
+        if let hir::UseKind::Nested { items } = tree.kind {
+            for (child, _, id) in items {
+                out.push(*id);
+                collect(child, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for id in tcx.hir_crate_items(()).definitions() {
+        out.push(id);
+        if tcx.def_kind(id) == hir::def::DefKind::Use {
+            if let Some((_, tree)) = import(tcx, id) {
+                collect(tree, &mut out);
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn import<'tcx>(tcx: TyCtxt<'tcx>, id: hir::def_id::LocalDefId) -> Option<(&'tcx hir::Item<'tcx>, &'tcx hir::UseTree<'tcx>)> {
+    let hir::Node::Item(item) = tcx.hir_node_by_def_id(tcx.local_def_id_to_hir_id(id).owner.def_id) else { return None };
+    match tcx.hir_node_by_def_id(id) {
+        hir::Node::Item(hir::Item { kind: hir::ItemKind::Use(tree), .. }) | hir::Node::NestedUseTree(tree) => Some((item, tree)),
+        _ => None,
+    }
+}
+
 pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisitor<'tcx>, package_root: Option<&Path>) -> Option<crate::expr_ty_dump::ExprTyDump> {
-    let mut items: Vec<rustc_hir::def_id::LocalDefId> = tcx.hir_crate_items(()).definitions().collect();
+    let mut items = definitions(tcx);
     let mut seen_items: std::collections::HashSet<rustc_hir::def_id::LocalDefId> = items.iter().copied().collect();
     for &def_id in &items.clone() {
         let kind = tcx.def_kind(def_id);
@@ -95,8 +126,9 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
 
         if kind == hir::def::DefKind::Use {
             let mut is_glob = false;
-            if let hir::Node::Item(item) = tcx.hir_node_by_def_id(def_id) {
-                if let hir::ItemKind::Use(use_path, use_kind) = &item.kind {
+            if let Some((_, tree)) = import(tcx, def_id) {
+                let use_path = tree.prefix;
+                if !matches!(tree.kind, hir::UseKind::Nested { .. }) {
                     let target_path = use_path
                         .res
                         .iter()
@@ -107,7 +139,7 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
                         })
                         .unwrap_or_else(|| use_path.segments.iter().map(|s| s.ident.as_str()).collect::<Vec<_>>().join("::"));
 
-                    if matches!(use_kind, hir::UseKind::Glob) {
+                    if matches!(tree.kind, hir::UseKind::Glob) {
                         is_glob = true;
                         name = "*".to_string();
                         path = format!("{path}::*");
@@ -144,9 +176,9 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
                 let parent_did = tcx.parent(did);
                 let param_name = tcx.item_name(did);
                 let mut bounds = Vec::new();
-                let mut cur_preds = Some(tcx.predicates_of(parent_did));
+                let mut cur_preds = Some(tcx.clauses_of(parent_did));
                 while let Some(preds) = cur_preds {
-                    for &(clause, _) in preds.predicates {
+                    for &(clause, _) in preds.clauses {
                         if let rustc_middle::ty::ClauseKind::Trait(trait_pred) = clause.kind().skip_binder() {
                             let self_ty = trait_pred.self_ty();
                             if let rustc_middle::ty::TyKind::Param(param_ty) = self_ty.kind() {
@@ -163,7 +195,7 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
                             }
                         }
                     }
-                    cur_preds = preds.parent.map(|p| tcx.predicates_of(p));
+                    cur_preds = preds.parent.map(|p| tcx.clauses_of(p));
                 }
                 if !bounds.is_empty() {
                     signature = Some(bounds.join(" + "));
@@ -180,7 +212,7 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
                     owners.push(format!("scope:{}:{}:{}:{}", p_sl, p_sc, p_el, p_ec));
                 }
             }
-            hir::def::DefKind::AssocFn | hir::def::DefKind::AssocConst { .. } | hir::def::DefKind::AssocTy => {
+            hir::def::DefKind::AssocFn | hir::def::DefKind::AssocConst | hir::def::DefKind::AssocTy => {
                 let parent_did = tcx.parent(did);
                 let parent_kind = tcx.def_kind(parent_did);
                 if matches!(parent_kind, hir::def::DefKind::Impl { .. }) {
@@ -232,7 +264,7 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
             | hir::def::DefKind::Struct
             | hir::def::DefKind::Enum
             | hir::def::DefKind::Mod
-            | hir::def::DefKind::Const { .. }
+            | hir::def::DefKind::Const
             | hir::def::DefKind::Static { .. }
             | hir::def::DefKind::Trait
             | hir::def::DefKind::TyAlias
@@ -284,7 +316,7 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
         // Index supertrait relationships in the autoderef chain: trait SubTrait: SuperTrait
         if kind == hir::def::DefKind::Trait {
             let trait_path = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(did)));
-            for (clause, _) in tcx.explicit_super_predicates_of(did).skip_binder() {
+            for (clause, _) in tcx.explicit_super_clauses_of(did).skip_binder() {
                 if let rustc_middle::ty::ClauseKind::Trait(trait_pred) = clause.kind().skip_binder() {
                     let super_did = trait_pred.trait_ref.def_id;
                     if super_did != did && tcx.lang_items().sized_trait() != Some(super_did) && !tcx.trait_is_auto(super_did) {
@@ -318,7 +350,7 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
         match kind {
             hir::def::DefKind::Fn | hir::def::DefKind::AssocFn => callables.push((did, def_idx)),
             hir::def::DefKind::Struct | hir::def::DefKind::Union | hir::def::DefKind::Enum => adts.push((did, def_idx)),
-            hir::def::DefKind::TyAlias | hir::def::DefKind::Const { .. } | hir::def::DefKind::Static { .. } | hir::def::DefKind::AssocConst { .. } | hir::def::DefKind::Variant => {
+            hir::def::DefKind::TyAlias | hir::def::DefKind::Const | hir::def::DefKind::Static { .. } | hir::def::DefKind::AssocConst | hir::def::DefKind::Variant => {
                 def_tys.push((did, def_idx))
             }
             hir::def::DefKind::Macro(_) => macro_items.push((def_id, def_idx)),

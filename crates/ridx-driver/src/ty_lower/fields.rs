@@ -23,15 +23,13 @@ use rustc_span::def_id::{DefId, LocalDefId};
 
 use super::TcxTypeLowerer;
 
-/// Maps `rustc`'s semantic `Visibility<DefId>` onto `.ridx`'s 4-level `ItemVis`
+/// Maps `rustc`'s semantic `Visibility<ModId>` onto `.ridx`'s 4-level `ItemVis`
 /// (`0 = Public, 1 = Crate, 2 = Restricted, 3 = Private`).
-pub(crate) fn lower_item_vis(tcx: TyCtxt<'_>, item_did: DefId, vis: ty::Visibility<DefId>) -> ItemVis {
+pub(crate) fn lower_item_vis(tcx: TyCtxt<'_>, item_did: DefId, vis: ty::Visibility<hir::def_id::ModId>) -> ItemVis {
     let ty::Visibility::Restricted(vis_mod) = vis else {
         return ItemVis::Public;
     };
-    if !vis_mod.is_crate_root() && tcx.def_kind(vis_mod) != DefKind::Mod {
-        return ItemVis::Private;
-    }
+    let vis_mod = vis_mod.to_def_id();
     let mut enc_mod = item_did;
     while !enc_mod.is_crate_root() {
         enc_mod = tcx.parent(enc_mod);
@@ -81,11 +79,11 @@ pub(crate) fn def_visibility(tcx: TyCtxt<'_>, did: DefId, kind: DefKind) -> Item
         | DefKind::TraitAlias
         | DefKind::Use
         | DefKind::Fn
-        | DefKind::Const { .. }
+        | DefKind::Const
         | DefKind::Static { nested: false, .. }
         | DefKind::Ctor(..)
         | DefKind::AssocFn
-        | DefKind::AssocConst { .. }
+        | DefKind::AssocConst
         | DefKind::Macro(..)
         | DefKind::Field
         | DefKind::ExternCrate => {}
@@ -107,7 +105,7 @@ pub(crate) fn def_visibility(tcx: TyCtxt<'_>, did: DefId, kind: DefKind) -> Item
                 did
             }
         }
-        DefKind::AssocFn | DefKind::AssocConst { .. } | DefKind::AssocTy => {
+        DefKind::AssocFn | DefKind::AssocConst | DefKind::AssocTy => {
             let parent = tcx.parent(did);
             match tcx.def_kind(parent) {
                 DefKind::Trait => parent,
@@ -237,7 +235,7 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
     pub(crate) fn record_def_tys(&mut self, items: &[(DefId, u32)], writer: &mut IndexWriter) {
         for &(did, def_idx) in items {
             match self.tcx.def_kind(did) {
-                DefKind::TyAlias | DefKind::Const { .. } | DefKind::AssocConst { .. } => {
+                DefKind::TyAlias | DefKind::Const | DefKind::AssocConst => {
                     let ty = self.lower_ty(self.tcx.type_of(did).skip_binder(), writer);
                     writer.add_def_ty(RawDefTy { def_index: def_idx, ty, parent_def_index: None, variant_idx: None, ctor_shape: CtorShape::None, flags: 0 });
                 }

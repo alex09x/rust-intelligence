@@ -82,7 +82,7 @@ pub fn extract_trait_items<'tcx>(
     collector: &mut SysrootCollector,
     total_derefs: &mut usize,
 ) {
-    for (clause, _) in tcx.explicit_super_predicates_of(did).skip_binder() {
+    for (clause, _) in tcx.explicit_super_clauses_of(did).skip_binder() {
         if let rustc_middle::ty::ClauseKind::Trait(trait_pred) = clause.kind().skip_binder() {
             let super_did = trait_pred.trait_ref.def_id;
             if super_did != did && tcx.lang_items().sized_trait() != Some(super_did) && !tcx.trait_is_auto(super_did) {

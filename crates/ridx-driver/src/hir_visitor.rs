@@ -210,7 +210,7 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
                     let enum_did = self.tcx.parent(var_did);
                     self.add_ref_from_res(pen_seg.ident.span, Res::Def(hir::def::DefKind::Enum, enum_did));
                 }
-                Res::Def(hir::def::DefKind::AssocFn, fn_did) | Res::Def(hir::def::DefKind::AssocConst { .. }, fn_did) => {
+                Res::Def(hir::def::DefKind::AssocFn, fn_did) | Res::Def(hir::def::DefKind::AssocConst, fn_did) => {
                     let parent_did = self.tcx.parent(fn_did);
                     let parent_kind = self.tcx.def_kind(parent_did);
                     let target_res = if matches!(parent_kind, hir::def::DefKind::Impl { .. }) {

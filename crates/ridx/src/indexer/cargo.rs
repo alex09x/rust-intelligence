@@ -110,7 +110,7 @@ pub fn collect_all_workspace_manifests(dir: &Path, manifests: &mut Vec<PathBuf>)
     }
 }
 
-/// The rustup toolchain `ridx-driver` was built against (`1.98.1-aarch64-apple-darwin`), from the sysroot recorded
+/// The rustup toolchain `ridx-driver` was built against (`1.100.0-aarch64-apple-darwin`), from the sysroot recorded
 /// at build time. The driver compiles with that toolchain's `librustc_driver` only, so `cargo check` must run on it
 /// even in a workspace whose `rust-toolchain.toml` pins another.
 pub fn driver_toolchain() -> Option<String> {

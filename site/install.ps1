@@ -8,14 +8,11 @@
 #
 # powershell -ExecutionPolicy Bypass -c "irm https://rust-intelligence.com/install.ps1 | iex"
 #
-# Installs the Rust toolchain ridx-driver runs on (1.98.1, through rustup, with rust-src for the standard
-# library sources), then the release archive for this machine into %USERPROFILE%\.local\bin after checking its
-# SHA-256, and adds that directory to the user's PATH.
+# Verifies the archive, installs the driver's Rust toolchain, then adds the binaries to PATH.
 #   $env:RIDX_VERSION = "v0.3.14"   a release tag instead of the latest release
 #   $env:RIDX_INSTALL_DIR = "DIR"   where the two binaries go
 $ErrorActionPreference = "Stop"
 $Repo = "alex09x/rust-intelligence"
-$Toolchain = "1.98.1"
 $InstallDir = if ($env:RIDX_INSTALL_DIR) { $env:RIDX_INSTALL_DIR } else { Join-Path $env:USERPROFILE ".local\bin" }
 
 function Say($m) { Write-Host "ridx: $m" }
@@ -26,10 +23,6 @@ if ([System.Environment]::Is64BitOperatingSystem -ne $true -or $env:PROCESSOR_AR
 }
 $Target = "x86_64-pc-windows-msvc"
 if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) { Die "rustup is required: https://rustup.rs, then run this again" }
-
-Say "installing Rust $Toolchain (the compiler ridx-driver links to; your projects keep their own toolchain)"
-rustup toolchain install $Toolchain --profile minimal --component rust-src | Out-Null
-if ($LASTEXITCODE -ne 0) { Die "rustup toolchain install $Toolchain failed" }
 
 $Base = if ($env:RIDX_VERSION) { "https://github.com/$Repo/releases/download/$($env:RIDX_VERSION)" } else { "https://github.com/$Repo/releases/latest/download" }
 $Archive = "ridx-$Target.zip"
@@ -44,6 +37,12 @@ try {
     if ($Want -ne $Got) { Die "checksum mismatch for ${Archive}: expected $Want, got $Got" }
 
     Expand-Archive -Path (Join-Path $Tmp $Archive) -DestinationPath $Tmp -Force
+    $Pin = Join-Path $Tmp "ridx-$Target\rust-version"
+    $Toolchain = if (Test-Path $Pin) { (Get-Content $Pin -Raw).Trim() } else { "1.98.1" }
+    if ($Toolchain -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { Die "invalid compiler version in $Archive" }
+    Say "installing Rust $Toolchain for ridx-driver"
+    rustup toolchain install $Toolchain --profile minimal --component rust-src --no-self-update | Out-Null
+    if ($LASTEXITCODE -ne 0) { Die "rustup toolchain install $Toolchain failed" }
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     foreach ($Bin in "ridx.exe", "ridx-driver.exe") {
         Copy-Item -Force (Join-Path $Tmp "ridx-$Target\$Bin") (Join-Path $InstallDir $Bin)

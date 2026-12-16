@@ -14,7 +14,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, copyFile, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { promisify } from "node:util";
@@ -22,8 +22,14 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 
 export const REPO = "alex09x/rust-intelligence";
-/** The compiler ridx-driver links to; the same as site/install.sh. The user's projects keep their own toolchain. */
-export const TOOLCHAIN = "1.98.1";
+/** Releases through 0.3.28 predate the compiler pin in the archive. */
+export async function driverToolchain(dir: string): Promise<string> {
+  const pin = join(dir, "rust-version");
+  if (!existsSync(pin)) return "1.98.1";
+  const version = (await readFile(pin, "utf8")).trim();
+  if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(version)) throw new Error("Invalid compiler version in ridx archive");
+  return version;
+}
 
 /** The release target of this machine, or why there is no prebuilt binary for it. */
 export function releaseTarget(platform = process.platform, arch = process.arch): { target?: string; why?: string } {
@@ -67,12 +73,6 @@ async function download(url: string): Promise<Buffer> {
 export async function installRidx(storageDir: string, say: (step: string) => void): Promise<string> {
   const { target, why } = releaseTarget();
   if (!target) throw new Error(`${why}: install it with \`cargo install ridx ridx-driver --locked\``);
-  say(`installing Rust ${TOOLCHAIN} for ridx-driver`);
-  try {
-    await run("rustup", ["toolchain", "install", TOOLCHAIN, "--profile", "minimal", "--component", "rust-src"]);
-  } catch (e) {
-    throw new Error(`rustup failed (is it installed? https://rustup.rs): ${(e as Error).message}`);
-  }
   const archive = releaseArchive(target);
   const exe = process.platform === "win32" ? ".exe" : "";
   const base = `https://github.com/${REPO}/releases/latest/download`;
@@ -86,6 +86,13 @@ export async function installRidx(storageDir: string, say: (step: string) => voi
     await writeFile(join(tmp, archive), data);
     // Windows 10 and later ship a tar that reads zip archives too.
     await run("tar", [exe ? "-xf" : "-xzf", join(tmp, archive), "-C", tmp]);
+    const toolchain = await driverToolchain(join(tmp, `ridx-${target}`));
+    say(`installing Rust ${toolchain} for ridx-driver`);
+    try {
+      await run("rustup", ["toolchain", "install", toolchain, "--profile", "minimal", "--component", "rust-src", "--no-self-update"]);
+    } catch (e) {
+      throw new Error(`rustup failed (is it installed? https://rustup.rs): ${(e as Error).message}`);
+    }
     const bin = join(storageDir, "bin");
     await mkdir(bin, { recursive: true });
     // ridx finds ridx-driver next to itself.

@@ -17,6 +17,10 @@ case "$target" in
 esac
 mkdir -p "$out/$name"
 cp "$bin/ridx$exe" "$bin/ridx-driver$exe" LICENSE-MIT LICENSE-APACHE README.md "$out/$name/"
+# Keep the compiler pin inside the checksummed archive, including for pinned installs.
+compiler=$(awk -F'"' '/^channel = / {print $2}' rust-toolchain.toml)
+[[ "$compiler" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+printf '%s\n' "$compiler" > "$out/$name/rust-version"
 chmod 0755 "$out/$name/ridx$exe" "$out/$name/ridx-driver$exe"
 if [ -n "$exe" ]; then
   (cd "$out" && 7z a -tzip -bd "$archive" "$name" >/dev/null)

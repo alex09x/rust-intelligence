@@ -9,14 +9,12 @@
 #
 # curl -fsSL https://rust-intelligence.com/install.sh | sh
 #
-# Installs the Rust toolchain ridx-driver runs on (1.98.1, through rustup, with rust-src for the standard
-# library sources), then the release archive for this platform into ~/.local/bin after checking its SHA-256.
+# Checks the release archive's SHA-256 and installs the Rust toolchain required by its driver.
 #   RIDX_VERSION=v0.3.7   a release tag instead of the latest release
 #   RIDX_INSTALL_DIR=DIR  where the two binaries go (default ~/.local/bin)
 set -eu
 
 REPO="alex09x/rust-intelligence"
-TOOLCHAIN="1.98.1"
 INSTALL_DIR="${RIDX_INSTALL_DIR:-$HOME/.local/bin}"
 
 say() { printf 'ridx: %s\n' "$*"; }
@@ -36,9 +34,6 @@ command -v curl >/dev/null 2>&1 || die "curl is required"
 if command -v sha256sum >/dev/null 2>&1; then sha() { sha256sum "$1" | cut -d' ' -f1; }
 else sha() { shasum -a 256 "$1" | cut -d' ' -f1; }; fi
 
-say "installing Rust $TOOLCHAIN (the compiler ridx-driver links to; your projects keep their own toolchain)"
-rustup toolchain install "$TOOLCHAIN" --profile minimal --component rust-src >/dev/null
-
 if [ -n "${RIDX_VERSION:-}" ]; then
   base="https://github.com/$REPO/releases/download/$RIDX_VERSION"
 else
@@ -56,6 +51,15 @@ got=$(sha "$tmp/$archive")
 [ "$want" = "$got" ] || die "checksum mismatch for $archive: expected $want, got $got"
 
 tar -xzf "$tmp/$archive" -C "$tmp"
+# Through 0.3.28 the archive carried no compiler pin.
+TOOLCHAIN=1.98.1
+if [ -f "$tmp/ridx-$target/rust-version" ]; then
+  TOOLCHAIN=$(cat "$tmp/ridx-$target/rust-version")
+  case "$TOOLCHAIN" in *[!0-9.]*|'') die "invalid compiler version in $archive" ;; esac
+  printf '%s\n' "$TOOLCHAIN" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "invalid compiler version in $archive"
+fi
+say "installing Rust $TOOLCHAIN for ridx-driver"
+rustup toolchain install "$TOOLCHAIN" --profile minimal --component rust-src --no-self-update >/dev/null
 mkdir -p "$INSTALL_DIR"
 for bin in ridx ridx-driver; do
   install -m 0755 "$tmp/ridx-$target/$bin" "$INSTALL_DIR/$bin.new"

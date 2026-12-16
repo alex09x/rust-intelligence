@@ -69,7 +69,7 @@ impl SysrootCollector {
             DefKind::Mod => self.mod_items.push((did, def_idx)),
             DefKind::Fn | DefKind::AssocFn => self.callables.push((did, def_idx)),
             DefKind::Struct | DefKind::Union | DefKind::Enum => self.adts.push((did, def_idx)),
-            DefKind::TyAlias | DefKind::Const { .. } | DefKind::Static { .. } | DefKind::AssocConst { .. } | DefKind::Variant => {
+            DefKind::TyAlias | DefKind::Const | DefKind::Static { .. } | DefKind::AssocConst | DefKind::Variant => {
                 self.def_tys.push((did, def_idx));
             }
             DefKind::Macro(_) => self.macro_items.push((did, def_idx)),
@@ -89,9 +89,9 @@ impl SysrootCollector {
         match kind {
             DefKind::Fn | DefKind::AssocFn => self.callables.push((did, def_idx)),
             DefKind::TyAlias
-            | DefKind::Const { .. }
+            | DefKind::Const
             | DefKind::Static { .. }
-            | DefKind::AssocConst { .. }
+            | DefKind::AssocConst
             | DefKind::Struct
             | DefKind::Union
             | DefKind::Enum

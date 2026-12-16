@@ -43,13 +43,13 @@ fn test_map_def_kind() {
     assert_eq!(map_def_kind(hir::def::DefKind::AssocTy), RDefKind::AssocTy);
     assert_eq!(map_def_kind(hir::def::DefKind::TyParam), RDefKind::TyParam);
     assert_eq!(map_def_kind(hir::def::DefKind::Fn), RDefKind::Fn);
-    assert_eq!(map_def_kind(hir::def::DefKind::Const { is_type_const: false }), RDefKind::Const);
+    assert_eq!(map_def_kind(hir::def::DefKind::Const), RDefKind::Const);
     assert_eq!(map_def_kind(hir::def::DefKind::ConstParam), RDefKind::ConstParam);
     assert_eq!(map_def_kind(hir::def::DefKind::Static { mutability: hir::Mutability::Not, safety: hir::Safety::Safe, nested: false }), RDefKind::Static);
     assert_eq!(map_def_kind(hir::def::DefKind::Ctor(hir::def::CtorOf::Struct, hir::def::CtorKind::Fn)), RDefKind::StructCtor);
     assert_eq!(map_def_kind(hir::def::DefKind::Ctor(hir::def::CtorOf::Variant, hir::def::CtorKind::Fn)), RDefKind::VariantCtor);
     assert_eq!(map_def_kind(hir::def::DefKind::AssocFn), RDefKind::AssocFn);
-    assert_eq!(map_def_kind(hir::def::DefKind::AssocConst { is_type_const: false }), RDefKind::AssocConst);
+    assert_eq!(map_def_kind(hir::def::DefKind::AssocConst), RDefKind::AssocConst);
     assert_eq!(map_def_kind(hir::def::DefKind::Macro(rustc_span::hygiene::MacroKind::Bang.into())), RDefKind::Macro);
     assert_eq!(map_def_kind(hir::def::DefKind::ExternCrate), RDefKind::ExternCrate);
     assert_eq!(map_def_kind(hir::def::DefKind::Use), RDefKind::Use);

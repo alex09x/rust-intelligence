@@ -13,7 +13,16 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { expectedSha, findRidx, isOlder, parseVersion, releaseArchive, releaseTarget } from "../src/install.ts";
+import { driverToolchain, expectedSha, findRidx, isOlder, parseVersion, releaseArchive, releaseTarget } from "../src/install.ts";
+
+test("the driver selects the compiler from the verified archive", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ridx-pin-"));
+  assert.equal(await driverToolchain(dir), "1.98.1");
+  writeFileSync(join(dir, "rust-version"), "1.100.0\r\n");
+  assert.equal(await driverToolchain(dir), "1.100.0");
+  writeFileSync(join(dir, "rust-version"), "stable");
+  await assert.rejects(driverToolchain(dir), /Invalid compiler version/);
+});
 
 test("a release target for each platform the release builds, a reason for the rest", () => {
   assert.equal(releaseTarget("darwin", "arm64").target, "aarch64-apple-darwin");

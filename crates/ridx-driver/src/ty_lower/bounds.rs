@@ -102,7 +102,7 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
             match clause.kind().skip_binder() {
                 ty::ClauseKind::Trait(tp) => {
                     let trait_did = tp.trait_ref.def_id;
-                    let is_maybe = !matches!(tp.polarity, ty::PredicatePolarity::Positive);
+                    let is_maybe = !matches!(tp.polarity, ty::ClausePolarity::Positive);
                     if !is_maybe && sized_did == Some(trait_did) {
                         continue;
                     }
