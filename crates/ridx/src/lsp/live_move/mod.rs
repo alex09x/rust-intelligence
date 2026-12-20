@@ -12,7 +12,9 @@
 //! last complete event batch or its replacement. Compiler results supersede only the files
 //! whose current contents they cover. This view never marks an index or diagnostics ready.
 mod answers;
+mod members;
 mod source;
+mod surface;
 #[cfg(test)]
 mod tests;
 pub(crate) use answers::handles;
@@ -45,6 +47,7 @@ struct Moved {
 pub(crate) struct Moves {
     changed: BTreeSet<PathBuf>,
     sources: BTreeMap<PathBuf, Source>,
+    clients: BTreeMap<PathBuf, Source>,
     items: Vec<Moved>,
     generations: Vec<(u64, u64)>,
 }
@@ -97,6 +100,7 @@ impl Moves {
         }
         let generations = roots.iter().map(|(_, ws)| (ws.instance_id(), ws.generation()));
         if !self.generations.iter().copied().eq(generations.clone()) {
+            self.clients.clear();
             self.changed.extend(self.sources.keys().cloned());
             self.generations = generations.collect();
         }
@@ -121,13 +125,16 @@ impl Moves {
             if !super::reindex::is_checked_source(root, &file) || super::reindex::is_cached_source(&file) {
                 continue;
             }
-            if let Some(src) = Source::read(&file, root, ws, ov) {
+            if let Some(src) = Source::read(&file, root, ws, ov, false) {
                 let Some(left) = remaining.checked_sub(src.doc.text.len()) else {
                     *self = Self::default();
                     return;
                 };
                 remaining = left;
-                for dest in src.destinations().take(MAX_FILES) {
+                // A consumer may be the only document reopened after a restart.
+                // Inspect its directly imported workspace modules once, without walking dependencies.
+                let related = ov.get(&file.to_string_lossy()).map(|_| src.imported_files(ws)).unwrap_or_default();
+                for dest in src.destinations().chain(related).take(MAX_FILES) {
                     if !visited.contains(&dest) && ridx_format::canonicalize_best_effort(&dest) == dest && (dest.is_file() || ov.get(&dest.to_string_lossy()).is_some()) {
                         pending.insert(dest);
                     }
@@ -136,12 +143,14 @@ impl Moves {
                 updated = true;
             }
         }
+        self.refresh_clients(roots, ov);
         if !updated {
             return;
         }
         self.items.clear();
         if self.sources.len() > MAX_FILES || self.sources.values().map(|s| s.doc.text.len()).sum::<usize>() > 4_000_000 {
             self.sources.clear();
+            self.clients.clear();
             return;
         }
         if self.sources.values().map(|s| s.removed.len()).sum::<usize>() > 64 {

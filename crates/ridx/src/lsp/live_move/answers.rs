@@ -130,7 +130,11 @@ impl Moves {
     }
 
     pub fn supplement(&self, msg: &Value, result: &mut Value) {
-        if self.items.is_empty() || msg["params"].get("minVersion").is_some() {
+        if msg["params"].get("minVersion").is_some() {
+            return;
+        }
+        self.supplement_members(msg, result);
+        if self.items.is_empty() {
             return;
         }
         match msg["method"].as_str() {

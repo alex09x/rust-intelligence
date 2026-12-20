@@ -24,6 +24,103 @@ struct Fixture {
 const ITEM: &str = "pub struct Item;\n";
 
 #[test]
+fn typed_locals_and_record_literals_use_the_right_receiver() {
+    let mut f = Fixture::new();
+    fs::write(&f.to, "pub struct First { pub value: u32 }\npub struct Second { pub value: u64 }").unwrap();
+    let line = "use crate::b::{First,Second}; fn go() { let a = First { value: 1 }; let b: &Second = get(); a.value + b.value; }";
+    fs::write(&f.from, line).unwrap();
+    f.notify();
+    for (name, line_no) in [("a.value", 0), ("b.value", 1)] {
+        let mut def = Value::Null;
+        f.mr.moves.supplement(&f.at(0, (line.find(name).unwrap() + 2) as u32), &mut def);
+        assert_eq!(def["range"]["start"]["line"], line_no, "{name}");
+    }
+}
+
+#[test]
+fn reopening_only_a_consumer_finds_the_edited_module_and_respects_the_buffer() {
+    let mut f = Fixture::new();
+    f.publish("start", "", "pub struct Draft;");
+    let text = "use crate::b::Current as Alias; fn f(v: &Alias) { v. }";
+    let file = f.from.to_str().unwrap();
+    let uri = path_to_uri(file);
+    fs::write(&f.to, "pub struct Current { pub number: u32 }").unwrap();
+    f.ov.open_or_update(&uri, file, 1, text.to_owned());
+    f.mr.moves.observe(&json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri}}}));
+    f.mr.prepare_moves(&f.ov);
+    let mut msg = f.at(0, (text.find("v.").unwrap() + 2) as u32);
+    msg["method"] = json!("textDocument/completion");
+    let mut value = json!({"items":[]});
+    f.mr.moves.supplement(&msg, &mut value);
+    assert_eq!(value["items"][0]["label"], "number");
+    let target = f.to.to_str().unwrap();
+    f.ov.open_or_update(&path_to_uri(target), target, 1, "pub struct Current { pub unsaved: u64 }".into());
+    f.notify();
+    let mut value = json!([]);
+    f.mr.moves.supplement(&msg, &mut value);
+    assert_eq!(value[0]["label"], "unsaved");
+    msg["params"]["minVersion"] = json!(2);
+    let mut pinned = json!([]);
+    f.mr.moves.supplement(&msg, &mut pinned);
+    assert_eq!(pinned, json!([]));
+}
+
+#[test]
+fn live_members_follow_explicit_imports_until_the_index_catches_up() {
+    let mut f = Fixture::new();
+    let old = "pub struct Old { pub amount: u32 }\nimpl Old { pub fn score(&self) -> u32 { self.amount } }";
+    let new = "pub struct New { pub amount: u64, hidden: u8 }\nimpl New { pub fn points(&self) -> u64 { self.amount } }";
+    let client = "use crate::b::New;\nfn run(v: &New) -> u64 { v.points() + v.amount }";
+    f.publish("old", "", old);
+    fs::write(&f.to, new).unwrap();
+    fs::write(&f.from, client).unwrap();
+    f.notify();
+    let ask = |f: &Fixture, name: &str, method: &str, mut val: Value| {
+        let line = client.lines().nth(1).unwrap();
+        let mut msg = f.at(1, line.rfind(name).unwrap() as u32);
+        msg["method"] = json!(method);
+        f.mr.moves.supplement(&msg, &mut val);
+        val
+    };
+    let def = ask(&f, "amount", "textDocument/definition", Value::Null);
+    assert_eq!(def["range"]["start"]["character"], 21);
+    assert_eq!(ask(&f, "points", "textDocument/definition", Value::Null)["range"]["start"]["line"], 1);
+    assert_eq!(ask(&f, "New", "textDocument/definition", Value::Null)["uri"], path_to_uri(f.to.to_str().unwrap()));
+    let hover = ask(&f, "amount", "textDocument/hover", Value::Null);
+    assert!(hover["contents"]["value"].as_str().unwrap().contains("u64"));
+    let items = ask(&f, "points", "textDocument/completion", json!([{"label":"score","kind":2}]));
+    let labels: Vec<_> = items.as_array().unwrap().iter().map(|v| v["label"].as_str().unwrap()).collect();
+    assert!(labels.contains(&"points") && labels.contains(&"amount"));
+    assert!(!labels.contains(&"score") && !labels.contains(&"hidden"));
+    let mut refs = json!([]);
+    f.mr.moves.supplement(
+        &json!({"method":"textDocument/references","params":{"textDocument":{"uri":path_to_uri(f.to.to_str().unwrap())},
+        "position":{"line":1,"character":19},"context":{"includeDeclaration":false}}}),
+        &mut refs,
+    );
+    assert_eq!(refs.as_array().unwrap().len(), 1);
+    assert_eq!(refs[0]["uri"], path_to_uri(f.from.to_str().unwrap()));
+}
+
+#[test]
+fn live_members_do_not_bind_shadowed_or_unrelated_receivers() {
+    let mut f = Fixture::new();
+    fs::write(&f.to, "pub struct Counter { pub value: u32 }").unwrap();
+    for text in [
+        "fn f(v: &Counter) { v.value; }",
+        "use crate::b::Counter; fn f(v: &Counter) { let v = other(); v.value; }",
+        "use crate::b::Counter; fn f<Counter>(v: &Counter) { v.value; }",
+        "use crate::b::Counter; fn f(v: &Counter) { /* v.value */ }",
+    ] {
+        fs::write(&f.from, text).unwrap();
+        f.notify();
+        let mut answer = Value::Null;
+        f.mr.moves.supplement(&f.at(0, text.rfind("value").unwrap() as u32), &mut answer);
+        assert!(answer.is_null(), "{text}");
+    }
+}
+
+#[test]
 fn a_closed_source_can_lead_to_the_unannounced_new_file() {
     let mut f = Fixture::new();
     f.mr.moves.disk_changed(&f.from, normalized_source_hash(&fs::read(&f.from).unwrap()));
