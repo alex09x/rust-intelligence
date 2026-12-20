@@ -143,7 +143,8 @@ struct HirVisitor<'tcx> {
     package_root: Option<PathBuf>,
     writer: IndexWriter,
     krate_to_unit: std::collections::HashMap<rustc_span::def_id::CrateNum, String>,
-    seen_refs: std::collections::HashSet<(String, u32, u32, String)>,
+    // File ID, line, column and exact interned target path, all local to this writer.
+    seen_refs: std::collections::HashSet<(u32, u32, u32, u32)>,
     /// Inside an `#[automatically_derived]` impl: everything in it is the derive's code, wherever its spans point.
     in_derived_impl: bool,
 }
