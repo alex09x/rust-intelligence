@@ -12,6 +12,43 @@ use super::*;
 use crate::reader::IndexReader;
 
 #[test]
+fn appended_entries_preserve_existing_offsets_after_a_write() {
+    let mut writer = IndexWriter::new("demo", "1");
+    for (i, name) in ["one", "two"].into_iter().enumerate() {
+        let file = format!("{name}.rs");
+        writer.add_type_with_owner(RawType { file: file.clone(), start_line: 1, start_col: 1, end_line: 1, end_col: 3, type_name: name.into() }, Some("demo".into()));
+        writer.add_reference(RawReference {
+            file: file.clone(),
+            start_line: 1,
+            start_col: 1,
+            end_line: 1,
+            end_col: 3,
+            target_def_id: None,
+            target_path: name.into(),
+            target_file: Some(file),
+            target_unit: None,
+            target_line: 2,
+            target_col: 1,
+            kind: DefKind::Fn,
+            is_write: false,
+            is_macro_expansion: false,
+        });
+        assert_eq!(writer.indexed_files().len(), i + 1);
+        let mut buf = std::io::Cursor::new(Vec::new());
+        writer.write_to(&mut buf).unwrap();
+        let reader = IndexReader::from_buffer(buf.into_inner()).unwrap();
+        for (j, expected) in ["one", "two"].iter().take(i + 1).enumerate() {
+            let r = &reader.references()[j];
+            assert_eq!(reader.get_str(r.target_path_offset()), *expected);
+            assert_eq!(reader.get_str(r.target_file_offset()), format!("{expected}.rs"));
+            assert_eq!(reader.target_unit(r), "");
+            assert_eq!(reader.get_str(reader.types()[j].type_offset()), *expected);
+            assert_eq!(r.span.file_id(), reader.types()[j].span.file_id());
+        }
+    }
+}
+
+#[test]
 fn test_align_up_and_helpers() {
     assert_eq!(align_up(0, 8), 0);
     assert_eq!(align_up(1, 8), 8);

@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use crate::format::*;
 
 mod encode;
+mod pending;
 mod typed;
 mod typed_cfg;
 pub(crate) mod typed_generics;
@@ -100,7 +101,9 @@ pub struct IndexWriter {
     def_owners: Vec<(u32, String)>,
     // Intern repeated paths as they arrive, keeping only one copy of each table.
     references: Vec<RefEntry>,
+    ref_ids: pending::Ids,
     types: Vec<TypeEntry>,
+    type_ids: pending::Ids,
     derefs: Vec<(String, String)>,
     notes: Vec<RawNote>,
     ty_interner: crate::ty_arena::TyInterner,
@@ -133,7 +136,9 @@ impl IndexWriter {
             definitions: Vec::new(),
             def_owners: Vec::new(),
             references: Vec::new(),
+            ref_ids: pending::Ids::default(),
             types: Vec::new(),
+            type_ids: pending::Ids::default(),
             derefs: Vec::new(),
             notes: Vec::new(),
             ty_interner: crate::ty_arena::TyInterner::new(),
@@ -288,16 +293,9 @@ impl IndexWriter {
     }
 
     pub fn add_reference(&mut self, r: RawReference) {
-        let file_id = self.get_or_insert_file(&r.file);
-        let target_path_offset = self.intern_string(&r.target_path);
-        let target_file_offset = match &r.target_file {
-            Some(f) => self.intern_string(f),
-            None => 0,
-        };
-        let target_unit_offset = match &r.target_unit {
-            Some(u) => self.intern_string(u),
-            None => 0,
-        };
+        let (file_id, target_path_offset) = self.reference_key(&r.file, &r.target_path);
+        let target_file_offset = r.target_file.as_deref().map_or(0, |f| self.ref_ids.string(f));
+        let target_unit_offset = r.target_unit.as_deref().map_or(0, |u| self.ref_ids.string(u));
 
         let entry = RefEntry {
             span: Span::new(file_id, r.start_line, r.start_col, r.end_line, r.end_col),
@@ -320,12 +318,9 @@ impl IndexWriter {
     }
 
     pub fn add_type_with_owner(&mut self, t: RawType, owner_path: Option<String>) {
-        let file_id = self.get_or_insert_file(&t.file);
-        let type_offset = self.intern_string(&t.type_name);
-        let owner_path_offset = match &owner_path {
-            Some(o) => self.intern_string(o),
-            None => 0,
-        };
+        let file_id = self.type_ids.file(&t.file);
+        let type_offset = self.type_ids.string(&t.type_name);
+        let owner_path_offset = owner_path.as_deref().map_or(0, |o| self.type_ids.string(o));
 
         let entry = TypeEntry::new(Span::new(file_id, t.start_line, t.start_col, t.end_line, t.end_col), type_offset, owner_path_offset);
         self.types.push(entry);
@@ -373,6 +368,7 @@ impl IndexWriter {
         for def in &self.definitions {
             set.insert(def.file.clone());
         }
+        set.extend(self.ref_ids.files.keys().chain(self.type_ids.files.keys()).cloned());
         let mut list: Vec<String> = set.into_iter().collect();
         list.sort();
         list

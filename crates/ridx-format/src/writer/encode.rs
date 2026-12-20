@@ -113,6 +113,7 @@ impl IndexWriter {
         }
         deref_entries.sort_by_key(|e| e.source_type_hash);
 
+        self.resolve_pending_ids();
         // Sort references by source span for binary search position lookup
         self.references.sort_by_key(|a| (a.span.file_id, a.span.start_line, a.span.start_col));
 

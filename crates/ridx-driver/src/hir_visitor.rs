@@ -12,8 +12,7 @@ use super::*;
 
 impl<'tcx> HirVisitor<'tcx> {
     fn first_reference(&mut self, file: &str, line: u32, col: u32, target: &str) -> bool {
-        let file_id = self.writer.get_or_insert_file(file);
-        let path_id = self.writer.intern_string(target);
+        let (file_id, path_id) = self.writer.reference_key(file, target);
         self.seen_refs.insert((file_id, line, col, path_id))
     }
 
