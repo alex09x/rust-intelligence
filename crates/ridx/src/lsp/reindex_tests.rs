@@ -13,6 +13,27 @@
 use super::*;
 
 #[test]
+fn each_burst_during_a_run_requests_one_more_index() {
+    let r = Reindexer::new();
+    let root = Path::new("/workspace");
+    let change = |v| r.record(root, Some((root.join("src/lib.rs"), Some(v))));
+    let registration = change(0).unwrap();
+    let finish = || Reindexer::end_run(&r.roots, &r.finished, &r.ended, root, registration, None, None);
+    for first in [0, 10] {
+        for v in first + 1..=first + 10 {
+            assert!(change(v).is_none());
+        }
+        assert!(finish());
+        r.take_finished();
+        assert!(r.pending_of(root));
+    }
+    assert!(!finish());
+    r.take_finished();
+    assert!(!r.pending_of(root));
+    assert_eq!(r.roots.lock().unwrap()[root].run, 3);
+}
+
+#[test]
 fn generated_lock_does_not_queue_a_second_index_but_an_edit_does() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

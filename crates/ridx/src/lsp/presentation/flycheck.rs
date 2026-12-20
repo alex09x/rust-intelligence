@@ -55,10 +55,9 @@ pub struct FlycheckState {
     notifier: Arc<Mutex<Option<FlycheckCallback>>>,
     /// The text on disk when a check was last requested, shared by all event sources.
     checked_sources: Arc<Mutex<HashMap<PathBuf, u64>>>,
-    /// The roots still to check, the one being checked first (see `queue`).
-    queue: Arc<Mutex<Vec<PathBuf>>>,
-    /// The generation of the last check started per root: a result is stale only when a newer check of its own root
-    /// started (see `is_current`).
+    /// One entry per root, including the check in progress at the front.
+    queue: Arc<Mutex<std::collections::VecDeque<queue::Check>>>,
+    /// The latest requested generation per root, including results awaiting delivery.
     root_generation: Arc<Mutex<HashMap<PathBuf, u64>>>,
     /// The compiler's diagnostics on the text of the session indexes answering, which stand in for the check's.
     pub session: super::session_diag::SessionDiagnostics,
@@ -102,7 +101,8 @@ impl FlycheckState {
         // An explicit save can clear diagnostics caused by another file or a
         // changed build environment. Never interrupt the check still handling this save.
         let uri = crate::lsp::protocol::path_to_uri(&file.to_string_lossy());
-        self.latest_diagnostics.lock().unwrap().contains_key(&uri) && !self.queue.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|root| file.starts_with(root))
+        let diagnosed = self.latest_diagnostics.lock().unwrap().contains_key(&uri);
+        diagnosed && !self.queue.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|check| file.starts_with(&check.root))
     }
 
     /// Whether a watched-file event for `file` starts a check: when its text on disk is not the one last checked
@@ -163,6 +163,10 @@ impl FlycheckState {
     }
 
     pub fn cancel(&self) {
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        for check in queue.drain(..) {
+            check.latest.store(0, Ordering::SeqCst);
+        }
         self.generation.fetch_add(1, Ordering::SeqCst);
         let mut guard = self.running_child.lock().unwrap();
         if let Some((_gen, mut child)) = guard.take() {
@@ -258,7 +262,8 @@ where
 
     {
         let mut guard = running_child.lock().unwrap();
-        if generation.load(Ordering::SeqCst) != my_gen {
+        // Only explicit cancellation interrupts a child that already started.
+        if generation.load(Ordering::SeqCst) == 0 {
             kill_child_process_tree(&mut child);
             let _ = child.wait();
             return Ok(0);
@@ -273,13 +278,14 @@ where
     let canonical_root = ridx_format::canonicalize_best_effort(workspace_root);
 
     for line_res in reader.lines() {
-        if generation.load(Ordering::SeqCst) != my_gen {
-            break;
-        }
         let line = match line_res {
             Ok(l) => l,
             Err(_) => break,
         };
+        // Drain a superseded check through EOF so a full stdout pipe cannot block it.
+        if generation.load(Ordering::SeqCst) != my_gen {
+            continue;
+        }
         let Ok(val) = serde_json::from_str::<Value>(&line) else { continue };
         let target = super::diag_targets::Target::of_cargo(&val["target"]);
         match val.get("reason").and_then(|r| r.as_str()) {
