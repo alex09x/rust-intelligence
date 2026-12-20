@@ -1,7 +1,7 @@
-<!-- translation-source: 7825765ed7ef970e56c835701d32b98469abad4f -->
+<!-- translation-source: 74a38b25ce9d9607c6ef5699f0973707826b5a2d -->
 
 > [!NOTE]
-> Ceci est une traduction du README anglais au commit [7825765](https://github.com/alex09x/rust-intelligence/blob/7825765ed7ef970e56c835701d32b98469abad4f/README.md). La version de référence, et la plus à jour, est le [README en anglais](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Ceci est une traduction du README anglais au commit [74a38b2](https://github.com/alex09x/rust-intelligence/blob/74a38b25ce9d9607c6ef5699f0973707826b5a2d/README.md). La version de référence, et la plus à jour, est le [README en anglais](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -242,19 +242,19 @@ cargo test --workspace
 ## Citer
 
 Si vous utilisez ridx dans un travail de recherche ou une documentation, citez la version archivée sur Zenodo :
-[10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) pour le projet (il pointe vers la dernière version), [10.5281/zenodo.25440294](https://doi.org/10.5281/zenodo.25440294) pour exactement 0.3.30.
+[10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) pour le projet (il pointe vers la dernière version), [10.5281/zenodo.25466682](https://doi.org/10.5281/zenodo.25466682) pour exactement 0.4.0.
 [`CITATION.cff`](../CITATION.cff) contient les métadonnées qu'utilise « Cite this repository » de GitHub.
 
 ```bibtex
-@software{panasenko_2026_25440294,
+@software{panasenko_2026_25466682,
   author    = {Panasenko, Alexander},
   title     = {Rust Intelligence (ridx) — a Rust language server answering from a compiler-built on-disk index},
   month     = dec,
   year      = 2026,
   publisher = {Zenodo},
-  version   = {0.3.30},
-  doi       = {10.5281/zenodo.25440294},
-  url       = {https://doi.org/10.5281/zenodo.25440294},
+  version   = {0.4.0},
+  doi       = {10.5281/zenodo.25466682},
+  url       = {https://doi.org/10.5281/zenodo.25466682},
 }
 ```
 
