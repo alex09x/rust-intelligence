@@ -1,7 +1,7 @@
-<!-- translation-source: 730dbfd60305fb7e7d300f48090fd62ac11dcd95 -->
+<!-- translation-source: 7825765ed7ef970e56c835701d32b98469abad4f -->
 
 > [!NOTE]
-> Esta é uma tradução do README em inglês no commit [730dbfd](https://github.com/alex09x/rust-intelligence/blob/730dbfd60305fb7e7d300f48090fd62ac11dcd95/README.md). A versão canônica e mais atual é o [README em inglês](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Esta é uma tradução do README em inglês no commit [7825765](https://github.com/alex09x/rust-intelligence/blob/7825765ed7ef970e56c835701d32b98469abad4f/README.md). A versão canônica e mais atual é o [README em inglês](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -212,10 +212,7 @@ O design completo, com o layout do shard e onde cada parte fica no código:
 
 ## Limitações conhecidas
 
-- **Código não salvo chega ao índice com atraso.** Os crates editados são compilados a partir dos buffers
-  250 ms após a última edição, o que leva de uma fração de segundo a alguns segundos em um crate grande; até
-  lá, referências e navegação vêm do índice anterior, ajustado à edição. Crates que dependem de um editado
-  veem a mudança depois de salvar.
+- **Alterações não salvas.** A navegação e o preenchimento automático detectam de imediato algumas mudanças em outros crates. Após 250 ms sem edições, o driver começa a compilar os buffers. Até o fim da compilação, podem faltar referências, sobretudo com macros procedurais e restrições complexas de traits.
 - **Um só cfg.** Como o `cargo check`, o índice vê um target e um conjunto de features; o código atrás de outros
   `#[cfg]` ou features não é indexado. Escolha-os com `ridx index --all-features` / `--target`.
 - **Há binários pré-compilados** para Linux x86_64 e arm64, macOS em Apple Silicon e Intel e Windows x86_64;

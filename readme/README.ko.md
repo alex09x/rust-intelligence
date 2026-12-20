@@ -1,7 +1,7 @@
-<!-- translation-source: 730dbfd60305fb7e7d300f48090fd62ac11dcd95 -->
+<!-- translation-source: 7825765ed7ef970e56c835701d32b98469abad4f -->
 
 > [!NOTE]
-> 이 문서는 커밋 [730dbfd](https://github.com/alex09x/rust-intelligence/blob/730dbfd60305fb7e7d300f48090fd62ac11dcd95/README.md) 시점의 영어 README 번역입니다. 공식적이고 가장 최신인 버전은 [영어 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)입니다.
+> 이 문서는 커밋 [7825765](https://github.com/alex09x/rust-intelligence/blob/7825765ed7ef970e56c835701d32b98469abad4f/README.md) 시점의 영어 README 번역입니다. 공식적이고 가장 최신인 버전은 [영어 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)입니다.
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -207,9 +207,7 @@ rustc는 이미 `cargo check`를 할 때마다 모든 이름을 해석하고, �
 
 ## 알려진 제한
 
-- **저장하지 않은 코드는 조금 늦게 인덱스에 반영됩니다.** 편집된 크레이트는 마지막 편집 후 250 ms에 버퍼에서
-  컴파일되며, 큰 크레이트에서는 1초 미만에서 몇 초가 걸립니다. 그 전까지 참조와 탐색은 이전 인덱스를 편집에 맞춰
-  대응한 결과에서 옵니다. 편집된 크레이트에 의존하는 크레이트는 저장 후에 변경을 봅니다.
+- **저장하지 않은 변경 사항.** 다른 크레이트에서 수정한 내용도 일부는 탐색과 자동 완성에 즉시 반영됩니다. 마지막 편집 후 250밀리초가 지나면 드라이버가 버퍼를 컴파일하기 시작합니다. 컴파일이 끝나기 전에는 특히 절차적 매크로나 복잡한 트레이트 제약이 있는 코드에서 일부 참조가 누락될 수 있습니다.
 - **cfg는 하나뿐입니다.** `cargo check`처럼 인덱스는 하나의 타깃과 하나의 피처 집합만 봅니다. 다른
   `#[cfg]`나 피처 뒤의 코드는 인덱싱되지 않습니다. `ridx index --all-features` / `--target`으로 선택합니다.
 - **미리 빌드된 바이너리**는 Linux x86_64와 arm64, Apple Silicon과 Intel의 macOS, Windows x86_64용입니다.
