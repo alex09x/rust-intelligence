@@ -25,6 +25,7 @@ pub(super) struct Item {
 }
 
 pub(super) struct Source {
+    pub changed_rules: BTreeMap<String, Option<String>>,
     pub api: surface::Surface,
     pub previous: Vec<surface::Decl>,
     pub krate: String,
@@ -116,11 +117,19 @@ impl Source {
         };
         let old_tree = parse(&old);
         let (previous, _) = declarations_in(&old, &old_tree);
-        let previous_api = surface::Surface::read(&old_tree, false).declarations;
+        let previous_surface = expansions::read(&old_tree, false, ws, path);
         drop(old_tree);
         let tree = parse(&text);
         let (items, modules) = declarations_in(&text, &tree);
-        let api = surface::Surface::read(&tree, true);
+        let api = expansions::read(&tree, true, ws, path);
+        let mut changed_rules = BTreeMap::new();
+        if !client {
+            for name in previous_surface.exports.keys().chain(api.exports.keys()) {
+                if previous_surface.exports.get(name) != api.exports.get(name) {
+                    changed_rules.insert(name.clone(), api.exports.get(name).cloned());
+                }
+            }
+        }
         drop(tree);
         let difference = |a: &[Item], b: &[Item]| {
             let present: BTreeSet<_> = b.iter().map(|i| (&i.name, i.kind as u8)).collect();
@@ -141,7 +150,23 @@ impl Source {
         let externs = ws.extern_crate_names_for_file(path).unwrap_or_default().into_iter().map(str::to_owned).collect();
         let mut doc = DocumentOverlay::parse_detached(text);
         doc.content_hash = current_hash;
-        Some(Self { api, previous: previous_api, krate, externs, doc, items, removed, added, shifted, modules, imports, base, module, root: root.to_owned() })
+        Some(Self {
+            api,
+            previous: previous_surface.declarations,
+            changed_rules,
+            krate,
+            externs,
+            doc,
+            items,
+            removed,
+            added,
+            shifted,
+            modules,
+            imports,
+            base,
+            module,
+            root: root.to_owned(),
+        })
     }
 
     pub fn range(&self, start: usize, end: usize) -> Value {

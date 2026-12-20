@@ -23,6 +23,9 @@ struct Fixture {
 }
 const ITEM: &str = "pub struct Item;\n";
 
+#[path = "macro_tests.rs"]
+mod macro_tests;
+
 #[test]
 fn typed_locals_and_record_literals_use_the_right_receiver() {
     let mut f = Fixture::new();

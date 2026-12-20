@@ -12,6 +12,8 @@
 //! last complete event batch or its replacement. Compiler results supersede only the files
 //! whose current contents they cover. This view never marks an index or diagnostics ready.
 mod answers;
+mod expansions;
+mod generic;
 mod members;
 mod source;
 mod surface;
