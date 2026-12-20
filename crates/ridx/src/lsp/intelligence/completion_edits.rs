@@ -92,7 +92,10 @@ pub fn apply(response: &mut Value, site: &EditSite<'_>) {
             Some(METHOD_KIND | FUNCTION_KIND) if !site.in_use_item && !word.followed_by_call => {
                 let name = it["insertText"].as_str().or_else(|| it["label"].as_str()).unwrap_or_default();
                 let name = name.rsplit('.').next().unwrap_or(name).to_string();
-                let params = decl.as_ref().and_then(|d| decl_params(site, d, &name));
+                // A changed method may have new parameter names in an unsaved
+                // buffer in another crate. Prefer its live named signature.
+                let params =
+                    it["detail"].as_str().filter(|s| s.contains("fn ")).and_then(|s| params_in(s, 1, &name)).or_else(|| decl.as_ref().and_then(|d| decl_params(site, d, &name)));
                 call_edit(it, site, &word, method_call, params.as_ref());
             }
             Some(SNIPPET_KIND) => {

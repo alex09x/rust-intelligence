@@ -30,6 +30,13 @@ fn set(options: Value, commands: &[&str]) {
 }
 
 #[test]
+fn live_signature_takes_precedence_over_the_recorded_parameter() {
+    with_snippets(true);
+    let items = run("    s.pu|", json!([declared("push_str", 2, "pub fn push_str(&mut self, content: &str)", 3)]), Some(DOC));
+    assert_eq!(items[0]["textEdit"]["newText"], "push_str(${1:content})$0");
+}
+
+#[test]
 fn test_arguments_are_named_placeholders() {
     with_snippets(true);
     let items = run("    s.pu|", json!([declared("push_str", 2, "fn(&mut self, &str)", 3), declared("with", 2, "fn(&self, usize) -> S", 4)]), Some(DOC));

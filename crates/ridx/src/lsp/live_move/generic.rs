@@ -14,6 +14,7 @@ use super::surface::{conditional, plain, Access, Decl, Kind, Surface};
 use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree};
 use std::{ops::Range, sync::Arc};
 
+#[derive(Clone)]
 pub(super) struct Receiver<'a> {
     pub name: &'a str,
     pub range: Range<usize>,

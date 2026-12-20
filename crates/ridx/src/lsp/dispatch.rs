@@ -308,7 +308,7 @@ pub fn dispatch_lsp_message<W: Write>(
         "workspaceSymbol/resolve" | "workspace/symbol/resolve" => Ok(handle_workspace_symbol_resolve(&msg, mr.all_workspaces(), conv)),
         "textDocument/documentHighlight" => Ok(handle_document_highlight(&msg, mr.doc_ws(&msg), ov, conv)),
         "textDocument/hover" => handle_hover(&msg, mr.doc_ws(&msg), ov, conv),
-        "textDocument/completion" => handle_completion(&msg, mr.doc_ws(&msg), ov, conv),
+        "textDocument/completion" => completion_response::with_live_members(&msg, mr.doc_ws(&msg), ov, conv, Some(&mr.moves)),
         "completionItem/resolve" => handle_completion_resolve(&msg),
         "textDocument/signatureHelp" => handle_signature_help(&msg, mr.doc_ws(&msg), ov, conv),
         "textDocument/inlayHint" => handle_inlay_hint(&msg, mr.doc_ws(&msg), ov),
@@ -378,7 +378,9 @@ pub fn dispatch_lsp_message<W: Write>(
         } else {
             match result {
                 Ok(mut val) => {
-                    mr.moves.supplement(&msg, &mut val);
+                    if method != "textDocument/completion" {
+                        mr.moves.supplement(&msg, &mut val);
+                    }
                     super::logger::log_verbose(&format!("request {method} (id={req_id}) -> ok"));
                     send_response(writer, &json!({ "jsonrpc": "2.0", "id": req_id, "result": val }))?;
                 }

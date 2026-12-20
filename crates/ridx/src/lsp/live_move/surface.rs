@@ -188,30 +188,61 @@ impl Surface {
             self.accesses.push(receiver.access(receiver.range.clone(), Kind::Struct));
             bindings.insert(t.text(name), receiver);
         }
-        // A local is only visible after its initializer. Restrict new bindings to
-        // this function's outer block. Inner bindings may shadow, never leak.
-        let mut pending: Option<(usize, &str, Receiver<'_>)> = None;
+        // Postpone each binding until its initializer is complete, including
+        // "let v = v". Restore shadows when leaving their lexical scope.
+        let mut pending = Vec::new();
+        let mut undo = Vec::new();
         for node in t.descendants(body) {
-            if let Some((_, name, ty)) = pending.take_if(|(end, _, _)| t.range(node).start >= *end) {
-                bindings.insert(name, ty);
+            let start = t.range(node).start;
+            while undo.last().is_some_and(|&(end, _, _)| end <= start) {
+                let (_, name, previous) = undo.pop().unwrap();
+                bindings.remove(name);
+                if let Some(ty) = previous {
+                    bindings.insert(name, ty);
+                }
+            }
+            while pending.last().is_some_and(|&(end, _, _, _)| end <= start) {
+                let (_, scope, name, ty) = pending.pop().unwrap();
+                if start < scope {
+                    let previous = bindings.remove(name);
+                    undo.push((scope, name, previous));
+                    if let Some(ty) = ty {
+                        bindings.insert(name, ty);
+                    }
+                }
             }
             match t.kind(node) {
-                K::LetStmt if t.parent(node) == Some(body) && !conditional(t, node) => {
+                K::LetStmt if !conditional(t, node) => {
                     let Some(pat) = t.child(node, K::IdentPat) else { continue };
                     let Some(name) = t.child(pat, K::Name) else { continue };
+                    let Some(block) = t.parent(node).filter(|&p| t.kind(p) == K::BlockExpr) else { continue };
                     let explicit = t.children(node).find(|&n| t.kind(n).is_type());
                     let literal = t.child(node, K::RecordExpr).and_then(|expr| t.child(expr, K::Path));
-                    let Some(receiver) = explicit.or(literal).and_then(|ty| Receiver::read(t, ty)) else { continue };
-                    if generics.contains(receiver.name) {
-                        continue;
-                    }
-                    self.accesses.push(receiver.access(receiver.range.clone(), Kind::Struct));
-                    pending = Some((t.range(node).end, t.text(name), receiver));
+                    let inferred = if let Some(ty) = explicit.or(literal) {
+                        let receiver = Receiver::read(t, ty).filter(|r| !generics.contains(r.name));
+                        if let Some(r) = &receiver {
+                            self.accesses.push(r.access(r.range.clone(), Kind::Struct));
+                        }
+                        receiver
+                    } else {
+                        let mut value = t.children(node).find(|&n| t.kind(n).is_expr());
+                        while let Some(wrapper) = value.filter(|&v| matches!(t.kind(v), K::ParenExpr | K::RefExpr)) {
+                            value = t.children(wrapper).find(|&n| t.kind(n).is_expr());
+                        }
+                        value.filter(|&v| t.kind(v) == K::PathExpr).and_then(|v| bindings.get(t.text(v))).cloned()
+                    };
+                    pending.push((t.range(node).end, t.range(block).end, t.text(name), inferred));
                 }
                 K::IdentPat => {
-                    // Conservative after a shadowing binding, including closure parameters.
+                    if t.parent(node).is_some_and(|p| t.kind(p) == K::LetStmt && !conditional(t, p)) {
+                        continue;
+                    }
                     if let Some(name) = t.child(node, K::Name) {
-                        bindings.remove(t.text(name));
+                        let name = t.text(name);
+                        if let Some(previous) = bindings.remove(name) {
+                            let scope = t.ancestors(node).find(|&p| matches!(t.kind(p), K::BlockExpr | K::ClosureExpr)).unwrap_or(body);
+                            undo.push((t.range(scope).end, name, Some(previous)));
+                        }
                     }
                 }
                 K::MethodCallExpr | K::FieldExpr => {

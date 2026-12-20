@@ -47,6 +47,7 @@ impl MultiRootWorkspace {
         if msg.get("id").is_none() {
             self.moves.observe(msg);
         } else if super::live_move::handles(msg["method"].as_str().unwrap_or("")) {
+            self.moves.prioritize(msg);
             self.prepare_moves(ov);
         }
     }

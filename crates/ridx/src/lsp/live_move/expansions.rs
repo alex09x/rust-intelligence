@@ -9,7 +9,7 @@
  */
 
 //! Project declarative item expansions onto the invocation. Never run a proc
-//! macro or build script. One expansion level only, with a shared file budget.
+//! macro or build script. Nested calls share the outer file's expansion budget.
 use super::surface::{conditional, Surface};
 use crate::lsp::intelligence::use_tree;
 use ridx_format::WorkspaceIndex;
@@ -92,17 +92,18 @@ fn bounded(text: &str) -> bool {
     depth == 0
 }
 
-struct Scope<'a, 'b> {
-    definitions: HashMap<&'a str, Option<MacroRulesDef>>,
+struct Scope<'b> {
+    definitions: HashMap<String, Option<MacroRulesDef>>,
     changes: &'b Rules,
     imports: HashMap<String, Option<String>>,
     budget: usize,
     calls: usize,
+    depth: u32,
 }
 
-impl<'a> Scope<'a, '_> {
-    fn expand(&mut self, t: &SyntaxTree<'a>, node: NodeId, owner: Option<&str>, ws: &WorkspaceIndex, file: &str, out: &mut Surface) -> Option<()> {
-        if conditional(t, node) || self.calls == 0 || self.budget == 0 {
+impl Scope<'_> {
+    fn expand(&mut self, t: &SyntaxTree<'_>, node: NodeId, owner: Option<&str>, ws: &WorkspaceIndex, file: &str, out: &mut Surface) -> Option<()> {
+        if conditional(t, node) || self.calls == 0 || self.budget == 0 || self.depth >= ridx_syntax::name_res::mbe_expand::MAX_MBE_DEPTH {
             return None;
         }
         self.calls -= 1;
@@ -116,7 +117,7 @@ impl<'a> Scope<'a, '_> {
         let args = text.get(1..text.len().checked_sub(1)?)?;
         let rule = self
             .definitions
-            .entry(name)
+            .entry(name.to_owned())
             .or_insert_with(|| {
                 let qualified = match self.imports.get(name) {
                     Some(p) => p.as_deref()?,
@@ -148,7 +149,20 @@ impl<'a> Scope<'a, '_> {
         let prefix = owner.map(|s| format!("impl {s} {{ ")).unwrap_or_default();
         let wrapped = if owner.is_some() { format!("{prefix}{expanded} }}") } else { expanded };
         let tree = parse(&wrapped);
-        let generated = Surface::read(&tree, false);
+        let mut generated = Surface::read(&tree, false);
+        // Keep the invocation's lexical environment. Resolve inner spans in
+        // the intermediate tree first, then project through each outer map.
+        if wrapped.contains('!') {
+            self.depth += 1;
+            for child in tree.children(tree.root()) {
+                if tree.kind(child) == K::MacroRules {
+                    break;
+                }
+                self.expand_item(&tree, child, ws, file, &mut generated);
+            }
+            self.depth -= 1;
+        }
+        out.overlaid |= generated.overlaid;
         for mut decl in generated.declarations {
             let start = decl.span.start.checked_sub(prefix.len())?;
             let end = decl.span.end.checked_sub(prefix.len())?;
@@ -163,6 +177,22 @@ impl<'a> Scope<'a, '_> {
         out.parameters.extend(generated.parameters);
         Some(())
     }
+
+    fn expand_item(&mut self, t: &SyntaxTree<'_>, node: NodeId, ws: &WorkspaceIndex, file: &str, out: &mut Surface) {
+        match t.kind(node) {
+            K::MacroCall => {
+                self.expand(t, node, None, ws, file, out);
+            }
+            K::Impl if !conditional(t, node) => {
+                let Some(list) = t.child(node, K::ItemList) else { return };
+                let Some((owner, None)) = super::generic::impl_owner(t, node) else { return };
+                for call in t.children(list).filter(|&n| t.kind(n) == K::MacroCall) {
+                    self.expand(t, call, Some(owner), ws, file, out);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 pub(super) fn read(t: &SyntaxTree<'_>, uses: bool, ws: &WorkspaceIndex, file: &str) -> Surface {
@@ -174,7 +204,7 @@ fn read_with(t: &SyntaxTree<'_>, uses: bool, ws: &WorkspaceIndex, file: &str, ch
     if !t.src.contains('!') {
         return result;
     }
-    let mut scope = Scope { definitions: HashMap::new(), imports: HashMap::new(), changes, budget: 512 * 1024, calls: 128 };
+    let mut scope = Scope { definitions: HashMap::new(), imports: HashMap::new(), changes, budget: 512 * 1024, calls: 128, depth: 0 };
     for node in t.children(t.root()).filter(|&n| t.kind(n) == K::Use && !conditional(t, n)) {
         let text = t.text(node);
         let Some((_, tree)) = text.split_once("use") else { continue };
@@ -193,19 +223,9 @@ fn read_with(t: &SyntaxTree<'_>, uses: bool, ws: &WorkspaceIndex, file: &str, ch
                     result.exports.insert(t.text(name).into(), raw.into());
                 }
                 let rule = body.and_then(MacroRulesDef::parse_body);
-                scope.definitions.insert(t.text(name), rule);
+                scope.definitions.insert(t.text(name).to_owned(), rule);
             }
-            K::MacroCall => {
-                scope.expand(t, node, None, ws, file, &mut result);
-            }
-            K::Impl if !conditional(t, node) => {
-                let Some(list) = t.child(node, K::ItemList) else { continue };
-                let Some((owner, None)) = super::generic::impl_owner(t, node) else { continue };
-                for call in t.children(list).filter(|&n| t.kind(n) == K::MacroCall) {
-                    scope.expand(t, call, Some(owner), ws, file, &mut result);
-                }
-            }
-            _ => {}
+            _ => scope.expand_item(t, node, ws, file, &mut result),
         }
     }
     result

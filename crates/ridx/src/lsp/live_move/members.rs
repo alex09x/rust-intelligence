@@ -112,35 +112,6 @@ impl Moves {
         self.sources.iter().chain(self.clients.iter().filter(|(_, src)| src.api.overlaid))
     }
 
-    pub(super) fn refresh_clients(&mut self, roots: &[(PathBuf, WorkspaceIndex)], ov: &OverlayManager) {
-        let changed_rules = self.sources.values().any(|s| !s.changed_rules.is_empty());
-        if !changed_rules && !self.sources.values().any(|s| s.api.overlaid || s.api.declarations.iter().any(|d| d.kind == Kind::Struct)) {
-            self.clients.clear();
-            return;
-        }
-        let open: BTreeSet<_> = ov.open_file_paths().into_iter().map(|p| ridx_format::canonicalize_best_effort(Path::new(&p))).collect();
-        self.clients.retain(|p, s| open.contains(p) && !self.sources.contains_key(p) && ov.get(&p.to_string_lossy()).is_some_and(|doc| doc.content_hash == s.doc.content_hash));
-        let mut remaining = 2_000_000usize.saturating_sub(self.clients.values().map(|s| s.doc.text.len()).sum::<usize>());
-        for p in open {
-            if self.clients.len() >= MAX_FILES {
-                break;
-            }
-            if self.clients.contains_key(&p) || self.sources.contains_key(&p) {
-                continue;
-            }
-            let Some(doc) = ov.get(&p.to_string_lossy()) else { continue };
-            if doc.text.len() > remaining || !(doc.text.contains("use") || changed_rules && doc.text.contains('!')) {
-                continue;
-            }
-            let Some((root, ws)) = roots.iter().filter(|(root, _)| p.starts_with(root)).max_by_key(|(root, _)| root.as_os_str().len()) else { continue };
-            if let Some(src) = Source::read(&p, root, ws, ov, true) {
-                remaining -= src.doc.text.len();
-                self.clients.insert(p, src);
-            }
-        }
-        expansions::refresh(self, roots);
-    }
-
     pub(super) fn supplement_members(&self, msg: &Value, result: &mut Value) {
         if self.sources.is_empty() {
             return;
@@ -219,7 +190,11 @@ impl Moves {
                 || target.api.declarations.iter().any(|d| visible(d) && member(d))
         });
         for d in target.api.declarations.iter().filter(|d| visible(d) && d.name.starts_with(prefix)) {
-            if !items.iter().any(|item| item["label"].as_str().is_some_and(|label| same_label(d, label))) {
+            if let Some(item) = items.iter_mut().find(|item| item["label"].as_str().is_some_and(|label| same_label(d, label))) {
+                if !target.previous.iter().any(|old| old.owner == d.owner && old.kind == d.kind && old.name == d.name && old.via_trait == d.via_trait && old.detail == d.detail) {
+                    item["detail"] = json!(target.api.detail(d, Some(a)));
+                }
+            } else {
                 let kind = if d.kind == Kind::Field { 5 } else { 2 };
                 items.push(json!({"label":d.name,"kind":kind,"detail":target.api.detail(d,Some(a))}));
             }
