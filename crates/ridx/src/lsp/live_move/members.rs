@@ -19,7 +19,7 @@ fn location(path: &Path, src: &Source, start: usize, end: usize) -> Value {
     json!({"uri":path_to_uri(&path.to_string_lossy()),"range":src.range(start,end)})
 }
 
-fn unique<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
+pub(super) fn unique<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
     let found = items.next()?;
     items.next().is_none().then_some(found)
 }
@@ -29,87 +29,36 @@ fn same_label(d: &Decl, label: &str) -> bool {
 }
 
 impl Source {
-    pub(super) fn imported_files(&self, ws: &WorkspaceIndex) -> BTreeSet<PathBuf> {
-        let mut paths = BTreeSet::new();
-        let types: BTreeSet<_> = self.api.accesses.iter().filter(|a| a.kind == Kind::Struct).map(|a| a.ty.as_str()).collect();
-        for leaf in self.imports.iter().filter(|l| l.name.as_deref().is_some_and(|name| types.contains(name))).take(16) {
-            let Some((prefix, _)) = leaf.path.rsplit_once("::") else { continue };
-            let mut parts = prefix.split("::");
-            let Some(first) = parts.next() else { continue };
-            let mut dir = match first {
-                "crate" => self.base.clone(),
-                "self" | "super" => continue,
-                dep if self.externs.contains(dep) => {
-                    let dirs: BTreeSet<_> = ws
-                        .readers()
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, r)| r.crate_name() == dep)
-                        .filter_map(|(i, _)| ws.source_root_at(i))
-                        .filter(|root| root.starts_with(&self.root))
-                        .collect();
-                    let Some(root) = unique(dirs.into_iter()) else { continue };
-                    root.join("src")
-                }
-                _ => continue,
-            };
-            for part in parts {
-                dir.push(part);
-            }
-            let files = if dir.ends_with("src") { [dir.join("lib.rs"), dir.join("main.rs")] } else { [dir.with_extension("rs"), dir.join("mod.rs")] };
-            for file in files {
-                if ws.source_hash_for_file(&file.to_string_lossy()).is_some() {
-                    paths.insert(file);
-                }
-            }
-        }
-        paths
-    }
-
-    fn owner_name<'a>(&self, target: &'a Source, ty: &str) -> Option<&'a str> {
-        if self.root != target.root {
-            return None;
-        }
-        let local = std::ptr::eq(self, target);
-        let name = if local {
-            ty
-        } else {
-            if self.items.iter().any(|i| i.name == ty) {
-                return None;
-            }
-            if self.base != target.base && !self.externs.contains(&target.krate) {
-                return None;
-            }
-            let leaf = unique(self.imports.iter().filter(|l| l.name.as_deref() == Some(ty)))?;
-            let (prefix, name) = leaf.path.rsplit_once("::")?;
-            if !self.binds(prefix, target, &target.krate) {
-                return None;
-            }
-            name
-        };
-        let decl = unique(target.api.declarations.iter().filter(|d| d.kind == Kind::Struct && d.name == name))?;
-        (local || decl.public).then_some(&decl.name)
-    }
-
-    fn visible(&self, target: &Source, d: &Decl) -> bool {
+    pub(super) fn visible(&self, target: &Source, d: &Decl) -> bool {
         if std::ptr::eq(self, target) {
             return true;
         }
         d.public
-            && d.via_trait.as_ref().is_none_or(|tr| self.imports.iter().any(|l| l.path.rsplit_once("::").is_some_and(|(p, n)| n == tr && self.binds(p, target, &target.krate))))
-    }
-
-    fn matches_use(&self, target: &Source, decl: &Decl, a: &Access) -> bool {
-        a.kind == decl.kind
-            && (decl.kind == Kind::Struct || self.doc.text[a.range.clone()] == decl.name)
-            && self.owner_name(target, &a.ty) == Some(decl.owner.as_str())
-            && self.visible(target, decl)
+            && d.via_trait.as_ref().is_none_or(|tr| {
+                self.routes.iter().any(|i| {
+                    let l = &i.leaf;
+                    if l.glob {
+                        self.points_to(&l.path, target)
+                    } else {
+                        l.path.rsplit_once("::").is_some_and(|(p, n)| n == tr && self.points_to(p, target))
+                    }
+                })
+            })
     }
 }
 
 impl Moves {
-    fn providers(&self) -> impl Iterator<Item = (&PathBuf, &Source)> {
-        self.sources.iter().chain(self.clients.iter().filter(|(_, src)| src.api.overlaid))
+    fn matches_use(&self, src: &Source, target: &Source, decl: &Decl, a: &Access) -> bool {
+        a.kind == decl.kind
+            && (decl.kind == Kind::Struct || src.doc.text[a.range.clone()] == decl.name)
+            && self.owner(src, a).is_some_and(|(s, name)| std::ptr::eq(s, target) && name == decl.owner)
+            && src.visible(target, decl)
+    }
+}
+
+impl Moves {
+    fn providers(&self, changed_client: bool) -> impl Iterator<Item = (&PathBuf, &Source)> {
+        self.sources.iter().chain(self.clients.iter().filter(move |(_, src)| changed_client || src.api.overlaid))
     }
 
     pub(super) fn supplement_members(&self, msg: &Value, result: &mut Value) {
@@ -131,17 +80,23 @@ impl Moves {
             }
             return;
         }
-        let Some((target_path, target, decl)) = unique(self.providers().filter(|(_, target)| std::ptr::eq(src, *target) || selected.is_some()).flat_map(|(p, target)| {
-            target
-                .api
-                .declarations
-                .iter()
-                .filter(move |d| {
-                    (std::ptr::eq(src, target) && d.span.contains(&at) && target.doc.text.get(d.span.clone()) == Some(d.name.as_str()))
-                        || selected.is_some_and(|a| src.matches_use(target, d, a))
-                })
-                .map(move |d| (p, target, d))
-        })) else {
+        let resolved = selected.and_then(|a| self.owner(src, a));
+        let Some((target_path, target, decl)) = unique(
+            self.providers(self.sources.contains_key(&path)).filter(|(_, target)| std::ptr::eq(src, *target) || resolved.is_some_and(|(s, _)| std::ptr::eq(*target, s))).flat_map(
+                |(p, target)| {
+                    target
+                        .api
+                        .declarations
+                        .iter()
+                        .filter(move |d| {
+                            (std::ptr::eq(src, target) && d.span.contains(&at) && target.doc.text.get(d.span.clone()) == Some(d.name.as_str()))
+                                || resolved.is_some_and(|(s, name)| std::ptr::eq(s, target) && name == d.owner)
+                                    && selected.is_some_and(|a| a.kind == d.kind && (d.kind == Kind::Struct || src.doc.text[a.range.clone()] == d.name) && src.visible(target, d))
+                        })
+                        .map(move |d| (p, target, d))
+                },
+            ),
+        ) else {
             return;
         };
         let loc = location(target_path, target, decl.span.start, decl.span.end);
@@ -154,7 +109,7 @@ impl Moves {
             "textDocument/references" if decl.kind != Kind::Struct => {
                 let mut refs = result.as_array().cloned().unwrap_or_default();
                 for (p, file) in self.sources.iter().chain(&self.clients) {
-                    for a in file.api.accesses.iter().filter(|a| file.matches_use(target, decl, a)) {
+                    for a in file.api.accesses.iter().filter(|a| self.matches_use(file, target, decl, a)) {
                         let l = location(p, file, a.range.start, a.range.end);
                         if !refs.contains(&l) {
                             refs.push(l);
@@ -171,7 +126,10 @@ impl Moves {
     }
 
     fn complete_members(&self, src: &Source, a: &Access, at: usize, result: &mut Value) {
-        let Some((target, owner)) = unique(self.providers().filter_map(|(_, s)| src.owner_name(s, &a.ty).map(|name| (s, name)))) else { return };
+        let Some((target, owner)) = self.owner(src, a) else { return };
+        if !self.providers(self.sources.values().any(|s| std::ptr::eq(s, src))).any(|(_, s)| std::ptr::eq(s, target)) {
+            return;
+        }
         let Some(prefix) = src.doc.text.get(a.range.start..at) else { return };
         if result.is_null() {
             *result = json!([]);
@@ -185,6 +143,9 @@ impl Moves {
         let visible = |d: &Decl| d.owner == owner && d.kind != Kind::Struct && src.visible(target, d);
         items.retain(|item| {
             let label = item["label"].as_str().unwrap_or_default();
+            if !target.indexed && matches!(item["kind"].as_u64(), Some(2 | 5)) && !label.contains("(as ") && item.get("labelDetails").is_none() {
+                return target.api.declarations.iter().any(|d| visible(d) && same_label(d, label));
+            }
             let member = |d: &Decl| same_label(d, label) && matches!((d.kind, item["kind"].as_u64()), (Kind::Method, Some(2)) | (Kind::Field, Some(5)));
             !target.previous.iter().any(|d| (d.owner == owner || added && gone.contains(d.owner.as_str())) && member(d))
                 || target.api.declarations.iter().any(|d| visible(d) && member(d))

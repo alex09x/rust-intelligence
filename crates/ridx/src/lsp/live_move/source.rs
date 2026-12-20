@@ -25,6 +25,8 @@ pub(super) struct Item {
 }
 
 pub(super) struct Source {
+    pub routes: Vec<routes::Import>,
+    pub indexed: bool,
     pub changed_rules: BTreeMap<String, Option<String>>,
     pub api: surface::Surface,
     pub previous: Vec<surface::Decl>,
@@ -122,6 +124,7 @@ impl Source {
         let tree = parse(&text);
         let (items, modules) = declarations_in(&text, &tree);
         let api = expansions::read(&tree, true, ws, path);
+        let routes = routes::imports(&tree);
         let mut changed_rules = BTreeMap::new();
         if !client {
             for name in previous_surface.exports.keys().chain(api.exports.keys()) {
@@ -151,6 +154,8 @@ impl Source {
         let mut doc = DocumentOverlay::parse_detached(text);
         doc.content_hash = current_hash;
         Some(Self {
+            routes,
+            indexed: hash.is_some(),
             api,
             previous: previous_surface.declarations,
             changed_rules,
@@ -189,7 +194,7 @@ impl Source {
         self.local_module(prefix).is_some_and(|p| p == dest.module)
     }
 
-    fn local_module(&self, prefix: &str) -> Option<Vec<String>> {
+    pub(super) fn local_module(&self, prefix: &str) -> Option<Vec<String>> {
         let mut parts = prefix.split("::");
         let mut path = match parts.next()? {
             "crate" => Vec::new(),

@@ -16,6 +16,7 @@ mod expansions;
 mod generic;
 mod members;
 mod refresh;
+mod routes;
 mod source;
 mod surface;
 #[cfg(test)]
@@ -52,6 +53,8 @@ pub(crate) struct Moves {
     sources: BTreeMap<PathBuf, Source>,
     clients: BTreeMap<PathBuf, Source>,
     deferred: BTreeSet<PathBuf>,
+    // Unindexed modules must be rechecked when the parent adds or removes mod.
+    module_parents: BTreeMap<PathBuf, [PathBuf; 2]>,
     focus: Option<PathBuf>,
     items: Vec<Moved>,
     generations: Vec<(u64, u64)>,
@@ -99,6 +102,7 @@ impl Moves {
         }
         let generations = roots.iter().map(|(_, ws)| (ws.instance_id(), ws.generation()));
         if !self.generations.iter().copied().eq(generations.clone()) {
+            self.module_parents.clear();
             self.clients.clear();
             self.changed.append(&mut self.deferred);
             self.changed.extend(self.sources.keys().cloned());
@@ -181,7 +185,7 @@ impl Moves {
     fn linked(&self, path: &Path, dest: &Source, ov: &OverlayManager) -> bool {
         let Some((name, parents)) = dest.module.split_last() else { return true };
         let parent_dir = parents.iter().fold(dest.base.clone(), |p, s| p.join(s));
-        let candidates = if parents.is_empty() { [parent_dir.join("lib.rs"), parent_dir.join("main.rs")] } else { [parent_dir.with_extension("rs"), parent_dir.join("mod.rs")] };
+        let Some(candidates) = dest.parent_files() else { return false };
         let alternate = if path.ends_with("mod.rs") { parent_dir.join(format!("{name}.rs")) } else { parent_dir.join(name).join("mod.rs") };
         if alternate.is_file() || ov.get(&alternate.to_string_lossy()).is_some() {
             return false;

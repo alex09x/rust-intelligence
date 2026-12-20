@@ -29,6 +29,9 @@ mod macro_tests;
 #[path = "buffer_tests.rs"]
 mod buffer_tests;
 
+#[path = "route_tests.rs"]
+mod route_tests;
+
 #[test]
 fn typed_locals_and_record_literals_use_the_right_receiver() {
     let mut f = Fixture::new();

@@ -23,6 +23,7 @@ pub(super) enum Kind {
 }
 
 pub(super) struct Decl {
+    pub output: Option<String>,
     pub name: String,
     pub owner: String,
     pub span: Range<usize>,
@@ -33,6 +34,7 @@ pub(super) struct Decl {
 }
 
 pub(super) struct Access {
+    pub steps: Vec<(Kind, String)>,
     pub ty: String,
     pub arguments: std::sync::Arc<[String]>,
     pub range: Range<usize>,
@@ -87,6 +89,7 @@ fn fields(out: &mut Vec<Decl>, owner: &str, start: usize, text: &str) {
                 let name = at(j).to_owned();
                 let detail = text[tokens[j].start as usize..tokens[i - 1].end as usize].to_owned();
                 out.push(Decl {
+                    output: detail.split_once(':').map(|(_, ty)| ty.trim().trim_start_matches('&').trim()).filter(|ty| plain(ty)).map(str::to_owned),
                     name,
                     owner: owner.into(),
                     public,
@@ -113,6 +116,7 @@ impl Surface {
                         result.parameters.insert(name.into(), params);
                     }
                     result.declarations.push(Decl {
+                        output: None,
                         name: name.into(),
                         owner: name.into(),
                         kind: Kind::Struct,
@@ -127,7 +131,13 @@ impl Surface {
                 }
                 K::Use if uses => {
                     for tok in t.tokens_of(node).iter().filter(|s| s.kind == ridx_syntax::TokenKind::Ident) {
-                        result.accesses.push(Access { ty: tok.text(t.src).into(), arguments: Default::default(), range: tok.start as usize..tok.end as usize, kind: Kind::Struct });
+                        result.accesses.push(Access {
+                            ty: tok.text(t.src).into(),
+                            arguments: Default::default(),
+                            range: tok.start as usize..tok.end as usize,
+                            kind: Kind::Struct,
+                            steps: vec![],
+                        });
                     }
                 }
                 K::Fn if uses => result.function(t, node, None),
@@ -153,6 +163,11 @@ impl Surface {
                         let Some(n) = t.child(f, K::Name) else { continue };
                         let detail = t.text(f).split('{').next().unwrap_or_default().trim().to_owned();
                         result.declarations.push(Decl {
+                            output: t
+                                .child(f, K::RetType)
+                                .and_then(|ret| t.children(ret).find(|&n| t.kind(n).is_type()))
+                                .and_then(|ty| Receiver::read(t, ty))
+                                .map(|r| r.name.to_owned()),
                             name: t.text(n).into(),
                             owner: owner.into(),
                             span: t.range(n),
@@ -225,11 +240,7 @@ impl Surface {
                         }
                         receiver
                     } else {
-                        let mut value = t.children(node).find(|&n| t.kind(n).is_expr());
-                        while let Some(wrapper) = value.filter(|&v| matches!(t.kind(v), K::ParenExpr | K::RefExpr)) {
-                            value = t.children(wrapper).find(|&n| t.kind(n).is_expr());
-                        }
-                        value.filter(|&v| t.kind(v) == K::PathExpr).and_then(|v| bindings.get(t.text(v))).cloned()
+                        t.children(node).find(|&n| t.kind(n).is_expr()).and_then(|v| Receiver::expression(t, v, &bindings))
                     };
                     pending.push((t.range(node).end, t.range(block).end, t.text(name), inferred));
                 }
@@ -247,7 +258,7 @@ impl Surface {
                 }
                 K::MethodCallExpr | K::FieldExpr => {
                     let Some(receiver) = t.children(node).next() else { continue };
-                    let Some(ty) = bindings.get(t.text(receiver)) else { continue };
+                    let Some(ty) = Receiver::expression(t, receiver, &bindings) else { continue };
                     if t.ancestors(node).take_while(|&n| n != body).any(|n| matches!(t.kind(n), K::Fn | K::Module | K::Impl | K::TokenTree) || conditional(t, n)) {
                         continue;
                     }
