@@ -38,8 +38,6 @@ impl IndexWriter {
 
         let definitions = std::mem::take(&mut self.definitions);
         let def_owners_raw = std::mem::take(&mut self.def_owners);
-        let references = std::mem::take(&mut self.references);
-        let types = std::mem::take(&mut self.types);
         let derefs_raw = std::mem::take(&mut self.derefs);
 
         // Prepare definitions records and hash index
@@ -115,64 +113,20 @@ impl IndexWriter {
         }
         deref_entries.sort_by_key(|e| e.source_type_hash);
 
-        // Prepare references records
-        let mut ref_entries = Vec::with_capacity(references.len());
-        for r in &references {
-            let file_id = self.get_or_insert_file(&r.file);
-            let target_path_offset = self.intern_string(&r.target_path);
-            let target_file_offset = match &r.target_file {
-                Some(f) => self.intern_string(f),
-                None => 0,
-            };
-            let target_unit_offset = match &r.target_unit {
-                Some(u) => self.intern_string(u),
-                None => 0,
-            };
-
-            let entry = RefEntry {
-                span: Span::new(file_id, r.start_line, r.start_col, r.end_line, r.end_col),
-                target_def_id: r.target_def_id.unwrap_or(u32::MAX),
-                target_path_offset,
-                target_file_offset,
-                target_unit_offset,
-                target_line: r.target_line,
-                target_col: r.target_col,
-                kind: r.kind as u8,
-                is_write: if r.is_write { 1 } else { 0 },
-                flags: if r.is_macro_expansion { FLAG_MACRO_EXPANSION } else { 0 },
-                _pad: 0,
-            };
-            ref_entries.push(entry);
-        }
-
         // Sort references by source span for binary search position lookup
-        ref_entries.sort_by_key(|a| (a.span.file_id, a.span.start_line, a.span.start_col));
+        self.references.sort_by_key(|a| (a.span.file_id, a.span.start_line, a.span.start_col));
 
         // Build references target path hash index
-        let mut ref_hashes = Vec::with_capacity(ref_entries.len());
-        for (i, r) in ref_entries.iter().enumerate() {
+        let mut ref_hashes = Vec::with_capacity(self.references.len());
+        for (i, r) in self.references.iter().enumerate() {
             let target_path_bytes = self.get_interned_str(r.target_path_offset);
             let hash = fnv1a_64(target_path_bytes);
             ref_hashes.push(HashIndexEntry { hash, index: i as u32, _pad: [0; 4] });
         }
         ref_hashes.sort_by_key(|e| e.hash);
 
-        // Prepare types records
-        let mut type_entries = Vec::with_capacity(types.len());
-        for (t, owner_opt) in &types {
-            let file_id = self.get_or_insert_file(&t.file);
-            let type_offset = self.intern_string(&t.type_name);
-            let owner_path_offset = match owner_opt {
-                Some(o) => self.intern_string(o),
-                None => 0,
-            };
-
-            let entry = TypeEntry::new(Span::new(file_id, t.start_line, t.start_col, t.end_line, t.end_col), type_offset, owner_path_offset);
-            type_entries.push(entry);
-        }
-
         // Sort types by source span
-        type_entries.sort_by_key(|a| (a.span.file_id, a.span.start_line, a.span.start_col));
+        self.types.sort_by_key(|a| (a.span.file_id, a.span.start_line, a.span.start_col));
 
         // Prepare notes, sorted by span
         let notes = std::mem::take(&mut self.notes);
@@ -189,8 +143,6 @@ impl IndexWriter {
         // Restore original collections on self
         self.definitions = definitions;
         self.def_owners = def_owners_raw;
-        self.references = references;
-        self.types = types;
         self.derefs = derefs_raw;
 
         // Layout the file sections with 8-byte alignment
@@ -214,7 +166,7 @@ impl IndexWriter {
         current_offset = align_up(defs_by_hash_offset + defs_by_hash_len, 8);
 
         let refs_offset = current_offset;
-        let refs_len = (ref_entries.len() * std::mem::size_of::<RefEntry>()) as u64;
+        let refs_len = (self.references.len() * std::mem::size_of::<RefEntry>()) as u64;
         current_offset = align_up(refs_offset + refs_len, 8);
 
         let refs_by_target_offset = current_offset;
@@ -222,7 +174,7 @@ impl IndexWriter {
         current_offset = align_up(refs_by_target_offset + refs_by_target_len, 8);
 
         let types_offset = current_offset;
-        let types_len = (type_entries.len() * std::mem::size_of::<TypeEntry>()) as u64;
+        let types_len = (self.types.len() * std::mem::size_of::<TypeEntry>()) as u64;
         current_offset = align_up(types_offset + types_len, 8);
 
         let defs_by_owner_offset = current_offset;
@@ -256,13 +208,13 @@ impl IndexWriter {
             defs_by_hash_count: def_hashes.len() as u32,
             _pad2: 0,
             refs_offset,
-            refs_count: ref_entries.len() as u32,
+            refs_count: self.references.len() as u32,
             _pad3: 0,
             refs_by_target_offset,
             refs_by_target_count: ref_hashes.len() as u32,
             _pad4: 0,
             types_offset,
-            types_count: type_entries.len() as u32,
+            types_count: self.types.len() as u32,
             _pad5: 0,
             defs_by_owner_offset,
             defs_by_owner_count: owner_entries.len() as u32,
@@ -299,9 +251,9 @@ impl IndexWriter {
 
         write_le_items(writer, defs_offset, &def_entries, DefEntry::to_le)?;
         write_le_items(writer, defs_by_hash_offset, &def_hashes, HashIndexEntry::to_le)?;
-        write_le_items(writer, refs_offset, &ref_entries, RefEntry::to_le)?;
+        write_le_items(writer, refs_offset, &self.references, RefEntry::to_le)?;
         write_le_items(writer, refs_by_target_offset, &ref_hashes, HashIndexEntry::to_le)?;
-        write_le_items(writer, types_offset, &type_entries, TypeEntry::to_le)?;
+        write_le_items(writer, types_offset, &self.types, TypeEntry::to_le)?;
         write_le_items(writer, defs_by_owner_offset, &owner_entries, OwnerIndexEntry::to_le)?;
         write_le_items(writer, derefs_offset, &deref_entries, DerefEntry::to_le)?;
         write_le_items(writer, notes_offset, &note_entries, NoteEntry::to_le)?;

@@ -88,6 +88,9 @@ fn test_writer_reader_roundtrip() {
 
     let mut buf = std::io::Cursor::new(Vec::new());
     writer.write_to(&mut buf).unwrap();
+    let mut again = std::io::Cursor::new(Vec::new());
+    writer.write_to(&mut again).unwrap();
+    assert_eq!(buf, again);
 
     let reader = IndexReader::from_buffer(buf.into_inner()).unwrap();
     assert_eq!(reader.crate_name(), "roundtrip_crate");
@@ -103,6 +106,9 @@ fn test_writer_reader_roundtrip() {
 
     let refs = reader.references();
     assert_eq!(refs.len(), 1);
+    assert_eq!(reader.target_unit(&refs[0]), "unit-xyz");
+    assert_eq!(reader.get_str(refs[0].target_file_offset()), "src/lib.rs");
+    assert_eq!(reader.get_str(refs[0].target_path_offset()), "roundtrip_crate::my_fn");
 
     let types = reader.types();
     assert_eq!(types.len(), 1);
