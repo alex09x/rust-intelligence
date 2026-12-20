@@ -4,6 +4,15 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.30] - 2026-12-19
+
+### Changed
+- After a struct, enum or free function moves between files, the language server can follow explicit imports to the new definition while Cargo runs. The move must have a unique match and an unchanged signature. References can be incomplete until the index catches up. Clients can ask `ridx/status` for `document.liveDefinition` at a specific position.
+- Saving repeatedly during a background diagnostic check lets that check finish. One follow-up per workspace checks the latest edits. The server discards superseded diagnostics.
+
+### Fixed
+- `ridx refs Type::method` now finds methods on generic types, including trait implementations. When several methods match, the command lists definition locations. A field with the same name no longer hides the method.
+
 ## [0.3.29] - 2026-12-15
 
 ### Fixed
