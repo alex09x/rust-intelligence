@@ -15,6 +15,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 pub struct MultiRootWorkspace {
+    pub(crate) moves: super::live_move::Moves,
     roots: Vec<(PathBuf, WorkspaceIndex)>,
     /// Per root, the path its index was opened by when that is not the root itself (`W/target/ridx`, a variant
     /// directory, an index kept elsewhere): removing that path removes the root, and only it (review of 6b8ee66c).
@@ -35,7 +36,19 @@ impl Default for MultiRootWorkspace {
 
 impl MultiRootWorkspace {
     pub fn new() -> Self {
-        Self { roots: Vec::new(), opened_as: Vec::new(), ready: Vec::new(), published: Vec::new() }
+        Self { moves: Default::default(), roots: Vec::new(), opened_as: Vec::new(), ready: Vec::new(), published: Vec::new() }
+    }
+
+    pub(crate) fn prepare_moves(&mut self, ov: &crate::overlay::OverlayManager) {
+        self.moves.refresh(&self.roots, ov);
+    }
+
+    pub(crate) fn observe_moves(&mut self, msg: &Value, ov: &crate::overlay::OverlayManager) {
+        if msg.get("id").is_none() {
+            self.moves.observe(msg);
+        } else if super::live_move::handles(msg["method"].as_str().unwrap_or("")) {
+            self.prepare_moves(ov);
+        }
     }
 
     /// Answers for `root` from its session index `ws`, keeping the published index it replaces (not a session index
@@ -109,6 +122,7 @@ impl MultiRootWorkspace {
     }
 
     pub fn clear(&mut self) {
+        self.moves = Default::default();
         self.roots.clear();
         self.opened_as.clear();
         self.ready.clear();

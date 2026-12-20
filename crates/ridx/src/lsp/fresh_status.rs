@@ -87,6 +87,9 @@ pub fn status(
             Some(o) => json!({ "version": o.version, "coveredVersion": cov.covered_version(&file).flatten(), "building": building, "diagnostics": diagnostics }),
             None => json!({ "version": null, "coveredVersion": null, "building": building, "diagnostics": null }),
         };
+        if let Some(location) = mr.moves.live_definition(msg) {
+            out["document"]["liveDefinition"] = location;
+        }
     }
     out
 }

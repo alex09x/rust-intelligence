@@ -109,7 +109,7 @@ pub(super) fn waiting_for_file(file: &str, mr: &MultiRootWorkspace, ov: &Overlay
 #[derive(Debug, Eq, PartialEq)]
 enum Change<'a> {
     Closing,
-    Disk(&'a Path, PathBuf),
+    Disk(&'a Path, PathBuf, u64),
 }
 
 /// A client can commit files without sending watched-file notifications. Only probe
@@ -127,12 +127,12 @@ fn stale_source<'a>(file: &str, mr: &'a MultiRootWorkspace, ov: &OverlayManager)
     let bytes = std::fs::read(&path).ok()?;
     let disk = ridx_format::normalized_source_hash(&bytes);
     if mr.published_hash(root, file).unwrap_or(indexed) != disk {
-        return Some(Change::Disk(root, path));
+        return Some(Change::Disk(root, path, disk));
     }
     (disk != indexed).then_some(Change::Closing)
 }
 
-pub(super) fn check_disk(msg: &mut Value, lc: &mut LifecycleManager, mr: &MultiRootWorkspace, ov: &OverlayManager) {
+pub(super) fn check_disk(msg: &mut Value, lc: &mut LifecycleManager, mr: &mut MultiRootWorkspace, ov: &OverlayManager) {
     let Some(method) = msg["method"].as_str() else { return };
     if !method.starts_with("textDocument/") || fresh::skips_first_index_wait(method) || msg.get(fresh::FIRST_INDEX).is_some() {
         return;
@@ -141,13 +141,17 @@ pub(super) fn check_disk(msg: &mut Value, lc: &mut LifecycleManager, mr: &MultiR
     let file = protocol::uri_to_path(uri);
     let Some(change) = stale_source(&file, mr, ov) else { return };
     lc.conv.invalidate(&file);
-    if let Change::Disk(root, path) = change {
+    if let Change::Disk(root, path, hash) = change {
         lc.reindex.trigger_for_change(root, &path);
         if lc.flycheck.mark_changed_for_check(&path) {
             lc.flycheck.trigger_check(root);
         }
+        if crate::lsp::live_move::handles(method) {
+            mr.moves.disk_changed(&path, hash);
+            mr.prepare_moves(ov);
+        }
     }
-    if fresh::wanted(msg).is_none() {
+    if fresh::wanted(msg).is_none() && !mr.moves.answers(msg) {
         msg[fresh::FIRST_INDEX] = json!(true);
     }
 }
@@ -187,7 +191,7 @@ mod tests {
         fs::write(file, "fn new() {}\n").unwrap();
         assert!(stale_source(file, &mr, &ov).is_none());
         ov.close_document(file);
-        assert_eq!(stale_source(file, &mr, &ov), Some(Change::Disk(&root, path.clone())));
+        assert_eq!(stale_source(file, &mr, &ov), Some(Change::Disk(&root, path.clone(), ridx_format::normalized_source_hash(b"fn new() {}\n"))));
         let out = root.join("target/out.rs");
         fs::write(&out, "fn new() {}\n").unwrap();
         assert!(stale_source(out.to_str().unwrap(), &mr, &ov).is_none());
