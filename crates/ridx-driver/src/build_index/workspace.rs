@@ -97,6 +97,7 @@ pub(super) fn build_workspace_crate_index(tcx: TyCtxt<'_>, ctx: CrateIndexBuildC
 
     let expr_ty_dump = extract_crate_items(tcx, &mut visitor, None);
     crate::notes::record_adt_layouts(tcx, &mut visitor);
+    drop(visitor.seen_refs);
 
     visitor.writer.set_generation(&generation);
     visitor.writer.set_file_hashes(file_hashes.clone());

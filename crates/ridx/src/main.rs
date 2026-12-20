@@ -9,5 +9,6 @@
  */
 
 fn main() {
+    ridx::large_check::run_if_wrapper();
     ridx::cli::run();
 }

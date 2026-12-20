@@ -210,10 +210,9 @@ The whole design, with the shard layout and where each part lives in the code:
 
 ## Known limitations
 
-- **Unsaved code reaches the index with a delay.** The edited crates are compiled from the buffers 250 ms after
-  the last edit, which takes from a fraction of a second to a few seconds for a large crate; until then
-  references and navigation come from the previous index, mapped through the edit. Crates that depend on an
-  edited one see the change after a save.
+- **Unsaved edits.** Navigation and completion can follow some changes across crates immediately.
+  After 250 ms without edits, the driver starts compiling the buffers. References can be incomplete
+  until the compiler catches up, especially for procedural macros and complex trait bounds.
 - **One cfg.** Like `cargo check`, the index sees one target and one feature set; code behind other
   `#[cfg]`s or features is not indexed. Choose them with `ridx index --all-features` / `--target`.
 - **Prebuilt binaries** cover Linux x86_64 and arm64, macOS on Apple Silicon and Intel, and Windows x86_64;

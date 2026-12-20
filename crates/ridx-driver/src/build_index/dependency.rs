@@ -107,6 +107,7 @@ pub(super) fn build_immutable_dependency_index(tcx: TyCtxt<'_>, ctx: CrateIndexB
 
     let _ = extract_crate_items(tcx, &mut visitor, manifest_dir.as_deref());
     crate::notes::record_adt_layouts(tcx, &mut visitor);
+    drop(visitor.seen_refs);
 
     let file_hashes = collect_file_hashes(tcx, manifest_dir.as_deref(), manifest_dir.as_deref());
 

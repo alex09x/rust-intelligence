@@ -18,6 +18,7 @@
 pub mod audit;
 pub mod driver_hash;
 pub mod format;
+pub mod large_unit;
 pub(crate) mod paths;
 pub mod reader;
 pub mod relocate;

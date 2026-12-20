@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use crate::format::*;
 
 mod encode;
+mod pending;
 mod typed;
 mod typed_cfg;
 pub(crate) mod typed_generics;
@@ -98,8 +99,11 @@ pub struct IndexWriter {
 
     definitions: Vec<RawDefinition>,
     def_owners: Vec<(u32, String)>,
-    references: Vec<RawReference>,
-    types: Vec<(RawType, Option<String>)>,
+    // Intern repeated paths as they arrive, keeping only one copy of each table.
+    references: Vec<RefEntry>,
+    ref_ids: pending::Ids,
+    types: Vec<TypeEntry>,
+    type_ids: pending::Ids,
     derefs: Vec<(String, String)>,
     notes: Vec<RawNote>,
     ty_interner: crate::ty_arena::TyInterner,
@@ -132,7 +136,9 @@ impl IndexWriter {
             definitions: Vec::new(),
             def_owners: Vec::new(),
             references: Vec::new(),
+            ref_ids: pending::Ids::default(),
             types: Vec::new(),
+            type_ids: pending::Ids::default(),
             derefs: Vec::new(),
             notes: Vec::new(),
             ty_interner: crate::ty_arena::TyInterner::new(),
@@ -287,15 +293,37 @@ impl IndexWriter {
     }
 
     pub fn add_reference(&mut self, r: RawReference) {
-        self.references.push(r);
+        let (file_id, target_path_offset) = self.reference_key(&r.file, &r.target_path);
+        let target_file_offset = r.target_file.as_deref().map_or(0, |f| self.ref_ids.string(f));
+        let target_unit_offset = r.target_unit.as_deref().map_or(0, |u| self.ref_ids.string(u));
+
+        let entry = RefEntry {
+            span: Span::new(file_id, r.start_line, r.start_col, r.end_line, r.end_col),
+            target_def_id: r.target_def_id.unwrap_or(u32::MAX),
+            target_path_offset,
+            target_file_offset,
+            target_unit_offset,
+            target_line: r.target_line,
+            target_col: r.target_col,
+            kind: r.kind as u8,
+            is_write: if r.is_write { 1 } else { 0 },
+            flags: if r.is_macro_expansion { FLAG_MACRO_EXPANSION } else { 0 },
+            _pad: 0,
+        };
+        self.references.push(entry);
     }
 
     pub fn add_type(&mut self, t: RawType) {
-        self.types.push((t, None));
+        self.add_type_with_owner(t, None);
     }
 
     pub fn add_type_with_owner(&mut self, t: RawType, owner_path: Option<String>) {
-        self.types.push((t, owner_path));
+        let file_id = self.type_ids.file(&t.file);
+        let type_offset = self.type_ids.string(&t.type_name);
+        let owner_path_offset = owner_path.as_deref().map_or(0, |o| self.type_ids.string(o));
+
+        let entry = TypeEntry::new(Span::new(file_id, t.start_line, t.start_col, t.end_line, t.end_col), type_offset, owner_path_offset);
+        self.types.push(entry);
     }
 
     pub fn add_deref(&mut self, source_type: impl Into<String>, target_type: impl Into<String>) {
@@ -340,12 +368,7 @@ impl IndexWriter {
         for def in &self.definitions {
             set.insert(def.file.clone());
         }
-        for r in &self.references {
-            set.insert(r.file.clone());
-        }
-        for t in &self.types {
-            set.insert(t.0.file.clone());
-        }
+        set.extend(self.ref_ids.files.keys().chain(self.type_ids.files.keys()).cloned());
         let mut list: Vec<String> = set.into_iter().collect();
         list.sort();
         list

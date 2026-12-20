@@ -1,7 +1,7 @@
-<!-- translation-source: 730dbfd60305fb7e7d300f48090fd62ac11dcd95 -->
+<!-- translation-source: 7825765ed7ef970e56c835701d32b98469abad4f -->
 
 > [!NOTE]
-> Dies ist eine Übersetzung der englischen README im Commit [730dbfd](https://github.com/alex09x/rust-intelligence/blob/730dbfd60305fb7e7d300f48090fd62ac11dcd95/README.md). Maßgeblich und aktuell ist die [englische README](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Dies ist eine Übersetzung der englischen README im Commit [7825765](https://github.com/alex09x/rust-intelligence/blob/7825765ed7ef970e56c835701d32b98469abad4f/README.md). Maßgeblich und aktuell ist die [englische README](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -214,10 +214,7 @@ Das ganze Design, mit dem Aufbau eines Shards und wo jeder Teil im Code liegt:
 
 ## Bekannte Einschränkungen
 
-- **Ungespeicherter Code erreicht den Index mit Verzögerung.** Die geänderten Crates werden 250 ms nach der
-  letzten Änderung aus den Puffern kompiliert, was von Sekundenbruchteilen bis zu einigen Sekunden für ein
-  großes Crate dauert; bis dahin kommen Referenzen und Navigation aus dem vorherigen Index, auf die Änderung
-  abgebildet. Crates, die von einem geänderten abhängen, sehen die Änderung nach dem Speichern.
+- **Ungespeicherte Änderungen.** Navigation und Vervollständigung berücksichtigen manche Änderungen in anderen Crates sofort. Nach 250 ms ohne Eingabe beginnt der Treiber, die Puffer zu kompilieren. Bis dahin können Verweise fehlen, besonders bei prozeduralen Makros und komplexen Trait-Schranken.
 - **Ein cfg.** Wie `cargo check` sieht der Index ein Target und einen Feature-Satz; Code hinter anderen
   `#[cfg]`s oder Features wird nicht indexiert. Auswahl mit `ridx index --all-features` / `--target`.
 - **Vorgefertigte Binaries** gibt es für Linux x86_64 und arm64, macOS auf Apple Silicon und Intel sowie

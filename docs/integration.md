@@ -72,6 +72,14 @@ gets no index. **available since 0.3.9**; 0.3.8 indexed only crates that compile
 
 ## 4. Unsaved text
 
+Since 0.4.0, navigation, hover, references and completion can use declarations from edited
+files before a session build completes. For example, after a method changes in a library,
+completion in a consumer can show its new signature through a public re-export. The server
+follows unambiguous imports and simple typed receivers, including field accesses, method
+results and local aliases. It can also expand nested `macro_rules!` calls within a work budget.
+It does not run procedural macros in this layer. These answers do not advance
+`coveredVersion` or guarantee exhaustive references. Keep using version checks for edits.
+
 The index is built by the compiler from the files on disk. For text that is open and edited but not saved:
 
 | What | Status |
@@ -243,6 +251,13 @@ Standard methods still to complete: `workspace/willRenameFiles` with edits to `m
 paths (today it returns `{}`).
 
 ## 8. Where the index lives and who builds it
+
+On a cold start the server starts background diagnostics after the first index build finishes.
+During Cargo indexing, when both a crate's manifest and the compiler argument file are at least
+1 MiB, the driver takes a workspace lock before compiling. This keeps two large variants from
+compiling at once. Other crates keep their normal parallelism. The same limit can apply during
+background checks when the project uses the default compiler without a custom wrapper.
+The lock trades startup time for lower peak memory. It does not merge targets or feature sets.
 
 - The index of a workspace is `target/ridx/` under the workspace root; the check it runs uses
   `target/ridx_cargo/`. Shards of registry dependencies and the standard library are shared by every

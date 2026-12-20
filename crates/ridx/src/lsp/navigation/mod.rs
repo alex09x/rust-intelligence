@@ -16,6 +16,7 @@ mod highlight_ext;
 mod impl_line;
 pub(crate) mod inactive;
 mod module_file;
+mod overlay_definition;
 pub(crate) mod primitive;
 pub mod references;
 mod references_gated;
@@ -182,29 +183,8 @@ fn definition_at(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &
         return v;
     }
 
-    // 3. Fallback: cross-file or live overlay definition lookup
-    let ident = overlay_opt.and_then(|ov| ov.get_ident_at(line_1based, col_1based));
-    let path_prefix = overlay_opt.and_then(|ov| ov.get_path_prefix_at(line_1based, col_1based));
-    if let Some(ident_str) = ident {
-        if let Some(def) = overlay_mgr.find_global_symbol_definition(&file, &ident_str, path_prefix.as_deref()) {
-            let allow_hit = def.file == file || workspace.is_none() || overlay_opt.is_some_and(|o| o.is_dirty()) || overlay_mgr.get(&def.file).is_some_and(|o| o.is_dirty());
-            if allow_hit {
-                let path_str = &def.file;
-                let uri = path_to_uri(path_str);
-                let (start_char, end_char) = if let Some(target_ov) = overlay_mgr.get(path_str) {
-                    (target_ov.char_col_to_utf16_col(def.start_line, def.start_col), target_ov.char_col_to_utf16_col(def.end_line, def.end_col))
-                } else {
-                    (conv.char_col_to_utf16_col(path_str, def.start_line, def.start_col), conv.char_col_to_utf16_col(path_str, def.end_line, def.end_col))
-                };
-                return json!({
-                    "uri": uri,
-                    "range": {
-                        "start": { "line": def.start_line.saturating_sub(1), "character": start_char },
-                        "end": { "line": def.end_line.saturating_sub(1), "character": end_char }
-                    }
-                });
-            }
-        }
+    if let Some(value) = overlay_definition::lookup(workspace, overlay_mgr, conv, &file, line_1based, col_1based) {
+        return value;
     }
 
     // 4. A primitive type (`usize`): its documentation module in `core`, as in rust-analyzer.

@@ -11,6 +11,11 @@
 use super::*;
 
 impl<'tcx> HirVisitor<'tcx> {
+    fn first_reference(&mut self, file: &str, line: u32, col: u32, target: &str) -> bool {
+        let (file_id, path_id) = self.writer.reference_key(file, target);
+        self.seen_refs.insert((file_id, line, col, path_id))
+    }
+
     fn current_param_env(&self) -> Option<rustc_middle::ty::ParamEnv<'tcx>> {
         self.current_body_owner.map(|owner| self.tcx.param_env(owner.to_def_id()))
     }
@@ -24,7 +29,7 @@ impl<'tcx> HirVisitor<'tcx> {
         match res {
             Res::Def(kind, def_id) => {
                 let target_path = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(self.tcx.def_path_str(def_id)));
-                if !self.seen_refs.insert((file.clone(), s_line, s_col, target_path.clone())) {
+                if !self.first_reference(&file, s_line, s_col, &target_path) {
                     return;
                 }
                 let target_span = self.tcx.def_ident_span(def_id).unwrap_or_else(|| self.tcx.def_span(def_id));
@@ -57,7 +62,7 @@ impl<'tcx> HirVisitor<'tcx> {
             }
             Res::Local(hir_id) => {
                 let name = self.tcx.hir_name(hir_id).to_string();
-                if !self.seen_refs.insert((file.clone(), s_line, s_col, name.clone())) {
+                if !self.first_reference(&file, s_line, s_col, &name) {
                     return;
                 }
                 let target_coords = resolve_span_coords(self.tcx, self.tcx.hir_span(hir_id), self.package_root.as_deref());

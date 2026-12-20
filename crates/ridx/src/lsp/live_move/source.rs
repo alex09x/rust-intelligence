@@ -25,6 +25,13 @@ pub(super) struct Item {
 }
 
 pub(super) struct Source {
+    pub routes: Vec<routes::Import>,
+    pub indexed: bool,
+    pub changed_rules: BTreeMap<String, Option<String>>,
+    pub api: surface::Surface,
+    pub previous: Vec<surface::Decl>,
+    pub krate: String,
+    pub externs: BTreeSet<String>,
     pub doc: DocumentOverlay,
     pub items: Vec<Item>,
     pub removed: Vec<Item>,
@@ -38,7 +45,10 @@ pub(super) struct Source {
 }
 
 pub(super) fn declarations(text: &str) -> (Vec<Item>, Vec<String>) {
-    let tree = parse(text);
+    declarations_in(text, &parse(text))
+}
+
+fn declarations_in(text: &str, tree: &ridx_syntax::SyntaxTree<'_>) -> (Vec<Item>, Vec<String>) {
     let mut lines = vec![0];
     lines.extend(text.match_indices('\n').map(|(at, _)| at + 1));
     let mut items = Vec::new();
@@ -69,7 +79,7 @@ pub(super) fn declarations(text: &str) -> (Vec<Item>, Vec<String>) {
 }
 
 impl Source {
-    pub fn read(file: &Path, root: &Path, ws: &WorkspaceIndex, ov: &OverlayManager) -> Option<Self> {
+    pub fn read(file: &Path, root: &Path, ws: &WorkspaceIndex, ov: &OverlayManager, client: bool) -> Option<Self> {
         let path = file.to_str()?;
         let base = file.ancestors().find(|p| p.ends_with("src") && p.parent().is_some_and(|d| d.join("Cargo.toml").is_file()))?.to_owned();
         let mut module: Vec<_> = file.parent()?.strip_prefix(&base).ok()?.iter().map(|s| s.to_string_lossy().into_owned()).collect();
@@ -80,7 +90,7 @@ impl Source {
         let open = ov.get(path);
         let hash = ws.source_hash_for_file(path);
         let text = if let Some(doc) = open {
-            if hash == Some(doc.content_hash) || doc.text.len() > 2_000_000 {
+            if (!client && hash == Some(doc.content_hash)) || doc.text.len() > 2_000_000 {
                 return None;
             }
             doc.text.clone()
@@ -95,10 +105,11 @@ impl Source {
             }
         };
         let current_hash = ridx_format::normalized_source_hash(text.as_bytes());
-        if text.len() > 2_000_000 || hash == Some(current_hash) {
+        if text.len() > 2_000_000 || client != (hash == Some(current_hash)) {
             return None;
         }
         let old = match hash {
+            _ if client => String::new(),
             Some(h) => open
                 .and_then(|o| o.compiled_text.as_ref())
                 .filter(|t| ridx_format::normalized_source_hash(t.as_bytes()) == h)
@@ -106,8 +117,23 @@ impl Source {
                 .or_else(|| crate::indexer::source_snapshots::compiled_source_snapshot(path, h))?,
             None => String::new(),
         };
-        let (previous, _) = declarations(&old);
-        let (items, modules) = declarations(&text);
+        let old_tree = parse(&old);
+        let (previous, _) = declarations_in(&old, &old_tree);
+        let previous_surface = expansions::read(&old_tree, false, ws, path);
+        drop(old_tree);
+        let tree = parse(&text);
+        let (items, modules) = declarations_in(&text, &tree);
+        let api = expansions::read(&tree, true, ws, path);
+        let routes = routes::imports(&tree);
+        let mut changed_rules = BTreeMap::new();
+        if !client {
+            for name in previous_surface.exports.keys().chain(api.exports.keys()) {
+                if previous_surface.exports.get(name) != api.exports.get(name) {
+                    changed_rules.insert(name.clone(), api.exports.get(name).cloned());
+                }
+            }
+        }
+        drop(tree);
         let difference = |a: &[Item], b: &[Item]| {
             let present: BTreeSet<_> = b.iter().map(|i| (&i.name, i.kind as u8)).collect();
             a.iter().filter(|x| !present.contains(&(&x.name, x.kind as u8))).cloned().collect()
@@ -123,9 +149,29 @@ impl Source {
         let removed = difference(&previous, &items);
         let added = difference(&items, &previous);
         let imports = use_tree::level_uses(&text, (0, text.len())).into_iter().flat_map(|(_, s)| use_tree::use_leaves(&s)).collect();
+        let krate = crate_name(ws, file, &base).unwrap_or_default();
+        let externs = ws.extern_crate_names_for_file(path).unwrap_or_default().into_iter().map(str::to_owned).collect();
         let mut doc = DocumentOverlay::parse_detached(text);
         doc.content_hash = current_hash;
-        Some(Self { doc, items, removed, added, shifted, modules, imports, base, module, root: root.to_owned() })
+        Some(Self {
+            routes,
+            indexed: hash.is_some(),
+            api,
+            previous: previous_surface.declarations,
+            changed_rules,
+            krate,
+            externs,
+            doc,
+            items,
+            removed,
+            added,
+            shifted,
+            modules,
+            imports,
+            base,
+            module,
+            root: root.to_owned(),
+        })
     }
 
     pub fn range(&self, start: usize, end: usize) -> Value {
@@ -148,7 +194,7 @@ impl Source {
         self.local_module(prefix).is_some_and(|p| p == dest.module)
     }
 
-    fn local_module(&self, prefix: &str) -> Option<Vec<String>> {
+    pub(super) fn local_module(&self, prefix: &str) -> Option<Vec<String>> {
         let mut parts = prefix.split("::");
         let mut path = match parts.next()? {
             "crate" => Vec::new(),

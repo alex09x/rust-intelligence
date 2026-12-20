@@ -129,8 +129,8 @@ fn toolchain_name_of_lib(lib: &std::path::Path) -> Option<String> {
     (lib.file_name()? == "lib" && toolchain.parent()?.file_name()? == "toolchains").then(|| toolchain.file_name()?.to_str().map(str::to_string)).flatten()
 }
 
-/// The sysroot `lib` of the toolchain ridx was built with, on this machine: the path recorded at build time, or,
-/// for a release binary built on another machine, the same rustup toolchain under this machine's rustup home.
+/// Use the same pinned compiler as Cargo under the active rustup home. The
+/// build machine's copy may still exist but lack a target installed here.
 pub(crate) fn build_sysroot_lib() -> Option<std::path::PathBuf> {
     let recorded = option_env!("RIDX_BUILD_SYSROOT_LIB").filter(|s| !s.is_empty())?;
     let set = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
@@ -141,11 +141,13 @@ pub(crate) fn build_sysroot_lib() -> Option<std::path::PathBuf> {
 
 pub(crate) fn relocate_sysroot_lib(recorded: &str, rustup_home: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
     let recorded = std::path::Path::new(recorded);
-    if recorded.is_dir() {
-        return Some(recorded.to_path_buf());
+    if let (Some(home), Some(name)) = (rustup_home, toolchain_name_of_lib(recorded)) {
+        let lib = home.join("toolchains").join(name).join("lib");
+        if lib.is_dir() {
+            return Some(lib);
+        }
     }
-    let lib = rustup_home?.join("toolchains").join(toolchain_name_of_lib(recorded)?).join("lib");
-    lib.is_dir().then_some(lib)
+    recorded.is_dir().then(|| recorded.to_path_buf())
 }
 
 /// What to tell a user whose machine lacks the toolchain a release binary was built with: `ridx-driver` cannot load
@@ -220,6 +222,18 @@ mod tests {
         assert_eq!(relocate_sysroot_lib(built_on, Some(home.path())), Some(here.clone()));
         assert_eq!(relocate_sysroot_lib(here.to_str().unwrap(), None), Some(here), "the recorded path is used where it exists");
         assert_eq!(relocate_sysroot_lib("/opt/my-rust/lib", Some(home.path())), None, "a sysroot outside rustup is not relocated");
+    }
+
+    #[test]
+    fn the_active_rustup_home_supplies_the_drivers_cross_targets() {
+        let build = tempfile::tempdir().unwrap();
+        let runtime = tempfile::tempdir().unwrap();
+        let toolchain = "toolchains/1.100.0-x86_64-unknown-linux-gnu/lib";
+        let recorded = build.path().join(toolchain);
+        let current = runtime.path().join(toolchain);
+        std::fs::create_dir_all(&recorded).unwrap();
+        std::fs::create_dir_all(current.join("rustlib/aarch64-linux-android")).unwrap();
+        assert_eq!(relocate_sysroot_lib(recorded.to_str().unwrap(), Some(runtime.path())), Some(current));
     }
 
     #[test]

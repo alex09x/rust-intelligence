@@ -35,10 +35,14 @@ fn test_driver_impls_and_assoc_tys_unified_ws_dep_and_sysroot() {
     // 1. Compile immutable dependency `dep_impl` with `#[derive(Clone, Copy)]`, inherent impl, and generic trait
     let dep_src = reg_dir.join("lib.rs");
     let dep_code = r#"
+#![feature(inherent_associated_types)]
+#![allow(incomplete_features)]
 #[derive(Clone, Copy)]
 pub struct Boxed<T>(pub T);
 
 impl<T> Boxed<T> {
+    pub type Inner = T;
+
     pub fn into_inner(self) -> T {
         self.0
     }
@@ -86,6 +90,7 @@ pub trait Feed<In> {
     assert_eq!(dep_inh.len(), 1);
     assert_eq!(dep_arena.display_ty(dep_inh[0].self_ty()), "Boxed<T>");
     assert_eq!(dep_inh[0].assoc_def_indices().len(), 1);
+    assert_eq!(dep_arena.display_ty(dep_inh[0].find_assoc_ty("Inner").unwrap()), "T");
 
     let dep_tr: Vec<_> = dep_reader.trait_impls_for_simplified(SimplifiedSelfKind::Adt).collect();
     let dep_tr_paths: Vec<&str> = dep_tr.iter().filter_map(|i| i.trait_def().and_then(|d| dep_arena.def(d)).map(|v| v.path)).collect();

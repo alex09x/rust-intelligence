@@ -1,7 +1,7 @@
-<!-- translation-source: 730dbfd60305fb7e7d300f48090fd62ac11dcd95 -->
+<!-- translation-source: 7825765ed7ef970e56c835701d32b98469abad4f -->
 
 > [!NOTE]
-> هذه ترجمة لملف README الإنجليزي عند الإيداع [730dbfd](https://github.com/alex09x/rust-intelligence/blob/730dbfd60305fb7e7d300f48090fd62ac11dcd95/README.md). النسخة المرجعية والأحدث هي [ملف README باللغة الإنجليزية](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> هذه ترجمة لملف README الإنجليزي عند الإيداع [7825765](https://github.com/alex09x/rust-intelligence/blob/7825765ed7ef970e56c835701d32b98469abad4f/README.md). النسخة المرجعية والأحدث هي [ملف README باللغة الإنجليزية](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -242,9 +242,7 @@ ridx compare -c all . my_crate::run   # side by side with rust-analyzer
 
 ## قيود معروفة
 
-- **تصل الشيفرة غير المحفوظة إلى الفهرس بتأخير.** تُترجَم الصناديق المعدّلة من المخازن المؤقتة بعد 250 ms من آخر
-  تعديل، ويستغرق ذلك من جزء من الثانية إلى بضع ثوانٍ لصندوق كبير؛ وحتى ذلك الحين تأتي المراجع والتنقل من الفهرس السابق
-  مطابَقًا على التعديل. والصناديق التي تعتمد على صندوق معدّل ترى التغيير بعد الحفظ.
+- **التعديلات غير المحفوظة.** تظهر بعض التغييرات في الحزم الأخرى فورًا في التنقل والإكمال التلقائي. بعد توقف التحرير لمدة 250 مللي ثانية، يبدأ المشغّل بترجمة محتوى المخازن المؤقتة. قد تغيب بعض المراجع إلى أن تنتهي الترجمة، خصوصًا عند استخدام وحدات الماكرو الإجرائية وقيود السمات المعقدة.
 - **cfg واحد.** مثل `cargo check`، يرى الفهرس هدفًا واحدًا ومجموعة ميزات واحدة؛ الشيفرة خلف
   `#[cfg]` أو ميزات أخرى لا تُفهرَس. اخترها عبر `ridx index --all-features` / `--target`.
 - **تتوفر ملفات تنفيذية جاهزة** لـ Linux ‏x86_64 وarm64، وmacOS على Apple Silicon وIntel، وWindows ‏x86_64؛

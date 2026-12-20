@@ -143,7 +143,8 @@ struct HirVisitor<'tcx> {
     package_root: Option<PathBuf>,
     writer: IndexWriter,
     krate_to_unit: std::collections::HashMap<rustc_span::def_id::CrateNum, String>,
-    seen_refs: std::collections::HashSet<(String, u32, u32, String)>,
+    // File ID, line, column and exact interned target path, all local to this writer.
+    seen_refs: std::collections::HashSet<(u32, u32, u32, u32)>,
     /// Inside an `#[automatically_derived]` impl: everything in it is the derive's code, wherever its spans point.
     in_derived_impl: bool,
 }
@@ -177,6 +178,21 @@ pub fn run_driver_with_env(mut args: Vec<String>, env: DriverEnv) -> Result<(), 
             break;
         }
     }
+
+    // Wait before loading the response or starting rustc. Only Cargo index
+    // invocations have a workspace root, so direct buffer queries stay independent.
+    let _large_unit = match args.as_slice() {
+        [_, arg] => arg.strip_prefix('@').and_then(|response| {
+            let root = std::env::var_os("RIDX_WORKSPACE_ROOT")?;
+            ridx_format::large_unit::acquire(Path::new(&root), env.manifest_dir.as_deref()?, Path::new(response))
+        }),
+        _ => None,
+    };
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if _large_unit.is_some() {
+        limit_compiler_arenas();
+    }
+    expand_cargo_args(&mut args);
 
     if args.iter().any(|a| a == "--audit-sysroot") {
         struct AuditSysrootCallbacks;
@@ -264,6 +280,7 @@ pub fn run_driver_with_env(mut args: Vec<String>, env: DriverEnv) -> Result<(), 
     }
 
     let manifest_dir = env.manifest_dir.clone();
+    metadata_backend(&mut args);
     let mut callbacks = IndexCallbacks { env, disambiguator, compiler_args: args.clone(), crate_cfg: Vec::new() };
     let res = run_with_callbacks(&args, &mut callbacks);
     if res.is_err() {
@@ -279,6 +296,65 @@ pub fn run_driver_with_env(mut args: Vec<String>, env: DriverEnv) -> Result<(), 
 pub fn run_with_callbacks<C: Callbacks + Send>(args: &[String], callbacks: &mut C) -> Result<(), ()> {
     let res = rustc_driver::catch_fatal_errors(|| rustc_driver::run_compiler(args, callbacks));
     res.map_err(|_| ())
+}
+
+/// Cargo switches to a single newline-delimited response file when the rustc
+/// command exceeds the OS limit. Read it before extracting the crate and unit
+/// identity. rustc expands @ only once, so never re-expand a literal @ argument.
+fn expand_cargo_args(args: &mut Vec<String>) {
+    let [_, arg] = args.as_slice() else { return };
+    let Some(path) = arg.strip_prefix('@') else { return };
+    let Ok(text) = fs::read_to_string(path) else { return };
+    if text.lines().any(|line| line.starts_with('@')) {
+        return;
+    }
+    args.truncate(1);
+    args.extend(text.lines().map(str::to_owned));
+}
+
+/// Cargo forwards the project's nightly Cranelift profile even for checks. The
+/// driver's stable sysroot supplies LLVM. Keep actual code generation untouched.
+fn metadata_backend(args: &mut [String]) {
+    let mut metadata = false;
+    for (i, arg) in args.iter().enumerate() {
+        let Some(outputs) = arg.strip_prefix("--emit=").or_else(|| (arg == "--emit").then(|| args.get(i + 1).map(String::as_str)).flatten()) else { continue };
+        for output in outputs.split(',') {
+            match output.split('=').next() {
+                Some("metadata") => metadata = true,
+                Some("dep-info") => {}
+                _ => return,
+            }
+        }
+    }
+    if metadata {
+        for i in 1..args.len() {
+            if args[i] == "-Zcodegen-backend=cranelift" {
+                args[i] = "-Zcodegen-backend=llvm".into();
+            } else if args[i - 1] == "-Z" && args[i] == "codegen-backend=cranelift" {
+                args[i] = "codegen-backend=llvm".into();
+            }
+        }
+    }
+}
+
+/// Parallel rustc workers can leave hundreds of MiB in separate glibc arenas
+/// before index extraction starts. Bound arena growth in this driver only,
+/// before the compiler creates its worker pool. Respect allocator overrides.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn limit_compiler_arenas() {
+    if ["MALLOC_ARENA_MAX", "MALLOC_ARENA_TEST", "LD_PRELOAD"].iter().any(|key| std::env::var_os(key).is_some())
+        || std::env::var("GLIBC_TUNABLES").is_ok_and(|s| s.contains("glibc.malloc."))
+    {
+        return;
+    }
+    unsafe extern "C" {
+        fn mallopt(param: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
+    }
+    // SAFETY: glibc <malloc.h> defines M_ARENA_MAX as -8. Only integer
+    // arguments are passed. Rejection leaves the normal allocator policy intact.
+    unsafe {
+        mallopt(-8, 2);
+    }
 }
 
 fn main() {

@@ -30,6 +30,37 @@ mod uses_and_vis;
 mod variant_fields;
 
 #[test]
+fn cargo_response_file_preserves_unit_and_features_for_metadata() {
+    let path = std::env::temp_dir().join(format!("ridx cargo-argfile-{}", std::process::id()));
+    let mut args = vec!["rustc".to_string(), format!("@{}", path.display())];
+    fs::write(&path, "--crate-name\nexample\n--emit=dep-info,metadata\n-C\nextra-filename=-abc\n-Z\ncodegen-backend=cranelift\n--cfg\nfeature=\"Name+With Space\"\n").unwrap();
+    expand_cargo_args(&mut args);
+    fs::remove_file(path).unwrap();
+    metadata_backend(&mut args);
+    assert_eq!(extract_target_disambiguator(&args).as_deref(), Some("-abc"));
+    assert_eq!(&args[7..], ["codegen-backend=llvm", "--cfg", "feature=\"Name+With Space\""]);
+}
+
+#[test]
+fn cranelift_is_replaced_only_for_metadata_checks() {
+    let rewrite = |s: &str| {
+        let mut args: Vec<_> = s.split_whitespace().map(str::to_owned).collect();
+        metadata_backend(&mut args);
+        args.join(" ")
+    };
+    assert_eq!(rewrite("rustc --emit=dep-info,metadata -Z codegen-backend=cranelift"), "rustc --emit=dep-info,metadata -Z codegen-backend=llvm");
+    assert_eq!(rewrite("rustc -Zcodegen-backend=cranelift --emit metadata"), "rustc -Zcodegen-backend=llvm --emit metadata");
+    for args in [
+        "rustc --emit=metadata,link -Z codegen-backend=cranelift",
+        "rustc --emit=metadata --emit=obj -Zcodegen-backend=cranelift",
+        "rustc --emit=metadata -Zcodegen-backend=custom",
+        "rustc -Zcodegen-backend=cranelift",
+    ] {
+        assert_eq!(rewrite(args), args);
+    }
+}
+
+#[test]
 fn test_map_def_kind() {
     assert_eq!(map_def_kind(hir::def::DefKind::Mod), RDefKind::Mod);
     assert_eq!(map_def_kind(hir::def::DefKind::Struct), RDefKind::Struct);

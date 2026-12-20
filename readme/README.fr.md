@@ -1,7 +1,7 @@
-<!-- translation-source: 730dbfd60305fb7e7d300f48090fd62ac11dcd95 -->
+<!-- translation-source: 7825765ed7ef970e56c835701d32b98469abad4f -->
 
 > [!NOTE]
-> Ceci est une traduction du README anglais au commit [730dbfd](https://github.com/alex09x/rust-intelligence/blob/730dbfd60305fb7e7d300f48090fd62ac11dcd95/README.md). La version de référence, et la plus à jour, est le [README en anglais](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Ceci est une traduction du README anglais au commit [7825765](https://github.com/alex09x/rust-intelligence/blob/7825765ed7ef970e56c835701d32b98469abad4f/README.md). La version de référence, et la plus à jour, est le [README en anglais](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -218,10 +218,7 @@ La conception complète, avec la structure d'un shard et l'emplacement de chaque
 
 ## Limites connues
 
-- **Le code non enregistré atteint l'index avec un délai.** Les crates modifiés sont compilés depuis les
-  buffers 250 ms après la dernière modification, ce qui prend d'une fraction de seconde à quelques secondes
-  pour un gros crate ; d'ici là, les références et la navigation viennent de l'index précédent, ajusté à la
-  modification. Les crates qui dépendent d'un crate modifié voient le changement après l'enregistrement.
+- **Modifications non enregistrées.** La navigation et la complétion tiennent immédiatement compte de certaines modifications dans les autres crates. Après 250 ms sans saisie, le pilote commence à compiler les tampons. Jusqu’à la fin de la compilation, certaines références peuvent manquer, surtout avec les macros procédurales et les contraintes de traits complexes.
 - **Un seul cfg.** Comme `cargo check`, l'index voit une cible et un jeu de features ; le code derrière d'autres
   `#[cfg]` ou features n'est pas indexé. Choisissez-les avec `ridx index --all-features` / `--target`.
 - **Des binaires précompilés** existent pour Linux x86_64 et arm64, macOS sur Apple Silicon et Intel, et

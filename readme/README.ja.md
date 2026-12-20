@@ -1,7 +1,7 @@
-<!-- translation-source: 730dbfd60305fb7e7d300f48090fd62ac11dcd95 -->
+<!-- translation-source: 7825765ed7ef970e56c835701d32b98469abad4f -->
 
 > [!NOTE]
-> これはコミット [730dbfd](https://github.com/alex09x/rust-intelligence/blob/730dbfd60305fb7e7d300f48090fd62ac11dcd95/README.md) 時点の英語版 README の翻訳です。正式かつ最新の版は[英語版 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)です。
+> これはコミット [7825765](https://github.com/alex09x/rust-intelligence/blob/7825765ed7ef970e56c835701d32b98469abad4f/README.md) 時点の英語版 README の翻訳です。正式かつ最新の版は[英語版 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)です。
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -210,9 +210,7 @@ rustc は `cargo check` のたびに、すべての名前を解決し、すべ�
 
 ## 既知の制限
 
-- **未保存のコードは少し遅れてインデックスに入ります。** 編集されたクレートは最後の編集から 250 ms 後にバッファから
-  コンパイルされ、大きなクレートでは 1 秒未満から数秒かかります。それまでは、参照とナビゲーションは前のインデックスを
-  編集に合わせて対応付けたものから返ります。編集されたクレートに依存するクレートは、保存後に変更を見ます。
+- **未保存の変更。** ナビゲーションと補完には、別のクレートでの変更も一部すぐに反映されます。最後の編集から 250 ミリ秒後に、ドライバーがバッファのコンパイルを開始します。完了までは、特に手続きマクロや複雑なトレイト境界を使うコードで、一部の参照が表示されないことがあります。
 - **cfg は 1 つだけ。** `cargo check` と同じく、インデックスは 1 つのターゲットと 1 つのフィーチャーセットだけを見ます。
   ほかの `#[cfg]` やフィーチャーの下のコードはインデックスされません。`ridx index --all-features` / `--target` で選びます。
 - **ビルド済みバイナリ**は Linux x86_64 と arm64、Apple Silicon と Intel の macOS、Windows x86_64 向けです。

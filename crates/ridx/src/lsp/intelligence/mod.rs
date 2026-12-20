@@ -18,6 +18,7 @@ pub(crate) mod completion_docs;
 pub mod completion_edits;
 pub(crate) mod completion_import;
 mod completion_keywords;
+pub(crate) mod completion_response;
 pub mod fallback_completion;
 pub(crate) mod fn_params;
 pub mod generic_completion;

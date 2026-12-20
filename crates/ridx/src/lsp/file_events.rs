@@ -46,6 +46,32 @@ impl Drop for Batch {
 }
 
 impl Reindexer {
+    /// The first index and flycheck each compile the complete dependency graph.
+    /// Avoid running both copies at once. Already indexed folders start as usual.
+    pub(crate) fn startup_checks(&self, mut roots: Vec<PathBuf>) -> Vec<PathBuf> {
+        let mut states = self.roots.lock().unwrap_or_else(|e| e.into_inner());
+        roots.retain(|root| {
+            if let Some(st) = states.get_mut(root).filter(|s| s.running_since.is_some()) {
+                st.startup_check = true;
+                false
+            } else {
+                true
+            }
+        });
+        roots
+    }
+
+    pub(crate) fn check_deferred(&self, root: &Path) -> bool {
+        self.roots.lock().unwrap_or_else(|e| e.into_inner()).get(root).is_some_and(|s| s.startup_check)
+    }
+
+    /// Includes failed first builds: their diagnostics still matter. Saves during
+    /// the first build are covered by the same check of the latest files.
+    pub(crate) fn take_startup_checks(&self, ended: &[PathBuf]) -> Vec<PathBuf> {
+        let mut states = self.roots.lock().unwrap_or_else(|e| e.into_inner());
+        ended.iter().filter(|path| states.get_mut(*path).is_some_and(|s| s.running_since.is_none() && std::mem::take(&mut s.startup_check))).cloned().collect()
+    }
+
     pub(crate) fn receiving_changes(&self) -> bool {
         self.batches.load(Ordering::Acquire) != 0
     }
@@ -56,7 +82,7 @@ impl Reindexer {
             return;
         }
         self.trigger_for_change(root, &file);
-        if flycheck.mark_saved_for_check(&file) {
+        if flycheck.mark_saved_for_check(&file) && !self.check_deferred(root) {
             flycheck.trigger_check(root);
         }
     }
@@ -84,7 +110,7 @@ impl Reindexer {
             for (root, file) in changes {
                 let file = ridx_format::canonicalize_best_effort(&file);
                 reindex.trigger_for_change(&root, &file);
-                if is_checked_source(&root, &file) && flycheck.mark_changed_for_check(&file) && !roots.contains(&root) {
+                if is_checked_source(&root, &file) && flycheck.mark_changed_for_check(&file) && !roots.contains(&root) && !reindex.check_deferred(&root) {
                     roots.push(root);
                 }
             }

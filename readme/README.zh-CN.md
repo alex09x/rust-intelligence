@@ -1,7 +1,7 @@
-<!-- translation-source: 730dbfd60305fb7e7d300f48090fd62ac11dcd95 -->
+<!-- translation-source: 7825765ed7ef970e56c835701d32b98469abad4f -->
 
 > [!NOTE]
-> 本文是英文 README 在提交 [730dbfd](https://github.com/alex09x/rust-intelligence/blob/730dbfd60305fb7e7d300f48090fd62ac11dcd95/README.md) 时的翻译。权威且最新的版本是[英文 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)。
+> 本文是英文 README 在提交 [7825765](https://github.com/alex09x/rust-intelligence/blob/7825765ed7ef970e56c835701d32b98469abad4f/README.md) 时的翻译。权威且最新的版本是[英文 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)。
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -198,8 +198,7 @@ rustc 在每次 `cargo check` 时本来就会解析所有名称、展开所有�
 
 ## 已知限制
 
-- **未保存的代码会延迟进入索引。** 被修改的 crate 在最后一次修改 250 ms 后从缓冲区编译，大的 crate 需要不到一秒
-  到几秒；在此之前，引用和导航来自上一个索引并按修改做了映射。依赖被修改 crate 的 crate 在保存后才能看到变化。
+- **尚未保存的修改。** 导航和补全可以立即识别其他 crate 中的部分修改。停止编辑 250 毫秒后，驱动程序开始编译缓冲区中的代码。在编译完成之前，引用列表可能不完整，尤其是涉及过程宏和复杂 trait 约束时。
 - **只有一种 cfg。** 与 `cargo check` 一样，索引只看到一个目标和一组特性；其他
   `#[cfg]` 或特性下的代码不会被索引。可用 `ridx index --all-features` / `--target` 选择。
 - **预编译二进制文件**覆盖 Linux x86_64 和 arm64、Apple Silicon 与 Intel 上的 macOS，以及 Windows x86_64；
