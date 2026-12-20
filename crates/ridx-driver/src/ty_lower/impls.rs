@@ -71,8 +71,9 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
                     let Some(name_sym) = self.tcx.opt_item_name(assoc_did) else {
                         continue;
                     };
-                    // Guard 2: Specialization impls in `core`/`alloc` can declare `default type Foo;` with no RHS.
-                    if !self.tcx.defaultness(assoc_did).has_value() {
+                    // Only trait impls can specialize an item without a RHS. rustc's
+                    // defaultness query rejects inherent associated types.
+                    if of_trait && !self.tcx.defaultness(assoc_did).has_value() {
                         continue;
                     }
                     let rhs = self.lower_ty(self.tcx.type_of(assoc_did).skip_binder(), writer);
