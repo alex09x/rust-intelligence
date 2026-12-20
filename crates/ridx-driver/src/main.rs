@@ -188,6 +188,10 @@ pub fn run_driver_with_env(mut args: Vec<String>, env: DriverEnv) -> Result<(), 
         }),
         _ => None,
     };
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if _large_unit.is_some() {
+        limit_compiler_arenas();
+    }
     expand_cargo_args(&mut args);
 
     if args.iter().any(|a| a == "--audit-sysroot") {
@@ -330,6 +334,26 @@ fn metadata_backend(args: &mut [String]) {
                 args[i] = "codegen-backend=llvm".into();
             }
         }
+    }
+}
+
+/// Parallel rustc workers can leave hundreds of MiB in separate glibc arenas
+/// before index extraction starts. Bound arena growth in this driver only,
+/// before the compiler creates its worker pool. Respect allocator overrides.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn limit_compiler_arenas() {
+    if ["MALLOC_ARENA_MAX", "MALLOC_ARENA_TEST", "LD_PRELOAD"].iter().any(|key| std::env::var_os(key).is_some())
+        || std::env::var("GLIBC_TUNABLES").is_ok_and(|s| s.contains("glibc.malloc."))
+    {
+        return;
+    }
+    unsafe extern "C" {
+        fn mallopt(param: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
+    }
+    // SAFETY: glibc <malloc.h> defines M_ARENA_MAX as -8. Only integer
+    // arguments are passed. Rejection leaves the normal allocator policy intact.
+    unsafe {
+        mallopt(-8, 2);
     }
 }
 
