@@ -237,7 +237,7 @@ where
     let target_dir = workspace_root.join("target").join("ridx-flycheck");
     cmd.env("CARGO_TARGET_DIR", target_dir);
 
-    // Only inject RUSTC_WRAPPER if explicitly requested via environment opt-in
+    // Only use the indexing driver for diagnostics on explicit opt-in.
     if std::env::var("RIDX_FLYCHECK_DRIVER").is_ok_and(|v| v == "1") {
         if let Some(driver) = find_ridx_driver(workspace_root) {
             // The driver loads its toolchain's compiler libraries and needs that toolchain's cargo check, as in
@@ -252,6 +252,8 @@ where
                 cmd.env("RUSTUP_TOOLCHAIN", tc);
             }
         }
+    } else {
+        crate::large_check::configure(&mut cmd, workspace_root);
     }
 
     let started = std::time::SystemTime::now();

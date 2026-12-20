@@ -179,6 +179,15 @@ pub fn run_driver_with_env(mut args: Vec<String>, env: DriverEnv) -> Result<(), 
         }
     }
 
+    // Wait before loading the response or starting rustc. Only Cargo index
+    // invocations have a workspace root, so direct buffer queries stay independent.
+    let _large_unit = match args.as_slice() {
+        [_, arg] => arg.strip_prefix('@').and_then(|response| {
+            let root = std::env::var_os("RIDX_WORKSPACE_ROOT")?;
+            ridx_format::large_unit::acquire(Path::new(&root), env.manifest_dir.as_deref()?, Path::new(response))
+        }),
+        _ => None,
+    };
     expand_cargo_args(&mut args);
 
     if args.iter().any(|a| a == "--audit-sysroot") {
