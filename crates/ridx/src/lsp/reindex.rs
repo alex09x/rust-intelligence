@@ -31,6 +31,8 @@ const MANIFEST: &str = "target/ridx/ridx_manifest.json";
 struct RootState {
     /// When the current run started; `None` while idle.
     running_since: Option<SystemTime>,
+    /// The initial diagnostic check waits for this root's cold build to release its compiler processes.
+    startup_check: bool,
     /// Another run was asked for while this one runs.
     again: bool,
     /// The number of the latest run started.

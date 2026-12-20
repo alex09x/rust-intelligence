@@ -195,9 +195,7 @@ pub fn dispatch_lsp_message<W: Write>(
             // The compiler's diagnostics of the code as it is, without waiting for a first save (rust-analyzer checks
             // on start too): a crate opened with an unresolved name showed no error at all.
             let roots = super::cargo_root::check_roots(lifecycle.reindex.start_queued(), mr);
-            if !roots.is_empty() {
-                lifecycle.flycheck.trigger_checks(roots);
-            }
+            lifecycle.flycheck.trigger_checks(lifecycle.reindex.startup_checks(roots));
             if lifecycle.client_watches_files() {
                 send_response(writer, &super::reindex::watch_registration(json!(lifecycle.next_refresh_id())))?;
             }

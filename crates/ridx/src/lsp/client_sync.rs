@@ -143,7 +143,7 @@ pub(super) fn check_disk(msg: &mut Value, lc: &mut LifecycleManager, mr: &mut Mu
     lc.conv.invalidate(&file);
     if let Change::Disk(root, path, hash) = change {
         lc.reindex.trigger_for_change(root, &path);
-        if lc.flycheck.mark_changed_for_check(&path) {
+        if lc.flycheck.mark_changed_for_check(&path) && !lc.reindex.check_deferred(root) {
             lc.flycheck.trigger_check(root);
         }
         if crate::lsp::live_move::handles(method) {

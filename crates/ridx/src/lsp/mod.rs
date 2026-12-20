@@ -170,6 +170,9 @@ pub fn run_lsp_server_stream<R: BufRead + Send + 'static, W: Write>(mut reader: 
             dispatch::load_finished_index(&mut writer, &mut lifecycle, &mut multi_root, &mut overlay_mgr, &finished)?;
         }
         let (running, ended) = lifecycle.reindex.progress_snapshot();
+        if !ended.is_empty() && !lifecycle.is_shutdown() {
+            lifecycle.flycheck.trigger_checks(lifecycle.reindex.take_startup_checks(&ended));
+        }
         if lifecycle.client_work_done_progress && !lifecycle.is_shutdown() {
             index_progress.sync(&mut writer, running, ended, || lifecycle.next_refresh_id(), |r| lifecycle.reindex.status_of(r).1, index_progress::units_built)?;
         }

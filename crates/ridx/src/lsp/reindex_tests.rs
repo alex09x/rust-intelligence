@@ -13,6 +13,34 @@
 use super::*;
 
 #[test]
+fn startup_checks_wait_only_for_cold_roots_and_survive_a_failed_index() {
+    let r = Reindexer::new();
+    let cold = PathBuf::from("/cold");
+    let warm = PathBuf::from("/warm");
+    let registration = r.record(&cold, None).unwrap();
+    assert_eq!(r.startup_checks(vec![cold.clone(), warm.clone()]), [warm]);
+    assert!(r.check_deferred(&cold));
+    r.record(&cold, Some((cold.join("lib.rs"), Some(1))));
+    assert!(Reindexer::end_run(&r.roots, &r.finished, &r.ended, &cold, registration, None, None));
+    assert!(r.take_startup_checks(&r.progress_snapshot().1).is_empty());
+    assert!(!Reindexer::end_run(&r.roots, &r.finished, &r.ended, &cold, registration, Some("build failed".into()), None));
+    let ended = r.progress_snapshot().1;
+    assert_eq!(r.take_startup_checks(&ended), std::slice::from_ref(&cold));
+    assert!(r.take_startup_checks(&ended).is_empty());
+    assert!(!r.check_deferred(&cold));
+}
+
+#[test]
+fn forgetting_a_cold_root_discards_its_deferred_check() {
+    let r = Reindexer::new();
+    let root = PathBuf::from("/old");
+    r.mark_running(&root);
+    assert!(r.startup_checks(vec![root.clone()]).is_empty());
+    r.forget(&root);
+    assert!(r.take_startup_checks(&[root]).is_empty());
+}
+
+#[test]
 fn each_burst_during_a_run_requests_one_more_index() {
     let r = Reindexer::new();
     let root = Path::new("/workspace");
