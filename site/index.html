@@ -88,7 +88,7 @@
 <section class="bggrid">
   <div class="wrap hero">
     <div class="hero-text rise">
-      <div class="lockup"><img src="assets/logo-minimal.svg" width="64" height="64" alt="ridx"><span class="wm" style="font-size:52px">ridx<span class="rust">.</span></span><span class="eye">v0.3.30</span></div>
+      <div class="lockup"><img src="assets/logo-minimal.svg" width="64" height="64" alt="ridx"><span class="wm" style="font-size:52px">ridx<span class="rust">.</span></span><span class="eye">v0.4.0</span></div>
       <h1 class="h1">Rust code intelligence <span class="rust">without a second compiler</span> in memory.</h1>
       <p class="lead">ridx is a language server for Rust that answers from what rustc already worked out. It records definitions, references and types once during <span class="mono">cargo check</span> and reads them straight from disk, so your editor gets navigation, hover and completion from the compiler's own answers.</p>
       <div class="cta"><a class="btnp" href="#start">Get Started</a><a class="btns" href="#resources">See the numbers</a></div>
@@ -114,7 +114,7 @@
     <div class="card prob"><span class="big rust">GBs</span>rust-analyzer keeps its own analysis of the whole workspace in memory: 1.4 to 11.0 GB in our runs, from serde to Bevy.</div>
     <div class="card prob"><span class="big amber">Twice</span>That analysis repeats work rustc does anyway on every <span class="mono">cargo check</span>: name resolution, macro expansion, type inference.</div>
     <div class="card prob"><span class="big cyan">Deps</span>Most of what is analyzed is crates.io dependencies and std, code nobody edits. ridx indexes each dependency once and shares it between projects.</div>
-    <div class="card prob"><span class="big violet">Live</span>Unsaved edits are answered from an in-memory overlay on top of the index, so code you are typing still navigates, hovers and completes.</div>
+    <div class="card prob"><span class="big violet">Live</span>Rename a method in a library and completion in the calling crate can show the new signature before you save. Navigation also follows public re-exports and nested declarative macros.</div>
   </div>
 </section>
 
