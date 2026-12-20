@@ -172,6 +172,9 @@ pub(crate) fn intercept<W: Write>(
     }
     if msg["method"] == "ridx/status" {
         refresh(gate, writer, lifecycle, mr, ov)?;
+        if msg["params"]["position"].is_object() {
+            mr.prepare_moves(ov);
+        }
         let result = status(&msg, &gate.folders, mr, ov, &lifecycle.reindex, session, &lifecycle.flycheck);
         super::protocol::send_response(writer, &json!({ "jsonrpc": "2.0", "id": msg["id"], "result": result }))?;
         return Ok(None);
@@ -319,7 +322,7 @@ pub fn experimental_capabilities() -> Value {
     json!({ "ridx": {
         // `workspace/symbol: 1`: each symbol carries `containerPath`, its full owner (issue #47).
         "methods": { "ridx/expandMacro": 1, "ridx/modulePath": 1, "ridx/safeDelete": 2, "ridx/status": 2, "ridx/structuralReplace": 1, "ridx/syntaxTree": 1, "textDocument/diagnostic": 1, "workspace/symbol": 1 },
-        "requestOptions": { "minVersion": 1 },
+        "requestOptions": { "minVersion": 1, "liveDefinition": 1 },
         // `{"buildScripts": false}`: no build script or procedural macro runs (prod-code, m=20739).
         "initializationOptions": { "buildScripts": 1 }
     } })

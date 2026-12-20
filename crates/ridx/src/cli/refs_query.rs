@@ -12,7 +12,7 @@
 
 use super::resolve::*;
 use colored::*;
-use ridx_format::WorkspaceReference;
+use ridx_format::{DefKind, WorkspaceIndex, WorkspaceReference, WorkspaceSymbol};
 use std::time::Instant;
 
 /// One reference of a `refs --json` answer: its crate, resolved file, span, kind, whether it
@@ -29,6 +29,59 @@ pub(crate) fn reference_json(r: &WorkspaceReference) -> serde_json::Value {
         "is_write": r.is_write,
         "is_macro_expansion": r.is_macro_expansion,
     })
+}
+
+// The index spells inherent and trait impls as Type::<T>::f and <Type<T> as Trait>::f.
+// Compare the owner at segment boundaries so Writer never matches CounterWriter.
+fn method_owner(path: &str) -> Option<&str> {
+    let (owner, _) = path.rsplit_once("::")?;
+    let ty = if let Some(qualified) = owner.strip_prefix('<') { qualified.strip_suffix('>')?.split_once(" as ")?.0 } else { owner };
+    Some(ty.split_once('<').map_or(ty, |(base, _)| base.trim_end_matches("::")))
+}
+
+pub(crate) fn refs_by_path<'a>(ws: &'a WorkspaceIndex, target: &str) -> Result<Vec<WorkspaceReference<'a>>, Vec<String>> {
+    let Some((owner, name)) = target.rsplit_once("::") else { return Ok(ws.find_references(target)) };
+    // Keep explicit paths intact. An exact field, however, can hide a method of the same name.
+    if owner.is_empty() || name.is_empty() || owner.contains('<') || ws.find_definition_by_path(target).is_some_and(|d| d.kind != DefKind::Field) {
+        return Ok(ws.find_references(target));
+    }
+    let mut matches = Vec::new();
+    let mut best = 0;
+    for sym in ws.search_symbol_names(name) {
+        if sym.kind != DefKind::AssocFn || sym.name != name {
+            continue;
+        }
+        let Some(ty) = method_owner(sym.path) else { continue };
+        let rank = if ty == owner || owner.strip_prefix(sym.crate_name).and_then(|s| s.strip_prefix("::")) == Some(ty) {
+            2
+        } else if ty.strip_suffix(owner).is_some_and(|prefix| prefix.ends_with("::")) {
+            1
+        } else {
+            continue;
+        };
+        if rank > best {
+            matches.clear();
+            best = rank;
+        }
+        if rank == best {
+            matches.push(sym);
+        }
+    }
+    match matches.as_slice() {
+        [] => Ok(ws.find_references(target)),
+        [sym] => {
+            let file = sym.resolved_path();
+            if let Some(loc) = ws.find_references_at(&file.to_string_lossy(), sym.span.start_line(), sym.span.start_col()).filter(|loc| loc.target_path == sym.path) {
+                return Ok(loc.references);
+            }
+            Ok(ws.find_references_for_unit(sym.path, sym.unit_key))
+        }
+        _ => Err(matches.iter().map(method_location).collect()),
+    }
+}
+
+fn method_location(sym: &WorkspaceSymbol<'_>) -> String {
+    format!("{}:{}:{}", sym.resolved_path().display(), sym.span.start_line(), sym.span.start_col())
 }
 
 pub fn cmd_refs(arg1: String, arg2: Option<String>, json: bool) {
@@ -97,7 +150,17 @@ pub fn cmd_refs(arg1: String, arg2: Option<String>, json: bool) {
             }
         }
     } else {
-        let refs = ws.find_references(&target);
+        let refs = match refs_by_path(&ws, &target) {
+            Ok(refs) => refs,
+            Err(candidates) => {
+                if json {
+                    println!("{}", serde_json::json!({"target_symbol": target, "error": "ambiguous method", "candidates": candidates}));
+                } else {
+                    println!("Ambiguous method {target}. Use a definition location:\n  {}", candidates.join("\n  "));
+                }
+                return;
+            }
+        };
         let elapsed = start.elapsed();
 
         if json {

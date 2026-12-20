@@ -26,6 +26,7 @@ pub mod hierarchy;
 mod index_progress;
 pub mod intelligence;
 pub mod lifecycle;
+mod live_move;
 pub mod logger;
 pub mod navigation;
 mod off_token;

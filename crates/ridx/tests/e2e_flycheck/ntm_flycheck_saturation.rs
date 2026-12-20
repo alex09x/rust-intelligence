@@ -69,28 +69,24 @@ fn test_flycheck_diagnostics_delivered_under_queue_saturation() {
     fs::create_dir_all(&bin_dir).unwrap();
     fs::create_dir_all(&src_dir).unwrap();
 
-    let count_file = tmp.join("counter");
-    fs::write(&count_file, "0").unwrap();
-
+    // The startup check may already be running at the first save. Both see the same
+    // source and should report the same diagnostics, regardless of process count.
     let mock_cargo = bin_dir.join("cargo");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let script = format!(
             r#"#!/bin/sh
-CF="{}"
-C=$(cat "$CF" 2>/dev/null || echo 0)
-echo $((C + 1)) > "$CF"
 if [ "$1" = "check" ]; then
   sleep 0.05
-  if [ "$C" -eq 0 ]; then
+  if [ ! -f "{}" ]; then
     echo '{{"reason":"compiler-message","message":{{"message":"error file 1","level":"error","spans":[{{"file_name":"src/main.rs","is_primary":true,"line_start":1,"column_start":1,"line_end":1,"column_end":5}}]}}}}'
     echo '{{"reason":"compiler-message","message":{{"message":"error file 2","level":"error","spans":[{{"file_name":"src/extra.rs","is_primary":true,"line_start":1,"column_start":1,"line_end":1,"column_end":5}}]}}}}'
   fi
 fi
 exit 0
 "#,
-            count_file.display()
+            tmp.join("fixed").display()
         );
         fs::write(&mock_cargo, script).unwrap();
         let mut perms = fs::metadata(&mock_cargo).unwrap().permissions();
@@ -169,6 +165,7 @@ exit 0
     wait_for_output(&["\"id\":169", "error file 1", "error file 2"]);
 
     // Run 2: clear errors, saturate queue with 70 requests again
+    fs::write(tmp.join("fixed"), "").unwrap();
     pipe_tx
         .send(make_lsp_msg(&json!({
             "jsonrpc": "2.0", "method": "textDocument/didSave", "params": { "textDocument": { "uri": &main_uri } }

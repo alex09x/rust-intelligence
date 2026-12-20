@@ -158,12 +158,14 @@ pub fn dispatch_lsp_message<W: Write>(
     }
     let method = msg["method"].as_str().unwrap_or("");
     let ra_commands = lifecycle.ra_client_commands();
+    mr.observe_moves(&msg, ov);
     let ra_show_references = ra_commands.show_references;
     let conv = &mut lifecycle.conv;
     let early = super::off_token::early_answer(method, &msg, ov, conv);
 
     let result: super::error::LspResult<Value> = match method {
         _ if early.is_some() => early.unwrap_or(Ok(Value::Null)),
+        _ if mr.moves.answers(&msg) => mr.moves.answer(&msg, mr, conv),
         "initialize" => match lifecycle.handle_initialize(&msg) {
             Ok((capabilities, folders)) => {
                 let folders = super::cargo_root::workspace_roots(folders);
@@ -377,7 +379,8 @@ pub fn dispatch_lsp_message<W: Write>(
             send_response(writer, &resp)?;
         } else {
             match result {
-                Ok(val) => {
+                Ok(mut val) => {
+                    mr.moves.supplement(&msg, &mut val);
                     super::logger::log_verbose(&format!("request {method} (id={req_id}) -> ok"));
                     send_response(writer, &json!({ "jsonrpc": "2.0", "id": req_id, "result": val }))?;
                 }

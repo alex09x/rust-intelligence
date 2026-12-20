@@ -193,6 +193,16 @@ their versions, in `initialize` → `capabilities.experimental.ridx`: `{methods:
 
 What these methods promise, beyond the signatures:
 
+- **Navigation during a move.** When `capabilities.experimental.ridx.requestOptions.liveDefinition` is
+  `1`, a client that checks `ridx/status` before navigating can include `textDocument` and `position`
+  from its definition request. If `document.liveDefinition` is present, it contains the LSP `Location`
+  for that position in the current text. Use it only for navigation while the document is unchanged.
+  If absent, follow the usual index readiness checks. A live answer never advances `coveredVersion`.
+  Keep sending document changes for open files and watched-file events for disk edits.
+  The server can recognize a uniquely moved struct, enum or free function with an unchanged signature
+  in ordinary file modules. References during a move can be incomplete. Use `minVersion` when compiler
+  confirmation is required. Rename and safe delete can return `ContentModified` until reindexing finishes.
+
 - **Freshness.** Without `minVersion` a request is answered at once, from the newest index there is, mapped
   through the edits since (right for an editor). With it, the answer comes from an index that compiled at
   least that version of the document, so a tool that edits and then asks never gets a stale answer and

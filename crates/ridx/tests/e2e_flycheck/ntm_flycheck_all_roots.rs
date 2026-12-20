@@ -13,6 +13,68 @@ use std::time::Duration;
 
 use crate::PATH_MUTEX;
 
+/// Hold each of the first two checks while ten newer edits arrive. The child must finish
+/// normally, even when its stdout fills after a newer save superseded its diagnostics.
+#[cfg(unix)]
+#[test]
+fn flycheck_coalesces_each_burst_without_killing_the_running_check() {
+    use ridx::lsp::presentation::flycheck::FlycheckState;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("app");
+    let bin = dir.path().join("bin");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    let cargo = bin.join("cargo");
+    fs::write(&cargo, r#"#!/bin/sh
+set -eu
+version=$(cat version)
+echo "$version" >> starts
+touch "started-$version"
+for n in $(seq 1 500); do
+  if [ -e "release-$version" ]; then break; fi
+  sleep 0.01
+done
+test -e "release-$version"
+head -c 262144 /dev/zero | tr '\000' '\n'
+echo "$version" >> ends
+echo "{\"reason\":\"compiler-message\",\"message\":{\"message\":\"check $version\",\"level\":\"warning\",\"spans\":[{\"file_name\":\"src/lib.rs\",\"is_primary\":true,\"line_start\":1,\"column_start\":1,\"line_end\":1,\"column_end\":2}]}}"
+"#).unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let state = FlycheckState::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    state.set_notifier(move |_, notif| {
+        let _ = tx.send(notif.to_string());
+    });
+    let save = |version| {
+        fs::write(root.join("version"), format!("{version}")).unwrap();
+        let file = root.join("src/lib.rs");
+        fs::write(&file, format!("pub const N: u32 = {version};")).unwrap();
+        assert!(state.mark_saved_for_check(&file));
+        state.trigger_check(&root);
+    };
+    save(0);
+    for first in [0, 10, 20] {
+        let start = std::time::Instant::now();
+        while !root.join(format!("started-{first}")).exists() {
+            assert!(start.elapsed() < Duration::from_secs(6), "missing check {first}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if first != 20 {
+            for v in first + 1..=first + 10 {
+                save(v);
+            }
+        }
+        fs::write(root.join(format!("release-{first}")), "").unwrap();
+    }
+    let result = rx.recv_timeout(Duration::from_secs(8));
+    state.shutdown();
+    assert_eq!(fs::read_to_string(root.join("starts")).unwrap(), "0\n10\n20\n");
+    assert_eq!(fs::read_to_string(root.join("ends")).unwrap(), "0\n10\n20\n");
+    assert!(result.unwrap().contains("check 20"));
+    assert!(rx.try_recv().is_err());
+}
+
 /// Review of a34d8100: the check on start took the first workspace folder only, and a check per folder would have
 /// cancelled the one before. Two independent workspaces are both checked.
 #[test]
