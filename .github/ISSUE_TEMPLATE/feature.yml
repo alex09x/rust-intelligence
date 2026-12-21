@@ -1,0 +1,18 @@
+name: Feature request
+description: Propose a change to the editor, CLI or indexer.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the workflow and where it falls short today.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: What would you like ridx to do?
+      description: A small Rust example, CLI invocation or editor action helps illustrate the expected behavior.
+    validations:
+      required: true

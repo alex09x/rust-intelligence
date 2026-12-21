@@ -38,6 +38,53 @@ Linux, macOS and Windows. Not affiliated with the Rust Project or the Rust Found
 
 ---
 
+## Install
+
+Linux (x86_64, arm64), macOS (Apple Silicon, Intel) and Windows (x86_64), with
+[rustup](https://rustup.rs):
+
+```bash
+curl -fsSL https://rust-intelligence.com/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://rust-intelligence.com/install.ps1 | iex"
+```
+
+From the root of a trusted Cargo workspace, build the index and inspect its crates and record counts.
+
+```bash
+ridx index .
+ridx inspect .
+```
+
+The installer adds Rust 1.100.0, the toolchain `ridx-driver` runs inside (it links to that compiler's
+libraries; your own projects keep any toolchain, ridx runs the index build with the right one), downloads
+the release archive for your platform from GitHub, checks its SHA-256 and puts `ridx` and `ridx-driver`
+into `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows, added to your PATH; `RIDX_INSTALL_DIR` changes
+it, `RIDX_VERSION=v0.3.14` pins a release).
+
+Or from [crates.io](https://crates.io/crates/ridx). Build both binaries with Rust 1.100.0: `ridx-driver` links that
+compiler's own libraries, so it needs `rustc-dev` and these two flags, and `ridx` runs the index build on the
+toolchain it was built with. From a checkout, add `--path crates/ridx` and `--path crates/ridx-driver` instead of
+the crate names.
+
+```bash
+rustup toolchain install 1.100.0 --profile minimal --component rustc-dev,rust-src
+cargo +1.100.0 install ridx
+RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.100.0 install ridx-driver
+```
+
+Then open a Cargo workspace in your editor. With no index yet, `ridx` builds one on first use and reports
+progress to the editor; it reloads the index when the build finishes and reindexes in the background after
+saves. `ridx index .` builds it from the shell (`--all-features`, `--target <triple>` choose the cfg).
+
+If a desktop editor cannot find `ridx`, give it the full path from `which ridx`.
+
+---
+
 ## Why
 
 - **rust-analyzer keeps its own analysis of the whole workspace in memory**: 1.4 GB on serde and
@@ -86,44 +133,6 @@ and recorded per release in [`CHANGELOG.md`](CHANGELOG.md). The full 78-method m
 [`LSP_BENCHMARK_COMPARISON_REPORT.md`](LSP_BENCHMARK_COMPARISON_REPORT.md).
 
 ---
-
-## Install
-
-Linux (x86_64, arm64), macOS (Apple Silicon, Intel) and Windows (x86_64), with
-[rustup](https://rustup.rs):
-
-```bash
-curl -fsSL https://rust-intelligence.com/install.sh | sh
-```
-
-On Windows, in PowerShell:
-
-```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://rust-intelligence.com/install.ps1 | iex"
-```
-
-The installer adds Rust 1.100.0, the toolchain `ridx-driver` runs inside (it links to that compiler's
-libraries; your own projects keep any toolchain, ridx runs the index build with the right one), downloads
-the release archive for your platform from GitHub, checks its SHA-256 and puts `ridx` and `ridx-driver`
-into `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows, added to your PATH; `RIDX_INSTALL_DIR` changes
-it, `RIDX_VERSION=v0.3.14` pins a release).
-
-Or from [crates.io](https://crates.io/crates/ridx). Build both binaries with Rust 1.100.0: `ridx-driver` links that
-compiler's own libraries, so it needs `rustc-dev` and these two flags, and `ridx` runs the index build on the
-toolchain it was built with. From a checkout, add `--path crates/ridx` and `--path crates/ridx-driver` instead of
-the crate names.
-
-```bash
-rustup toolchain install 1.100.0 --profile minimal --component rustc-dev,rust-src
-cargo +1.100.0 install ridx
-RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.100.0 install ridx-driver
-```
-
-Then open a Cargo workspace in your editor. With no index yet, `ridx` builds one on first use and reports
-progress to the editor; it reloads the index when the build finishes and reindexes in the background after
-saves. `ridx index .` builds it from the shell (`--all-features`, `--target <triple>` choose the cfg).
-
-If a desktop editor cannot find `ridx`, give it the full path from `which ridx`.
 
 ## Editors
 
