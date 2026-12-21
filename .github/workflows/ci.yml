@@ -26,6 +26,9 @@ jobs:
   check-and-test:
     name: Format, Clippy & Test
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write # the save step deletes the cache entry it replaces
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,7 +44,7 @@ jobs:
 
       # Mitts builds, checks and tests the workspace; its content-addressed store is the whole build cache.
       - name: Install Mitts and restore its build cache
-        uses: alex09x/mitts@c6be84dc7c4ae65becdc7d0858c74bbcf2fb82fb # v0.5.31
+        uses: alex09x/mitts@v0
 
       - name: Check formatting
         run: mitts fmt --check
@@ -54,7 +57,9 @@ jobs:
 
       - name: Save the Mitts build cache
         if: always()
-        uses: alex09x/mitts/save@c6be84dc7c4ae65becdc7d0858c74bbcf2fb82fb # v0.5.31
+        uses: alex09x/mitts/save@v0
+        with:
+          delete-superseded: 'true'
 
       - name: Set up Python for benchmark harness tests
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
