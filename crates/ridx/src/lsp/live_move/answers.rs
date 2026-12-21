@@ -38,6 +38,12 @@ fn uri(path: &Path) -> String {
     path_to_uri(&path.to_string_lossy())
 }
 
+/// The key `sources` and `hits` keep the document under: its canonical path. A client names it otherwise when the
+/// workspace was opened through a link, and always on Windows (`C:\a.rs` for `\\?\C:\a.rs`): no moved item was found.
+fn source_key(uri: &str) -> PathBuf {
+    ridx_format::canonicalize_cached(Path::new(&uri_to_path(uri)))
+}
+
 impl Moves {
     /// Only this position has a live answer. Diagnostics and edits still need the index.
     pub fn live_definition(&self, msg: &Value) -> Option<Value> {
@@ -49,7 +55,7 @@ impl Moves {
         if self.items.is_empty() || msg["params"].get("minVersion").is_some() {
             return None;
         }
-        let path = PathBuf::from(uri_to_path(msg["params"]["textDocument"]["uri"].as_str()?));
+        let path = source_key(msg["params"]["textDocument"]["uri"].as_str()?);
         let file = self.sources.get(&path)?;
         let at = file.offset(msg)?;
         let mut matches = self.items.iter().filter_map(|m| {
@@ -159,7 +165,7 @@ impl Moves {
 
     fn completions(&self, msg: &Value, result: &mut Value) {
         let Some(u) = msg["params"]["textDocument"]["uri"].as_str() else { return };
-        let path = PathBuf::from(uri_to_path(u));
+        let path = source_key(u);
         let Some(src) = self.sources.get(&path) else { return };
         let Some(at) = src.offset(msg) else { return };
         let before = &src.doc.text[..at];

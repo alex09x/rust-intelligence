@@ -51,7 +51,7 @@ impl SyntheticWorkspaceFixture {
 
     /// LSP URI for the workspace root directory.
     pub fn root_uri(&self) -> String {
-        format!("file://{}", self.workspace_root.display())
+        super::file_uri(&self.workspace_root)
     }
 
     /// Writes the root `Cargo.toml` with `[workspace] members = [...]` sorted alphabetically.
@@ -96,7 +96,7 @@ impl SyntheticWorkspaceFixture {
 
     fn record_source_file(&mut self, crate_name: &str, rel_path: &str, file_path: &Path, content: &str) {
         if let Some(crate_state) = self.crates.get_mut(crate_name) {
-            let uri = format!("file://{}", file_path.display());
+            let uri = super::file_uri(file_path);
             crate_state.files.insert(rel_path.to_string(), content.to_string());
             crate_state.file_uris.insert(rel_path.to_string(), uri);
         }

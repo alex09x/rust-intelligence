@@ -199,6 +199,11 @@ fn publish_workspace_sidecar(
 ) {
     let mut env_map = std::collections::HashMap::new();
     for (k, v) in std::env::vars() {
+        // The jobserver is this run's: on Windows its name is random, and as part of the unit's key it had every unit
+        // look changed on the next run.
+        if k == "CARGO_MAKEFLAGS" {
+            continue;
+        }
         if k.starts_with("CARGO_") || k == "OUT_DIR" || k == "TARGET" || k == "HOST" {
             env_map.insert(k, v);
         }

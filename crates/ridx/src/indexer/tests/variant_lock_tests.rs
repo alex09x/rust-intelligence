@@ -44,7 +44,9 @@ fn test_a_crate_that_fails_after_the_lock_is_rewritten_keeps_its_shard() {
     fs::rename(&published, &stale_dir).unwrap();
     for entry in fs::read_dir(stale_dir.join(".deps")).unwrap().flatten() {
         let text = fs::read_to_string(entry.path()).unwrap();
-        fs::write(entry.path(), text.replace(published.to_str().unwrap(), stale_dir.to_str().unwrap())).unwrap();
+        // As JSON writes the path: a Windows one has its separators escaped.
+        let json = |p: &std::path::Path| serde_json::to_string(p).unwrap().trim_matches('"').to_string();
+        fs::write(entry.path(), text.replace(&json(&published), &json(&stale_dir))).unwrap();
     }
     let manifest = base.join("ridx_manifest.json");
     let mut m: serde_json::Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();

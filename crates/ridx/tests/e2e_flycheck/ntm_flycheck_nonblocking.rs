@@ -124,6 +124,7 @@ fn test_didsave_does_not_block_dispatch_loop_and_hover_responds_immediately() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "the cargo it runs is a shell script")]
 fn test_flycheck_overlapping_workers_race_and_cancel() {
     let _path_lock = PATH_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     use ridx::lsp::presentation::flycheck::FlycheckState;

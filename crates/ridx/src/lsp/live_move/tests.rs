@@ -144,6 +144,21 @@ fn a_closed_source_can_lead_to_the_unannounced_new_file() {
     assert!(f.mr.moves.answers(&f.at(2, 6)));
 }
 
+/// Every request on Windows, where the canonical path is not the one a client names, and a linked workspace elsewhere.
+#[cfg(unix)]
+#[test]
+fn a_document_named_through_a_link_is_the_moved_one() {
+    let mut f = Fixture::new();
+    f.notify();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let link = elsewhere.path().join("linked");
+    std::os::unix::fs::symlink(&f.root, &link).unwrap();
+    let mut q = f.at(1, 6);
+    q["params"]["textDocument"]["uri"] = json!(path_to_uri(link.join("src/a.rs").to_str().unwrap()));
+    assert!(f.mr.moves.answers(&q));
+    assert_eq!(f.mr.moves.live_definition(&q).unwrap()["uri"], path_to_uri(f.to.to_str().unwrap()));
+}
+
 #[test]
 fn a_qualified_use_keeps_the_entire_module_path() {
     let mut f = Fixture::new();

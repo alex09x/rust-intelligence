@@ -19,6 +19,7 @@ use crate::PATH_MUTEX;
 /// the saved text (`unused variable: messy` on its line 2) was mapped onto the reverted text and underlined a
 /// different name. The reverted file was never checked, so it shows nothing; a file left alone keeps its diagnostics.
 #[test]
+#[cfg_attr(windows, ignore = "the cargo it runs is a shell script")]
 fn test_flycheck_drops_diagnostics_of_a_file_changed_during_the_check() {
     let _path_lock = PATH_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     use ridx::lsp::presentation::flycheck::FlycheckState;

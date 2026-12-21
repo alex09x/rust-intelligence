@@ -247,11 +247,12 @@ fn test_parse_lint_with_suggested_replacement() {
 #[test]
 fn test_parse_error_outside_workspace_root() {
     let (root, _, _) = setup_temp_workspace();
+    let drive = if cfg!(windows) { "C:" } else { "" };
     let raw = json!({
         "message": "external crate error",
         "level": "error",
         "spans": [{
-            "file_name": "/cargo/registry/src/dep-1.0.0/src/lib.rs",
+            "file_name": format!("{drive}/cargo/registry/src/dep-1.0.0/src/lib.rs"),
             "line_start": 10,
             "line_end": 10,
             "column_start": 1,
@@ -262,7 +263,8 @@ fn test_parse_error_outside_workspace_root() {
     });
 
     let (uri, diag) = parse_compiler_message(&raw, &root).unwrap();
-    assert!(uri.starts_with("file:///cargo/registry/"));
+    let registry = if cfg!(windows) { "file:///C:/cargo/registry/" } else { "file:///cargo/registry/" };
+    assert!(uri.starts_with(registry), "{uri}");
     assert_eq!(diag["severity"], 1);
     let _ = fs::remove_dir_all(&root);
 }
