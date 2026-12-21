@@ -231,9 +231,9 @@ Das ganze Design, mit dem Aufbau eines Shards und wo jeder Teil im Code liegt:
 Jede Quelldatei bleibt bei höchstens 400 Zeilen.
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+mitts fmt --check
+mitts clippy --workspace --all-targets -- -D warnings
+mitts test --workspace
 ```
 
 ## Zitieren

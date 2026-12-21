@@ -234,9 +234,9 @@ The whole design, with the shard layout and where each part lives in the code:
 Every source file stays at or under 400 lines.
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+mitts fmt --check
+mitts clippy --workspace --all-targets -- -D warnings
+mitts test --workspace
 ```
 
 ## Citing

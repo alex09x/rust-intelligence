@@ -4,6 +4,16 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-21
+
+### Fixed
+- On Windows, an edit no longer sends every reindex through a full Cargo check. ridx ran Cargo from the `\\?\C:\...` form of the workspace path, so the recorded source names lost their package directory and the fast path gave up. Each run also saw every crate as changed, because the unit key contained the name of that run's jobserver.
+- Go to Definition, references and hover follow code you have just moved to another file on Windows. The feature arrived in 0.3.30 and never worked there. On Linux and macOS it also failed when the workspace was opened through a symbolic link.
+- Outgoing calls of a recursive function no longer list the function itself when the client and the index write its path differently.
+
+### Changed
+- Release binaries are built with [Mitts](https://mittsbuild.com). The full test suite now also runs on Windows, macOS and Linux ARM64 after each merge.
+
 ## [0.4.2] - 2026-12-21
 
 ### Changed

@@ -219,9 +219,9 @@ rustc 在每次 `cargo check` 时本来就会解析所有名称、展开所有�
 每个源文件不超过 400 行。
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+mitts fmt --check
+mitts clippy --workspace --all-targets -- -D warnings
+mitts test --workspace
 ```
 
 ## 引用

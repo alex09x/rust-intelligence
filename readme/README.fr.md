@@ -234,9 +234,9 @@ La conception complète, avec la structure d'un shard et l'emplacement de chaque
 Aucun fichier source ne dépasse 400 lignes.
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+mitts fmt --check
+mitts clippy --workspace --all-targets -- -D warnings
+mitts test --workspace
 ```
 
 ## Citer
