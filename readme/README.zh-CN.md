@@ -1,7 +1,7 @@
-<!-- translation-source: 74a38b25ce9d9607c6ef5699f0973707826b5a2d -->
+<!-- translation-source: 53623b96cf1185d67c516682791038172530364e -->
 
 > [!NOTE]
-> 本文是英文 README 在提交 [74a38b2](https://github.com/alex09x/rust-intelligence/blob/74a38b25ce9d9607c6ef5699f0973707826b5a2d/README.md) 时的翻译。权威且最新的版本是[英文 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)。
+> 本文是英文 README 在提交 [53623b9](https://github.com/alex09x/rust-intelligence/blob/53623b96cf1185d67c516682791038172530364e/README.md) 时的翻译。权威且最新的版本是[英文 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)。
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -48,8 +48,7 @@
   Bevy 为 11.0 GB。它重复了 rustc 在每次 `cargo check` 时本来就会做的名称解析、宏展开和类型推断。
 - **被分析的大部分代码是依赖和 std**，没有人会去编辑。`ridx` 每个依赖只索引一次，
   并在本机所有项目和 worktree 之间共享。
-- **正在输入的代码同样可用**：未保存的修改由索引之上的内存覆盖层立即回答；最后一次修改 250 ms 后，被修改的
-  crate 会从缓冲区编译进会话索引，因此引用和重命名也能看到新代码。其中的编译器错误也会被报告。
+- 未保存的更改在内存中处理。指定 `minVersion` 的请求可以触发编译。
 
 ## 测量
 
@@ -73,9 +72,7 @@ inlay 提示，然后在抽样位置请求悬停、跳转到定义、跳转到�
   指其分析结束再加 0.5 s 无消息。
 - **内存**：ridx 的数字包含从磁盘映射的索引页，内核在内存紧张时可以丢弃并重新读取。
   rust-analyzer 的数字是它自己的堆。
-- **编译器运行计入 ridx 的峰值，不计入 rust-analyzer 的**：ridx 为诊断启动 `cargo check`，并在每次编辑后编译
-  被编辑的 crate；本次会话编辑了全部 40 个文件，因此这些进程计入它的峰值，它们在最后一次编辑后几秒内结束。
-  rust-analyzer 只在保存时运行 `cargo check`，而本次会话没有保存任何文件。
+- 本次测量启用了暂停输入后自动编译的模式。 ridx 的内存峰值包括编译器进程。测试期间没有保存文件，因此没有触发 rust-analyzer 的保存检查。
 - rust-analyzer 在每个仓库对 26–31 个请求返回了错误，ridx 一个也没有；错误类型未记录。
   出错的请求计入了延迟数字。
 
@@ -185,20 +182,19 @@ rustc 在每次 `cargo check` 时本来就会解析所有名称、展开所有�
   带 FNV-1a 哈希索引的定义(40 B)、按位置排序并带目标哈希索引的引用(48 B),以及类型、impl、字段和
   泛型表。查找就是在映射页上的一次哈希探测、二分查找或顺序扫描。没人访问的页根本不会被读取,其余的页在内存紧张时
   可由内核换出。
-- **重建是增量且安全的。** 保存后服务器在后台重新索引；如果只有工作区源码变化，它会绕过 Cargo，直接对变化的
+- **重建是增量且安全的。** 服务器将已保存的更改分批处理，在后台更新索引；如果只有工作区源码变化，它会绕过 Cargo，直接对变化的
   crate 调用驱动。有编译错误的 crate 会按所有已解析的内容建立索引；编译器无法推进到这一步的 crate（语法错误）
   保留上一个成功的分片。另一组 features 或另一个目标会在第一个旁边得到自己的变体。
 - **两次构建之间输入的代码**按行映射到已编译的文本上，被修改的代码由一个不依赖编译器的小型前端
   （[`crates/ridx-syntax`](../crates/ridx-syntax)：词法分析、语法分析、名称解析、类型推断）分析，它从索引读取其他所有
-  类型和条目。最后一次修改 250 ms 后，拥有被修改缓冲区的 crate 会从其文本编译进会话索引（不写入任何文件），在下一次
-  构建之前回答引用、重命名和导航。
+  类型和条目。 未保存的更改在内存中处理。指定 `minVersion` 的请求可以触发编译。
 
 完整设计、分片布局以及各部分在代码中的位置:
 [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md)。
 
 ## 已知限制
 
-- **尚未保存的修改。** 导航和补全可以立即识别其他 crate 中的部分修改。停止编辑 250 毫秒后，驱动程序开始编译缓冲区中的代码。在编译完成之前，引用列表可能不完整，尤其是涉及过程宏和复杂 trait 约束时。
+- **尚未保存的修改。** 导航和补全可以立即识别其他 crate 中的部分修改。 设置 `RIDX_SESSION_INDEX=1` 时、停止编辑 250 毫秒后，驱动程序开始编译缓冲区中的代码。在编译完成之前，引用列表可能不完整，尤其是涉及过程宏和复杂 trait 约束时。
 - **只有一种 cfg。** 与 `cargo check` 一样，索引只看到一个目标和一组特性；其他
   `#[cfg]` 或特性下的代码不会被索引。可用 `ridx index --all-features` / `--target` 选择。
 - **预编译二进制文件**覆盖 Linux x86_64 和 arm64、Apple Silicon 与 Intel 上的 macOS，以及 Windows x86_64；

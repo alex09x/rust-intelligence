@@ -18,10 +18,12 @@ pub(super) const ROOT_KEY: &str = "ridxRoot";
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[derive(Clone)]
 pub(super) struct Check {
     pub(super) root: PathBuf,
+    due: Instant,
     /// Zero means cancelled. A newer generation suppresses output but lets Cargo finish.
     pub(super) latest: Arc<AtomicU64>,
 }
@@ -58,9 +60,17 @@ impl FlycheckState {
         self.trigger_checks(vec![workspace_root.to_path_buf()]);
     }
 
+    pub(crate) fn saved_checks(&self, roots: Vec<PathBuf>) {
+        self.enqueue(roots, Instant::now() + Duration::from_secs(2));
+    }
+
     /// An empty queue gives the caller ownership of starting the worker. The worker
     /// removes its last entry and retires under this same lock.
     pub fn trigger_checks(&self, roots: Vec<PathBuf>) {
+        self.enqueue(roots, Instant::now());
+    }
+
+    fn enqueue(&self, roots: Vec<PathBuf>, due: Instant) {
         // `cargo check` runs build scripts and procedural macros: none with `buildScripts: false`.
         if roots.is_empty() || crate::indexer::no_build::enabled() {
             return;
@@ -72,10 +82,11 @@ impl FlycheckState {
             let mut generations = self.root_generation.lock().unwrap_or_else(|e| e.into_inner());
             for root in roots {
                 generations.insert(root.clone(), next);
-                if let Some(check) = pending.iter().find(|c| c.root == root) {
+                if let Some(check) = pending.iter_mut().find(|c| c.root == root) {
+                    check.due = due;
                     check.latest.store(next, Ordering::SeqCst);
                 } else {
-                    pending.push_back(Check { root, latest: Arc::new(AtomicU64::new(next)) });
+                    pending.push_back(Check { root, due, latest: Arc::new(AtomicU64::new(next)) });
                 }
             }
         }
@@ -88,9 +99,23 @@ impl FlycheckState {
         let latest_diagnostics = Arc::clone(&self.latest_diagnostics);
         let notifier = Arc::clone(&self.notifier);
         let queue = Arc::clone(&self.queue);
-        let mut check = pending.front().unwrap().clone();
+        let mut owner = pending.front().unwrap().latest.clone();
         let handle = std::thread::Builder::new().name("flycheck-worker".into()).spawn(move || loop {
+            let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
+            if owner.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            let Some((i, first)) = q.iter().enumerate().min_by_key(|(_, c)| c.due) else { break };
+            let wait = first.due.saturating_duration_since(Instant::now());
+            if !wait.is_zero() {
+                drop(q);
+                std::thread::sleep(wait.min(Duration::from_millis(50)));
+                continue;
+            }
+            q.swap(0, i);
+            let check = q.front().unwrap().clone();
             let my_gen = check.latest.load(Ordering::SeqCst);
+            drop(q);
             if my_gen == 0 {
                 break;
             }
@@ -107,13 +132,15 @@ impl FlycheckState {
             if latest == 0 {
                 break;
             }
-            q.pop_front();
+            let Some(entry) = q.pop_front() else { break };
             if latest != my_gen {
                 // Give other folders a turn even when this one is saved continuously.
-                q.push_back(check);
+                q.push_back(entry);
             }
-            let Some(next) = q.front() else { break };
-            check = next.clone();
+            // Cancel drains the queue and zeroes each ticket. Follow a live
+            // entry so a sleeping worker cannot pick up a replacement queue.
+            let Some(front) = q.front() else { break };
+            owner = front.latest.clone();
         });
 
         if let Ok(h) = handle {

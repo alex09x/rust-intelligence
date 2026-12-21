@@ -45,9 +45,8 @@ Linux, macOS and Windows. Not affiliated with the Rust Project or the Rust Found
   rustc performs anyway on every `cargo check`.
 - **Most of what is analyzed is dependencies and std**, code nobody edits. `ridx` indexes each
   dependency once and shares it between every project and worktree on the machine.
-- **What you are typing still works**: unsaved edits are answered at once from an in-memory overlay on top of
-  the index, and 250 ms after the last edit the edited crates are compiled from the buffers into an index of
-  the session, so references and rename see the new code too, and the compiler's errors in it are reported.
+- **Unsaved edits** live in memory. Pausing while you type no longer starts the compiler.
+  A tool that needs compiler coverage of an edit can request [`minVersion`](docs/integration.md).
 
 ## Measured
 
@@ -75,10 +74,9 @@ the server process is also shown alone.
   for rust-analyzer, the end of its analysis plus 0.5 s without messages.
 - **Memory**: ridx's figure includes index pages mapped from disk, which the kernel can drop under
   pressure and read again. rust-analyzer's is its own heap.
-- **Compiler runs are in ridx's peak, not in rust-analyzer's**: ridx starts `cargo check` for diagnostics
-  and compiles the edited crate after each edit, and the session edits all 40 files, so its peak includes
-  those processes; they end a few seconds after the last edit. rust-analyzer runs `cargo check` only on
-  save, and the session saves nothing.
+- **Compiler runs.** This measurement used eager compilation. The peak includes ridx's diagnostic
+  check and compiler runs for edits across 40 files. The session saved nothing, so rust-analyzer's
+  check on save never ran.
 - rust-analyzer replied with an error to 26–31 requests per repository, ridx to none; the kinds were not
   recorded. Errored requests are included in the latency figures.
 
@@ -194,16 +192,15 @@ keeps those answers instead of computing them again.
   sorted by span (48 B) with a target hash index, and type, impl, field and generic tables. A lookup is a
   hash probe, a binary search or a scan over mapped pages. Pages nobody asks for are never read, and the
   kernel can drop the others under memory pressure.
-- **Rebuilds are incremental and safe.** After a save the server reindexes in the background; when only
+- **Incremental rebuilds.** The server batches saved Rust sources for background indexing. When only
   workspace sources changed, it calls the driver on the changed crates directly, without Cargo. A crate
   with compile errors is indexed from everything that resolved; one the compiler cannot take that far (a
   syntax error) keeps its last good shard. Another feature set or target gets its own variant next to the
   first.
 - **Code typed between builds** is mapped onto the compiled text line by line, and the edited code is
   analyzed by a small compiler-free front end ([`crates/ridx-syntax`](crates/ridx-syntax): lexer, parser,
-  name resolution, type inference) that reads every other type and item from the index. 250 ms after the last edit, the crates owning the
-  edited buffers are compiled from their text into an index of the session (nothing is written to the
-  files), which answers references, rename and navigation until the next build.
+  name resolution, type inference) that reads other types and items from the index. On request, the driver
+  compiles edited buffers into a session index without writing the text to disk.
 
 The whole design, with the shard layout and where each part lives in the code:
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
@@ -211,8 +208,8 @@ The whole design, with the shard layout and where each part lives in the code:
 ## Known limitations
 
 - **Unsaved edits.** Navigation and completion can follow some changes across crates immediately.
-  After 250 ms without edits, the driver starts compiling the buffers. References can be incomplete
-  until the compiler catches up, especially for procedural macros and complex trait bounds.
+  References can be incomplete until compilation, especially for procedural macros and complex trait
+  bounds. Set `RIDX_SESSION_INDEX=1` to compile automatically after 250 ms without edits.
 - **One cfg.** Like `cargo check`, the index sees one target and one feature set; code behind other
   `#[cfg]`s or features is not indexed. Choose them with `ridx index --all-features` / `--target`.
 - **Prebuilt binaries** cover Linux x86_64 and arm64, macOS on Apple Silicon and Intel, and Windows x86_64;

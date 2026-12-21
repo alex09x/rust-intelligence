@@ -90,22 +90,24 @@ The index is built by the compiler from the files on disk. For text that is open
 | The compiler's diagnostics of the unsaved text: every error and lint rustc reports on it, in the buffer's coordinates | available since 0.3.11 |
 | Files not on disk yet: a module an edited buffer includes, a new integration test (`tests/<name>.rs`) compiled as its target, in a package that leaves its tests to Cargo's discovery | next release |
 
-How: once the edited buffers of a workspace have been unchanged for 250 ms, the crates whose own sources
-include them (the driver records each crate's sources) are compiled again by `ridx-driver` from the buffers'
-text (nothing is written to the files) into an index of this session under `target/ridx/sessions/`. Edited
-crates are compiled in dependency order, and one reads the session's metadata of another edited crate it
-uses, when that one compiled. The session index answers in place of the published one until a newer published
-index loads (a save, or `ridx index` run by anyone), or until no buffer is edited any more (all reverted or
-closed); then the published index answers again. Between an edit and that index, answers come from the
-previous one, mapped through the edit; a tool that must not get such an answer asks with `minVersion` (§7).
-Crates that depend on an edited one without being edited keep their saved-text index until the save.
-A buffer whose crate the compiler cannot parse keeps the previous index of that crate and stays uncovered
-(`coveredVersion` does not move, `minVersion` times out) until a text that parses is compiled. While a run
-of `ridx index` holds the published index, no session index is built; the next one starts when it ends.
-The compiler's messages of these compiles are the diagnostics of the session (§5).
-`RIDX_SESSION_INDEX=0` turns it off.
+By default, typing uses the in-memory overlay. If a request needs a version the compiler has
+yet to see, pass `minVersion` (§7). After 250 ms of quiet, the driver compiles the affected
+crates in dependency order from the buffers into `target/ridx/sessions/`. It leaves the files
+on disk alone. The next edit invalidates this snapshot. A parse error can leave the previous
+shard in place, so check `coveredVersion` or handle a timeout. Set `RIDX_SESSION_INDEX=1` for
+automatic compilation after each pause, or `0` to disable session builds even on demand.
 
-Measured from `didChange` to `references` that include the edit (Linux x86_64 build node, release build,
+The server counts distinct saved Rust files per workspace. After two seconds of quiet it
+updates the index if at least 0.5% of the indexed workspace sources changed (round up, minimum
+2 files, maximum 128). Smaller batches wait for 30 seconds of quiet, or 120 seconds in workspaces
+with at least 10,000 files. After five minutes the next available run takes the batch even if
+saves continue. Deletions, build scripts named `build.rs` and manifest changes bypass the delay.
+A closed-file lookup can also force a refresh if the overlay cannot answer it. Pending changes
+remain visible in `ridx/status`. A marker in `target/ridx` tells the next server to catch up if
+this one exits early. Set `RIDX_REINDEX_ON_SAVE=1` for eager indexing or `0` to disable automatic
+indexing, including the first build. Saved-file diagnostics have their own queue.
+
+With eager compilation enabled, the time from `didChange` to `references` that include the edit (Linux x86_64 build node, release build,
 10 edits each): a one-file crate p50 0.36 s, p95 0.36 s; a file of `ridx-format` in this repository's
 workspace (5 packages, 65 indexed crates, its library and unit tests recompiled side by side) p50 3.31 s,
 p95 3.55 s. The time is the compile of the crates owning the buffer: it grows with them, not with the
@@ -115,7 +117,7 @@ workspace.
 
 | `source` | What | When it is published |
 |---|---|---|
-| `rustc` | The compiler's own errors and lints (`code` = the rustc code, e.g. `E0433`, `unused_imports`, `dead_code`) | After a check of the workspace: on `initialized` (every workspace of the session, one after the other; since 0.3.9) and after every save. Ranges are in the coordinates of the file as saved; editors move them through unsaved edits. |
+| `rustc` | Compiler errors and lints such as `E0433` and `unused_imports` | The server checks each workspace at startup and groups saves after two seconds of quiet. Ranges refer to the saved text. Editors move them through unsaved edits. |
 | `rustc` | The same, on the text of a session index (§4): every error and lint the compiler reports on the edited buffers it compiled | When a session index loads, for each buffer it compiled, in the buffer's coordinates with the document's version, in place of the check's for that file while a session has it (saved since or not). Other files, and the files of a crate compiled with `--remap-path-prefix`, keep the check of the saved files. Zed, which moves `rustc` diagnostics through unsaved edits itself, gets them as `ridx` (since 0.3.11). |
 | `ridx` | Errors found in the unsaved text (type mismatches and similar) before the compiler sees it | On `didChange`, for the open buffer. |
 

@@ -115,7 +115,7 @@ pub(crate) fn release_waiting<W: Write>(
     };
     // A pull held while the workspace its file belongs to changed (a nested folder added) has that one compile it now:
     // it is not asked again (review of 775998ea).
-    for msg in gate.waiting.held_diagnostics() {
+    for msg in gate.waiting.version_requests() {
         demand(msg, &cov, mr, &lifecycle.reindex, session, false);
     }
     let (ready, answers) = gate.waiting.release(&cov, cancelled);
@@ -231,14 +231,9 @@ pub(crate) fn intercept<W: Write>(
     Ok(gate.waiting.admit(msg, &cov, deadline))
 }
 
-/// A pull waiting for the diagnostics of a buffer as saved has the sessions compile it: only a compile of its very
-/// text, in its own workspace, says what they are (review of 13eacef0). `again`: a session is due even when the buffer
-/// is wanted there already (a request asking again retries a build that failed); else only when it is not.
+/// A new request can retry a failed build. A held request only renews lost demand.
 fn demand(msg: &Value, cov: &Coverage, mr: &super::MultiRootWorkspace, reindex: &super::reindex::Reindexer, session: &SessionIndexer, again: bool) {
-    if msg["method"] != "textDocument/diagnostic" {
-        return;
-    }
-    let Some((file, _)) = super::fresh::wanted(msg).filter(|(f, _)| cov.ov.get(f).is_some() && (cov.diagnostics)(f) == Readiness::Pending) else { return };
+    let Some(file) = cov.needs_compile(msg) else { return };
     let Some(root) = owning_root(mr, reindex, &file) else { return };
     let file = ridx_format::canonicalize_best_effort(Path::new(&file));
     if again || !session.is_wanted(&root, &file) {

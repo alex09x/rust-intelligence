@@ -1,7 +1,7 @@
-<!-- translation-source: 74a38b25ce9d9607c6ef5699f0973707826b5a2d -->
+<!-- translation-source: 53623b96cf1185d67c516682791038172530364e -->
 
 > [!NOTE]
-> Dies ist eine Übersetzung der englischen README im Commit [74a38b2](https://github.com/alex09x/rust-intelligence/blob/74a38b25ce9d9607c6ef5699f0973707826b5a2d/README.md). Maßgeblich und aktuell ist die [englische README](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Dies ist eine Übersetzung der englischen README im Commit [53623b9](https://github.com/alex09x/rust-intelligence/blob/53623b96cf1185d67c516682791038172530364e/README.md). Maßgeblich und aktuell ist die [englische README](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -50,9 +50,7 @@ Linux, macOS und Windows. Nicht mit dem Rust Project oder der Rust Foundation ve
   rustc bei jedem `cargo check` ohnehin ausführt.
 - **Das meiste Analysierte sind Abhängigkeiten und std**, Code, den niemand bearbeitet. `ridx` indexiert jede
   Abhängigkeit einmal und teilt sie zwischen allen Projekten und Worktrees auf dem Rechner.
-- **Was Sie tippen, funktioniert trotzdem**: Ungespeicherte Änderungen beantwortet sofort eine Schicht im
-  Speicher über dem Index, und 250 ms nach der letzten Änderung werden die geänderten Crates aus den Puffern
-  in einen Index der Sitzung kompiliert, sodass auch Referenzen und Umbenennen den neuen Code sehen. Auch die Fehler des Compilers darin werden gemeldet.
+- Ungespeicherte Änderungen bleiben im Speicher. Eine Anfrage mit `minVersion` kann die Kompilierung auslösen.
 
 ## Gemessen
 
@@ -77,10 +75,7 @@ und Vervollständigung an Stichprobenpositionen sowie eine Bearbeitung. Die Spit
   rust-analyzer das Ende seiner Analyse plus 0.5 s ohne Nachrichten.
 - **Speicher**: Die Zahl von ridx enthält von der Festplatte gemappte Indexseiten, die der Kernel unter Druck
   verwerfen und neu lesen kann. Die von rust-analyzer ist sein eigener Heap.
-- **Compilerläufe stecken in der Spitze von ridx, nicht in der von rust-analyzer**: ridx startet `cargo check` für die
-  Diagnosen und kompiliert nach jeder Bearbeitung das bearbeitete Crate, und die Sitzung bearbeitet alle 40 Dateien,
-  also umfasst seine Spitze diese Prozesse; sie enden wenige Sekunden nach der letzten Bearbeitung. rust-analyzer führt
-  `cargo check` nur beim Speichern aus, und die Sitzung speichert nichts.
+- Bei dieser Messung war die automatische Kompilierung nach Eingabepausen aktiv. Der Speicherhöchstwert von ridx enthält die Compilerprozesse. Da niemand speicherte, lief die Prüfung von rust-analyzer beim Speichern nie.
 - rust-analyzer antwortete auf 26–31 Anfragen je Repository mit einem Fehler, ridx auf keine; die Fehlerarten wurden
   nicht erfasst. Fehlgeschlagene Anfragen sind in den Latenzzahlen enthalten.
 
@@ -197,24 +192,21 @@ rustc löst ohnehin bei jedem `cargo check` jeden Namen auf, expandiert jedes Ma
   Position sortierte Referenzen (48 B) mit Hashindex der Ziele sowie Tabellen für Typen, Impls, Felder und
   Generics. Eine Abfrage ist eine Hash-Probe, eine binäre Suche oder ein Durchlauf über abgebildete Seiten. Seiten, nach
   denen niemand fragt, werden nie gelesen, und die übrigen kann der Kernel bei Speicherdruck verwerfen.
-- **Neubauten sind inkrementell und sicher.** Nach dem Speichern indexiert der Server im Hintergrund neu;
+- **Neubauten sind inkrementell und sicher.** Der Server bündelt gespeicherte Änderungen und aktualisiert den Index im Hintergrund;
   wenn sich nur Quellen des Workspace geändert haben, ruft er den Treiber direkt für die geänderten Crates
   auf, ohne Cargo. Ein Crate mit Kompilierfehlern wird aus allem indexiert, was aufgelöst wurde; eines, das
   der Compiler nicht so weit bringt (ein Syntaxfehler), behält seinen letzten guten Shard. Ein anderer
   Feature-Satz oder ein anderes Target bekommt eine eigene Variante neben der ersten.
 - **Code, der zwischen Builds getippt wird,** wird zeilenweise auf den kompilierten Text abgebildet, und den
   geänderten Code analysiert ein kleines Frontend ohne Compiler ([`crates/ridx-syntax`](../crates/ridx-syntax):
-  Lexer, Parser, Namensauflösung, Typinferenz), das alle anderen Typen und Elemente aus dem Index liest.
-  250 ms nach der letzten Änderung werden die Crates der geänderten Puffer aus ihrem Text in einen Index der
-  Sitzung kompiliert (in die Dateien wird nichts geschrieben); er beantwortet Referenzen, Umbenennen und
-  Navigation bis zum nächsten Build.
+  Lexer, Parser, Namensauflösung, Typinferenz), das alle anderen Typen und Elemente aus dem Index liest. Ungespeicherte Änderungen bleiben im Speicher. Eine Anfrage mit `minVersion` kann die Kompilierung auslösen.
 
 Das ganze Design, mit dem Aufbau eines Shards und wo jeder Teil im Code liegt:
 [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md).
 
 ## Bekannte Einschränkungen
 
-- **Ungespeicherte Änderungen.** Navigation und Vervollständigung berücksichtigen manche Änderungen in anderen Crates sofort. Nach 250 ms ohne Eingabe beginnt der Treiber, die Puffer zu kompilieren. Bis dahin können Verweise fehlen, besonders bei prozeduralen Makros und komplexen Trait-Schranken.
+- **Ungespeicherte Änderungen.** Navigation und Vervollständigung berücksichtigen manche Änderungen in anderen Crates sofort. Mit `RIDX_SESSION_INDEX=1` beginnt der Treiber nach 250 ms ohne Eingabe mit der Kompilierung der Puffer. Bis dahin können Verweise fehlen, besonders bei prozeduralen Makros und komplexen Trait-Schranken.
 - **Ein cfg.** Wie `cargo check` sieht der Index ein Target und einen Feature-Satz; Code hinter anderen
   `#[cfg]`s oder Features wird nicht indexiert. Auswahl mit `ridx index --all-features` / `--target`.
 - **Vorgefertigte Binaries** gibt es für Linux x86_64 und arm64, macOS auf Apple Silicon und Intel sowie
