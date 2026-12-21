@@ -151,6 +151,7 @@ fn test_dependents_of_a_body_edit_are_not_compiled() {
 
     // The first edit after a Cargo index too: the dependents' sidecars record the text of crate_a they read.
     let (b0, c0) = (sidecars("crate_b"), sidecars("crate_c"));
+    assert!(!b0.is_empty() && b0.iter().all(|b| !String::from_utf8_lossy(b).contains("CARGO_MAKEFLAGS")), "a run's jobserver is no input of a unit");
     fs::write(&a_lib, "pub fn target_func() -> i32 {\n    41 + 1\n}\n").unwrap();
     index(Some(pv.base_out_dir.clone()));
     assert_eq!(sidecars("crate_b"), b0, "crate_b not compiled after a body edit");

@@ -24,6 +24,10 @@ on:
       tag:
         description: Existing release tag to build
         required: true
+      build_only:
+        description: Build and smoke-test the binaries, without signing or publishing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -60,13 +64,18 @@ jobs:
           set -euo pipefail
           rustup show active-toolchain || rustup toolchain install
           rustc --version
+      # No cache: what is signed and shipped is compiled in this run. Intel macOS has no prebuilt Mitts, so the action
+      # compiles it there first.
+      - uses: alex09x/mitts@v0
+        with:
+          cache: 'false'
       - name: Build
         run: |
           set -euo pipefail
           # No checkout path in the binaries.
           export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/ridx --remap-path-prefix=$HOME=/home"
           export RIDX_BUILD_DIRTY=false
-          cargo build --release --locked -p ridx -p ridx-driver
+          mitts build --release --locked -p ridx -p ridx-driver
       - name: Smoke test on a small crate
         run: bash tools/release/smoke.sh "$GITHUB_WORKSPACE/target/release"
       - name: LSP session on a small crate
@@ -96,6 +105,7 @@ jobs:
 
   sign-macos:
     needs: build
+    if: ${{ !inputs.build_only }}
     strategy:
       matrix:
         target: [aarch64-apple-darwin, x86_64-apple-darwin]

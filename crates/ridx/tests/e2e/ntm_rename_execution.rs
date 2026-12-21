@@ -134,8 +134,8 @@ fn test_refactor_cross_file_workspace_rename_execution() {
     let overlay_mgr = OverlayManager::new();
     let mut conv = PositionConverter::new();
 
-    let def_uri = format!("file://{}", def_file_str);
-    let caller_uri = format!("file://{}", caller_file_str);
+    let def_uri = ridx::lsp::protocol::path_to_uri(&def_file_str);
+    let caller_uri = ridx::lsp::protocol::path_to_uri(&caller_file_str);
 
     let rename_req = json!({
         "params": {
@@ -265,7 +265,7 @@ fn test_goto_def_and_rename_generic_type_param_t() {
     let ws = WorkspaceIndex::open(&index_path).unwrap();
     let overlay_mgr = OverlayManager::new();
     let mut conv = PositionConverter::new();
-    let def_uri = format!("file://{}", def_file_str);
+    let def_uri = ridx::lsp::protocol::path_to_uri(&def_file_str);
 
     // 1. Verify Goto Definition on `T` at `item: T` (line 0, character 31)
     let goto_req = json!({

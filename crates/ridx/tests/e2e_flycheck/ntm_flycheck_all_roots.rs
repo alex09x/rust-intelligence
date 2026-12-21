@@ -78,6 +78,7 @@ echo "{\"reason\":\"compiler-message\",\"message\":{\"message\":\"check $version
 /// Review of a34d8100: the check on start took the first workspace folder only, and a check per folder would have
 /// cancelled the one before. Two independent workspaces are both checked.
 #[test]
+#[cfg_attr(windows, ignore = "the cargo it runs is a shell script")]
 fn test_flycheck_checks_every_root_one_after_the_other() {
     let _path_lock = PATH_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     use ridx::lsp::presentation::flycheck::FlycheckState;
@@ -125,6 +126,7 @@ exit 0
 /// Review of ca0c1ec7: a save in the first root while the check on start ran there cancelled the batch, and the second
 /// root was never checked.
 #[test]
+#[cfg_attr(windows, ignore = "the cargo it runs is a shell script")]
 fn test_a_save_during_the_checks_on_start_keeps_the_other_roots() {
     let _path_lock = PATH_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     use ridx::lsp::presentation::flycheck::FlycheckState;

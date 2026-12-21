@@ -135,11 +135,13 @@ pub(crate) fn write_source_snapshots(base_out_dir: &Path, variant_out_dir: &Path
         return;
     }
     let mut seen_files = HashSet::new();
+    // The driver records absolute names canonical, which on Windows is not how `work_dir` is written (`\\?\C:\w`).
+    let canonical_root = ridx_format::canonicalize_best_effort(work_dir);
     for (file, recorded) in recorded {
         let path = Path::new(&file);
         // A file is done once one sidecar's hash matched it: an older sidecar left in `.deps` for the same file
         // records a hash from before the edit.
-        if !path.is_absolute() || !path.starts_with(work_dir) || seen_files.contains(&file) {
+        if !path.is_absolute() || !(path.starts_with(work_dir) || path.starts_with(&canonical_root)) || seen_files.contains(&file) {
             continue;
         }
         let Ok(bytes) = fs::read(path) else { continue };

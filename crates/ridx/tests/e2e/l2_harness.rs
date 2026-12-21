@@ -90,7 +90,7 @@ pub fn ensure_fresh_driver() -> PathBuf {
                 eprintln!("[ridx-l2-harness] Compiled ridx-driver with {}", String::from_utf8_lossy(&v.stdout).trim());
             }
 
-            let bin = target_dir.join("debug/ridx-driver");
+            let bin = target_dir.join("debug").join(format!("ridx-driver{}", std::env::consts::EXE_SUFFIX));
             assert!(bin.is_file(), "ridx-driver binary not found at {:?}", bin);
             bin
         })

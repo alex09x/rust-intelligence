@@ -1,0 +1,2 @@
+# The tests look for text of the fixtures with LF line ends; Git for Windows checks files out with CRLF.
+crates/ridx/tests/fixtures/** text=auto eol=lf

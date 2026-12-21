@@ -48,7 +48,7 @@ impl OverlayLifecycleFixture {
         fs::create_dir_all(&target_dir)?;
         let index_path = target_dir.join(format!("{}.ridx", crate_name));
 
-        let uri = format!("file://{}", file_path.display());
+        let uri = super::file_uri(&file_path);
 
         let mut fixture =
             Self { _temp_dir: temp_dir, crate_name: crate_name.to_string(), file_path, index_path, uri, version: 0, disk_content: base_code.to_string(), overlay_content: None };

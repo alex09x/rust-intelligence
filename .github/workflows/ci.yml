@@ -14,6 +14,7 @@ on:
     tags: ["v[0-9]*"]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -71,3 +72,51 @@ jobs:
 
       - name: Run benchmark harness unit tests
         run: pytest -q bench/
+
+  # The other platforms a release ships that have a prebuilt Mitts (Intel macOS has none). After a merge only: a pull
+  # request would wait for macOS runners.
+  platforms:
+    name: Tests (${{ matrix.os }})
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04-arm, macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: write # the save step deletes the cache entry it replaces
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain pinned in rust-toolchain.toml
+        run: |
+          set -euo pipefail
+          rustup show active-toolchain || rustup toolchain install
+          rustc -vV
+
+      - name: Install Mitts and restore its build cache
+        uses: alex09x/mitts@v0
+
+      # The tests of ridx-driver load rustc_driver.dll. Mitts puts the sysroot's `lib` on PATH, where Windows keeps none.
+      - name: Compiler DLLs on PATH
+        if: runner.os == 'Windows'
+        run: cygpath -w "$(rustc --print sysroot)/bin" >> "$GITHUB_PATH"
+
+      - name: Build the driver the end-to-end tests run
+        run: mitts build --locked -p ridx-driver
+
+      - name: Run workspace unit and integration tests
+        run: mitts test --workspace --locked --no-fail-fast
+
+      - name: Save the Mitts build cache
+        if: always()
+        uses: alex09x/mitts/save@v0
+        with:
+          delete-superseded: 'true'

@@ -15,9 +15,10 @@ use crate::lsp::error::LspResult;
 use crate::lsp::params::text_document_opt_position;
 use crate::lsp::protocol::{lsp_symbol_kind, path_to_uri, uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
-use ridx_format::{DefKind, WorkspaceIndex};
+use ridx_format::{canonicalize_cached, DefKind, WorkspaceIndex};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 
 #[cfg(test)]
 pub(crate) use super::scan::is_call_site;
@@ -304,7 +305,8 @@ pub fn handle_call_hierarchy_outgoing_calls(msg: &Value, workspace: Option<&Work
 
                     if let Some(def) = ws.find_definition_at(&file, line_num, col_1based) {
                         if matches!(def.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Variant | DefKind::VariantCtor) {
-                            if def.file == file && def.start_line == start_line && line_num == start_line {
+                            let same_file = || def.file == file || canonicalize_cached(&def.resolved_path()) == canonicalize_cached(Path::new(&file));
+                            if def.start_line == start_line && line_num == start_line && same_file() {
                                 continue;
                             }
                             let target_path = def.resolved_path();

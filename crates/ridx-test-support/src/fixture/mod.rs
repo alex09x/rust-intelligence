@@ -252,8 +252,23 @@ impl FixtureIndexBuilder {
         for t in &self.types_list {
             writer.add_type(t.clone());
         }
-        let mut file = fs::File::create(out_path).expect("Failed to create fixture file");
+        // Beside the index and renamed over it: Windows refuses a write into a file a test has mapped.
+        let tmp = out_path.with_extension("ridx.tmp");
+        let mut file = fs::File::create(&tmp).expect("Failed to create fixture file");
         writer.write_to(&mut file).expect("Failed to write fixture .ridx file");
+        drop(file);
+        fs::rename(&tmp, out_path).expect("Failed to publish fixture .ridx file");
+    }
+}
+
+/// The file URI of an absolute path, as the server names it: `file:///C:/a/b.rs` for the canonical `\\?\C:\a\b.rs`.
+pub fn file_uri(path: &Path) -> String {
+    let text = path.display().to_string();
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    if cfg!(windows) {
+        format!("file:///{}", text.replace('\\', "/"))
+    } else {
+        format!("file://{text}")
     }
 }
 

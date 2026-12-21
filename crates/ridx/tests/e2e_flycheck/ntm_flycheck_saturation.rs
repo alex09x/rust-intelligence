@@ -59,6 +59,7 @@ impl std::io::BufRead for PipeReader {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "the cargo it runs is a shell script")]
 fn test_flycheck_diagnostics_delivered_under_queue_saturation() {
     let _path_lock = PATH_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let pid = std::process::id();

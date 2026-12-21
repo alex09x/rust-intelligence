@@ -19,13 +19,15 @@ use crate::PATH_MUTEX;
 /// the saved text (`unused variable: messy` on its line 2) was mapped onto the reverted text and underlined a
 /// different name. The reverted file was never checked, so it shows nothing; a file left alone keeps its diagnostics.
 #[test]
+#[cfg_attr(windows, ignore = "the cargo it runs is a shell script")]
 fn test_flycheck_drops_diagnostics_of_a_file_changed_during_the_check() {
     let _path_lock = PATH_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     use ridx::lsp::presentation::flycheck::FlycheckState;
     use ridx::lsp::protocol::path_to_uri;
     use std::sync::{Arc, Mutex};
 
-    let tmp = std::env::temp_dir().join(format!("test_flycheck_changed_{}", std::process::id()));
+    // Canonical, as diagnostics are keyed: macOS keeps its temporary directory behind a link (`/var` -> `/private/var`).
+    let tmp = std::env::temp_dir().canonicalize().unwrap().join(format!("test_flycheck_changed_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     let (bin_dir, ws_dir) = (tmp.join("bin"), tmp.join("workspace"));
     let src_dir = ws_dir.join("src");

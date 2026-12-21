@@ -39,11 +39,13 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
         if path.file_name().and_then(|s| s.to_str()) != Some("Cargo.toml") {
             return Err(format!("target path {:?} is a file but not a Cargo.toml manifest.", path));
         }
-        let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let canon = super::driver::canonical(&path).unwrap_or_else(|| path.to_path_buf());
         let dir = canon.parent().unwrap_or_else(|| Path::new("/")).to_path_buf();
         (dir, canon)
     } else if path.is_dir() {
-        let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        // Without Windows' `\\?\`: run in such a directory, Cargo names the members' sources by absolute paths, the
+        // driver then records `src\lib.rs` with no package before it, and each run of the fast path went to Cargo.
+        let canon = super::driver::canonical(&path).unwrap_or_else(|| path.to_path_buf());
         let manifest = canon.join("Cargo.toml");
         if !manifest.is_file() {
             return Err(format!("no Cargo.toml found in directory {:?}.", path));

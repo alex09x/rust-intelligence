@@ -46,7 +46,7 @@ impl MacroAndTraitHierarchyFixture {
         fs::create_dir_all(&target_dir)?;
         let index_path = target_dir.join(format!("{}.ridx", crate_name));
 
-        let uri = format!("file://{}", file_path.display());
+        let uri = super::file_uri(&file_path);
 
         Ok(Self {
             _temp_dir: temp_dir,
