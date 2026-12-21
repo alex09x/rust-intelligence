@@ -1,7 +1,7 @@
-<!-- translation-source: 53623b96cf1185d67c516682791038172530364e -->
+<!-- translation-source: 1a739b2f80635b3ff82f2fd248c136ff3c48ac28 -->
 
 > [!NOTE]
-> 이 문서는 커밋 [53623b9](https://github.com/alex09x/rust-intelligence/blob/53623b96cf1185d67c516682791038172530364e/README.md) 시점의 영어 README 번역입니다. 공식적이고 가장 최신인 버전은 [영어 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)입니다.
+> 이 문서는 커밋 [1a739b2](https://github.com/alex09x/rust-intelligence/blob/1a739b2f80635b3ff82f2fd248c136ff3c48ac28/README.md) 시점의 영어 README 번역입니다. 공식적이고 가장 최신인 버전은 [영어 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)입니다.
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -40,6 +40,53 @@
 이름 바꾸기를 사용할 수 있습니다.
 
 Linux, macOS, Windows를 지원합니다. Rust Project 및 Rust Foundation과 무관합니다.
+
+---
+
+## 설치
+
+Linux(x86_64, arm64), macOS(Apple Silicon, Intel), Windows(x86_64)에서
+[rustup](https://rustup.rs)이 필요합니다:
+
+```bash
+curl -fsSL https://rust-intelligence.com/install.sh | sh
+```
+
+Windows에서는 PowerShell에서:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://rust-intelligence.com/install.ps1 | iex"
+```
+
+신뢰할 수 있는 Cargo 작업 공간의 루트에서 인덱스를 만들고 크레이트와 레코드 수를 확인하세요.
+
+```bash
+ridx index .
+ridx inspect .
+```
+
+설치 스크립트는 Rust 1.100.0(`ridx-driver`가 그 안에서 실행되는 툴체인으로, 해당 컴파일러의 라이브러리에
+링크됩니다. 여러분의 프로젝트는 어떤 툴체인을 써도 되며, ridx가 올바른 툴체인으로 인덱스를 빌드합니다)을
+추가하고, GitHub에서 플랫폼용 릴리스 아카이브를 받아 SHA-256을 확인한 뒤 `ridx`와 `ridx-driver`를
+`~/.local/bin`에 둡니다(Windows에서는 `%USERPROFILE%\.local\bin`에 두고 PATH에 추가합니다.
+`RIDX_INSTALL_DIR`로 변경, `RIDX_VERSION=v0.3.14`로 릴리스 고정).
+
+또는 [crates.io](https://crates.io/crates/ridx)에서 설치합니다. 두 바이너리 모두 Rust 1.100.0로 빌드하세요. `ridx-driver`는
+그 컴파일러 자체의 라이브러리에 링크되므로 `rustc-dev`와 아래 두 플래그가 필요하고, `ridx`는 자신을 빌드한
+툴체인으로 인덱스를 만듭니다. 저장소를 체크아웃했다면 크레이트 이름 대신 `--path crates/ridx`와
+`--path crates/ridx-driver`를 쓰세요.
+
+```bash
+rustup toolchain install 1.100.0 --profile minimal --component rustc-dev,rust-src
+cargo +1.100.0 install ridx
+RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.100.0 install ridx-driver
+```
+
+그다음 에디터에서 Cargo 워크스페이스를 엽니다. 아직 인덱스가 없으면 `ridx`가 처음 사용할 때 만들고 진행 상황을
+에디터에 표시합니다. 빌드가 끝나면 인덱스를 다시 불러오고, 저장 후에는 백그라운드에서 다시 인덱싱합니다.
+셸에서는 `ridx index .`로 만듭니다(`--all-features`, `--target <triple>`로 cfg 선택).
+
+데스크톱 에디터가 `ridx`를 찾지 못하면 `which ridx`가 알려 주는 전체 경로를 지정하세요.
 
 ---
 
@@ -84,44 +131,6 @@ LSP 메서드별로 rust-analyzer와 답이 일치하는 정도는 [`bench/`](..
 [`LSP_BENCHMARK_COMPARISON_REPORT.md`](../LSP_BENCHMARK_COMPARISON_REPORT.md)에 있습니다.
 
 ---
-
-## 설치
-
-Linux(x86_64, arm64), macOS(Apple Silicon, Intel), Windows(x86_64)에서
-[rustup](https://rustup.rs)이 필요합니다:
-
-```bash
-curl -fsSL https://rust-intelligence.com/install.sh | sh
-```
-
-Windows에서는 PowerShell에서:
-
-```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://rust-intelligence.com/install.ps1 | iex"
-```
-
-설치 스크립트는 Rust 1.100.0(`ridx-driver`가 그 안에서 실행되는 툴체인으로, 해당 컴파일러의 라이브러리에
-링크됩니다. 여러분의 프로젝트는 어떤 툴체인을 써도 되며, ridx가 올바른 툴체인으로 인덱스를 빌드합니다)을
-추가하고, GitHub에서 플랫폼용 릴리스 아카이브를 받아 SHA-256을 확인한 뒤 `ridx`와 `ridx-driver`를
-`~/.local/bin`에 둡니다(Windows에서는 `%USERPROFILE%\.local\bin`에 두고 PATH에 추가합니다.
-`RIDX_INSTALL_DIR`로 변경, `RIDX_VERSION=v0.3.14`로 릴리스 고정).
-
-또는 [crates.io](https://crates.io/crates/ridx)에서 설치합니다. 두 바이너리 모두 Rust 1.100.0로 빌드하세요. `ridx-driver`는
-그 컴파일러 자체의 라이브러리에 링크되므로 `rustc-dev`와 아래 두 플래그가 필요하고, `ridx`는 자신을 빌드한
-툴체인으로 인덱스를 만듭니다. 저장소를 체크아웃했다면 크레이트 이름 대신 `--path crates/ridx`와
-`--path crates/ridx-driver`를 쓰세요.
-
-```bash
-rustup toolchain install 1.100.0 --profile minimal --component rustc-dev,rust-src
-cargo +1.100.0 install ridx
-RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.100.0 install ridx-driver
-```
-
-그다음 에디터에서 Cargo 워크스페이스를 엽니다. 아직 인덱스가 없으면 `ridx`가 처음 사용할 때 만들고 진행 상황을
-에디터에 표시합니다. 빌드가 끝나면 인덱스를 다시 불러오고, 저장 후에는 백그라운드에서 다시 인덱싱합니다.
-셸에서는 `ridx index .`로 만듭니다(`--all-features`, `--target <triple>`로 cfg 선택).
-
-데스크톱 에디터가 `ridx`를 찾지 못하면 `which ridx`가 알려 주는 전체 경로를 지정하세요.
 
 ## 에디터
 

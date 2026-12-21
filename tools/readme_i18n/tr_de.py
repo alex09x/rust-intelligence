@@ -7,6 +7,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
 T = {
+    "quickstart": "Im Stammverzeichnis eines vertrauenswürdigen Cargo-Workspace den Index erstellen und die Crates und Eintragszahlen prüfen.",
     "note": "Dies ist eine Übersetzung der englischen README im Commit [{short}]({src}). Maßgeblich und aktuell ist die [englische README]({main}).",
     "tagline": "Rust-Code-Intelligenz ohne zweiten Compiler im Speicher.",
     "subtitle": "Ein Language Server für Rust, der mit dem antwortet, was rustc bereits berechnet hat.",

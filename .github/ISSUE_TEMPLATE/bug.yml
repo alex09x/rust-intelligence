@@ -1,0 +1,30 @@
+name: Bug report
+description: Report an incorrect answer, a crash or a performance problem.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please [report security issues privately](https://github.com/alex09x/rust-intelligence/security/advisories/new).
+        Remove secrets, local paths and private source from examples and logs.
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include ridx --version, rustc -Vv, OS, architecture and editor or CLI.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How can we reproduce it?
+      description: Include a small public example, the command or cursor position, and any features or target flags. Was the file saved?
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did you expect and what happened?
+      description: For slow requests, include timings and whether the index was already built.
+    validations:
+      required: true

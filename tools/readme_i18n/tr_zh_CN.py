@@ -7,6 +7,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
 T = {
+    "quickstart": "在可信的 Cargo 工作区根目录下构建索引，查看 crate 和记录数量。",
     "note": "本文是英文 README 在提交 [{short}]({src}) 时的翻译。权威且最新的版本是[英文 README]({main})。",
     "tagline": "无需在内存中再放一个编译器的 Rust 代码智能。",
     "subtitle": "一个 Rust 语言服务器，直接使用 rustc 已经算出的结果来回答。",

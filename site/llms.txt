@@ -1,0 +1,21 @@
+# Rust Intelligence (ridx)
+
+> ridx is a Rust language server and command-line tool. Its compiler driver records definitions, references and types in a disk index. The editor also uses in-memory changes between builds.
+
+Use the CLI and driver from the same release. Run `ridx index .` from a trusted Cargo workspace, then `ridx inspect .` to see what the index contains. An editor can answer from unsaved text before the compiler has checked it. A client that requires compiler coverage can request `minVersion`.
+
+## Getting started
+
+- [Installation](https://github.com/alex09x/rust-intelligence#install)
+- [Editor setup](https://github.com/alex09x/rust-intelligence#editors)
+- [CLI examples](https://github.com/alex09x/rust-intelligence#from-the-shell)
+- [Latest release](https://github.com/alex09x/rust-intelligence/releases/latest)
+
+## Integration
+
+- [Architecture](https://rust-intelligence.com/docs.html)
+- [Lifecycle and readiness](https://github.com/alex09x/rust-intelligence/blob/main/docs/integration.md#2-lifecycle-and-readiness)
+- [Unsaved buffers](https://github.com/alex09x/rust-intelligence/blob/main/docs/integration.md#4-unsaved-text)
+- [Build scripts and procedural macros](https://github.com/alex09x/rust-intelligence/blob/main/docs/integration.md#9-running-untrusted-code-build-scripts-and-proc-macros)
+- [Known limitations](https://github.com/alex09x/rust-intelligence#known-limitations)
+- [Security reports](https://github.com/alex09x/rust-intelligence/blob/main/SECURITY.md)

@@ -19,7 +19,7 @@ from pathlib import Path
 REPO = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]
 HERE = Path(__file__).parent
 FENCES = re.findall(r"^```[^\n]*\n.*?^```[ \t]*$", (REPO / "README.md").read_text(), re.MULTILINE | re.DOTALL)
-assert len(FENCES) == 6, len(FENCES)
+assert len(FENCES) == 7, len(FENCES)
 SHA = subprocess.check_output(["git", "-C", str(REPO), "log", "-1", "--format=%H", "--", "README.md"], text=True).strip()
 BASE = "https://github.com/alex09x/rust-intelligence/blob/main/"
 ARCH_IMG = ('<p align="center"><img src="../site/assets/architecture.svg" width="900" alt="How ridx works: at build time cargo check '
@@ -72,6 +72,32 @@ def render(code, t):
 
 ---
 
+## {t['h_install']}
+
+{t['install_platforms']}{c}
+
+{fence(0)}
+
+{o}{t['install_windows']}{c}
+
+{fence(1)}
+
+{o}{t['quickstart']}{c}
+
+{fence(2)}
+
+{o}{t['install_explain']}
+
+{t['install_source']}{c}
+
+{fence(3)}
+
+{o}{t['install_then']}
+
+{t['install_path']}
+
+---
+
 ## {t['h_why']}
 
 - {t['why1']}
@@ -100,26 +126,6 @@ def render(code, t):
 
 ---
 
-## {t['h_install']}
-
-{t['install_platforms']}{c}
-
-{fence(0)}
-
-{o}{t['install_windows']}{c}
-
-{fence(1)}
-
-{o}{t['install_explain']}
-
-{t['install_source']}{c}
-
-{fence(2)}
-
-{o}{t['install_then']}
-
-{t['install_path']}
-
 ## {t['h_editors']}
 
 {t['editors']}
@@ -131,7 +137,7 @@ def render(code, t):
 
 ## {t['h_shell']}{c}
 
-{fence(3)}
+{fence(4)}
 
 {o}---
 
@@ -169,13 +175,13 @@ def render(code, t):
 
 {t['dev']}{c}
 
-{fence(4)}
+{fence(5)}
 
 {o}## {t['h_cite']}
 
 {t['cite']}{c}
 
-{fence(5)}
+{fence(6)}
 
 {o}## {t['h_license']}
 

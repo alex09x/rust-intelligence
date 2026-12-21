@@ -1,7 +1,7 @@
-<!-- translation-source: 53623b96cf1185d67c516682791038172530364e -->
+<!-- translation-source: 1a739b2f80635b3ff82f2fd248c136ff3c48ac28 -->
 
 > [!NOTE]
-> هذه ترجمة لملف README الإنجليزي عند الإيداع [53623b9](https://github.com/alex09x/rust-intelligence/blob/53623b96cf1185d67c516682791038172530364e/README.md). النسخة المرجعية والأحدث هي [ملف README باللغة الإنجليزية](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> هذه ترجمة لملف README الإنجليزي عند الإيداع [1a739b2](https://github.com/alex09x/rust-intelligence/blob/1a739b2f80635b3ff82f2fd248c136ff3c48ac28/README.md). النسخة المرجعية والأحدث هي [ملف README باللغة الإنجليزية](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -42,6 +42,81 @@
 مترجم ثانٍ مقيم في الذاكرة.
 
 يعمل على Linux وmacOS وWindows. لا ينتمي إلى Rust Project ولا إلى Rust Foundation.
+
+---
+
+## التثبيت
+
+على Linux ‏(x86_64، arm64) وmacOS ‏(Apple Silicon، Intel) وWindows ‏(x86_64)، مع
+[rustup](https://rustup.rs):
+
+</div>
+
+<div dir="ltr">
+
+```bash
+curl -fsSL https://rust-intelligence.com/install.sh | sh
+```
+
+</div>
+
+<div dir="rtl">
+
+على Windows، في PowerShell:
+
+</div>
+
+<div dir="ltr">
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://rust-intelligence.com/install.ps1 | iex"
+```
+
+</div>
+
+<div dir="rtl">
+
+من جذر مساحة عمل Cargo موثوقة، أنشئ الفهرس ثم تحقّق من الحزم وعدد السجلات.
+
+</div>
+
+<div dir="ltr">
+
+```bash
+ridx index .
+ridx inspect .
+```
+
+</div>
+
+<div dir="rtl">
+
+يضيف المثبّت Rust 1.100.0، وهي سلسلة الأدوات التي يعمل داخلها `ridx-driver` (يرتبط بمكتبات ذلك المترجم؛ تحتفظ
+مشاريعك بأي سلسلة أدوات، ويبني ridx الفهرس بالسلسلة الصحيحة)، وينزّل من GitHub أرشيف الإصدار لمنصتك، ويتحقق من
+SHA-256 الخاص به، ويضع `ridx` و`ridx-driver` في `~/.local/bin` (وعلى Windows في `%USERPROFILE%\.local\bin`
+ويضيفه إلى PATH؛ يغيّره `RIDX_INSTALL_DIR`، ويثبّت `RIDX_VERSION=v0.3.14` إصدارًا محددًا).
+
+أو من [crates.io](https://crates.io/crates/ridx). ابنِ الملفين التنفيذيين بـ Rust 1.100.0: يرتبط `ridx-driver` بمكتبات ذلك المترجم نفسه، لذا يحتاج إلى `rustc-dev` وإلى هذين الخيارين، ويشغّل `ridx` بناء الفهرس بسلسلة الأدوات التي بُني بها. من نسخة مستنسخة من المستودع، استخدم `--path crates/ridx` و`--path crates/ridx-driver` بدل اسمي الحزمتين.
+
+</div>
+
+<div dir="ltr">
+
+```bash
+rustup toolchain install 1.100.0 --profile minimal --component rustc-dev,rust-src
+cargo +1.100.0 install ridx
+RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.100.0 install ridx-driver
+```
+
+</div>
+
+<div dir="rtl">
+
+ثم افتح مساحة عمل Cargo في محرّرك. إن لم يكن هناك فهرس بعد، يبنيه `ridx` عند أول استخدام ويعرض التقدّم في
+المحرّر؛ ويعيد تحميل الفهرس عند انتهاء البناء ويعيد الفهرسة في الخلفية بعد الحفظ. يبنيه `ridx index .` من الطرفية
+(`--all-features` و`--target <triple>` يختاران cfg).
+
+إذا لم يعثر محرّر سطح المكتب على `ridx`، فأعطه المسار الكامل الذي يعيده `which ridx`.
 
 ---
 
@@ -87,64 +162,6 @@
 [`LSP_BENCHMARK_COMPARISON_REPORT.md`](../LSP_BENCHMARK_COMPARISON_REPORT.md).
 
 ---
-
-## التثبيت
-
-على Linux ‏(x86_64، arm64) وmacOS ‏(Apple Silicon، Intel) وWindows ‏(x86_64)، مع
-[rustup](https://rustup.rs):
-
-</div>
-
-<div dir="ltr">
-
-```bash
-curl -fsSL https://rust-intelligence.com/install.sh | sh
-```
-
-</div>
-
-<div dir="rtl">
-
-على Windows، في PowerShell:
-
-</div>
-
-<div dir="ltr">
-
-```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://rust-intelligence.com/install.ps1 | iex"
-```
-
-</div>
-
-<div dir="rtl">
-
-يضيف المثبّت Rust 1.100.0، وهي سلسلة الأدوات التي يعمل داخلها `ridx-driver` (يرتبط بمكتبات ذلك المترجم؛ تحتفظ
-مشاريعك بأي سلسلة أدوات، ويبني ridx الفهرس بالسلسلة الصحيحة)، وينزّل من GitHub أرشيف الإصدار لمنصتك، ويتحقق من
-SHA-256 الخاص به، ويضع `ridx` و`ridx-driver` في `~/.local/bin` (وعلى Windows في `%USERPROFILE%\.local\bin`
-ويضيفه إلى PATH؛ يغيّره `RIDX_INSTALL_DIR`، ويثبّت `RIDX_VERSION=v0.3.14` إصدارًا محددًا).
-
-أو من [crates.io](https://crates.io/crates/ridx). ابنِ الملفين التنفيذيين بـ Rust 1.100.0: يرتبط `ridx-driver` بمكتبات ذلك المترجم نفسه، لذا يحتاج إلى `rustc-dev` وإلى هذين الخيارين، ويشغّل `ridx` بناء الفهرس بسلسلة الأدوات التي بُني بها. من نسخة مستنسخة من المستودع، استخدم `--path crates/ridx` و`--path crates/ridx-driver` بدل اسمي الحزمتين.
-
-</div>
-
-<div dir="ltr">
-
-```bash
-rustup toolchain install 1.100.0 --profile minimal --component rustc-dev,rust-src
-cargo +1.100.0 install ridx
-RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.100.0 install ridx-driver
-```
-
-</div>
-
-<div dir="rtl">
-
-ثم افتح مساحة عمل Cargo في محرّرك. إن لم يكن هناك فهرس بعد، يبنيه `ridx` عند أول استخدام ويعرض التقدّم في
-المحرّر؛ ويعيد تحميل الفهرس عند انتهاء البناء ويعيد الفهرسة في الخلفية بعد الحفظ. يبنيه `ridx index .` من الطرفية
-(`--all-features` و`--target <triple>` يختاران cfg).
-
-إذا لم يعثر محرّر سطح المكتب على `ridx`، فأعطه المسار الكامل الذي يعيده `which ridx`.
 
 ## المحرّرات
 

@@ -7,6 +7,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
 T = {
+    "quickstart": "Na raiz de um workspace Cargo de confiança, crie o índice e confira os crates e a contagem de registros.",
     "note": "Esta é uma tradução do README em inglês no commit [{short}]({src}). A versão canônica e mais atual é o [README em inglês]({main}).",
     "tagline": "Inteligência de código Rust sem um segundo compilador na memória.",
     "subtitle": "Um servidor de linguagem para Rust que responde com o que o rustc já calculou.",
