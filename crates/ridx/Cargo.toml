@@ -26,4 +26,4 @@ protobuf = "3"
 [dev-dependencies]
 ridx-test-support = { path = "../ridx-test-support" }
 tempfile = "3"
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }
