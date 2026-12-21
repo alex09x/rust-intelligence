@@ -26,7 +26,8 @@ fn test_flycheck_drops_diagnostics_of_a_file_changed_during_the_check() {
     use ridx::lsp::protocol::path_to_uri;
     use std::sync::{Arc, Mutex};
 
-    let tmp = std::env::temp_dir().join(format!("test_flycheck_changed_{}", std::process::id()));
+    // Canonical, as diagnostics are keyed: macOS keeps its temporary directory behind a link (`/var` -> `/private/var`).
+    let tmp = std::env::temp_dir().canonicalize().unwrap().join(format!("test_flycheck_changed_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     let (bin_dir, ws_dir) = (tmp.join("bin"), tmp.join("workspace"));
     let src_dir = ws_dir.join("src");
