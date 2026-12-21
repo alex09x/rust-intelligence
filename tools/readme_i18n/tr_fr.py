@@ -7,6 +7,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
 T = {
+    "quickstart": "À la racine d’un espace de travail Cargo de confiance, créez l’index et vérifiez les crates et le nombre d’entrées.",
     "note": "Ceci est une traduction du README anglais au commit [{short}]({src}). La version de référence, et la plus à jour, est le [README en anglais]({main}).",
     "tagline": "L'intelligence de code Rust sans second compilateur en mémoire.",
     "subtitle": "Un serveur de langage pour Rust qui répond avec ce que rustc a déjà calculé.",

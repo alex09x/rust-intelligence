@@ -1,7 +1,7 @@
-<!-- translation-source: 53623b96cf1185d67c516682791038172530364e -->
+<!-- translation-source: 1a739b2f80635b3ff82f2fd248c136ff3c48ac28 -->
 
 > [!NOTE]
-> Esta es una traducción del README en inglés en el commit [53623b9](https://github.com/alex09x/rust-intelligence/blob/53623b96cf1185d67c516682791038172530364e/README.md). La versión canónica y más actualizada es el [README en inglés](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Esta es una traducción del README en inglés en el commit [1a739b2](https://github.com/alex09x/rust-intelligence/blob/1a739b2f80635b3ff82f2fd248c136ff3c48ac28/README.md). La versión canónica y más actualizada es el [README en inglés](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -40,6 +40,54 @@ y lee ese índice directamente del disco. Tu editor obtiene navegación, hover, 
 renombrado sin un segundo compilador residente en memoria.
 
 Linux, macOS y Windows. Sin afiliación con el Rust Project ni con la Rust Foundation.
+
+---
+
+## Instalación
+
+Linux (x86_64, arm64), macOS (Apple Silicon, Intel) y Windows (x86_64), con
+[rustup](https://rustup.rs):
+
+```bash
+curl -fsSL https://rust-intelligence.com/install.sh | sh
+```
+
+En Windows, en PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://rust-intelligence.com/install.ps1 | iex"
+```
+
+En la raíz de un espacio de trabajo de Cargo de confianza, crea el índice y comprueba los crates y el número de registros.
+
+```bash
+ridx index .
+ridx inspect .
+```
+
+El instalador añade Rust 1.100.0, la toolchain dentro de la que se ejecuta `ridx-driver` (se enlaza con las
+bibliotecas de ese compilador; tus proyectos conservan cualquier toolchain y ridx construye el índice con la
+correcta), descarga de GitHub el archivo de la versión para tu plataforma, comprueba su SHA-256 y coloca
+`ridx` y `ridx-driver` en `~/.local/bin` (en Windows, `%USERPROFILE%\.local\bin`, que añade a tu PATH;
+`RIDX_INSTALL_DIR` lo cambia, `RIDX_VERSION=v0.3.14` fija una versión).
+
+O desde [crates.io](https://crates.io/crates/ridx). Compila los dos binarios con Rust 1.100.0: `ridx-driver` se enlaza
+con las bibliotecas de ese compilador, así que necesita `rustc-dev` y estas dos opciones, y `ridx` construye el
+índice con la toolchain con la que se compiló. Desde un clon del repositorio, usa `--path crates/ridx` y
+`--path crates/ridx-driver` en lugar de los nombres de los crates.
+
+```bash
+rustup toolchain install 1.100.0 --profile minimal --component rustc-dev,rust-src
+cargo +1.100.0 install ridx
+RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.100.0 install ridx-driver
+```
+
+Después abre un workspace de Cargo en tu editor. Si todavía no hay índice, `ridx` lo construye en el primer uso
+y muestra el progreso en el editor; recarga el índice al terminar la compilación y reindexa en segundo plano
+tras cada guardado. `ridx index .` lo construye desde la terminal (`--all-features`, `--target <triple>` eligen
+el cfg).
+
+Si un editor de escritorio no encuentra `ridx`, dale la ruta completa que devuelve `which ridx`.
 
 ---
 
@@ -85,45 +133,6 @@ y se registra en cada versión en [`CHANGELOG.md`](../CHANGELOG.md). La matriz c
 [`LSP_BENCHMARK_COMPARISON_REPORT.md`](../LSP_BENCHMARK_COMPARISON_REPORT.md).
 
 ---
-
-## Instalación
-
-Linux (x86_64, arm64), macOS (Apple Silicon, Intel) y Windows (x86_64), con
-[rustup](https://rustup.rs):
-
-```bash
-curl -fsSL https://rust-intelligence.com/install.sh | sh
-```
-
-En Windows, en PowerShell:
-
-```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://rust-intelligence.com/install.ps1 | iex"
-```
-
-El instalador añade Rust 1.100.0, la toolchain dentro de la que se ejecuta `ridx-driver` (se enlaza con las
-bibliotecas de ese compilador; tus proyectos conservan cualquier toolchain y ridx construye el índice con la
-correcta), descarga de GitHub el archivo de la versión para tu plataforma, comprueba su SHA-256 y coloca
-`ridx` y `ridx-driver` en `~/.local/bin` (en Windows, `%USERPROFILE%\.local\bin`, que añade a tu PATH;
-`RIDX_INSTALL_DIR` lo cambia, `RIDX_VERSION=v0.3.14` fija una versión).
-
-O desde [crates.io](https://crates.io/crates/ridx). Compila los dos binarios con Rust 1.100.0: `ridx-driver` se enlaza
-con las bibliotecas de ese compilador, así que necesita `rustc-dev` y estas dos opciones, y `ridx` construye el
-índice con la toolchain con la que se compiló. Desde un clon del repositorio, usa `--path crates/ridx` y
-`--path crates/ridx-driver` en lugar de los nombres de los crates.
-
-```bash
-rustup toolchain install 1.100.0 --profile minimal --component rustc-dev,rust-src
-cargo +1.100.0 install ridx
-RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.100.0 install ridx-driver
-```
-
-Después abre un workspace de Cargo en tu editor. Si todavía no hay índice, `ridx` lo construye en el primer uso
-y muestra el progreso en el editor; recarga el índice al terminar la compilación y reindexa en segundo plano
-tras cada guardado. `ridx index .` lo construye desde la terminal (`--all-features`, `--target <triple>` eligen
-el cfg).
-
-Si un editor de escritorio no encuentra `ridx`, dale la ruta completa que devuelve `which ridx`.
 
 ## Editores
 

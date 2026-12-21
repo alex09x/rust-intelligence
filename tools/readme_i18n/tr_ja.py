@@ -7,6 +7,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
 T = {
+    "quickstart": "信頼できる Cargo ワークスペースのルートでインデックスを作成し、クレートとレコード数を確認します。",
     "note": "これはコミット [{short}]({src}) 時点の英語版 README の翻訳です。正式かつ最新の版は[英語版 README]({main})です。",
     "tagline": "メモリに 2 つ目のコンパイラを置かない Rust コードインテリジェンス。",
     "subtitle": "rustc がすでに解析した結果を使って答える Rust 用の言語サーバー。",

@@ -1,7 +1,7 @@
-<!-- translation-source: 53623b96cf1185d67c516682791038172530364e -->
+<!-- translation-source: 1a739b2f80635b3ff82f2fd248c136ff3c48ac28 -->
 
 > [!NOTE]
-> これはコミット [53623b9](https://github.com/alex09x/rust-intelligence/blob/53623b96cf1185d67c516682791038172530364e/README.md) 時点の英語版 README の翻訳です。正式かつ最新の版は[英語版 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)です。
+> これはコミット [1a739b2](https://github.com/alex09x/rust-intelligence/blob/1a739b2f80635b3ff82f2fd248c136ff3c48ac28/README.md) 時点の英語版 README の翻訳です。正式かつ最新の版は[英語版 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)です。
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -40,6 +40,53 @@
 補完、参照検索、リネームを利用できます。
 
 Linux、macOS、Windows に対応。Rust Project および Rust Foundation とは関係ありません。
+
+---
+
+## インストール
+
+Linux（x86_64、arm64）、macOS（Apple Silicon、Intel）、Windows（x86_64）で、
+[rustup](https://rustup.rs) が必要です：
+
+```bash
+curl -fsSL https://rust-intelligence.com/install.sh | sh
+```
+
+Windows では PowerShell で：
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://rust-intelligence.com/install.ps1 | iex"
+```
+
+信頼できる Cargo ワークスペースのルートでインデックスを作成し、クレートとレコード数を確認します。
+
+```bash
+ridx index .
+ridx inspect .
+```
+
+インストーラーは Rust 1.100.0（`ridx-driver` が内部で動くツールチェーン。そのコンパイラのライブラリにリンクします。
+あなたのプロジェクトは任意のツールチェーンのままで構いません。ridx が正しいツールチェーンでインデックスを作ります）を
+追加し、GitHub からプラットフォーム用のリリースアーカイブをダウンロードして SHA-256 を検証し、`ridx` と
+`ridx-driver` を `~/.local/bin` に置きます（Windows では `%USERPROFILE%\.local\bin` に置き、PATH に追加します。
+`RIDX_INSTALL_DIR` で変更、`RIDX_VERSION=v0.3.14` でリリースを固定）。
+
+または [crates.io](https://crates.io/crates/ridx) から。2 つのバイナリはどちらも Rust 1.100.0 でビルドします。`ridx-driver` は
+そのコンパイラ自身のライブラリにリンクするため `rustc-dev` と次の 2 つのフラグが必要で、`ridx` は自分をビルドした
+ツールチェーンでインデックスを作ります。リポジトリのチェックアウトからは、クレート名の代わりに `--path crates/ridx`
+と `--path crates/ridx-driver` を使います。
+
+```bash
+rustup toolchain install 1.100.0 --profile minimal --component rustc-dev,rust-src
+cargo +1.100.0 install ridx
+RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.100.0 install ridx-driver
+```
+
+あとはエディタで Cargo ワークスペースを開くだけです。インデックスがまだなければ、`ridx` が初回使用時に作成し、
+進捗をエディタに表示します。ビルド完了時にインデックスを再読み込みし、保存後はバックグラウンドで再インデックスします。
+シェルからは `ridx index .` で作成できます（`--all-features`、`--target <triple>` で cfg を選択）。
+
+デスクトップのエディタが `ridx` を見つけられない場合は、`which ridx` が示すフルパスを指定してください。
 
 ---
 
@@ -84,44 +131,6 @@ LSP メソッドごとの rust-analyzer との回答の一致度は [`bench/`](.
 [`LSP_BENCHMARK_COMPARISON_REPORT.md`](../LSP_BENCHMARK_COMPARISON_REPORT.md) にあります。
 
 ---
-
-## インストール
-
-Linux（x86_64、arm64）、macOS（Apple Silicon、Intel）、Windows（x86_64）で、
-[rustup](https://rustup.rs) が必要です：
-
-```bash
-curl -fsSL https://rust-intelligence.com/install.sh | sh
-```
-
-Windows では PowerShell で：
-
-```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://rust-intelligence.com/install.ps1 | iex"
-```
-
-インストーラーは Rust 1.100.0（`ridx-driver` が内部で動くツールチェーン。そのコンパイラのライブラリにリンクします。
-あなたのプロジェクトは任意のツールチェーンのままで構いません。ridx が正しいツールチェーンでインデックスを作ります）を
-追加し、GitHub からプラットフォーム用のリリースアーカイブをダウンロードして SHA-256 を検証し、`ridx` と
-`ridx-driver` を `~/.local/bin` に置きます（Windows では `%USERPROFILE%\.local\bin` に置き、PATH に追加します。
-`RIDX_INSTALL_DIR` で変更、`RIDX_VERSION=v0.3.14` でリリースを固定）。
-
-または [crates.io](https://crates.io/crates/ridx) から。2 つのバイナリはどちらも Rust 1.100.0 でビルドします。`ridx-driver` は
-そのコンパイラ自身のライブラリにリンクするため `rustc-dev` と次の 2 つのフラグが必要で、`ridx` は自分をビルドした
-ツールチェーンでインデックスを作ります。リポジトリのチェックアウトからは、クレート名の代わりに `--path crates/ridx`
-と `--path crates/ridx-driver` を使います。
-
-```bash
-rustup toolchain install 1.100.0 --profile minimal --component rustc-dev,rust-src
-cargo +1.100.0 install ridx
-RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.100.0 install ridx-driver
-```
-
-あとはエディタで Cargo ワークスペースを開くだけです。インデックスがまだなければ、`ridx` が初回使用時に作成し、
-進捗をエディタに表示します。ビルド完了時にインデックスを再読み込みし、保存後はバックグラウンドで再インデックスします。
-シェルからは `ridx index .` で作成できます（`--all-features`、`--target <triple>` で cfg を選択）。
-
-デスクトップのエディタが `ridx` を見つけられない場合は、`which ridx` が示すフルパスを指定してください。
 
 ## エディタ
 

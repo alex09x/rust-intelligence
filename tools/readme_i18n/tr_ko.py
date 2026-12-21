@@ -7,6 +7,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
 T = {
+    "quickstart": "신뢰할 수 있는 Cargo 작업 공간의 루트에서 인덱스를 만들고 크레이트와 레코드 수를 확인하세요.",
     "note": "이 문서는 커밋 [{short}]({src}) 시점의 영어 README 번역입니다. 공식적이고 가장 최신인 버전은 [영어 README]({main})입니다.",
     "tagline": "메모리에 두 번째 컴파일러를 두지 않는 Rust 코드 인텔리전스.",
     "subtitle": "rustc가 이미 계산한 결과로 답하는 Rust 언어 서버.",
