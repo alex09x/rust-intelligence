@@ -10,7 +10,7 @@
 
 //! Answers on code typed since the last save. The index is built from the files on disk, so references, rename and
 //! navigation missed what a buffer added (prod-code: two calls typed into a buffer, references 2 where
-//! rust-analyzer has 4). Once a workspace's buffers have been quiet for `QUIET`, the crates holding them are compiled
+//! rust-analyzer has 4). On explicit demand after `QUIET` (or every pause in eager mode), the crates holding them are compiled
 //! again from the buffers' text into an index of this session (`indexer::session`), which then answers in place of the
 //! published one until a newer published index loads, or the buffers are all back to their files. The server loop's
 //! side is `session_loop`.
@@ -52,13 +52,14 @@ struct RootState {
     current: Option<(PathBuf, Option<(SystemTime, u64)>)>,
     /// Whether the directories left by servers that ended were removed.
     swept: bool,
+    discard: bool,
 }
 
 impl Default for RootState {
     fn default() -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self { id, changed_at: None, building: false, failure: None, epoch: 0, current: None, swept: false }
+        Self { id, changed_at: None, building: false, failure: None, epoch: 0, current: None, swept: false, discard: false }
     }
 }
 
@@ -90,9 +91,7 @@ pub struct SessionIndexer {
 }
 
 impl SessionIndexer {
-    /// The buffer `file` (canonical) is compiled by the sessions of `root`, the workspace it belongs to, from now on: a
-    /// request waits for its diagnostics, which only a compile of its very text in that workspace gives (review of
-    /// 13eacef0: the check of the saved files was taken for them). A session of `root` is due when the buffer was not
+    /// Include the requested buffer even if it matches disk. A session of `root` is due when the buffer was not
     /// wanted yet, or when none is to run or running: a build that failed is tried again for a request asking again
     /// (review of 7501440b).
     pub fn want(&self, file: &Path, root: &Path) {
@@ -108,7 +107,27 @@ impl SessionIndexer {
         self.wanted.lock().unwrap_or_else(|e| e.into_inner()).get(root).is_some_and(|w| w.contains(file))
     }
 
-    /// A buffer of `root` was opened, changed or closed.
+    /// In demand mode an edit invalidates an earlier request's snapshots. A request
+    /// still waiting for a version renews its demand on the next loop turn.
+    pub(super) fn edited(&self, root: &Path) {
+        if std::env::var("RIDX_SESSION_INDEX").as_deref() == Ok("1") {
+            self.note_change(root);
+            return;
+        }
+        self.invalidate(root);
+    }
+
+    fn invalidate(&self, root: &Path) {
+        self.wanted.lock().unwrap_or_else(|e| e.into_inner()).remove(root);
+        if let Some(st) = self.roots.lock().unwrap_or_else(|e| e.into_inner()).get_mut(root) {
+            st.epoch += 1;
+            st.failure = None;
+            st.changed_at = None;
+            st.discard = st.current.is_some();
+        }
+    }
+
+    /// Request a compiler snapshot after the quiet period.
     pub fn note_change(&self, root: &Path) {
         if session_off() {
             return;
@@ -136,14 +155,18 @@ impl SessionIndexer {
     }
 
     /// The published index of `root` changed (a reindex of this server's, `ridx index` by hand, a variant switch):
-    /// builds in flight are dropped and the edited buffers compiled again on the new one, also when no session
-    /// answered yet (review of ca0c1ec7: a first build's edit was lost). Returns whether a session index answered,
+    /// builds in flight are dropped. Eager builds and outstanding requests follow the new base.
+    /// Returns whether a session index answered,
     /// which the published index now replaces.
     pub fn published_loaded(&self, root: &Path) -> bool {
         let mut roots = self.roots.lock().unwrap_or_else(|e| e.into_inner());
         let Some(st) = roots.get_mut(root) else { return false };
         st.epoch += 1;
-        st.changed_at = Some(Instant::now());
+        if std::env::var("RIDX_SESSION_INDEX").as_deref() != Ok("1") {
+            self.wanted.lock().unwrap_or_else(|e| e.into_inner()).remove(root);
+        } else {
+            st.changed_at = Some(Instant::now());
+        }
         let Some((dir, _)) = st.current.take() else { return false };
         let _ = std::fs::remove_dir_all(dir);
         true
@@ -217,6 +240,19 @@ fn session_off() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn demand_does_not_make_later_edits_eager() {
+        let s = SessionIndexer::default();
+        let root = Path::new("/w");
+        let file = Path::new("/w/a.rs");
+        s.want(file, root);
+        s.invalidate(root);
+        assert!(!s.is_wanted(root, file));
+        assert!(!s.activity(root).0);
+        s.want(file, root);
+        assert!(s.activity(root).0);
+    }
 
     /// Review of ca0c1ec7: a change of base while no session answered yet lost the edit; with none left, the session
     /// index goes; one published by anyone else is noticed.

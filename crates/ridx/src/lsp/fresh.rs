@@ -97,6 +97,15 @@ pub(super) fn unavailable(msg: &Value, cov: &Coverage) -> Option<Value> {
 }
 
 impl Coverage<'_> {
+    pub(super) fn needs_compile(&self, msg: &Value) -> Option<String> {
+        let (file, min) = wanted(msg)?;
+        if waits_for_first_index(msg) || i64::from(self.ov.get(&file)?.version) < min {
+            return None;
+        }
+        let pending = if is_diagnostic(msg) { (self.diagnostics)(&file) == Readiness::Pending } else { !self.is_covered(&file, min) };
+        pending.then_some(file)
+    }
+
     /// The version of `file` the answering index compiled: the buffer's version when that index recorded the hash of
     /// the buffer's text, `None` otherwise (edits not compiled yet, or no index answering for the file any more: review
     /// of a6909dbe, a removed workspace kept a clean overlay). A file not open has no version to wait for.
@@ -133,9 +142,9 @@ impl Waiting {
         self.held.is_empty()
     }
 
-    /// The held `textDocument/diagnostic` requests.
-    pub fn held_diagnostics(&self) -> impl Iterator<Item = &Value> {
-        self.held.iter().map(|h| &h.msg).filter(|m| is_diagnostic(m))
+    /// Only explicit version requests can demand a compiler snapshot.
+    pub fn version_requests(&self) -> impl Iterator<Item = &Value> {
+        self.held.iter().map(|h| &h.msg).filter(|m| !waits_for_first_index(m))
     }
 
     /// The deadline of the request with this id released to dispatch, taken out: the loop takes it on every path that
@@ -251,11 +260,14 @@ mod tests {
             };
         }
         assert!(waiting.admit(request(1, 1, json!({})), &cov!(), None).is_some(), "version 1 is what the index compiled");
+        assert!(cov!().needs_compile(&request(1, 1, json!({}))).is_none());
         assert!(waiting.admit(json!({ "id": 2, "method": "textDocument/hover", "params": {} }), &cov!(), None).is_some(), "no minVersion: at once");
         let note = json!({ "method": "textDocument/didChange", "params": { "textDocument": { "uri": uri, "version": 3 }, "minVersion": 3 } });
         assert!(waiting.admit(note, &cov!(), None).is_some(), "a notification never waits");
 
         indexed.set(None);
+        assert_eq!(cov!().needs_compile(&request(9, 1, json!({}))).as_deref(), Some(file));
+        assert!(cov!().needs_compile(&request(9, 2, json!({}))).is_none(), "a future edit has no text yet");
         assert!(waiting.admit(request(9, 1, json!({})), &cov!(), None).is_none(), "no index answers for the file any more: not covered");
         cancelled.lock().unwrap().insert(json!(9));
         let (ready, answers) = waiting.release(&cov!(), &cancelled);

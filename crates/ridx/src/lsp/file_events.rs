@@ -83,7 +83,7 @@ impl Reindexer {
         }
         self.trigger_for_change(root, &file);
         if flycheck.mark_saved_for_check(&file) && !self.check_deferred(root) {
-            flycheck.trigger_check(root);
+            flycheck.saved_checks(vec![root.to_owned()]);
         }
     }
 
@@ -115,7 +115,7 @@ impl Reindexer {
                 }
             }
             if !roots.is_empty() {
-                flycheck.trigger_checks(roots);
+                flycheck.saved_checks(roots);
             }
         });
     }

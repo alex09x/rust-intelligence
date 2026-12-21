@@ -29,6 +29,10 @@ impl SessionIndexer {
         let mut retire = Vec::new();
         let mut roots = self.roots.lock().unwrap_or_else(|e| e.into_inner());
         for (root, st) in roots.iter_mut() {
+            if std::mem::take(&mut st.discard) {
+                retire.push(root.clone());
+                continue;
+            }
             if !st.changed_at.is_some_and(|t| t.elapsed() >= QUIET) {
                 continue;
             }
@@ -90,7 +94,7 @@ impl SessionIndexer {
                 };
                 if let Some(st) = roots.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&root).filter(|st| st.id == id) {
                     st.building = false;
-                    if failure.as_deref() == Some(crate::indexer::session::BUSY) {
+                    if st.epoch == epoch && failure.as_deref() == Some(crate::indexer::session::BUSY) {
                         st.changed_at.get_or_insert_with(Instant::now);
                     } else if st.epoch == epoch && st.changed_at.is_none() {
                         st.failure = failure;

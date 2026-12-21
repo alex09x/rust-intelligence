@@ -10,7 +10,7 @@
 
 //! Reindexing on change. The index answers navigation, references and rename for what was compiled; an edit reaches
 //! it once `ridx index` has run again, which the server then picks up by itself (the manifest changes on disk). So a
-//! save in an indexed workspace, or a source file changed outside the editor (a checkout, a pull), starts
+//! batch of saved sources in an indexed workspace, or a build configuration change, starts
 //! `ridx index <root>` in the background: one run per root at a time, the changes made while it runs folded into one
 //! more run after it. A Cargo workspace opened without an index gets its first one the same way, as rust-analyzer
 //! analyzes any project it opens. `RIDX_REINDEX_ON_SAVE=0` turns both off.
@@ -29,6 +29,7 @@ const MANIFEST: &str = "target/ridx/ridx_manifest.json";
 
 #[derive(Default)]
 struct RootState {
+    batch: schedule::Batch,
     /// When the current run started; `None` while idle.
     running_since: Option<SystemTime>,
     /// The initial diagnostic check waits for this root's cold build to release its compiler processes.
@@ -252,13 +253,25 @@ impl Reindexer {
             return;
         }
         let content = std::fs::read(&changed).ok().map(|b| ridx_format::fnv1a_64(&b));
-        self.start(&root, Some((changed, content)));
+        let Some(exe) = ridx_exe() else { return };
+        let defer = content.is_some()
+            && changed.extension().is_some_and(|e| e == "rs")
+            && !changed.ends_with("build.rs")
+            && std::env::var("RIDX_REINDEX_ON_SAVE").as_deref() != Ok("1")
+            && root.join(MANIFEST).is_file();
+        if let Some(id) = self.record_mode(&root, Some((changed, content)), defer) {
+            self.spawn(&root, exe, id);
+        }
     }
 
     /// Runs `ridx index root` in the background, for a file changed to `change`'s content.
     fn start(&self, root: &Path, change: Option<(PathBuf, Option<u64>)>) {
         let Some(exe) = ridx_exe() else { return };
         let Some(registration) = self.record(root, change) else { return };
+        self.spawn(root, exe, registration);
+    }
+
+    fn spawn(&self, root: &Path, exe: PathBuf, registration: u64) {
         let roots = Arc::clone(&self.roots);
         let finished = Arc::clone(&self.finished);
         let ended = Arc::clone(&self.ended);
@@ -289,37 +302,6 @@ impl Reindexer {
         });
     }
 
-    /// Records a run asked for `root`, for a file changed to `change`'s content (`None`: a first index): the
-    /// registration to start it under, or `None` when none starts (one runs, and another is queued after it, or this
-    /// content is read already).
-    fn record(&self, root: &Path, change: Option<(PathBuf, Option<u64>)>) -> Option<u64> {
-        let published = change.as_ref().filter(|(file, _)| *file == root.join("Cargo.lock")).and_then(|_| events::published_lock(root));
-        let mut roots = self.roots.lock().unwrap_or_else(|e| e.into_inner());
-        let st =
-            roots.entry(root.to_path_buf()).or_insert_with(|| RootState { registration: REGISTRATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed), ..RootState::default() });
-        if let Some((file, content)) = change {
-            if published.is_some() && st.running_since.is_none() && st.last_error.is_none() {
-                if published == content {
-                    st.seen.insert(file, content);
-                    return None;
-                }
-            } else if st.seen.get(&file) == Some(&content) {
-                return None;
-            }
-            // The next run reads it: the one queued after a run, or the one starting now.
-            st.pending = st.run + 1;
-            st.changed.insert(file.clone(), st.pending);
-            st.seen.insert(file, content);
-        }
-        if st.running_since.is_some() {
-            st.again = true;
-            return None;
-        }
-        st.run += 1;
-        st.running_since = Some(SystemTime::now());
-        Some(st.registration)
-    }
-
     /// Ends the run of `root` under `registration`, failed with `error` or not, with the index it published opened;
     /// whether another one starts now.
     fn end_run(
@@ -339,6 +321,9 @@ impl Reindexer {
         let Some(st) = roots.get_mut(root).filter(|st| st.registration == registration) else { return false };
         if error.is_none() {
             st.cover_generated_lock(&lock, published);
+            if st.pending <= st.run {
+                let _ = std::fs::remove_file(root.join(schedule::MARKER));
+            }
             st.opened = index;
             finished.lock().unwrap_or_else(|e| e.into_inner()).push((root.to_path_buf(), st.run));
         }
@@ -357,6 +342,8 @@ impl Reindexer {
 
 #[path = "file_events.rs"]
 mod events;
+#[path = "reindex_schedule.rs"]
+mod schedule;
 pub use events::{is_checked_source, refresh_methods, watch_registration};
 
 fn reindex_off() -> bool {
@@ -376,7 +363,7 @@ fn needs_first_index(root: &Path) -> bool {
     !reindex_off()
         && !is_cached_source(root)
         && root.join("Cargo.toml").is_file()
-        && (!root.join(MANIFEST).is_file() || (crate::indexer::no_build::enabled() && !published_without_build_scripts()))
+        && (!root.join(MANIFEST).is_file() || root.join(schedule::MARKER).is_file() || (crate::indexer::no_build::enabled() && !published_without_build_scripts()))
 }
 
 /// Whether `path` lies in sources the toolchain or Cargo's caches hold, not the user's.

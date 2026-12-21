@@ -156,6 +156,9 @@ pub fn run_lsp_server_stream<R: BufRead + Send + 'static, W: Write>(mut reader: 
     loop {
         // A background reindex ended: load it now, rather than on the client's next request.
         let finished = lifecycle.reindex.take_finished();
+        if !lifecycle.is_shutdown() {
+            lifecycle.reindex.flush_due(&multi_root);
+        }
         for (root, ws) in lifecycle.reindex.take_opened(&finished) {
             multi_root.set_ready(root, ws);
         }

@@ -23,7 +23,7 @@ pub(crate) fn note_edit(session: &SessionIndexer, msg: &serde_json::Value, mr: &
     }
     let file = super::protocol::uri_to_path(msg["params"]["textDocument"]["uri"].as_str().unwrap_or(""));
     if let Some(root) = super::dispatch::workspace_root_of(mr, reindex, Path::new(&file)) {
-        session.note_change(&root);
+        session.edited(&root);
     }
 }
 
@@ -75,7 +75,7 @@ pub(crate) fn step(
         // with the buffer mapped against another (review of 88fe53d0). It goes, and the buffers open now are compiled.
         if !still_open(&built.buffers, ov) {
             let _ = std::fs::remove_dir_all(&built.dir);
-            session.note_change(&built.root);
+            session.edited(&built.root);
             continue;
         }
         let Some(ws) = built.index.take().and_then(|ws| mr.replace_with_session(&built.root, ws)) else {

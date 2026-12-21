@@ -146,9 +146,13 @@ pub(super) fn check_disk(msg: &mut Value, lc: &mut LifecycleManager, mr: &mut Mu
         if lc.flycheck.mark_changed_for_check(&path) && !lc.reindex.check_deferred(root) {
             lc.flycheck.trigger_check(root);
         }
+        let root = root.to_owned();
         if crate::lsp::live_move::handles(method) {
             mr.moves.disk_changed(&path, hash);
             mr.prepare_moves(ov);
+        }
+        if !mr.moves.answers(msg) {
+            lc.reindex.flush_file(&root, &path);
         }
     }
     if fresh::wanted(msg).is_none() && !mr.moves.answers(msg) {
