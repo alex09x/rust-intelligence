@@ -4,6 +4,13 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-20
+
+### Changed
+- Pausing while typing no longer starts the compiler by default. The editor uses in-memory changes. A request with `minVersion` can still ask the driver to compile the buffer. Set `RIDX_SESSION_INDEX=1` to compile after each 250 ms pause.
+- The server batches saved Rust files before updating the index. Repeated saves of one file count once. A restart picks up unfinished work. Set `RIDX_REINDEX_ON_SAVE=1` to reindex immediately.
+- Background diagnostics now wait for two seconds without another save. Changes to the manifest, `build.rs` and file deletions still trigger indexing immediately.
+
 ## [0.4.0] - 2026-12-20
 
 ### Changed

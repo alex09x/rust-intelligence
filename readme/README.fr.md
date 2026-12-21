@@ -1,7 +1,7 @@
-<!-- translation-source: 74a38b25ce9d9607c6ef5699f0973707826b5a2d -->
+<!-- translation-source: 53623b96cf1185d67c516682791038172530364e -->
 
 > [!NOTE]
-> Ceci est une traduction du README anglais au commit [74a38b2](https://github.com/alex09x/rust-intelligence/blob/74a38b25ce9d9607c6ef5699f0973707826b5a2d/README.md). La version de référence, et la plus à jour, est le [README en anglais](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Ceci est une traduction du README anglais au commit [53623b9](https://github.com/alex09x/rust-intelligence/blob/53623b96cf1185d67c516682791038172530364e/README.md). La version de référence, et la plus à jour, est le [README en anglais](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -50,10 +50,7 @@ Linux, macOS et Windows. Sans lien avec le Rust Project ni la Rust Foundation.
   l'inférence de types que rustc effectue de toute façon à chaque `cargo check`.
 - **L'essentiel de ce qui est analysé, ce sont les dépendances et std**, du code que personne ne modifie. `ridx`
   indexe chaque dépendance une seule fois et la partage entre tous les projets et worktrees de la machine.
-- **Ce que vous tapez fonctionne aussi** : une couche en mémoire au-dessus de l'index répond aussitôt aux
-  modifications non enregistrées, et 250 ms après la dernière modification les crates modifiés sont compilés
-  depuis les buffers dans un index de la session, si bien que les références et le renommage voient aussi le
-  nouveau code. Les erreurs du compilateur y sont aussi signalées.
+- Le serveur traite les modifications en mémoire. Une requête avec `minVersion` peut déclencher la compilation.
 
 ## Mesures
 
@@ -78,10 +75,7 @@ références et complétion à des positions échantillonnées, et une modificat
   ensuite) et, pour rust-analyzer, la fin de son analyse plus 0.5 s sans message.
 - **Mémoire** : le chiffre de ridx inclut des pages de l'index mappées depuis le disque, que le noyau peut libérer
   sous pression et relire. Celui de rust-analyzer est son propre tas.
-- **Les exécutions du compilateur sont dans le pic de ridx, pas dans celui de rust-analyzer** : ridx lance `cargo check`
-  pour les diagnostics et compile la crate modifiée après chaque modification, et la session modifie les 40 fichiers,
-  donc son pic inclut ces processus ; ils se terminent quelques secondes après la dernière modification. rust-analyzer
-  ne lance `cargo check` qu'à l'enregistrement, et la session n'enregistre rien.
+- Pour cette mesure, la compilation automatique après chaque pause était activée. Le pic de mémoire de ridx inclut les processus du compilateur. Aucun fichier n’a été enregistré, donc rust-analyzer n’a pas lancé sa vérification à l’enregistrement.
 - rust-analyzer a répondu par une erreur à 26–31 requêtes par dépôt, ridx à aucune ; la nature des erreurs n'a pas
   été enregistrée. Les requêtes en erreur sont incluses dans les chiffres de latence.
 
@@ -200,8 +194,7 @@ conserve ces réponses au lieu de les recalculer.
   tables de types, d'impls, de champs et de génériques. Une recherche est une sonde de hachage, une
   recherche dichotomique ou un parcours sur des pages mappées. Les pages que personne ne demande ne sont jamais lues, et le
   noyau peut libérer les autres en cas de manque de mémoire.
-- **Les recompilations sont incrémentales et sûres.** Après un enregistrement, le serveur réindexe en
-  arrière-plan ; quand seules des sources du workspace ont changé, il appelle le driver directement sur les
+- **Les recompilations sont incrémentales et sûres.** Le serveur regroupe les modifications enregistrées et met à jour l’index en arrière-plan; quand seules des sources du workspace ont changé, il appelle le driver directement sur les
   crates modifiés, sans Cargo. Un crate avec des erreurs de compilation est indexé à partir de tout ce qui a
   été résolu ; un crate que le compilateur ne peut pas mener jusque-là (une erreur de syntaxe) garde son
   dernier shard valide. Un autre jeu de features ou une autre cible obtient sa propre variante à côté de la
@@ -209,16 +202,14 @@ conserve ces réponses au lieu de les recalculer.
 - **Le code tapé entre deux compilations** est mis en correspondance ligne à ligne avec le texte compilé, et
   le code modifié est analysé par un petit front end sans compilateur ([`crates/ridx-syntax`](../crates/ridx-syntax) :
   lexer, parser, résolution des noms, inférence de types) qui lit tous les autres types et éléments dans
-  l'index. 250 ms après la dernière modification, les crates des buffers modifiés sont compilés depuis leur
-  texte dans un index de la session (rien n'est écrit dans les fichiers), qui répond aux références, au
-  renommage et à la navigation jusqu'à la compilation suivante.
+  l'index. Le serveur traite les modifications en mémoire. Une requête avec `minVersion` peut déclencher la compilation.
 
 La conception complète, avec la structure d'un shard et l'emplacement de chaque partie dans le code :
 [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md).
 
 ## Limites connues
 
-- **Modifications non enregistrées.** La navigation et la complétion tiennent immédiatement compte de certaines modifications dans les autres crates. Après 250 ms sans saisie, le pilote commence à compiler les tampons. Jusqu’à la fin de la compilation, certaines références peuvent manquer, surtout avec les macros procédurales et les contraintes de traits complexes.
+- **Modifications non enregistrées.** La navigation et la complétion tiennent immédiatement compte de certaines modifications dans les autres crates. Avec `RIDX_SESSION_INDEX=1` après 250 ms sans saisie, le pilote commence à compiler les tampons. Jusqu’à la fin de la compilation, certaines références peuvent manquer, surtout avec les macros procédurales et les contraintes de traits complexes.
 - **Un seul cfg.** Comme `cargo check`, l'index voit une cible et un jeu de features ; le code derrière d'autres
   `#[cfg]` ou features n'est pas indexé. Choisissez-les avec `ridx index --all-features` / `--target`.
 - **Des binaires précompilés** existent pour Linux x86_64 et arm64, macOS sur Apple Silicon et Intel, et

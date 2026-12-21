@@ -1,7 +1,7 @@
-<!-- translation-source: 74a38b25ce9d9607c6ef5699f0973707826b5a2d -->
+<!-- translation-source: 53623b96cf1185d67c516682791038172530364e -->
 
 > [!NOTE]
-> Esta es una traducción del README en inglés en el commit [74a38b2](https://github.com/alex09x/rust-intelligence/blob/74a38b25ce9d9607c6ef5699f0973707826b5a2d/README.md). La versión canónica y más actualizada es el [README en inglés](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Esta es una traducción del README en inglés en el commit [53623b9](https://github.com/alex09x/rust-intelligence/blob/53623b96cf1185d67c516682791038172530364e/README.md). La versión canónica y más actualizada es el [README en inglés](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -50,9 +50,7 @@ Linux, macOS y Windows. Sin afiliación con el Rust Project ni con la Rust Found
   inferencia de tipos que rustc ya hace en cada `cargo check`.
 - **La mayor parte de lo analizado son dependencias y std**, código que nadie edita. `ridx` indexa cada
   dependencia una sola vez y la comparte entre todos los proyectos y worktrees de la máquina.
-- **Lo que escribe sigue funcionando**: una capa en memoria sobre el índice responde de inmediato a las
-  ediciones sin guardar, y 250 ms después de la última edición los crates editados se compilan desde los
-  búferes en un índice de la sesión, así que las referencias y el renombrado también ven el código nuevo. También se informan los errores del compilador en él.
+- Los cambios sin guardar se procesan en memoria. Una petición con `minVersion` puede iniciar la compilación.
 
 ## Mediciones
 
@@ -77,10 +75,7 @@ resaltado, referencias y autocompletado en posiciones muestreadas, y una edició
   y, para rust-analyzer, el fin de su análisis más 0.5 s sin mensajes.
 - **Memoria**: la cifra de ridx incluye páginas del índice mapeadas desde disco, que el kernel puede descartar
   bajo presión y volver a leer. La de rust-analyzer es su propio heap.
-- **Las ejecuciones del compilador están en el pico de ridx, no en el de rust-analyzer**: ridx lanza `cargo check` para
-  los diagnósticos y compila el crate editado tras cada edición, y la sesión edita los 40 archivos, así que su pico
-  incluye esos procesos; terminan unos segundos después de la última edición. rust-analyzer solo ejecuta `cargo check`
-  al guardar, y la sesión no guarda nada.
+- En esta medición se compilaba automáticamente después de cada pausa. El pico de memoria de ridx incluye los procesos del compilador. No se guardó ningún archivo, por lo que rust-analyzer no ejecutó su comprobación al guardar.
 - rust-analyzer respondió con error a 26–31 peticiones por repositorio, ridx a ninguna; no se registraron los
   tipos de error. Las peticiones con error están incluidas en las cifras de latencia.
 
@@ -197,24 +192,21 @@ guarda esas respuestas en lugar de calcularlas de nuevo.
   ordenadas por posición (48 B) con un índice hash de destinos, y tablas de tipos, impl, campos y genéricos.
   Una búsqueda es un sondeo hash, una búsqueda binaria o un recorrido sobre páginas mapeadas. Las páginas que nadie pide
   nunca se leen, y el kernel puede descartar las demás si falta memoria.
-- **Las reconstrucciones son incrementales y seguras.** Tras guardar, el servidor reindexa en segundo plano;
+- **Las reconstrucciones son incrementales y seguras.** El servidor agrupa los cambios guardados y actualiza el índice en segundo plano;
   si solo cambiaron fuentes del workspace, llama al driver directamente sobre los crates cambiados, sin Cargo.
   Un crate con errores de compilación se indexa con todo lo que se resolvió; uno que el compilador no puede
   llevar tan lejos (un error de sintaxis) conserva su último shard válido. Otro conjunto de features u otro
   target obtiene su propia variante junto a la primera.
 - **El código escrito entre compilaciones** se asigna línea a línea al texto compilado, y el código editado
   lo analiza un pequeño front end sin compilador ([`crates/ridx-syntax`](../crates/ridx-syntax): lexer,
-  parser, resolución de nombres, inferencia de tipos) que lee todos los demás tipos e ítems del índice.
-  250 ms después de la última edición, los crates de los búferes editados se compilan desde su texto en un
-  índice de la sesión (no se escribe nada en los archivos), que responde referencias, renombrado y navegación
-  hasta la siguiente compilación.
+  parser, resolución de nombres, inferencia de tipos) que lee todos los demás tipos e ítems del índice. Los cambios sin guardar se procesan en memoria. Una petición con `minVersion` puede iniciar la compilación.
 
 El diseño completo, con la estructura del shard y dónde vive cada parte en el código:
 [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md).
 
 ## Limitaciones conocidas
 
-- **Cambios sin guardar.** La navegación y el autocompletado detectan de inmediato algunos cambios en otros crates. Tras 250 ms sin teclear, el controlador empieza a compilar los búferes. Hasta que termine, pueden faltar referencias, sobre todo con macros de procedimiento y restricciones complejas de traits.
+- **Cambios sin guardar.** La navegación y el autocompletado detectan de inmediato algunos cambios en otros crates. Con `RIDX_SESSION_INDEX=1` tras 250 ms sin teclear, el controlador empieza a compilar los búferes. Hasta que termine, pueden faltar referencias, sobre todo con macros de procedimiento y restricciones complejas de traits.
 - **Un solo cfg.** Como `cargo check`, el índice ve un solo target y un conjunto de features; el código tras otros
   `#[cfg]` o features no se indexa. Se eligen con `ridx index --all-features` / `--target`.
 - **Hay binarios precompilados** para Linux x86_64 y arm64, macOS en Apple Silicon e Intel y Windows x86_64;
