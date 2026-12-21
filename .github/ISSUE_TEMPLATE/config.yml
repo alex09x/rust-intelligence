@@ -1,5 +1,0 @@
-blank_issues_enabled: true
-contact_links:
-  - name: Report a security vulnerability privately
-    url: https://github.com/alex09x/rust-intelligence/security/advisories/new
-    about: Use GitHub private reporting for security issues.
