@@ -4,6 +4,12 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-21
+
+### Changed
+- `serde_json` 1.0.157 and `rustix` 1.1.6 resolve four RustSec advisories that dependency scanners report for 0.4.1: RUSTSEC-2026-0486, RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. The 0.4.1 binaries do not contain or call the affected code: `raw_value` is off, no map has boolean keys, and only the tests use `rustix`.
+- `colored` is now 3.1.1. `clap`, `serde` and `memmap2` move to newer patch releases. `lazy_static` and the older `windows-sys` are gone from the lockfile.
+
 ## [0.4.1] - 2026-12-20
 
 ### Changed
