@@ -228,9 +228,9 @@ rustc は `cargo check` のたびに、すべての名前を解決し、すべ�
 すべてのソースファイルは 400 行以内です。
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+mitts fmt --check
+mitts clippy --workspace --all-targets -- -D warnings
+mitts test --workspace
 ```
 
 ## 引用

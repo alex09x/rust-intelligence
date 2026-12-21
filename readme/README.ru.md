@@ -231,9 +231,9 @@ rustc и так на каждом `cargo check` разрешает все име
 Каждый исходный файл — не длиннее 400 строк.
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+mitts fmt --check
+mitts clippy --workspace --all-targets -- -D warnings
+mitts test --workspace
 ```
 
 ## Цитирование

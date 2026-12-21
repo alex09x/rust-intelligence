@@ -274,9 +274,9 @@ ridx compare -c all . my_crate::run   # side by side with rust-analyzer
 <div dir="ltr">
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+mitts fmt --check
+mitts clippy --workspace --all-targets -- -D warnings
+mitts test --workspace
 ```
 
 </div>

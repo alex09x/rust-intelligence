@@ -227,9 +227,9 @@ rustc는 이미 `cargo check`를 할 때마다 모든 이름을 해석하고, �
 모든 소스 파일은 400줄 이하입니다.
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+mitts fmt --check
+mitts clippy --workspace --all-targets -- -D warnings
+mitts test --workspace
 ```
 
 ## 인용
