@@ -50,16 +50,28 @@ pub struct ReportUnit {
     pub sources: Option<HashSet<PathBuf>>,
 }
 
-/// `args` reporting in rustc's JSON, and only its diagnostics: the format and colour the unit was recorded with go.
+/// `args` reporting in rustc's JSON: the format and colour the unit was recorded with go, and the `--json` kinds that say
+/// how a diagnostic is rendered. The other kinds stay, though nothing here reads what they add: rustc keys its
+/// incremental cache by some of them (`artifacts`, `future-incompat`), and a compile without them deletes the cache the
+/// index left, as it does with any other difference it tracks (issue #97).
 pub(super) fn json_diagnostics(args: Vec<String>) -> Vec<String> {
-    let mut out = Vec::with_capacity(args.len() + 1);
+    let mut out = Vec::with_capacity(args.len() + 2);
+    let mut json = Vec::new();
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
-        if matches!(a.as_str(), "--error-format" | "--json" | "--color") {
+        if a == "--json" {
+            json.extend(it.next());
+        } else if let Some(kinds) = a.strip_prefix("--json=") {
+            json.push(kinds.to_string());
+        } else if matches!(a.as_str(), "--error-format" | "--color") {
             it.next();
-        } else if !(a.starts_with("--error-format=") || a.starts_with("--json=") || a.starts_with("--color=")) {
+        } else if !(a.starts_with("--error-format=") || a.starts_with("--color=")) {
             out.push(a);
         }
+    }
+    let kept: Vec<&str> = json.iter().flat_map(|kinds| kinds.split(',')).filter(|kind| !kind.starts_with("diagnostic-")).collect();
+    if !kept.is_empty() {
+        out.push(format!("--json={}", kept.join(",")));
     }
     out.push("--error-format=json".into());
     out
@@ -88,12 +100,18 @@ pub(super) fn paths_untold(args: &[String]) -> bool {
 mod tests {
     use super::*;
 
+    /// Issue #97: without the kinds recorded besides, rustc deleted the cache of the unit's last compile.
     #[test]
     fn test_the_recorded_format_gives_way_to_json() {
-        let args: Vec<String> = ["rustc", "--error-format", "human", "--json=diagnostic-rendered-ansi,artifacts", "--color", "always", "--color=never", "--edition=2021", "lib.rs"]
-            .map(String::from)
-            .into();
-        assert_eq!(json_diagnostics(args), ["rustc", "--edition=2021", "lib.rs", "--error-format=json"]);
+        let json = |recorded: &[&str]| {
+            let args = ["rustc", "--error-format", "human"].iter().chain(recorded).chain(&["--color", "always", "--color=never", "--edition=2021", "lib.rs"]);
+            json_diagnostics(args.map(|a| a.to_string()).collect())
+        };
+        let cargo = "--json=diagnostic-rendered-ansi,artifacts,future-incompat,unused-externs-silent";
+        assert_eq!(json(&[cargo]), ["rustc", "--edition=2021", "lib.rs", "--json=artifacts,future-incompat,unused-externs-silent", "--error-format=json"]);
+        assert_eq!(json(&["--json", "artifacts", "--json=diagnostic-short,timings"]), ["rustc", "--edition=2021", "lib.rs", "--json=artifacts,timings", "--error-format=json"]);
+        assert_eq!(json(&["--json=diagnostic-short"]), ["rustc", "--edition=2021", "lib.rs", "--error-format=json"], "rustc takes no empty list");
+        assert_eq!(json(&[]), ["rustc", "--edition=2021", "lib.rs", "--error-format=json"]);
     }
 
     /// Review of 2e1fcfb1: a line that is not UTF-8 lost every diagnostic of the unit.

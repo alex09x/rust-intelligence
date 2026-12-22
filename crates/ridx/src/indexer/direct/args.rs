@@ -137,9 +137,22 @@ pub fn recorded_incremental_dir(args: &[String]) -> Option<&Path> {
 
 /// The incremental cache a compile of the unit goes on with: the one of its last compile, Cargo's after a Cargo index,
 /// when it is in the `target` of `work_dir`, else `own`. rustc locks a session while it uses it and never rewrites a
-/// finished one, and a compile that fails leaves the last finished one in place.
+/// finished one, and a compile that fails leaves the last finished one in place; but one with other arguments, as far as
+/// rustc tracks them, deletes it first. So a unit whose last compile emitted something else than a check does (Cargo
+/// links build scripts and procedural macros) has `own` too (issue #97).
 pub fn incremental_dir<'a>(args: &'a [String], work_dir: &Path, own: &'a Path) -> &'a Path {
-    recorded_incremental_dir(args).filter(|dir| dir.starts_with(work_dir.join("target"))).unwrap_or(own)
+    recorded_incremental_dir(args).filter(|dir| dir.starts_with(work_dir.join("target")) && emits_as_a_check(args)).unwrap_or(own)
+}
+
+/// Whether the unit was last compiled emitting what [`check_emit`] has it emit here.
+fn emits_as_a_check(args: &[String]) -> bool {
+    let kinds: Vec<&str> = args
+        .iter()
+        .enumerate()
+        .filter_map(|(i, arg)| if arg == "--emit" { args.get(i + 1).map(String::as_str) } else { arg.strip_prefix("--emit=") })
+        .flat_map(|list| list.split(','))
+        .collect();
+    kinds.contains(&"metadata") && kinds.iter().all(|kind| matches!(*kind, "metadata" | "dep-info"))
 }
 
 /// The output directory the unit was last compiled into: `target/ridx-direct/deps` after a direct compile.
@@ -243,6 +256,23 @@ mod tests {
         assert_eq!(dir(&["-Cincremental=/w/target/inc"]), Some("/w/target/inc".into()));
         assert_eq!(dir(&["-C", "incremental=/first", "-Cincremental=/last"]), Some("/last".into()), "rustc takes the last");
         assert_eq!(dir(&["-C", "debuginfo=2"]), None);
+    }
+
+    /// Issue #97: a compile emitting other kinds deletes the cache, Cargo's of a build script or a procedural macro.
+    #[test]
+    fn test_incremental_dir_is_the_recorded_one_only_where_the_compile_emits_the_same() {
+        let dir = |emit: &[&str], cache: &str| {
+            let args: Vec<String> = ["rustc", "lib.rs", "-C", cache].iter().chain(emit).map(|a| a.to_string()).collect();
+            incremental_dir(&args, Path::new("/w"), Path::new("/own")).to_path_buf()
+        };
+        let cargo = "incremental=/w/target/inc";
+        assert_eq!(dir(&["--emit=dep-info,metadata"], cargo), Path::new("/w/target/inc"), "Cargo's check");
+        assert_eq!(dir(&["--emit", "metadata"], cargo), Path::new("/w/target/inc"));
+        assert_eq!(dir(&["--emit=dep-info,metadata"], "incremental=/elsewhere/inc"), Path::new("/own"), "outside the workspace");
+        assert_eq!(dir(&["--emit=dep-info,link"], cargo), Path::new("/own"));
+        assert_eq!(dir(&["--emit=dep-info,metadata,link"], cargo), Path::new("/own"));
+        assert_eq!(dir(&["--emit=dep-info=/w/target/w.d,metadata"], cargo), Path::new("/own"), "rustc tracks the path");
+        assert_eq!(dir(&[], cargo), Path::new("/own"), "linked by default");
     }
 
     // Unix: the expected arguments spell Unix paths; Windows joins them with `\`.
