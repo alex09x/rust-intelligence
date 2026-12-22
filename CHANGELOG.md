@@ -4,6 +4,8 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-22
+
 ### Added
 
 - `ridx scip` writes what implements what: a type has a relationship with each trait it implements, and an item of a trait's `impl` with the item of the trait. Tools that read calls through a trait or list the implementations of a type take them from there; they had no such links before.
@@ -15,6 +17,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - `self` at the head of a path is the module it is written in. In a file with `use std::fmt::{self}` it led to `std::fmt`.
 - Find references on `crate` lists its uses, and tells a library from a binary of the same name.
 - In a folder opened through a symbolic link, answers name files by the path the client opened. They had the real path, so an editor opened a second copy of a file.
+- A new integration test gets the edition of its package also when the directory the server started in no longer exists. It got the edition of another target.
 
 The index records more than before, so the first run after the update builds it anew.
 
