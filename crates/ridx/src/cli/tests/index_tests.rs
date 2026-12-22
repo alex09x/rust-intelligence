@@ -216,3 +216,21 @@ fn test_cli_index_builder_flag() {
     let err = Cli::try_parse_from(["ridx", "index", "--builder", "unknown_builder"]);
     assert!(err.is_err());
 }
+
+#[test]
+fn test_cli_scip_flags() {
+    use crate::cli::args::Cli;
+    use clap::Parser;
+
+    let cli = Cli::try_parse_from(["ridx", "scip", "-o", "a.scip", "--all-features", "--target", "x86_64-unknown-linux-gnu"]).unwrap();
+    match cli.into_command() {
+        Commands::Scip { path, output, no_index, all_features, target, .. } => {
+            assert_eq!((path.to_str(), output.to_str(), no_index, all_features), (Some("."), Some("a.scip"), false, true));
+            assert_eq!(target.as_deref(), Some("x86_64-unknown-linux-gnu"));
+        }
+        _ => panic!("expected Commands::Scip"),
+    }
+    assert!(Cli::try_parse_from(["ridx", "scip", "."]).is_err(), "the output is required");
+    // The features and the target are those of the index there is.
+    assert!(Cli::try_parse_from(["ridx", "scip", ".", "--output", "a.scip", "--no-index", "--all-features"]).is_err());
+}

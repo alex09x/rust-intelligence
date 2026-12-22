@@ -17,6 +17,7 @@ pub mod inspect;
 pub mod queries;
 pub mod refs_query;
 pub mod resolve;
+pub mod scip_cmd;
 
 #[cfg(test)]
 pub mod tests;

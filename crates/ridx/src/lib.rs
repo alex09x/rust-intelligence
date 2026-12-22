@@ -15,3 +15,4 @@ pub mod large_check;
 pub mod live;
 pub mod lsp;
 pub mod overlay;
+pub mod scip_export;
