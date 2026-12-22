@@ -13,7 +13,7 @@
 use super::source::Source;
 use super::symbols::{last_name, symbol, Package, Symbols};
 use ridx_format::{canonicalize_best_effort, normalized_source_hash, DefKind, RefEntry, WorkspaceIndex};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// A name in a file: its position in the index (1-based line, column, end line, end column) and its symbol.
@@ -61,8 +61,8 @@ pub(super) struct Collected {
     pub files: Vec<File>,
     pub symbols: Symbols,
     pub infos: HashMap<u32, Info>,
-    /// Files whose text on disk is not the one the index read.
-    pub changed: BTreeMap<String, usize>,
+    /// Files whose text on disk is not the one the index read, or cannot be read.
+    pub changed: BTreeSet<String>,
     /// Crates the index has only as another target or other features compiled them: they do not compile for its own.
     pub other: BTreeSet<String>,
 }
@@ -74,6 +74,8 @@ pub(super) struct Collector<'a> {
     /// Where a file name of a reader leads.
     resolved: HashMap<(usize, &'a str), Option<u32>>,
     packages: HashMap<usize, Package>,
+    /// The kinds of the items of a dependency, by path.
+    kinds: HashMap<usize, HashMap<&'a str, DefKind>>,
     out: Collected,
 }
 
@@ -105,8 +107,8 @@ fn renamed_from(renames: &Renames, written: &str, original: &str) -> bool {
 
 impl<'a> Collector<'a> {
     pub fn new(ws: &'a WorkspaceIndex, root: &Path) -> Self {
-        let out = Collected { files: Vec::new(), symbols: Symbols::default(), infos: HashMap::new(), changed: BTreeMap::new(), other: BTreeSet::new() };
-        Self { ws, root: canonicalize_best_effort(root), by_path: HashMap::new(), resolved: HashMap::new(), packages: HashMap::new(), out }
+        let out = Collected { files: Vec::new(), symbols: Symbols::default(), infos: HashMap::new(), changed: BTreeSet::new(), other: BTreeSet::new() };
+        Self { ws, root: canonicalize_best_effort(root), by_path: HashMap::new(), resolved: HashMap::new(), packages: HashMap::new(), kinds: HashMap::new(), out }
     }
 
     pub fn collect(mut self) -> Collected {
@@ -135,7 +137,7 @@ impl<'a> Collector<'a> {
         let file = self.locate(i, reader.get_file(id), hash)?;
         let f = &self.out.files[file as usize];
         if hash != 0 && f.hash != hash {
-            self.out.changed.insert(f.name.clone(), i);
+            self.out.changed.insert(f.name.clone());
             return None;
         }
         Some(file)
@@ -175,7 +177,10 @@ impl<'a> Collector<'a> {
         let relative = path.strip_prefix(&self.root).ok().filter(|r| !r.starts_with("target"));
         let file = relative.and_then(|r| {
             let name = r.iter().map(|s| s.to_string_lossy()).collect::<Vec<_>>().join("/");
-            let text = std::fs::read_to_string(&path).ok()?;
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                self.out.changed.insert(name);
+                return None;
+            };
             let hash = normalized_source_hash(text.as_bytes());
             self.out.files.push(File { name, source: Source::new(text), hash, definitions: Vec::new(), uses: HashSet::new(), locals: HashSet::new() });
             Some(self.out.files.len() as u32 - 1)
@@ -273,6 +278,12 @@ impl<'a> Collector<'a> {
             }
             return;
         }
+        // A crate inside the directory that is no member of the workspace, or is left out, has no definitions here.
+        if has_symbol(kind) && self.out.files[target as usize].definitions.is_empty() {
+            let id = self.external(unit, path, name, kind);
+            self.out.files[file as usize].uses.insert((place.0, place.1, place.2, place.3, id));
+            return;
+        }
         let Some(items) = places.get(&(target, at.0, at.1)) else { return };
         let item = items.iter().find(|(p, _)| *p == path).or_else(|| items.iter().find(|(p, _)| last_name(p) == name));
         if let Some((_, id)) = item {
@@ -291,7 +302,13 @@ impl<'a> Collector<'a> {
             None => &none,
         };
         let inner = if path == krate { "" } else { path.strip_prefix(krate).and_then(|p| p.strip_prefix("::")).unwrap_or(path) };
-        let id = self.out.symbols.shared(symbol(package, krate, inner, kind, |_| None));
+        // The containers as the crate itself has them, so its own export gives the same symbol.
+        let kinds = unit.map(|u| {
+            let r = &ws.readers()[u];
+            let all = || r.definitions().iter().map(|d| (r.get_str(d.path_offset()), DefKind::from(d.kind))).filter(|(_, k)| has_symbol(*k)).collect();
+            &*self.kinds.entry(u).or_insert_with(all)
+        });
+        let id = self.out.symbols.shared(symbol(package, krate, inner, kind, |p| kinds.and_then(|k| k.get(p)).copied()));
         self.out.infos.entry(id).or_insert_with(|| Info { name: name.to_string(), kind, of_trait: false, takes_self: true, external: true });
         id
     }

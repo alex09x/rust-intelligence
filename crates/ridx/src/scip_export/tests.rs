@@ -31,13 +31,15 @@ pub trait Area { fn area(&self) -> u32; }
 impl Area for Side { fn area(&self) -> u32 { self.0 } }
 impl Area for u32 { fn area(&self) -> u32 { *self } }
 pub fn r#loop() {}
+#[allow(non_snake_case)]
+pub mod HTTP { pub fn get() {} }
 "#;
 const LIB: &str = "pub use my_shapes::metre as one;\npub mod user;\n";
 const USER: &str = r#"use crate::one as meter;
 use my_shapes::{twice as double, Area, Side};
 pub fn total(side: Side) -> u32 {
     let ж = side.area(); let sum = ж + meter();
-    my_shapes::r#loop();
+    my_shapes::r#loop(); my_shapes::HTTP::get();
     double!(sum)
 }
 "#;
@@ -150,15 +152,28 @@ fn test_each_definition_has_one_symbol_and_each_symbol_one_definition() {
 fn test_a_crate_kept_from_another_configuration_is_left_out() {
     let _lock = lock_indexer_test();
     let Some((dir, root, ws)) = indexed("ridx_scip_kept") else { return };
-    for i in (0..ws.readers().len()).filter(|&i| ws.readers()[i].crate_name() == "app") {
-        let sidecar = ws.meta_path_at(i).unwrap();
-        let mut recorded: serde_json::Value = serde_json::from_slice(&std::fs::read(sidecar).unwrap()).unwrap();
-        recorded["kept_from"] = "dev-0".into();
-        std::fs::write(sidecar, recorded.to_string()).unwrap();
-    }
+    // Records the shards of `krate`, and of no other crate, as another configuration's.
+    let keep = |krate: &str| {
+        for (i, reader) in ws.readers().iter().enumerate().filter(|(_, r)| matches!(r.crate_name(), "app" | "my_shapes")) {
+            let sidecar = ws.meta_path_at(i).unwrap();
+            let mut recorded: serde_json::Value = serde_json::from_slice(&std::fs::read(sidecar).unwrap()).unwrap();
+            recorded.as_object_mut().unwrap().remove("kept_from");
+            if reader.crate_name() == krate {
+                recorded["kept_from"] = "dev-0".into();
+            }
+            std::fs::write(sidecar, recorded.to_string()).unwrap();
+        }
+    };
+    keep("my_shapes");
+    let output = dir.0.join("out.scip");
+    assert_eq!(export(&ws, &root, &output).unwrap().other, ["my_shapes"]);
+    let index = read(&output);
+    assert_eq!(at(doc(&index, "app/src/user.rs"), USER, "double", 1), [("my-shapes 0.3.0 my_shapes/twice!".to_string(), 0)]);
+    assert!(index.external_symbols.iter().any(|s| s.symbol.ends_with("/twice!")), "its names are external");
+
+    keep("app");
     // Asked for by a member, whose workspace has the index.
     let ws = crate::cli::scip_cmd::open_existing(&root.join("app")).expect("the workspace's index");
-    let output = dir.0.join("out.scip");
     let done = export(&ws, &root, &output).unwrap();
     assert_eq!(done.other, ["app"]);
     let names: Vec<String> = read(&output).documents.iter().map(|d| d.relative_path.clone()).collect();
@@ -176,6 +191,8 @@ fn test_a_member_is_exported_alone_and_a_changed_file_is_left_out() {
     assert_eq!(names, ["src/lib.rs", "src/user.rs"], "relative to the exported directory");
     assert_eq!(at(doc(&index, "src/user.rs"), USER, "double", 1), [("my-shapes 0.3.0 my_shapes/twice!".to_string(), 0)]);
     assert!(index.external_symbols.iter().any(|s| s.symbol.ends_with("/twice!")), "defined outside");
+    let get = at(doc(&index, "src/user.rs"), USER, "get", 0);
+    assert_eq!(get, [("my-shapes 0.3.0 my_shapes/HTTP/get().".to_string(), 0)], "a module is one whatever its case, as in its own export");
 
     write(&root, "app/src/user.rs", &format!("// moved\n{USER}"));
     let done = export(&ws, &root, &output).unwrap();

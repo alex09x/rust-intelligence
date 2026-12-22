@@ -57,7 +57,7 @@ pub fn cmd_scip(options: IndexOptions, no_index: bool, output: PathBuf) {
         eprintln!("  warning: left out, as they do not compile for this target and these features: {}", done.other.join(", "));
     }
     if !done.changed.is_empty() {
-        eprintln!("  warning: {} file(s) changed since they were indexed and are left out: {}", done.changed.len(), done.changed.join(", "));
+        eprintln!("  warning: {} file(s) changed since they were indexed, or cannot be read, and are left out: {}", done.changed.len(), done.changed.join(", "));
     }
     let index = if no_index { "existing index".to_string() } else { format!("index {:.2} s", indexed.as_secs_f64()) };
     eprintln!(

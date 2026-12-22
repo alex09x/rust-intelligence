@@ -32,7 +32,7 @@ pub struct Exported {
     pub documents: usize,
     pub occurrences: usize,
     pub bytes: u64,
-    /// Files left out: their text on disk is not the one the index read.
+    /// Files left out: their text on disk is not the one the index read, or cannot be read.
     pub changed: Vec<String>,
     /// Crates left out: the index has them only from another target or other features, as they do not compile for its own.
     pub other: Vec<String>,
@@ -77,7 +77,7 @@ fn write(collected: &Collected, root: &Path, path: &Path) -> io::Result<Exported
         out.flush()?;
     }
     done.bytes = file.into_inner().map_err(|e| e.into_error())?.metadata()?.len();
-    done.changed = collected.changed.keys().filter(|name| !collected.files.iter().any(|f| f.name == **name && !f.definitions.is_empty())).cloned().collect();
+    done.changed = collected.changed.iter().filter(|name| !collected.files.iter().any(|f| f.name == **name && !f.definitions.is_empty())).cloned().collect();
     done.other = collected.other.iter().cloned().collect();
     Ok(done)
 }
