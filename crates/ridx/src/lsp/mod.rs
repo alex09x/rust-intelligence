@@ -250,6 +250,7 @@ pub fn run_lsp_server_stream<R: BufRead + Send + 'static, W: Write>(mut reader: 
                 };
                 // The roots of the session are those of an `initialize` accepted (not one rejected or cancelled).
                 if let Some(initialize) = initialize.filter(|_| lifecycle.is_initialized()) {
+                    names.initialized(&initialize);
                     gate.initialized(&initialize, &lifecycle.reindex);
                 }
                 if method == "initialized" && lifecycle.is_initialized() {

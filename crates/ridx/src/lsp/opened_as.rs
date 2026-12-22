@@ -66,7 +66,8 @@ fn under<'u>(uri: &'u str, dir: &str) -> Option<&'u str> {
 impl State {
     fn add(&mut self, uri: &str) {
         let named = uri.trim_end_matches('/');
-        if !named.starts_with("file:") {
+        // Not a file, or the root of the file system, which is no link.
+        if !named.starts_with("file:/") {
             return;
         }
         let path = uri_to_path(named);
@@ -129,23 +130,25 @@ impl OpenedAs {
         self.0.read().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A message of the client, when its turn comes: the answers to those before it are written by then. Folders keep the name they were given: the server takes one
-    /// out by the name it was added with.
+    /// The folders of an `initialize` the server accepted: those `Folders::add_initialize` takes.
+    pub fn initialized(&self, msg: &Value) {
+        let params = &msg["params"];
+        let mut state = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(folders) = params["workspaceFolders"].as_array().filter(|a| !a.is_empty()) {
+            folders.iter().filter_map(|f| f["uri"].as_str()).for_each(|uri| state.add(uri));
+        } else if let Some(uri) = params["rootUri"].as_str() {
+            state.add(uri);
+        } else if let Some(path) = params["rootPath"].as_str() {
+            state.add(&path_to_uri(path));
+        }
+    }
+
+    /// A message of the client, when its turn comes: the answers to those before it are written by then. Folders keep
+    /// the name they were given: the server takes one out by the name it was added with.
     pub fn read(&self, msg: &mut Value) {
         let params = &msg["params"];
         match msg["method"].as_str() {
-            Some("initialize") => {
-                let mut state = self.0.write().unwrap_or_else(|e| e.into_inner());
-                for folder in params["workspaceFolders"].as_array().into_iter().flatten() {
-                    state.add(folder["uri"].as_str().unwrap_or(""));
-                }
-                state.add(params["rootUri"].as_str().unwrap_or(""));
-                // What `Folders::add_initialize` takes when there is no other.
-                if let Some(path) = params["rootPath"].as_str().filter(|_| state.folders.is_empty()) {
-                    state.add(&path_to_uri(path));
-                }
-                return;
-            }
+            Some("initialize") => return,
             Some("workspace/didChangeWorkspaceFolders") => {
                 let mut state = self.0.write().unwrap_or_else(|e| e.into_inner());
                 for folder in params["event"]["removed"].as_array().into_iter().flatten() {
@@ -207,9 +210,8 @@ mod tests {
         std::os::unix::fs::symlink(base.join("real"), base.join("a link")).unwrap();
         let (real, link) = (path_to_uri(base.join("real").to_str().unwrap()), path_to_uri(base.join("a link").to_str().unwrap()));
         let names = OpenedAs::default();
-        let mut init = json!({ "method": "initialize", "params": { "rootUri": link, "workspaceFolders": [{ "uri": format!("{link}/"), "name": "w" }] } });
-        names.read(&mut init);
-        assert_eq!(init["params"]["rootUri"], json!(link), "a folder keeps its name");
+        // The real path in `rootUri` stands back behind the folders.
+        names.initialized(&json!({ "method": "initialize", "params": { "rootUri": real, "workspaceFolders": [{ "uri": format!("{link}/"), "name": "w" }] } }));
         (dir, real, link, names)
     }
 
@@ -288,7 +290,7 @@ mod tests {
     fn test_a_client_that_gives_only_a_root_path() {
         let (dir, real, link, _) = session();
         let names = OpenedAs::default();
-        names.read(&mut json!({ "method": "initialize", "params": { "rootUri": null, "rootPath": dir.path().canonicalize().unwrap().join("a link") } }));
+        names.initialized(&json!({ "method": "initialize", "params": { "rootUri": null, "rootPath": dir.path().canonicalize().unwrap().join("a link") } }));
         assert_eq!(sent(&names, &json!({ "uri": real }))["uri"], json!(link));
     }
 
@@ -296,7 +298,9 @@ mod tests {
     fn test_a_session_without_a_link_is_left_alone() {
         let dir = tempfile::tempdir().unwrap();
         let names = OpenedAs::default();
-        names.read(&mut json!({ "method": "initialize", "params": { "rootUri": path_to_uri(dir.path().canonicalize().unwrap().to_str().unwrap()) } }));
+        names.initialized(&json!({ "method": "initialize", "params": { "rootUri": path_to_uri(dir.path().canonicalize().unwrap().to_str().unwrap()) } }));
         assert!(names.written(&[b"{}"]).is_none());
+        names.initialized(&json!({ "method": "initialize", "params": { "rootUri": "file:///" } }));
+        assert!(names.written(&[b"{}"]).is_none(), "the root of the file system");
     }
 }
