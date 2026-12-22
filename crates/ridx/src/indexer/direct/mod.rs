@@ -17,6 +17,7 @@ pub(crate) mod cutoff;
 pub mod graph;
 pub(crate) mod interface;
 mod kept;
+mod messages;
 pub(crate) mod unit_plan;
 pub(crate) mod units;
 pub(crate) mod untracked;
@@ -207,6 +208,7 @@ pub fn try_direct_crate_indexing(
             .collect(),
     );
     let compiled = std::sync::atomic::AtomicUsize::new(0);
+    let printed = std::sync::Mutex::default();
 
     let direct_lock_hash = super::feature_graph::compute_cargo_lock_hash(work_dir);
     let target_kinds_file = variant_out_dir.join("target_kinds.json");
@@ -268,7 +270,7 @@ pub fn try_direct_crate_indexing(
         // Compared with its time after the compile, not with the clock: Linux stamps a file with a coarser clock.
         let written = || fs::metadata(sidecar).and_then(|m| m.modified()).ok();
         let (started, before) = (Instant::now(), written());
-        let ok = cmd.status().is_ok_and(|s| s.success());
+        let ok = messages::run(&mut cmd, &direct_dir.join(format!("{target_id}.stderr")), &printed);
         eprintln!("[ridx-direct] compiled {target_id} in {:.1} s", started.elapsed().as_secs_f64());
         let outcome = if ok {
             UnitOutcome::Built

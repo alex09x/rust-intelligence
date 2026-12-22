@@ -1,0 +1,92 @@
+/*
+ * rust-intelligence — Ultra-fast, zero-memory code intelligence for Rust
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/rust-intelligence
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
+//! What a compile without Cargo prints. The arguments recorded for a unit ask the compiler for the messages Cargo reads,
+//! and `ridx index` showed them as they came: lines of JSON in place of the errors.
+
+use serde_json::Value;
+use std::collections::HashSet;
+use std::fs;
+use std::io::{IsTerminal, Write};
+use std::path::Path;
+use std::process::Command;
+use std::sync::Mutex;
+
+/// Runs `cmd` to its end and prints what it wrote to its standard error, the diagnostics as Cargo shows them, each once
+/// among the units that share `printed` (a library and its test harness have the same errors). The output waits in the
+/// file `log`: a process the compile leaves behind can hold a pipe open.
+pub(super) fn run(cmd: &mut Command, log: &Path, printed: &Mutex<HashSet<String>>) -> bool {
+    let Ok(file) = fs::File::create(log) else { return cmd.status().is_ok_and(|s| s.success()) };
+    let ok = cmd.stderr(file).status().is_ok_and(|s| s.success());
+    let terminal = std::io::stderr();
+    let colors = terminal.is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    let text = readable(&fs::read(log).unwrap_or_default(), colors, &mut printed.lock().unwrap());
+    let _ = terminal.lock().write_all(text.as_bytes());
+    let _ = fs::remove_file(log);
+    ok
+}
+
+/// The lines of `stderr` to show: of the compiler's messages (`$message_type`) the diagnostics as it rendered them,
+/// without those `printed` has, and every other line as it is.
+fn readable(stderr: &[u8], colors: bool, printed: &mut HashSet<String>) -> String {
+    let mut out = String::new();
+    for line in stderr.split(|&b| b == b'\n').filter(|line| !line.is_empty()) {
+        let Some(message) = serde_json::from_slice::<Value>(line).ok().filter(|m| m.get("$message_type").is_some()) else {
+            out.push_str(&String::from_utf8_lossy(line));
+            out.push('\n');
+            continue;
+        };
+        let Some(rendered) = message["rendered"].as_str() else { continue };
+        if printed.insert(rendered.to_string()) {
+            out.push_str(&if colors { rendered.to_string() } else { without_colors(rendered) });
+        }
+    }
+    out
+}
+
+/// `text` without the sequences that color it (`ESC [ 1 m`).
+fn without_colors(text: &str) -> String {
+    let mut parts = text.split("\x1b[");
+    let first = parts.next().unwrap_or_default().to_string();
+    parts.fold(first, |out, part| out + part.split_once('m').map_or(part, |(_, rest)| rest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_diagnostics_are_shown_as_text_and_once() {
+        let error = r#"{"$message_type":"diagnostic","message":"mismatched types","rendered":"\u001b[1m\u001b[91merror[E0308]\u001b[0m\u001b[1m: mismatched types\u001b[0m\n --> src/lib.rs:2:5\n\n"}"#;
+        let artifact = r#"{"$message_type":"artifact","artifact":"/w/target/libw.rmeta","emit":"metadata"}"#;
+        let unused = r#"{"$message_type":"unused_extern","lint_level":"force-warn","unused_extern_names":[]}"#;
+        let stderr = [artifact.as_bytes(), unused.as_bytes(), error.as_bytes(), b"ridx: indexed w (2 defs)", b"{\"printed\": \"by a macro\"}", b"\xff"].join(&b'\n');
+        let mut printed = HashSet::new();
+        let rest = "ridx: indexed w (2 defs)\n{\"printed\": \"by a macro\"}\n\u{fffd}\n";
+        assert_eq!(readable(&stderr, false, &mut printed), format!("error[E0308]: mismatched types\n --> src/lib.rs:2:5\n\n{rest}"));
+        assert_eq!(readable(&stderr, false, &mut printed), rest, "the test harness of the library");
+        let colored = readable(error.as_bytes(), true, &mut HashSet::new());
+        assert!(colored.starts_with("\x1b[1m\x1b[91merror[E0308]\x1b[0m"), "{colored:?}");
+    }
+
+    /// The shell stands in for the driver, which Windows runs from no script.
+    #[cfg(unix)]
+    #[test]
+    fn test_the_outcome_is_the_compiles_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("w-1.stderr");
+        let started = std::time::Instant::now();
+        for (script, ok) in [("(sleep 20 >&2 &); exit 0", true), ("exit 1", false)] {
+            assert_eq!(run(Command::new("sh").args(["-c", script]), &log, &Mutex::default()), ok, "{script}");
+            assert!(!log.exists(), "{script}");
+        }
+        assert!(started.elapsed().as_secs() < 10, "waited for a process left behind: {:?}", started.elapsed());
+    }
+}
