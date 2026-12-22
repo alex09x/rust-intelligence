@@ -60,33 +60,44 @@ impl Requests {
 
 /// The server's writer: a response retires its request before its bytes go out, so a client that reuses the id after
 /// reading it finds the old one gone (review of 8a28e8ff: retired after the write, a late cancel of the old request
-/// was taken for the new one). Every response of every path (dispatch, `ridx/status`, held requests ended) passes here.
+/// was taken for the new one). Every response of every path (dispatch, `ridx/status`, held requests ended) passes here,
+/// and gets the paths the client opened its folders by.
 pub struct RetiringWriter<W: std::io::Write> {
     inner: W,
     pending: Vec<u8>,
     requests: std::sync::Arc<Requests>,
     cancelled: std::sync::Arc<Mutex<HashSet<Value>>>,
+    names: std::sync::Arc<super::opened_as::OpenedAs>,
 }
 
 impl<W: std::io::Write> RetiringWriter<W> {
-    pub fn new(inner: W, requests: std::sync::Arc<Requests>, cancelled: std::sync::Arc<Mutex<HashSet<Value>>>) -> Self {
-        Self { inner, pending: Vec::new(), requests, cancelled }
+    pub fn new(inner: W, requests: std::sync::Arc<Requests>, cancelled: std::sync::Arc<Mutex<HashSet<Value>>>, names: std::sync::Arc<super::opened_as::OpenedAs>) -> Self {
+        Self { inner, pending: Vec::new(), requests, cancelled, names }
     }
 
-    /// The responses among the frames written since the last flush retire their requests.
-    fn retire_responses(&self) {
+    /// The bodies of the messages written since the last flush.
+    fn bodies(&self) -> Vec<&[u8]> {
+        let mut bodies = Vec::new();
         let mut rest = self.pending.as_slice();
         while let Some(at) = rest.windows(4).position(|w| w == b"\r\n\r\n") {
             let header = String::from_utf8_lossy(&rest[..at]);
-            let Some(len) = header.lines().find_map(|l| l.strip_prefix("Content-Length:")).and_then(|v| v.trim().parse::<usize>().ok()) else { return };
+            let Some(len) = header.lines().find_map(|l| l.strip_prefix("Content-Length:")).and_then(|v| v.trim().parse::<usize>().ok()) else { break };
             let body = &rest[at + 4..];
-            let Some(frame) = body.get(..len) else { return };
-            if let Ok(msg) = serde_json::from_slice::<Value>(frame) {
+            let Some(frame) = body.get(..len) else { break };
+            bodies.push(frame);
+            rest = &body[len..];
+        }
+        bodies
+    }
+
+    /// The responses among them retire their requests.
+    fn retire_responses(&self, bodies: &[&[u8]]) {
+        for body in bodies {
+            if let Ok(msg) = serde_json::from_slice::<Value>(body) {
                 if msg.get("method").is_none() && msg.get("id").is_some_and(|id| !id.is_null()) {
                     self.requests.answered(&msg["id"], &self.cancelled);
                 }
             }
-            rest = &body[len..];
         }
     }
 }
@@ -98,8 +109,10 @@ impl<W: std::io::Write> std::io::Write for RetiringWriter<W> {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.retire_responses();
-        self.inner.write_all(&self.pending)?;
+        let bodies = self.bodies();
+        self.retire_responses(&bodies);
+        let renamed = self.names.written(&bodies);
+        self.inner.write_all(renamed.as_deref().unwrap_or(&self.pending))?;
         self.pending.clear();
         self.inner.flush()
     }
@@ -142,7 +155,7 @@ mod tests {
         requests.read(&json!({ "id": 7, "method": "textDocument/hover", "params": {} }), &cancelled);
         let mut out = Vec::new();
         {
-            let mut w = RetiringWriter::new(&mut out, requests.clone(), cancelled.clone());
+            let mut w = RetiringWriter::new(&mut out, requests.clone(), cancelled.clone(), Default::default());
             crate::lsp::protocol::send_response(&mut w, &json!({ "jsonrpc": "2.0", "id": 7, "result": null })).unwrap();
             // The bytes are out now: a late cancel of 7 and a new 7 come after.
             requests.read(&json!({ "method": "$/cancelRequest", "params": { "id": 7 } }), &cancelled);

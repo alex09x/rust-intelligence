@@ -153,8 +153,10 @@ fn plain_autotests(pkg: &Path) -> bool {
 
 /// The edition of the package at `pkg`, as Cargo resolves it (a workspace's inherited one too).
 fn package_edition(pkg: &Path) -> Option<String> {
-    let out =
-        std::process::Command::new("cargo").args(["metadata", "--format-version", "1", "--no-deps", "--offline", "--manifest-path"]).arg(pkg.join("Cargo.toml")).output().ok()?;
+    // In the package: its toolchain answers, and the server's own directory may be gone, where rustup starts nothing.
+    let mut cargo = std::process::Command::new("cargo");
+    cargo.args(["metadata", "--format-version", "1", "--no-deps", "--offline", "--manifest-path"]).arg(pkg.join("Cargo.toml"));
+    let out = cargo.current_dir(pkg).output().ok()?;
     let j: Value = serde_json::from_slice(&out.stdout).ok()?;
     let manifest = canonical(&pkg.join("Cargo.toml"));
     j["packages"].as_array()?.iter().find(|p| p["manifest_path"].as_str().is_some_and(|m| canonical(Path::new(m)) == manifest))?["edition"].as_str().map(str::to_string)
