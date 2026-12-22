@@ -1,7 +1,7 @@
-<!-- translation-source: b35384fdf8c8a323467659114362d4b388ebf8f8 -->
+<!-- translation-source: 8e91576b2fcb1f8327ca6017adfc631f5970db40 -->
 
 > [!NOTE]
-> Это перевод англоязычного README на коммите [b35384f](https://github.com/alex09x/rust-intelligence/blob/b35384fdf8c8a323467659114362d4b388ebf8f8/README.md). Каноническая и самая актуальная версия — [README на английском](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Это перевод англоязычного README на коммите [8e91576](https://github.com/alex09x/rust-intelligence/blob/8e91576b2fcb1f8327ca6017adfc631f5970db40/README.md). Каноническая и самая актуальная версия — [README на английском](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -240,19 +240,19 @@ mitts test --workspace
 ## Цитирование
 
 Если вы используете ridx в исследованиях или документации, пожалуйста, цитируйте архивный релиз в Zenodo:
-[10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) — для проекта (ведёт на последнюю версию), [10.5281/zenodo.25508262](https://doi.org/10.5281/zenodo.25508262) — ровно для 0.4.3.
+[10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) — для проекта (ведёт на последнюю версию), [10.5281/zenodo.25517345](https://doi.org/10.5281/zenodo.25517345) — ровно для 0.5.0.
 [`CITATION.cff`](../CITATION.cff) содержит метаданные, которые использует кнопка GitHub «Cite this repository».
 
 ```bibtex
-@software{panasenko_2026_25508262,
+@software{panasenko_2026_25517345,
   author    = {Panasenko, Alexander},
   title     = {Rust Intelligence (ridx) — a Rust language server answering from a compiler-built on-disk index},
   month     = dec,
   year      = 2026,
   publisher = {Zenodo},
-  version   = {0.4.3},
-  doi       = {10.5281/zenodo.25508262},
-  url       = {https://doi.org/10.5281/zenodo.25508262},
+  version   = {0.5.0},
+  doi       = {10.5281/zenodo.25517345},
+  url       = {https://doi.org/10.5281/zenodo.25517345},
 }
 ```
 
