@@ -13,7 +13,7 @@
 use super::source::Source;
 use super::symbols::{last_name, symbol, Package, Symbols};
 use ridx_format::{canonicalize_best_effort, normalized_source_hash, DefKind, RefEntry, WorkspaceIndex};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// A name in a file: its position in the index (1-based line, column, end line, end column) and its symbol.
@@ -63,6 +63,8 @@ pub(super) struct Collected {
     pub infos: HashMap<u32, Info>,
     /// Files whose text on disk is not the one the index read.
     pub changed: BTreeMap<String, usize>,
+    /// Crates the index has only as another target or other features compiled them: they do not compile for its own.
+    pub other: BTreeSet<String>,
 }
 
 pub(super) struct Collector<'a> {
@@ -103,13 +105,15 @@ fn renamed_from(renames: &Renames, written: &str, original: &str) -> bool {
 
 impl<'a> Collector<'a> {
     pub fn new(ws: &'a WorkspaceIndex, root: &Path) -> Self {
-        let out = Collected { files: Vec::new(), symbols: Symbols::default(), infos: HashMap::new(), changed: BTreeMap::new() };
+        let out = Collected { files: Vec::new(), symbols: Symbols::default(), infos: HashMap::new(), changed: BTreeMap::new(), other: BTreeSet::new() };
         Self { ws, root: canonicalize_best_effort(root), by_path: HashMap::new(), resolved: HashMap::new(), packages: HashMap::new(), out }
     }
 
     pub fn collect(mut self) -> Collected {
         let ws = self.ws;
-        let own: Vec<usize> = (0..ws.readers().len()).filter(|&i| !ws.is_reader_dependency(i)).collect();
+        let (other, own): (Vec<usize>, Vec<usize>) =
+            (0..ws.readers().len()).filter(|&i| !ws.is_reader_dependency(i)).partition(|&i| sidecar(ws, i).is_some_and(|s| s.get("kept_from").is_some()));
+        self.out.other = other.into_iter().map(|i| ws.readers()[i].crate_name().to_string()).collect();
         let definitions = self.definitions(&own);
         let places = self.symbols(&definitions);
         let mut renames = HashMap::new();
@@ -293,10 +297,14 @@ impl<'a> Collector<'a> {
     }
 }
 
+/// What the driver recorded next to a shard.
+fn sidecar(ws: &WorkspaceIndex, reader: usize) -> Option<serde_json::Value> {
+    ws.meta_path_at(reader).and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok())
+}
+
 /// The package of a shard, as its sidecar names it.
 fn package(ws: &WorkspaceIndex, reader: usize) -> Package {
     let r = &ws.readers()[reader];
-    let sidecar = ws.meta_path_at(reader).and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-    let name = sidecar.and_then(|s| s["env"]["CARGO_PKG_NAME"].as_str().map(str::to_string));
+    let name = sidecar(ws, reader).and_then(|s| s["env"]["CARGO_PKG_NAME"].as_str().map(str::to_string));
     Package { name: name.unwrap_or_else(|| r.crate_name().to_string()), version: r.crate_version().to_string() }
 }

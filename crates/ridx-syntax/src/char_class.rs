@@ -75,7 +75,7 @@ pub(crate) fn is_ident_start_char(c: char) -> bool {
 
 /// Identifier continuation (`XID_Continue`).
 #[inline]
-pub(crate) fn is_ident_continue_char(c: char) -> bool {
+pub fn is_ident_continue_char(c: char) -> bool {
     if c.is_ascii() {
         is_ascii_id_cont(c as u8)
     } else {

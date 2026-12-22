@@ -144,6 +144,27 @@ fn test_each_definition_has_one_symbol_and_each_symbol_one_definition() {
     }
 }
 
+/// A crate that does not compile for the target asked for keeps the index of the configuration before, which is no
+/// part of a file that says it covers one target.
+#[test]
+fn test_a_crate_kept_from_another_configuration_is_left_out() {
+    let _lock = lock_indexer_test();
+    let Some((dir, root, ws)) = indexed("ridx_scip_kept") else { return };
+    for i in (0..ws.readers().len()).filter(|&i| ws.readers()[i].crate_name() == "app") {
+        let sidecar = ws.meta_path_at(i).unwrap();
+        let mut recorded: serde_json::Value = serde_json::from_slice(&std::fs::read(sidecar).unwrap()).unwrap();
+        recorded["kept_from"] = "dev-0".into();
+        std::fs::write(sidecar, recorded.to_string()).unwrap();
+    }
+    // Asked for by a member, whose workspace has the index.
+    let ws = crate::cli::scip_cmd::open_existing(&root.join("app")).expect("the workspace's index");
+    let output = dir.0.join("out.scip");
+    let done = export(&ws, &root, &output).unwrap();
+    assert_eq!(done.other, ["app"]);
+    let names: Vec<String> = read(&output).documents.iter().map(|d| d.relative_path.clone()).collect();
+    assert_eq!(names, ["shapes/src/lib.rs"]);
+}
+
 #[test]
 fn test_a_member_is_exported_alone_and_a_changed_file_is_left_out() {
     let _lock = lock_indexer_test();

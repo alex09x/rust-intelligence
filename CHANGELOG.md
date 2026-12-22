@@ -8,7 +8,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - `ridx scip [PATH] --output FILE` writes the index as a SCIP file, for tools that read that format. It refreshes the index first; `--no-index` exports the one there is. See [SCIP export](docs/integration.md#11-scip-export) (#88).
 
 ### Fixed
-- Find References and Rename include every written call of a `macro_rules!` macro. A call was missing when its expansion named nothing by a path, as in `twice!(total)` made of `$e * 2` (#88).
+- Find References and Rename include every written call of a workspace or dependency macro. A call was missing when its expansion named nothing by a path, as in `twice!(total)` made of `$e * 2` (#88).
 
 ## [0.4.3] - 2026-12-21
 

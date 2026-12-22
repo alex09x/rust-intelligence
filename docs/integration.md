@@ -327,7 +327,8 @@ ridx scip . --output index.scip --no-index         # write the index there is
 - **Building.** Without `--no-index` the command does what `ridx index` does with the same flags: it builds the
   index if there is none and reindexes only what changed otherwise. The workspace has to compile with the
   driver's Rust (§10), and build scripts and proc macros run (§9). If a crate does not compile, the file is
-  still written from the rest and a warning says so. Like `ridx index`, it makes the selected
+  still written and a warning says so: the crate is there as the same target and features last built it, and is
+  left out, by name, if they never did. Like `ridx index`, it makes the selected
   target and features the index that `ridx lsp` and the other commands read next.
 - **`--no-index`** starts no compiler. It takes the index that is current, so it cannot be combined with
   `--features`, `--target` and the other build flags. A file edited since it was indexed is left out of the
@@ -341,6 +342,7 @@ ridx scip . --output index.scip --no-index         # write the index there is
 - **Symbols** have the scheme `rust-intelligence` and the package's Cargo name and version. Ranges are in UTF-8
   bytes. A definition has the range of its whole item; for an item made by a macro call that is the call.
 - **Not in the file**: links in doc comments, operators and automatic dereferencing (`a + b` is no reference to
-  `Add::add`), and calls written inside the body of a `macro_rules!`.
+  `Add::add`), calls written inside the body of a `macro_rules!`, and calls of the standard library's macros
+  (`println!`, `vec!`).
 
 The last line of the output gives the time of indexing and of the export separately.
