@@ -17,6 +17,7 @@ pub mod driver;
 pub mod feature_graph;
 mod feature_seed;
 mod last_good;
+pub mod low_memory;
 pub mod manifest;
 pub mod no_build;
 pub mod orchestrate;

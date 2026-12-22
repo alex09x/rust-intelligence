@@ -24,6 +24,7 @@ pub(crate) fn index_command(exe: &Path, root: &Path) -> Command {
     cmd.arg("index")
         .arg(root)
         .envs(crate::indexer::no_build::envs())
+        .envs(crate::indexer::low_memory::envs())
         .env("CARGO_TERM_PROGRESS_WHEN", "always")
         // Cargo asks for a width with `always`; the counts fit in any.
         .env("CARGO_TERM_PROGRESS_WIDTH", "100")

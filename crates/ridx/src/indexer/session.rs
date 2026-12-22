@@ -51,6 +51,8 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
         // No lock, no copy (review of a21afbc0: a file system without locks copied without one).
         Err(fs::TryLockError::Error(e)) => return Err(format!("cannot lock {}: {e}", base.join(".index.lock").display())),
     }
+    // With `--low-memory` the build waits its turn the same way, asked for again as `BUSY` is.
+    let Some(turn) = super::low_memory::Turn::take() else { return Err(BUSY.into()) };
     // One read of the manifest: the variant chosen and the manifest the session keeps are of the same publication.
     let manifest = fs::read(base.join("ridx_manifest.json")).map_err(|_| "no published index".to_string())?;
     let variant_rel = published_variant(&manifest)?;
@@ -87,7 +89,7 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
     let unowned: Vec<PathBuf> = sources.iter().filter(|s| !units.iter().any(|u| u.may_own(s))).cloned().collect();
     let (new_tests, unresolved) = super::session_units::new_test_units(&variant.join(".deps"), root, &unowned);
     units.extend(new_tests);
-    let ctx = Ctx { driver, root, variant: &variant, list_file: &list_file, deps: session_dir.join("direct/deps"), incr: session_dir.join("direct/incremental") };
+    let ctx = Ctx { driver, root, variant: &variant, list_file: &list_file, deps: session_dir.join("direct/deps"), incr: session_dir.join("direct/incremental"), turn };
     fs::create_dir_all(&ctx.deps).and_then(|_| fs::create_dir_all(&ctx.incr)).map_err(|e| format!("direct directory: {e}"))?;
 
     // Compiled in waves, each unit once the edited libraries it uses are done, side by side within a wave (a file of
@@ -111,6 +113,9 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
         } else {
             pending = rest;
         }
+        // One at a time with `--low-memory`; the others of the wave stay ready.
+        let later = wave.split_off(super::low_memory::at_most(wave.len()));
+        pending.splice(0..0, later);
         let running = wave
             .iter()
             .map(|u| {
@@ -181,6 +186,7 @@ struct Ctx<'a> {
     list_file: &'a Path,
     deps: PathBuf,
     incr: PathBuf,
+    turn: super::low_memory::Turn,
 }
 
 /// A unit's compile in flight, and the published shard it set aside.
@@ -274,7 +280,7 @@ fn compile(ctx: &Ctx, unit: &super::session_units::Unit, args: &[String]) -> Res
     // The environment the unit was built with first, then the session's own over it: a recorded `RIDX_OUT_DIR` (a
     // build script can set any variable) must not send the compile into the published index (review of ca0c1ec7).
     cmd.envs(unit.env.iter().filter(|(k, _)| !k.starts_with("RIDX_")));
-    cmd.envs(super::no_build::envs());
+    cmd.envs(super::no_build::envs()).envs(ctx.turn.envs());
     cmd.env("RIDX_OUT_DIR", ctx.variant)
         .env("RIDX_CACHE_DIR", ridx_format::resolve_cache_dir())
         .env("RIDX_WORKSPACE_ROOT", ctx.root)

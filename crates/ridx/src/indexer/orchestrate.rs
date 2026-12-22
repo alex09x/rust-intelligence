@@ -232,8 +232,11 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
         let _ = fs::write(&target_kinds_file, json);
     }
 
-    let (program, args, envs) =
+    // Held until every target is compiled.
+    let turn = super::low_memory::Turn::wait();
+    let (program, args, mut envs) =
         build_check_command(&opts, builder, &manifest_path, &work_dir, &driver_bin, &variant_out_dir, &cache_dir, &cargo_target_dir, &target_kinds_file, ld_path.as_deref());
+    envs.extend(turn.envs());
 
     let run_check = |args: &[String]| -> Result<(bool, String, String, Option<i32>), String> {
         let mut cmd = Command::new(&program);
@@ -296,6 +299,7 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
         let feats: Vec<String> = features.as_deref().unwrap_or_default().split([',', ' ']).filter(|f| !f.is_empty()).map(str::to_string).collect();
         super::required_features::index_skipped_targets(&program, &envs, &work_dir, &manifest_path, &variant_out_dir, &feats, no_default_features);
     }
+    drop(turn);
 
     let elapsed = start.elapsed();
 

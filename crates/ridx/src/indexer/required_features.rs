@@ -136,7 +136,7 @@ pub fn index_skipped_targets(
     let salt = format!("{}ridx-{}-{nonce}", std::env::var(MITTS_WRAPPER_SALT_ENV).unwrap_or_default(), std::process::id());
     let run = |args: &[String], cached: bool| {
         let mut cmd = Command::new(program);
-        cmd.current_dir(work_dir).args(args);
+        cmd.current_dir(work_dir).args(args).args(super::low_memory::job_args());
         for (k, v) in envs {
             let v = if k == "RIDX_OUT_DIR" { scratch.display().to_string() } else { v.clone() };
             cmd.env(k, v);

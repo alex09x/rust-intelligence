@@ -152,6 +152,7 @@ impl LifecycleManager {
         crate::lsp::intelligence::completion_call::set_client(&msg["params"]);
         crate::lsp::presentation::compiler_merge::set_client(&msg["params"]);
         crate::indexer::no_build::from_initialize(&msg["params"]);
+        crate::indexer::low_memory::from_initialize(&msg["params"]);
 
         let mut folder_paths = Vec::new();
         if let Some(folders) = msg["params"]["workspaceFolders"].as_array() {

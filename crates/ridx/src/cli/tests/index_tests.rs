@@ -234,3 +234,17 @@ fn test_cli_scip_flags() {
     // The features and the target are those of the index there is.
     assert!(Cli::try_parse_from(["ridx", "scip", ".", "--output", "a.scip", "--no-index", "--all-features"]).is_err());
 }
+
+/// `--low-memory` is taken by each command that compiles, and by the server started without a subcommand.
+#[test]
+fn test_cli_low_memory_flag() {
+    use crate::cli::args::Cli;
+    use clap::Parser;
+
+    let on = |args: &[&str]| Cli::try_parse_from([&["ridx"], args].concat()).unwrap().low_memory;
+    for args in [&["index"][..], &["scip", "-o", "a.scip"], &["lsp"], &[]] {
+        assert!(!on(args), "{args:?}");
+        assert!(on(&[args, &["--low-memory"]].concat()), "{args:?}");
+    }
+    assert!(on(&["--low-memory", "lsp"]));
+}
