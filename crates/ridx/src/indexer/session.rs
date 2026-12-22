@@ -185,8 +185,9 @@ struct Ctx<'a> {
     variant: &'a Path,
     list_file: &'a Path,
     deps: PathBuf,
-    /// For a unit that recorded no cache of its own. It outlives the session: in the session's directory, removed with
-    /// it, each build compiled its crates from nothing (issue #92).
+    /// For a unit whose recorded cache is not in the workspace's `target`; one compiled without any goes without. It
+    /// outlives the session: in the session's directory, removed with it, each build compiled its crates from nothing
+    /// (issue #92).
     incr: PathBuf,
     turn: super::low_memory::Turn,
 }

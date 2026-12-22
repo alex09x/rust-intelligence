@@ -312,6 +312,7 @@ mod schedule;
 #[path = "reindex_start.rs"]
 mod start;
 pub use events::{is_checked_source, refresh_methods, watch_registration};
+pub(crate) use start::is_own_index;
 
 fn reindex_off() -> bool {
     std::env::var("RIDX_REINDEX_ON_SAVE").is_ok_and(|v| v == "0")

@@ -68,10 +68,11 @@ impl Reindexer {
         self.queued.lock().unwrap_or_else(|e| e.into_inner()).push(root.to_path_buf());
     }
 
-    /// Indexes the folders queued at `initialize`, now that the client is `initialized`, and returns them.
-    pub fn start_queued(&self) -> Vec<PathBuf> {
+    /// Indexes the folders queued at `initialize`, now that the client is `initialized`, and returns them. Unless the
+    /// server answers from the indexes in `target/ridx` (`own`), only those without one: a check loads what it compared.
+    pub fn start_queued(&self, own: bool) -> Vec<PathBuf> {
         let queued = std::mem::take(&mut *self.queued.lock().unwrap_or_else(|e| e.into_inner()));
-        for root in &queued {
+        for root in queued.iter().filter(|r| own || !r.join(MANIFEST).is_file()) {
             self.index_at_start(root);
         }
         queued
@@ -99,6 +100,11 @@ impl RootState {
         let covered = self.covered;
         self.changed.retain(|_, read_by| *read_by > covered);
     }
+}
+
+/// Whether `--index-path` names no index but a workspace's own, which background runs replace.
+pub(crate) fn is_own_index(index_path: Option<&PathBuf>) -> bool {
+    index_path.is_none_or(|p| p.join("Cargo.toml").is_file() || p.ends_with("target/ridx"))
 }
 
 /// Whether the server indexes `root` by itself: a Cargo workspace of the user's, not one the toolchain or Cargo's

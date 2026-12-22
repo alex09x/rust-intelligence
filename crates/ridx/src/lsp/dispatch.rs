@@ -194,9 +194,9 @@ pub fn dispatch_lsp_message<W: Write>(
             mr.warm_background_caches();
             // The compiler's diagnostics of the code as it is, without waiting for a first save (rust-analyzer checks
             // on start too): a crate opened with an unresolved name showed no error at all.
-            let roots = super::cargo_root::check_roots(lifecycle.reindex.start_queued(), mr);
-            // Not an index `--index-path` names elsewhere: the check would load the one in `target/ridx` in its place.
-            if index_path.is_none_or(|p| p.join("Cargo.toml").is_file() || p.ends_with("target/ridx")) {
+            let own = super::reindex::is_own_index(index_path);
+            let roots = super::cargo_root::check_roots(lifecycle.reindex.start_queued(own), mr);
+            if own {
                 lifecycle.reindex.check_loaded(&roots);
             }
             lifecycle.flycheck.trigger_checks(lifecycle.reindex.startup_checks(roots));

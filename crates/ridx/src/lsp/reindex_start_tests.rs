@@ -36,8 +36,19 @@ fn test_a_cargo_workspace_is_indexed_when_it_opens() {
     r.check_loaded(&[root.to_path_buf()]);
     assert!(r.roots().is_empty(), "the test binary runs no indexing");
     r.queue_first_index(root);
-    assert_eq!(r.start_queued(), [root.to_path_buf()]);
+    assert_eq!(r.start_queued(true), [root.to_path_buf()]);
     assert!(r.queued_roots().is_empty(), "the folders of `initialize` are taken at `initialized`");
+}
+
+/// ocr review of PR #94: with an index chosen elsewhere, the check of a folder loaded the folder's own in its place.
+#[test]
+fn test_an_index_chosen_elsewhere_is_not_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    assert!(!is_own_index(Some(&root)), "a directory with shards");
+    indexed(&root);
+    assert!(is_own_index(None) && is_own_index(Some(&root)) && is_own_index(Some(&root.join("target/ridx"))));
+    assert!(!is_own_index(Some(&root.join("target/ridx/variants/dev-1"))) && !is_own_index(Some(&root.join("w.ridx"))));
 }
 
 /// Issue #93: the index on disk was taken as current. Changes are pending until its check ends, and a check that finds
