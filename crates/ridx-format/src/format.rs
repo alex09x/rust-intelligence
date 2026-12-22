@@ -20,7 +20,8 @@ pub const EXTRACTOR_VERSION: &str = "0.1.0";
 /// What the driver records for the same source. Raise it when a release records more or something else: the next run
 /// then builds a new index instead of taking crates from the old one, which answers until that run ends (a new
 /// `EXTRACTOR_VERSION` would refuse to open it). 2: every written macro call (issue #88).
-pub const EXTRACTOR_REVISION: u32 = 2;
+/// 3: the module or enum a grouped import names before its braces.
+pub const EXTRACTOR_REVISION: u32 = 3;
 
 /// Whether a manifest of `format_version` can be opened: versions 3 and 4 read with empty newer tables.
 pub fn is_readable_format_version(format_version: u32) -> bool {

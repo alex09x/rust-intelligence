@@ -172,11 +172,13 @@ impl WorkspaceIndex {
             }
         }
 
-        let disambiguate_line = explicit_def.is_some()
-            && target_idx.is_some_and(|t| {
-                let r = &self.readers[t];
-                r.has_multiple_definitions_at_path(target_path) || r.has_multiple_definitions_at_path(local_path) || r.has_multiple_definitions_at_path(global_path)
-            });
+        // Every crate has its root at the empty path: a library and a binary of one name are told apart by the file.
+        let disambiguate_line = target_path.is_empty()
+            || explicit_def.is_some()
+                && target_idx.is_some_and(|t| {
+                    let r = &self.readers[t];
+                    r.has_multiple_definitions_at_path(target_path) || r.has_multiple_definitions_at_path(local_path) || r.has_multiple_definitions_at_path(global_path)
+                });
         let ref_target = ReferenceTarget {
             kind: explicit_def.map(|d| d.2),
             name: explicit_def.map(|d| d.3),

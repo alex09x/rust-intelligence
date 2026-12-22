@@ -14,6 +14,7 @@ pub mod highlight_self_tests;
 pub mod implementation_head_tests;
 pub mod implementation_header_tests;
 pub mod implementation_tests;
+pub mod import_group_tests;
 pub mod ref_tests;
 pub mod references_matrix_tests;
 pub mod type_definition_compound_tests;

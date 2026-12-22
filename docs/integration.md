@@ -374,6 +374,9 @@ ridx scip . --output index.scip --no-index         # write the index there is
   symbols. `target/` is left out.
 - **Symbols** have the scheme `rust-intelligence` and the package's Cargo name and version. Ranges are in UTF-8
   bytes. A definition has the range of its whole item; for an item made by a macro call that is the call.
+- **Relationships**: a type implements each trait it has an `impl` or a derive for (`is_implementation`), and an item
+  of a trait's `impl` implements the item of the trait (`is_implementation` and `is_reference`). Implementations for
+  references, slices, primitive types and type parameters have only the links of their items. **next release**
 - **Not in the file**: links in doc comments, operators and automatic dereferencing (`a + b` is no reference to
   `Add::add`), calls written inside the body of a `macro_rules!`, and calls of the standard library's macros
   (`println!`, `vec!`).

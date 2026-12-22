@@ -9,13 +9,13 @@
  */
 
 //! LSP `textDocument/declaration` handler: resolves trait-impl associated items to their
-//! trait declaration, delegates standard definitions to `handle_definition`, and supports
+//! trait declaration and modules to their `mod name;`, delegates standard definitions to `handle_definition`, and supports
 //! declaration tokens inside multi-line raw string test fixtures.
 
 use super::{handle_definition, is_def_valid_in_overlay};
 use crate::lsp::protocol::{path_to_uri, uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
-use ridx_format::WorkspaceIndex;
+use ridx_format::{DefKind, ResolvedDefinition, WorkspaceIndex};
 use serde_json::{json, Value};
 
 const DECL_KEYWORDS: &[&str] = &["fn", "struct", "enum", "trait", "type", "union", "const", "static", "mod"];
@@ -47,7 +47,9 @@ pub fn handle_declaration(msg: &Value, workspace: Option<&WorkspaceIndex>, overl
 
         if query_line > 0 {
             if let Some(def) = ws.find_definition_at(&file, query_line, query_col) {
-                if let Some(trait_decl) = ws.find_trait_item_declaration(&def) {
+                // A module is declared by its `mod name;`, and defined by the file that names.
+                let declared = ws.find_trait_item_declaration(&def).or_else(|| (def.kind == DefKind::Mod && is_named_there(&def, overlay_mgr, conv)).then_some(def));
+                if let Some(trait_decl) = declared {
                     let resolved_path = super::type_definition_parse::on_disk(trait_decl.resolved_path());
                     let path_str = resolved_path.to_str().unwrap_or(trait_decl.file);
                     let target_uri = path_to_uri(path_str);
@@ -100,6 +102,19 @@ pub fn handle_declaration(msg: &Value, workspace: Option<&WorkspaceIndex>, overl
         });
     }
     Value::Null
+}
+
+/// Whether the source has the module's name at its place: the root of a crate, whose place is its whole file, has none.
+fn is_named_there(def: &ResolvedDefinition<'_>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> bool {
+    let path = super::type_definition_parse::on_disk(def.resolved_path());
+    let path = path.to_str().unwrap_or(def.file);
+    // An edited buffer has the name where the index had it, on another line; the caller checks it is still there.
+    if overlay_mgr.get(path).is_some_and(|o| o.is_dirty()) {
+        return !def.name.is_empty() && def.start_line == def.end_line;
+    }
+    let name = def.name.strip_prefix("r#").unwrap_or(def.name);
+    let line = conv.get_line(path, def.start_line).map(|l| l.chars().skip(def.start_col.saturating_sub(1) as usize).collect::<String>());
+    !name.is_empty() && line.is_some_and(|l| l.strip_prefix("r#").unwrap_or(&l).strip_prefix(name).is_some_and(|rest| !rest.starts_with(|c: char| c == '_' || c.is_alphanumeric())))
 }
 
 fn raw_string_fixture_decl_cols(file: &str, line_1based: u32, col_1based: u32, overlay_mgr: &OverlayManager) -> Option<(u32, u32)> {
