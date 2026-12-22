@@ -93,9 +93,13 @@ impl State {
         // Added again: a link may lead elsewhere by now.
         self.folders.retain(|f| f.named != named);
         self.folders.push(Folder { named: named.to_string(), path: path_to_uri(&path), real, removed: false });
-        // The folders name again what is closed, and what its name no longer leads to.
+        // The folders name again what its name no longer leads to, and what was closed in a folder taken out.
         let mut opened = std::mem::take(&mut self.opened);
-        opened.retain(|real, d| !d.by_link || (d.open && self.to_real(&d.named).is_some_and(|now| key(&now) == *real)));
+        opened.retain(|real, d| {
+            let named = path_to_uri(&uri_to_path(&d.named));
+            let kept = d.open || self.folders.iter().any(|f| !f.removed && under(&named, &f.path).is_some());
+            !d.by_link || (kept && self.to_real(&d.named).is_some_and(|now| key(&now) == *real))
+        });
         self.opened = opened;
     }
 
@@ -335,19 +339,28 @@ mod tests {
         // Closed: its diagnostics are cleared under the name they had.
         names.read(&mut of("textDocument/didClose"));
         assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(other));
-        let add = |uri: &str| {
-            names.read(&mut json!({ "method": "workspace/didChangeWorkspaceFolders", "params": { "event": { "added": [{ "uri": uri }], "removed": [] } } }));
+        let change = |added: &[&str], removed: &[&str]| {
+            let of = |uris: &[&str]| uris.iter().map(|u| json!({ "uri": u })).collect::<Vec<_>>();
+            names.read(&mut json!({ "method": "workspace/didChangeWorkspaceFolders", "params": { "event": { "added": of(added), "removed": of(removed) } } }));
         };
-        add(&link);
+        let other_folder = format!("{real}/inner");
+        change(&[&other_folder], &[]);
+        assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(other), "a folder that has nothing to do with it");
+        change(&[&link], &[&link]);
+        assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(other), "in one message it never left");
+        // Its folder is taken out: the next change lets its name go.
+        change(&[], &[&link]);
+        change(&[&other_folder], &[]);
         assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(format!("{link}/src/lib.rs")));
         // Open while the link is led elsewhere: its name is another file's now.
+        change(&[&link], &[&other_folder]);
         names.read(&mut of("textDocument/didOpen"));
-        add(&link);
+        change(&[&link], &[]);
         assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(other));
         let base = dir.path().canonicalize().unwrap();
         std::fs::remove_file(base.join("a link")).unwrap();
         std::os::unix::fs::symlink(base.join("real/inner"), base.join("a link")).unwrap();
-        add(&link);
+        change(&[&link], &[]);
         assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(file));
         assert_eq!(sent(&names, &json!({ "uri": format!("{real}/inner/src/lib.rs") }))["uri"], json!(format!("{link}/src/lib.rs")));
     }
