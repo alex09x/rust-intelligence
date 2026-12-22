@@ -10,6 +10,7 @@
 
 //! What an export takes from the index: the files, a symbol for each definition, and the names written in each file.
 
+use super::relations::Relation;
 use super::source::Source;
 use super::symbols::{last_name, symbol, Package, Symbols};
 use ridx_format::{canonicalize_best_effort, normalized_source_hash, DefKind, RefEntry, WorkspaceIndex};
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 pub(super) type Use = (u32, u32, u32, u32, u32);
 
 /// The items at a place (file, line, column): the path and the symbol of each.
-type Places<'a> = HashMap<(u32, u32, u32), Vec<(&'a str, u32)>>;
+pub(super) type Places<'a> = HashMap<(u32, u32, u32), Vec<(&'a str, u32)>>;
 /// The names each name of an import stands for.
 type Renames = HashMap<String, HashSet<String>>;
 
@@ -61,6 +62,7 @@ pub(super) struct Collected {
     pub files: Vec<File>,
     pub symbols: Symbols,
     pub infos: HashMap<u32, Info>,
+    pub relations: HashMap<u32, BTreeSet<Relation>>,
     /// Files whose text on disk is not the one the index read, or cannot be read.
     pub changed: BTreeSet<String>,
     /// Crates the index has only as another target or other features compiled them: they do not compile for its own.
@@ -68,7 +70,7 @@ pub(super) struct Collected {
 }
 
 pub(super) struct Collector<'a> {
-    ws: &'a WorkspaceIndex,
+    pub(super) ws: &'a WorkspaceIndex,
     root: PathBuf,
     by_path: HashMap<PathBuf, Option<u32>>,
     /// Where a file name of a reader leads.
@@ -76,7 +78,7 @@ pub(super) struct Collector<'a> {
     packages: HashMap<usize, Package>,
     /// The kinds of the items of a dependency, by path.
     kinds: HashMap<usize, HashMap<&'a str, DefKind>>,
-    out: Collected,
+    pub(super) out: Collected,
 }
 
 /// Definitions that are no symbols of their own: imports, implementations, type parameters (locals here) and the like.
@@ -107,7 +109,7 @@ fn renamed_from(renames: &Renames, written: &str, original: &str) -> bool {
 
 impl<'a> Collector<'a> {
     pub fn new(ws: &'a WorkspaceIndex, root: &Path) -> Self {
-        let out = Collected { files: Vec::new(), symbols: Symbols::default(), infos: HashMap::new(), changed: BTreeSet::new(), other: BTreeSet::new() };
+        let out = Collected { files: Vec::new(), symbols: Symbols::default(), infos: HashMap::new(), relations: HashMap::new(), changed: BTreeSet::new(), other: BTreeSet::new() };
         Self { ws, root: canonicalize_best_effort(root), by_path: HashMap::new(), resolved: HashMap::new(), packages: HashMap::new(), kinds: HashMap::new(), out }
     }
 
@@ -127,11 +129,12 @@ impl<'a> Collector<'a> {
                 self.reference(i, r, &places, &renames);
             }
         }
+        self.relations(&own, &places);
         self.out
     }
 
     /// The exported file a name of reader `i` stands for, when its text on disk is the one the index read.
-    fn file(&mut self, i: usize, id: u32) -> Option<u32> {
+    pub(super) fn file(&mut self, i: usize, id: u32) -> Option<u32> {
         let reader = &self.ws.readers()[i];
         let hash = reader.file_source_hash(id);
         let file = self.locate(i, reader.get_file(id), hash)?;
@@ -292,7 +295,7 @@ impl<'a> Collector<'a> {
     }
 
     /// The symbol of an item outside the exported directory, of the crate its path begins with.
-    fn external(&mut self, unit: Option<usize>, path: &str, name: &str, kind: DefKind) -> u32 {
+    pub(super) fn external(&mut self, unit: Option<usize>, path: &str, name: &str, kind: DefKind) -> u32 {
         let ws = self.ws;
         let first = path.trim_start_matches(|c: char| c != '_' && !c.is_alphanumeric()).split(|c: char| c != '_' && !c.is_alphanumeric()).next().unwrap_or("");
         let krate = unit.map_or(first, |u| ws.readers()[u].crate_name());

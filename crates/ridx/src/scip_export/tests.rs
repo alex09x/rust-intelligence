@@ -26,6 +26,7 @@ macro_rules! unit {
 unit!(
     metre
 );
+#[derive(Clone)]
 pub struct Side(pub u32);
 pub trait Area { fn area(&self) -> u32; }
 impl Area for Side { fn area(&self) -> u32 { self.0 } }
@@ -144,6 +145,28 @@ fn test_each_definition_has_one_symbol_and_each_symbol_one_definition() {
         assert!(known.contains(o.symbol.as_str()), "no information on {}", o.symbol);
         scip::symbol::parse_symbol(&o.symbol).unwrap_or_else(|e| panic!("{}: {e:?}", o.symbol));
     }
+}
+
+/// The implementations of a trait and of its method, which readers of the file have no other way to know.
+#[test]
+fn test_a_type_and_its_methods_are_related_to_the_trait() {
+    let _lock = lock_indexer_test();
+    let Some((dir, root, ws)) = indexed("ridx_scip_relations") else { return };
+    let output = dir.0.join("out.scip");
+    export(&ws, &root, &output).unwrap();
+    let index = read(&output);
+    let short = |s: &str| s.rsplit_once(" my_shapes/").map_or(s, |(_, s)| s).to_string();
+    let mut found: Vec<(String, String, bool, bool)> = Vec::new();
+    for s in &doc(&index, "shapes/src/lib.rs").symbols {
+        found.extend(s.relationships.iter().map(|r| (short(&s.symbol), short(&r.symbol), r.is_implementation, r.is_reference)));
+    }
+    found.retain(|r| r.1.starts_with("Area#"));
+    let expected = [("Side#", "Area#", false), ("impl#[Side][Area]area().", "Area#area().", true), ("impl#[u32][Area]area().", "Area#area().", true)];
+    assert_eq!(found, expected.map(|(a, b, uses)| (a.to_string(), b.to_string(), true, uses)));
+    // A trait from another crate: the relation names it, and the file has information on it.
+    let side = doc(&index, "shapes/src/lib.rs").symbols.iter().find(|s| s.symbol.ends_with("/Side#")).unwrap();
+    let copy = side.relationships.iter().find(|r| r.symbol.ends_with("/Clone#")).expect("Side is Clone");
+    assert!(index.external_symbols.iter().any(|s| s.symbol == copy.symbol), "no information on {}", copy.symbol);
 }
 
 /// A crate that does not compile for the target asked for keeps the index of the configuration before, which is no

@@ -12,6 +12,7 @@
 //! Everything comes from the index ridx makes with the compiler. No other analyzer runs.
 
 mod collect;
+mod relations;
 mod source;
 mod symbols;
 #[cfg(test)]
@@ -20,7 +21,7 @@ mod tests;
 use collect::{Collected, Collector, File};
 use protobuf::{CodedOutputStream, EnumOrUnknown, Message, MessageField};
 use ridx_format::WorkspaceIndex;
-use scip::types::{Document, Metadata, Occurrence, PositionEncoding, SymbolInformation, SymbolRole, TextEncoding, ToolInfo};
+use scip::types::{Document, Metadata, Occurrence, PositionEncoding, Relationship, SymbolInformation, SymbolRole, TextEncoding, ToolInfo};
 use source::{Place, Shape};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufWriter};
@@ -68,7 +69,8 @@ fn write(collected: &Collected, root: &Path, path: &Path) -> io::Result<Exported
             done.documents += 1;
             done.occurrences += document.occurrences.len();
             out.write_bytes(2, &document.write_to_bytes()?)?;
-            let outside = f.uses.iter().map(|u| u.4).filter(|id| collected.infos.get(id).is_some_and(|i| i.external));
+            let related = f.definitions.iter().filter_map(|d| collected.relations.get(&d.2)).flatten().map(|r| r.0);
+            let outside = f.uses.iter().map(|u| u.4).chain(related).filter(|id| collected.infos.get(id).is_some_and(|i| i.external));
             external.extend(outside.map(|id| (collected.symbols.list[id as usize].as_str(), id)));
         }
         for id in external.into_values() {
@@ -100,6 +102,14 @@ fn information(collected: &Collected, id: u32) -> SymbolInformation {
         out.display_name = info.name.clone();
         out.kind = EnumOrUnknown::new(symbols::information_kind(info.kind, info.of_trait, info.takes_self));
     }
+    for &(to, uses) in collected.relations.get(&id).into_iter().flatten() {
+        let mut relation = Relationship::new();
+        relation.symbol = collected.symbols.list[to as usize].clone();
+        relation.is_implementation = true;
+        relation.is_reference = uses;
+        out.relationships.push(relation);
+    }
+    out.relationships.sort_by(|a, b| a.symbol.cmp(&b.symbol));
     out
 }
 

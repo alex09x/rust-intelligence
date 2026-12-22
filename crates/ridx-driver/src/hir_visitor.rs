@@ -174,6 +174,9 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
             Res::Def(hir::def::DefKind::AssocFn, did) if !path.span.from_expansion() && self.typeck.is_some_and(|t| t.hir_owner == hir_id.owner) => {
                 self.resolve_trait_instance(hir_id, did).map_or(path.res, |i| Res::Def(self.tcx.def_kind(i), i))
             }
+            // The part of a grouped import before its braces (`a::b` in `use a::b::{C, D}`) has no meaning as a whole:
+            // its last segment names the module or the enum.
+            Res::Err => path.segments.last().filter(|s| s.ident.name != rustc_span::symbol::kw::PathRoot).map_or(path.res, |s| s.res),
             _ => path.res,
         };
         self.add_ref_from_res(span, res);

@@ -19,6 +19,7 @@ mod fields;
 mod fn_sigs;
 mod generics;
 mod impls;
+mod import_groups;
 mod lang_items;
 mod macro_defs;
 mod notes;

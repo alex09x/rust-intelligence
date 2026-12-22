@@ -296,6 +296,10 @@ impl WorkspaceIndex {
         if refs.is_empty() && def.kind == DefKind::Local && def.name != def.path {
             refs = self.find_references_for_unit_with_target(def.name, def.unit_key, explicit);
         }
+        // The uses of a crate's root (`crate::`, a `self::` in its own file) are recorded at its path in the crate, empty.
+        if refs.is_empty() && def.kind == DefKind::Mod && def.reader_idx.is_some_and(|i| self.readers[i].crate_name() == def.path) {
+            refs = self.find_references_for_unit_with_target("", def.unit_key, explicit);
+        }
         if refs.is_empty() && def.kind == DefKind::Macro && used_cursor_fallback {
             if let (_, Some(wide), _) = self.find_indexed_definition_candidates(file, line, col) {
                 let wide_explicit = Some((wide.file, wide.start_line, DefKind::Macro, wide.name));

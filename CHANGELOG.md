@@ -4,6 +4,19 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `ridx scip` writes what implements what: a type has a relationship with each trait it implements, and an item of a trait's `impl` with the item of the trait. Tools that read calls through a trait or list the implementations of a type take them from there; they had no such links before.
+
+### Fixed
+
+- The module or enum before the braces of an import (`a` in `use a::{B, C}`, `b` in `use crate::a::b::{C, D}`) is now a use of it. Find references left these places out, so renaming the module kept its old name there and the project stopped compiling. Go to definition on `a` in `use a::{B, C}` stayed where it was.
+- Go to declaration on a module name leads to its `mod name;`. It opened the module's file, as go to definition does.
+- `self` at the head of a path is the module it is written in. In a file with `use std::fmt::{self}` it led to `std::fmt`.
+- Find references on `crate` lists its uses.
+
+The index records more than before, so the first run after the update builds it anew.
+
 ## [0.5.1] - 2026-12-22
 
 ### Fixed
