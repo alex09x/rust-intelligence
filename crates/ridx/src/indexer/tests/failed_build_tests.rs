@@ -29,13 +29,13 @@ pub(super) fn shard_defs(variant: &Path, krate: &str) -> Option<Vec<String>> {
     Some(r.definitions().iter().map(|d| r.get_str(d.name_offset()).to_string()).collect())
 }
 
-pub(super) fn write(ws: &Path, rel: &str, text: &str) {
+pub(crate) fn write(ws: &Path, rel: &str, text: &str) {
     let p = ws.join(rel);
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(p, text).unwrap();
 }
 
-pub(super) fn index_opts(ws: &Path, cas: &Path, driver: &Path) -> IndexOptions {
+pub(crate) fn index_opts(ws: &Path, cas: &Path, driver: &Path) -> IndexOptions {
     IndexOptions {
         path: ws.to_path_buf(),
         out_dir_opt: None,
