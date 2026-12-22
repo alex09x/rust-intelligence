@@ -111,8 +111,7 @@ pub fn run_lsp_server_stream<R: BufRead + Send + 'static, W: Write>(mut reader: 
     let requests = Arc::new(requests::Requests::default());
     let requests_reader = Arc::clone(&requests);
     let names = Arc::new(opened_as::OpenedAs::default());
-    let names_reader = Arc::clone(&names);
-    let mut writer = requests::RetiringWriter::new(writer, Arc::clone(&requests), Arc::clone(&cancelled_requests), names);
+    let mut writer = requests::RetiringWriter::new(writer, Arc::clone(&requests), Arc::clone(&cancelled_requests), Arc::clone(&names));
 
     std::thread::Builder::new().name("lsp-reader".into()).spawn(move || loop {
         let mut content_length: Option<usize> = None;
@@ -145,8 +144,7 @@ pub fn run_lsp_server_stream<R: BufRead + Send + 'static, W: Write>(mut reader: 
             return;
         }
 
-        if let Ok(mut msg) = serde_json::from_slice::<Value>(&body_buf) {
-            names_reader.read(&mut msg);
+        if let Ok(msg) = serde_json::from_slice::<Value>(&body_buf) {
             requests_reader.read(&msg, &cancelled_reader);
             if tx.send(msg).is_err() {
                 return;
@@ -207,7 +205,10 @@ pub fn run_lsp_server_stream<R: BufRead + Send + 'static, W: Write>(mut reader: 
         gate.report_status(&mut writer, &lifecycle, &multi_root, &session)?;
         let next = match released.pop_front() {
             Some(msg) => Ok(msg),
-            None => rx.recv_timeout(std::time::Duration::from_millis(20)),
+            None => rx.recv_timeout(std::time::Duration::from_millis(20)).map(|mut msg| {
+                names.read(&mut msg);
+                msg
+            }),
         };
         match next {
             Ok(msg) => {

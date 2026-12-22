@@ -33,11 +33,16 @@ struct Folder {
 
 impl Folder {
     fn is_link(&self) -> bool {
-        if cfg!(windows) {
-            !self.path.eq_ignore_ascii_case(&self.real)
-        } else {
-            self.path != self.real
-        }
+        !same(&self.path, &self.real)
+    }
+}
+
+/// Whether two URIs, or their beginnings, are one path: Windows takes no notice of case.
+fn same(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
     }
 }
 
@@ -54,7 +59,8 @@ pub struct OpenedAs(RwLock<State>);
 
 /// The rest of `uri` under the folder `dir`: empty, or from its slash on.
 fn under<'u>(uri: &'u str, dir: &str) -> Option<&'u str> {
-    uri.strip_prefix(dir).filter(|rest| rest.is_empty() || rest.starts_with(['/', '#', '?']))
+    let (head, rest) = (uri.get(..dir.len())?, uri.get(dir.len()..)?);
+    (same(head, dir) && (rest.is_empty() || rest.starts_with(['/', '#', '?']))).then_some(rest)
 }
 
 impl State {
@@ -123,7 +129,7 @@ impl OpenedAs {
         self.0.read().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A message of the client, before the server sees it. Folders keep the name they were given: the server takes one
+    /// A message of the client, when its turn comes: the answers to those before it are written by then. Folders keep the name they were given: the server takes one
     /// out by the name it was added with.
     pub fn read(&self, msg: &mut Value) {
         let params = &msg["params"];
@@ -134,6 +140,10 @@ impl OpenedAs {
                     state.add(folder["uri"].as_str().unwrap_or(""));
                 }
                 state.add(params["rootUri"].as_str().unwrap_or(""));
+                // What `Folders::add_initialize` takes when there is no other.
+                if let Some(path) = params["rootPath"].as_str().filter(|_| state.folders.is_empty()) {
+                    state.add(&path_to_uri(path));
+                }
                 return;
             }
             Some("workspace/didChangeWorkspaceFolders") => {
@@ -151,8 +161,12 @@ impl OpenedAs {
                 let mut state = self.0.write().unwrap_or_else(|e| e.into_inner());
                 if let Some(real) = state.to_real(uri) {
                     state.opened_real.remove(&real);
-                } else if state.to_named(uri).is_some() {
-                    state.opened_real.insert(uri.to_string());
+                } else {
+                    // As the server spells it in an answer.
+                    let uri = path_to_uri(&uri_to_path(uri));
+                    if state.to_named(&uri).is_some() {
+                        state.opened_real.insert(uri);
+                    }
                 }
             }
             _ => {}
@@ -260,7 +274,7 @@ mod tests {
         let (_dir, real, link, names) = session();
         let file = format!("{real}/src/lib.rs");
         let open = |uri: &str| json!({ "method": "textDocument/didOpen", "params": { "textDocument": { "uri": uri } } });
-        names.read(&mut open(&file));
+        names.read(&mut open(&file.replacen("file://", "file://localhost", 1)));
         assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(file));
         names.read(&mut open(&format!("{link}/src/lib.rs")));
         assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(format!("{link}/src/lib.rs")));
@@ -268,6 +282,14 @@ mod tests {
         names.read(&mut json!({ "method": "workspace/didChangeWorkspaceFolders", "params": { "event": { "added": [{ "uri": format!("{real}/inner") }], "removed": [] } } }));
         assert_eq!(sent(&names, &json!({ "uri": format!("{real}/inner/a.rs") }))["uri"], json!(format!("{real}/inner/a.rs")));
         assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(format!("{link}/src/lib.rs")));
+    }
+
+    #[test]
+    fn test_a_client_that_gives_only_a_root_path() {
+        let (dir, real, link, _) = session();
+        let names = OpenedAs::default();
+        names.read(&mut json!({ "method": "initialize", "params": { "rootUri": null, "rootPath": dir.path().canonicalize().unwrap().join("a link") } }));
+        assert_eq!(sent(&names, &json!({ "uri": real }))["uri"], json!(link));
     }
 
     #[test]
