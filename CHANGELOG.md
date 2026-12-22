@@ -4,12 +4,17 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-21
+
 ### Added
 - `ridx scip [PATH] --output FILE` writes the index as a SCIP file, for tools that read that format. It refreshes the index first; `--no-index` exports the one there is. See [SCIP export](docs/integration.md#11-scip-export) (#88).
 - `--low-memory` for `ridx index`, `ridx scip` and `ridx lsp` runs one compiler at a time to lower the memory peak. The index is the same and takes longer to build. An editor can also set `RIDX_LOW_MEMORY=1` or `initializationOptions: {"lowMemory": true}`. See [low memory mode](docs/integration.md#8-where-the-index-lives-and-who-builds-it).
 
 ### Fixed
 - Find References and Rename include every written call of a workspace or dependency macro. A call was missing when its expansion named nothing by a path, as in `twice!(total)` made of `$e * 2` (#88).
+
+### Changed
+- The first index run after the update builds the whole index once, so the calls above are found without `cargo clean`. The old index answers until that run ends. The format stays at v5.
 
 ## [0.4.3] - 2026-12-21
 

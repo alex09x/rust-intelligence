@@ -228,7 +228,7 @@ fn test_dual_host_target_sidecars_seeded_unless_subfeature_toggled() {
         "format_version": ridx_format::CURRENT_FORMAT_VERSION,
         "generation": 1,
         "active_variant_id": "v_prev",
-        "driver_toolchain": crate::indexer::cargo::driver_toolchain(),
+        "driver_toolchain": crate::indexer::cargo::driver_toolchain(), "extractor_revision": ridx_format::EXTRACTOR_REVISION,
         "variant_dir": "variants/v_prev",
         "profile": "dev",
         "target": serde_json::Value::Null,

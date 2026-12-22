@@ -308,7 +308,11 @@ pub fn seed_unaffected_and_prune_invalidated(
     for vdir in &cand_dirs {
         let Ok(vm_bytes) = fs::read(vdir.join("variant_manifest.json")) else { continue };
         let Ok(vm) = serde_json::from_slice::<ridx_format::VariantManifest>(&vm_bytes) else { continue };
-        if vm.driver_toolchain != driver || vm.profile != profile_name || vm.format_version != ridx_format::CURRENT_FORMAT_VERSION {
+        if vm.driver_toolchain != driver
+            || vm.profile != profile_name
+            || vm.format_version != ridx_format::CURRENT_FORMAT_VERSION
+            || vm.extractor_revision != ridx_format::EXTRACTOR_REVISION
+        {
             continue;
         }
         if vm.target.as_deref().is_some_and(|t| !t.is_empty() && t != "host" && t != graph.effective_target) {

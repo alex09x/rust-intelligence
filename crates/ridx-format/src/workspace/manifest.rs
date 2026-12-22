@@ -197,6 +197,9 @@ pub struct VariantManifest {
     pub generation: u64,
     #[serde(default)]
     pub extractor_version: Option<String>,
+    /// 0 before 0.5.0, which wrote none.
+    #[serde(default)]
+    pub extractor_revision: u32,
     #[serde(default)]
     pub driver_toolchain: Option<String>,
     #[serde(default)]
