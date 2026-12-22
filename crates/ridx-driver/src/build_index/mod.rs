@@ -11,6 +11,7 @@
 use super::*;
 
 mod dependency;
+mod unit_env;
 mod workspace;
 
 use dependency::build_immutable_dependency_index;

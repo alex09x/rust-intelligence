@@ -314,21 +314,28 @@ macros run as in any build. They get the environment `ridx` was started with, pl
 these set or replaced by ridx:
 
 - the index build (`cargo check`): `RIDX_OUT_DIR`, `RIDX_CACHE_DIR`, `RIDX_WORKSPACE_ROOT`,
-  `RIDX_TARGET_KINDS_FILE`, `RIDX_CARGO_LOCK_HASH` (when there is a `Cargo.lock`), `RUSTC_BOOTSTRAP=1`,
+  `RIDX_TARGET_KINDS_FILE`, `RIDX_CARGO_LOCK_HASH` (when there is a `Cargo.lock`), `RIDX_UNIT_ENV` (the names
+  in the `[env]` table of Cargo's configuration), `RUSTC_BOOTSTRAP=1`,
   `CARGO_TARGET_DIR` (`target/ridx_cargo/<id>`, replacing the caller's), `RUSTC_WRAPPER` = `ridx-driver` and
   `RUSTC_WORKSPACE_WRAPPER` empty (the other way round when `RIDX_NO_DEPS` is set: only workspace crates go
   through the driver), `LD_LIBRARY_PATH` and `DYLD_FALLBACK_LIBRARY_PATH` (replaced by the toolchain's library
   directory, when it is found), and `RUSTUP_TOOLCHAIN` = the driver's toolchain unless the caller set one;
 - a crate compiled directly after a save (no Cargo): the variables Cargo set for it in the last build, plus
   `RIDX_OUT_DIR`, `RIDX_CACHE_DIR`, `RIDX_WORKSPACE_ROOT`, `RIDX_TARGET_KINDS_FILE` (when the variant has
-  one), `RIDX_CARGO_LOCK_HASH`, `RUSTC_BOOTSTRAP=1` and the library path variables above;
+  one), `RIDX_CARGO_LOCK_HASH`, `RIDX_UNIT_ENV` (the names of those variables), `RUSTC_BOOTSTRAP=1` and the
+  library path variables above;
 - a crate compiled for a session index (unsaved buffers, §4): the variables Cargo set for it in the last build
-  without any `RIDX_*` one, then `RIDX_OUT_DIR`, `RIDX_CACHE_DIR`, `RIDX_WORKSPACE_ROOT`, `RIDX_BUFFERS`,
-  `RIDX_TARGET_KINDS_FILE` (removed when the variant has none), `RUSTC_BOOTSTRAP=1` and the library path
-  variables above;
+  (of the `RIDX_*` ones only `RIDX_BUILD_*`), then `RIDX_OUT_DIR`, `RIDX_CACHE_DIR`, `RIDX_WORKSPACE_ROOT`,
+  `RIDX_BUFFERS`, `RIDX_TARGET_KINDS_FILE` (removed when the variant has none), `RUSTC_BOOTSTRAP=1` and the
+  library path variables above;
 - the diagnostics check: `CARGO_TARGET_DIR` (`target/ridx-flycheck`, replacing the caller's); with
   `RIDX_FLYCHECK_DRIVER=1` also `RUSTC_WRAPPER` = `ridx-driver`, `RUSTC_BOOTSTRAP=1`, the library path
   variables and `RUSTUP_TOOLCHAIN` as for the index build.
+
+The variables Cargo set for a crate are those it documents for crates (`OUT_DIR`, `CARGO_PKG_*` and so on),
+those of the `[env]` table of its configuration, and those the package's build script set with
+`cargo::rustc-env`. The index records them, with `CARGO_HOME` and `CARGO_TARGET_DIR`, for the two kinds of
+compile that run without Cargo, and it records nothing else of the environment.
 
 A caller that wants a sandbox starts `ridx` in it with a scrubbed environment.
 

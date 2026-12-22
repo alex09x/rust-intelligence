@@ -467,7 +467,7 @@ fn test_a_unit_keeps_the_incremental_cache_it_was_compiled_with() {
     let root = dir.path().canonicalize().unwrap();
     let driver = root.join("recording-driver");
     // Asked for the sysroot too, from the directory of these sources.
-    fs::write(&driver, "#!/bin/sh\n[ -n \"$RIDX_OUT_DIR\" ] || exit 0\nprintf '%s\\n' \"$@\" > args.txt\ntouch \"$RIDX_OUT_DIR/.deps/w-1.json\"\n").unwrap();
+    fs::write(&driver, "#!/bin/sh\n[ \"$1\" != --sysroot-cas-key ] || exit 0\nprintf '%s\\n' \"$@\" > args.txt\ntouch \"$RIDX_OUT_DIR/.deps/w-1.json\"\n").unwrap();
     fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
     let outside = tempfile::tempdir().unwrap();
     let cargo_cache = root.join("target/ridx_cargo/dev/debug/incremental");

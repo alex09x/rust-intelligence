@@ -110,5 +110,6 @@ pub mod seed_replace_tests;
 pub mod session_cache_tests;
 pub mod shard_tests;
 pub mod snapshot_tests;
+pub mod unit_env_tests;
 pub mod variant_lock_tests;
 pub mod variant_tests;

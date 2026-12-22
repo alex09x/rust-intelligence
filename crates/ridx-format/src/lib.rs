@@ -43,6 +43,17 @@ pub const NO_BUILD_ENV: &str = "RIDX_NO_BUILD_SCRIPTS";
 /// The start of the name of the Cargo target directory of an index built so: the procedural macros the driver loads
 /// then are only stubs built under it.
 pub const NO_BUILD_DIR_PREFIX: &str = "nobuild-";
+/// In the driver's environment: the names, separated by commas, of the variables to record as set by Cargo besides its
+/// own. A Cargo run names those of the `[env]` table of Cargo's configuration, a compile without Cargo those it got from
+/// the unit's record.
+pub const UNIT_ENV: &str = "RIDX_UNIT_ENV";
+
+/// Whether the variable `name` steers a run of ridx (`RIDX_OUT_DIR`, `RIDX_BUFFERS`), and is none of a unit's. The build
+/// scripts of ridx's own crates set `RIDX_BUILD_*` for them to read.
+pub fn is_run_variable(name: &str) -> bool {
+    name.starts_with("RIDX_") && !name.starts_with("RIDX_BUILD_")
+}
+
 /// The start of the name of the source the driver compiles in place of a dependency that did not compile
 /// (`ridx-stand-in-<crate><extra-filename>.rs`, next to the crate's outputs in the Cargo target directory).
 pub const STAND_IN_PREFIX: &str = "ridx-stand-in-";

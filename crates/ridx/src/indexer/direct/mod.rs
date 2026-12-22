@@ -258,6 +258,8 @@ pub fn try_direct_crate_indexing(
         for (k, v) in env_vars {
             cmd.env(k, v);
         }
+        // What Cargo set for the unit, which the driver records again.
+        cmd.env(ridx_format::UNIT_ENV, env_vars.keys().map(String::as_str).collect::<Vec<_>>().join(","));
         if let Some(ld) = ld_path {
             for var in crate::indexer::cargo::library_path_vars() {
                 cmd.env(var, ld);
