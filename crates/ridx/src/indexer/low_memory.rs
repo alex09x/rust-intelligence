@@ -121,18 +121,26 @@ impl Turn {
     }
 
     fn wait_in(dir: &Path, held: bool, wanted: impl Fn() -> bool, tell: impl Fn()) -> Option<Self> {
-        let without = Some(Self { _lock: None, on: true });
         if held {
-            return without;
+            return Some(Self { _lock: None, on: true });
         }
+        // With no lock to take, this run still compiles one crate at a time, and says that others may compile too.
+        let unlocked = |e: std::io::Error| {
+            let why = format!("low memory: other runs may compile at the same time, cannot lock {}: {e}", dir.join(".low-memory.lock").display());
+            crate::lsp::logger::log_info(&why);
+            eprintln!("  warning: {why}");
+            Some(Self { _lock: None, on: true })
+        };
         let _ = std::fs::create_dir_all(dir);
-        // Advisory: with no lock to take, this run still compiles one crate at a time.
-        let Ok(file) = File::options().read(true).write(true).create(true).truncate(false).open(dir.join(".low-memory.lock")) else { return without };
+        let file = match File::options().read(true).write(true).create(true).truncate(false).open(dir.join(".low-memory.lock")) {
+            Ok(file) => file,
+            Err(e) => return unlocked(e),
+        };
         let mut told = false;
         while wanted() {
             match file.try_lock() {
                 Ok(()) => return Some(Self { _lock: Some(file), on: true }),
-                Err(TryLockError::Error(_)) => return without,
+                Err(TryLockError::Error(e)) => return unlocked(e),
                 Err(TryLockError::WouldBlock) => {}
             }
             if !std::mem::replace(&mut told, true) {
@@ -197,5 +205,8 @@ mod tests {
         assert!(Turn::wait_in(dir.path(), true, || true, || ()).is_some(), "started by the run that has the turn");
         drop(turn);
         assert!(Turn::wait_in(dir.path(), false, || true, || ()).is_some());
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        assert!(Turn::wait_in(&file, false, || true, || ()).is_some_and(|t| t._lock.is_none()), "no lock can be made there: the run goes on");
     }
 }
