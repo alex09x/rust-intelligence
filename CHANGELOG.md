@@ -4,6 +4,8 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-22
+
 ### Fixed
 - On start, `ridx lsp` compares the index on disk with the files and with the compiler of `ridx-driver`, and updates it if either changed. It used to take the index as current, so a file changed without a server kept its old references, and an index built by an older compiler left diagnostics as `notChecked` with E0514. `pendingChanges` in `ridx/status` is true until the comparison ends. An unchanged index is not loaded again (#93).
 - A diagnostic pull with `minVersion` reuses the compiler's incremental cache. Each pull compiled the crate from nothing, because the cache was in a directory removed after every build. On a crate where a pull took 10 s it now takes about 5 s, with the same diagnostics (#92).
