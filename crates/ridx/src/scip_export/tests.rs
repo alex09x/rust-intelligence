@@ -31,6 +31,8 @@ pub struct Side(pub u32);
 pub trait Area { fn area(&self) -> u32; }
 impl Area for Side { fn area(&self) -> u32 { self.0 } }
 impl Area for u32 { fn area(&self) -> u32 { *self } }
+impl Area for Vec<u32> { fn area(&self) -> u32 { 0 } }
+impl From<Side> for Vec<u32> { fn from(s: Side) -> Self { vec![s.0] } }
 pub fn r#loop() {}
 #[allow(non_snake_case)]
 pub mod HTTP { pub fn get() {} }
@@ -161,8 +163,17 @@ fn test_a_type_and_its_methods_are_related_to_the_trait() {
         found.extend(s.relationships.iter().map(|r| (short(&s.symbol), short(&r.symbol), r.is_implementation, r.is_reference)));
     }
     found.retain(|r| r.1.starts_with("Area#"));
-    let expected = [("Side#", "Area#", false), ("impl#[Side][Area]area().", "Area#area().", true), ("impl#[u32][Area]area().", "Area#area().", true)];
+    let expected = [
+        ("Side#", "Area#", false),
+        ("impl#[Side][Area]area().", "Area#area().", true),
+        ("impl#[`alloc::vec::Vec<u32>`][Area]area().", "Area#area().", true),
+        ("impl#[u32][Area]area().", "Area#area().", true),
+    ];
     assert_eq!(found, expected.map(|(a, b, uses)| (a.to_string(), b.to_string(), true, uses)));
+    let vec = index.external_symbols.iter().find(|s| s.symbol.ends_with("/Vec#")).expect("information on Vec");
+    assert_eq!(vec.relationships.iter().map(|r| short(&r.symbol)).filter(|r| r == "Area#").count(), 1, "a type of another crate");
+    let from = vec.relationships.iter().find(|r| r.symbol.ends_with("/From#")).expect("Vec is From<Side>");
+    assert!(index.external_symbols.iter().any(|s| s.symbol == from.symbol), "no information on {}", from.symbol);
     // A trait from another crate: the relation names it, and the file has information on it.
     let side = doc(&index, "shapes/src/lib.rs").symbols.iter().find(|s| s.symbol.ends_with("/Side#")).unwrap();
     let copy = side.relationships.iter().find(|r| r.symbol.ends_with("/Clone#")).expect("Side is Clone");

@@ -34,10 +34,11 @@ impl<'a> Collector<'a> {
             let arena = reader.ty_arena();
             for imp in reader.impls_iter().filter(|imp| !imp.is_negative() && !imp.is_reservation()) {
                 let Some(of) = imp.trait_def().and_then(|id| arena.def(id)).map(|d| self.named(i, d)) else { continue };
-                // Only what the export defines has information to put a relation in.
+                // The type may be another crate's: its relation goes with the information on symbols from outside.
                 if let TyKindView::Adt { def, .. } = arena.kind(imp.self_ty()) {
-                    let ty = arena.def(def).map(|d| self.named(i, d)).and_then(|t| self.defined(t.reader?, t.definition?, places));
-                    if let Some(ty) = ty {
+                    let ty = arena.def(def).map(|d| self.named(i, d));
+                    let kind = ty.as_ref().and_then(|t| t.definition).map_or(DefKind::Struct, |d| DefKind::from(d.kind));
+                    if let Some(ty) = ty.and_then(|t| self.item(&t, None, kind, places)) {
                         let target = self.item(&of, None, DefKind::Trait, places);
                         self.relate(ty, target, false);
                     }
@@ -78,7 +79,7 @@ impl<'a> Collector<'a> {
         item_named(items, path, last_name(path))
     }
 
-    /// The symbol of a trait, or of its item `member`: the export's own, or that of an item outside it.
+    /// The symbol of a trait or a type, or of the trait's item `member`: the export's own, or that of an item outside it.
     fn item(&mut self, of: &Named<'a>, member: Option<&'a str>, kind: DefKind, places: &Places<'a>) -> Option<u32> {
         let base = of.definition.zip(of.reader).map_or(of.path, |(d, reader)| self.ws.readers()[reader].get_str(d.path_offset()));
         let path = member.map_or(base.to_string(), |name| format!("{base}::{name}"));

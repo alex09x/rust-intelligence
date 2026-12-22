@@ -64,15 +64,19 @@ fn write(collected: &Collected, root: &Path, path: &Path) -> io::Result<Exported
             return Err(io::Error::new(io::ErrorKind::NotFound, format!("the index covers no source file of {}", root.display())));
         }
         let mut external = BTreeMap::new();
+        let is_external = |id: u32| collected.infos.get(&id).is_some_and(|i| i.external);
         for f in files {
             let document = document(f, collected);
             done.documents += 1;
             done.occurrences += document.occurrences.len();
             out.write_bytes(2, &document.write_to_bytes()?)?;
             let related = f.definitions.iter().filter_map(|d| collected.relations.get(&d.2)).flatten().map(|r| r.0);
-            let outside = f.uses.iter().map(|u| u.4).chain(related).filter(|id| collected.infos.get(id).is_some_and(|i| i.external));
+            let outside = f.uses.iter().map(|u| u.4).chain(related).filter(|id| is_external(*id));
             external.extend(outside.map(|id| (collected.symbols.list[id as usize].as_str(), id)));
         }
+        // Another crate's type with an implementation here, and the trait: `impl From<Side> for Vec<u32>`.
+        let related = collected.relations.iter().filter(|(id, _)| is_external(**id)).flat_map(|(id, to)| to.iter().map(|r| r.0).chain([*id]));
+        external.extend(related.filter(|id| is_external(*id)).map(|id| (collected.symbols.list[id as usize].as_str(), id)));
         for id in external.into_values() {
             out.write_bytes(3, &information(collected, id).write_to_bytes()?)?;
         }
