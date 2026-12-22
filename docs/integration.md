@@ -16,7 +16,7 @@ Status in this document: **available** means implemented and covered by tests (*
 | `ridx lsp` (stdio) | Editors and interactive tools. Standard LSP plus the `ridx/*` methods below. | available |
 | `ridx def / refs / type-at / hover / symbols / inspect --json` | Scripts and batch jobs. One query per process on a built index; each call loads the index. | available |
 | `ridx index <dir>` | Building or refreshing the index of a Cargo workspace outside a server. | available |
-| `ridx scip <dir> --output <file>` | The index as a SCIP file, for tools that read that format (§11). | next release |
+| `ridx scip <dir> --output <file>` | The index as a SCIP file, for tools that read that format (§11). | available since 0.5.0 |
 
 `ridx lsp` accepts rust-analyzer's command-line flags (`--log-file`, `-v`, `--stdio`, ...), so a client
 configured for rust-analyzer can start it unchanged.
@@ -262,7 +262,7 @@ compiling at once. Other crates keep their normal parallelism. The same limit ca
 background checks when the project uses the default compiler without a custom wrapper.
 The lock trades startup time for lower peak memory. It does not merge targets or feature sets.
 
-**Low memory mode** runs one compiler at a time. Without it ridx picks the parallelism as before. **next release**
+**Low memory mode** runs one compiler at a time. Without it ridx picks the parallelism as before. **available since 0.5.0**
 
 ```bash
 ridx index . --low-memory
@@ -328,7 +328,7 @@ A caller that wants a sandbox starts `ridx` in it with a scrubbed environment.
 | What | Status |
 |---|---|
 | The environment rule above | available |
-| One compiler at a time for every workspace on a machine: `--low-memory` (§8) | next release |
+| One compiler at a time for every workspace on a machine: `--low-memory` (§8) | available since 0.5.0 |
 | A budget for index builds shared by every workspace on a machine: a chosen number of jobs, then a memory cap | planned (before the wrapper) |
 | A wrapper command for `ridx-driver` and its rustc children (as `RUSTC_WRAPPER`), for a sandbox launcher | planned |
 
@@ -343,7 +343,7 @@ See the [README](../README.md#install).
 ## 11. SCIP export
 
 `ridx scip [PATH] --output FILE` writes the index as one [SCIP](https://github.com/scip-code/scip) file.
-Everything in it comes from the compiler's index; no other analyzer runs. **next release**
+Everything in it comes from the compiler's index; no other analyzer runs. **available since 0.5.0**
 
 ```bash
 ridx scip . --output index.scip --all-features     # refresh the index, then write it
