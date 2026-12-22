@@ -125,7 +125,7 @@ fn test_each_build_goes_on_with_the_incremental_cache_of_the_last_one() {
     let own = root.join("target/ridx-direct/incremental");
     let outside = "incremental=/elsewhere/incremental".to_string();
     for (recorded, used) in [(format!("incremental={}", cargo.display()), &cargo), (outside, &own)] {
-        let flags = ["-C", recorded.as_str()];
+        let flags = ["--emit=dep-info,metadata", "-C", recorded.as_str()];
         published(&root, &[UnitSpec { flags: &flags, ..A }], VARIANT);
         for n in 1..=2 {
             let session = root.join(format!("target/ridx/sessions/1-{n}"));
