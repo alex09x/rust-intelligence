@@ -75,6 +75,9 @@ pub struct Reindexer {
     /// Workspace folders from `initialize`, indexed once the client is `initialized` (its progress then shows).
     queued: Arc<Mutex<Vec<PathBuf>>>,
     batches: Arc<std::sync::atomic::AtomicUsize>,
+    /// The server answers from an index `--index-path` chose elsewhere: one in `target/ridx` is not checked, since the
+    /// check loads what it compared (ocr review of PR #94).
+    chosen_elsewhere: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Reindexer {
@@ -312,7 +315,6 @@ mod schedule;
 #[path = "reindex_start.rs"]
 mod start;
 pub use events::{is_checked_source, refresh_methods, watch_registration};
-pub(crate) use start::is_own_index;
 
 fn reindex_off() -> bool {
     std::env::var("RIDX_REINDEX_ON_SAVE").is_ok_and(|v| v == "0")
