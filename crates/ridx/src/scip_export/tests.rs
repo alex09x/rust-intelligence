@@ -169,6 +169,29 @@ fn test_a_type_and_its_methods_are_related_to_the_trait() {
     assert!(index.external_symbols.iter().any(|s| s.symbol == copy.symbol), "no information on {}", copy.symbol);
 }
 
+/// A file two targets compile, each under a module of another name, has one symbol for an item: the relations of both are its.
+#[test]
+fn test_relations_of_a_file_two_targets_share() {
+    let _lock = lock_indexer_test();
+    let Some(driver) = find_driver_binary() else { return };
+    let dir = new_test_dir("ridx_scip_shared");
+    let (root, cas) = (dir.0.join("ws"), dir.0.join("cas"));
+    write(&root, "Cargo.toml", "[package]\nname = \"both\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    write(&root, "src/lib.rs", "pub mod shared;\n");
+    write(&root, "src/main.rs", "#[path = \"shared.rs\"]\nmod other;\nfn main() { other::Area::area(&other::Side); }\n");
+    write(&root, "src/shared.rs", "pub struct Side;\npub trait Area { fn area(&self); }\nimpl Area for Side { fn area(&self) {} }\n");
+    let ws = WorkspaceIndex::open(&try_run_indexing(index_opts(&root, &cas, &driver)).expect("index").variant_out_dir).expect("open");
+    let output = dir.0.join("out.scip");
+    export(&ws, &root, &output).unwrap();
+    let index = read(&output);
+    let symbols = &doc(&index, "src/shared.rs").symbols;
+    let related: BTreeMap<&str, usize> = symbols.iter().map(|s| (s.display_name.as_str(), s.relationships.len())).filter(|r| r.1 > 0).collect();
+    assert_eq!(related, BTreeMap::from([("Side", 1), ("area", 1)]));
+    for r in symbols.iter().flat_map(|s| &s.relationships) {
+        assert!(symbols.iter().any(|s| s.symbol == r.symbol), "{} is defined nowhere", r.symbol);
+    }
+}
+
 /// A crate that does not compile for the target asked for keeps the index of the configuration before, which is no
 /// part of a file that says it covers one target.
 #[test]

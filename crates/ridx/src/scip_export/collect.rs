@@ -95,6 +95,11 @@ fn bare(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
 }
 
+/// The item of a place that a target calls `path`: a file several targets compile has the path only one of them gives.
+pub(super) fn item_named(items: &[(&str, u32)], path: &str, name: &str) -> Option<u32> {
+    items.iter().find(|(p, _)| *p == path).or_else(|| items.iter().find(|(p, _)| last_name(p) == name)).map(|(_, id)| *id)
+}
+
 /// Whether imports give `original` the name `written`, one rename after another (`use a as b;` here, `use b as c;` there).
 fn renamed_from(renames: &Renames, written: &str, original: &str) -> bool {
     let (mut seen, mut next) = (HashSet::from([written]), vec![written]);
@@ -288,9 +293,8 @@ impl<'a> Collector<'a> {
             return;
         }
         let Some(items) = places.get(&(target, at.0, at.1)) else { return };
-        let item = items.iter().find(|(p, _)| *p == path).or_else(|| items.iter().find(|(p, _)| last_name(p) == name));
-        if let Some((_, id)) = item {
-            self.out.files[file as usize].uses.insert((place.0, place.1, place.2, place.3, *id));
+        if let Some(id) = item_named(items, path, name) {
+            self.out.files[file as usize].uses.insert((place.0, place.1, place.2, place.3, id));
         }
     }
 

@@ -11,7 +11,8 @@
 //! What implements what: a type and the traits its `impl`s name, an item of such an `impl` and the item of the trait.
 //! Readers take the calls through a trait and the implementations of a type from these.
 
-use super::collect::{Collector, Places};
+use super::collect::{item_named, Collector, Places};
+use super::symbols::last_name;
 use ridx_format::{DefEntry, DefKind, TyDefView, TyKindView};
 
 /// Of a symbol: the symbols it implements, and whether a search for uses of one of the two should cover the other.
@@ -74,7 +75,7 @@ impl<'a> Collector<'a> {
         let (span, path) = (d.span(), self.ws.readers()[reader].get_str(d.path_offset()));
         let file = self.file(reader, span.file_id())?;
         let items = places.get(&(file, span.start_line(), span.start_col()))?;
-        items.iter().find(|(p, _)| *p == path).map(|(_, id)| *id)
+        item_named(items, path, last_name(path))
     }
 
     /// The symbol of a trait, or of its item `member`: the export's own, or that of an item outside it.
@@ -88,7 +89,7 @@ impl<'a> Collector<'a> {
         if let Some(id) = definition.zip(of.reader).and_then(|(d, reader)| self.defined(reader, d, places)) {
             return Some(id);
         }
-        let name = member.unwrap_or_else(|| super::symbols::last_name(base));
+        let name = member.unwrap_or_else(|| last_name(base));
         Some(self.external(of.reader, &path, name, kind))
     }
 }

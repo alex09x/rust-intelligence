@@ -296,9 +296,15 @@ impl WorkspaceIndex {
         if refs.is_empty() && def.kind == DefKind::Local && def.name != def.path {
             refs = self.find_references_for_unit_with_target(def.name, def.unit_key, explicit);
         }
-        // The uses of a crate's root (`crate::`, a `self::` in its own file) are recorded at its path in the crate, empty.
-        if refs.is_empty() && def.kind == DefKind::Mod && def.reader_idx.is_some_and(|i| self.readers[i].crate_name() == def.path) {
-            refs = self.find_references_for_unit_with_target("", def.unit_key, explicit);
+        // In the crate itself its root has an empty path (`crate::`, a `self::` in its own file); other crates use the name.
+        // The name of a binary's crate is that of the library beside it, when anything uses it.
+        if let Some(i) = def.reader_idx.filter(|&i| def.kind == DefKind::Mod && self.readers[i].crate_name() == def.path) {
+            if self.target_kinds.get(i).copied().flatten().is_some_and(|k| !k.is_lib()) {
+                refs.clear();
+            }
+            let key = |r: &WorkspaceReference<'a>| (r.source_root, r.file, r.span.start_line(), r.span.start_col());
+            let known: std::collections::HashSet<_> = refs.iter().map(key).collect();
+            refs.extend(self.find_references_for_unit_with_target("", def.unit_key, explicit).into_iter().filter(|r| !known.contains(&key(r))));
         }
         if refs.is_empty() && def.kind == DefKind::Macro && used_cursor_fallback {
             if let (_, Some(wide), _) = self.find_indexed_definition_candidates(file, line, col) {

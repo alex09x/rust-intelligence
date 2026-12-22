@@ -349,7 +349,7 @@ impl WorkspaceIndex {
         // `self::` at the head of a path is the module it is written in, not what a `use fmt::{self}` of the file names.
         if full_qual == "self" {
             let module = self.enclosing_inline_mod_path(file, line, col).map(str::to_string).or_else(|| self.module_path_for_file(file))?;
-            return self.find_definition_by_path(&module);
+            return self.module_seen_from(file, &module);
         }
         if let Some(rest) = full_qual.strip_prefix("self::") {
             if let Some(inline_mod) = self.enclosing_inline_mod_path(file, line, col) {

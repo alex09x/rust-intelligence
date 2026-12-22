@@ -98,6 +98,22 @@ impl WorkspaceIndex {
         None
     }
 
+    /// The module `path` (the crate's name first) of the crate `file` is in: a library and a binary of a package may
+    /// share the name.
+    pub(super) fn module_seen_from<'a>(&'a self, file: &str, path: &str) -> Option<ResolvedDefinition<'a>> {
+        let own = self.reader_index_for_file(file).and_then(|idx| {
+            let reader = &self.readers[idx];
+            let is_root = path == reader.crate_name();
+            let def = reader.find_definition_by_path(if is_root { "" } else { path }).filter(|d| DefKind::from(d.kind) == DefKind::Mod)?;
+            let mut module = self.make_resolved_definition(idx, def);
+            if is_root {
+                (module.name, module.path) = (reader.crate_name(), reader.crate_name());
+            }
+            Some(module)
+        });
+        own.or_else(|| self.find_definition_by_path(path))
+    }
+
     /// Resolves a qualifier path in the lexical and module scope of `file`.
     pub fn resolve_qualifier<'a>(&'a self, file: &str, qual: &str) -> Option<ResolvedDefinition<'a>> {
         if qual.is_empty() {
@@ -105,8 +121,7 @@ impl WorkspaceIndex {
         }
 
         if qual == "crate" {
-            let cname = self.crate_name_for_file(file)?;
-            return self.find_definition_by_path(cname);
+            return self.module_seen_from(file, self.crate_name_for_file(file)?);
         }
 
         if let Some(rest) = qual.strip_prefix("crate::") {
