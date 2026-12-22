@@ -57,7 +57,11 @@ pub(crate) fn failure_reason(log: &Path) -> String {
     let text = std::fs::read_to_string(log).unwrap_or_default();
     // Cargo's progress line ends with `\r`, and what it writes next follows it on the same line (`index_command`): the
     // lines are those a terminal shows, the progress left out.
-    let lines: Vec<&str> = text.lines().flat_map(|l| l.split('\r')).filter(|l| !l.trim_start().starts_with("Building [")).collect();
+    let mut lines: Vec<&str> = text.lines().flat_map(|l| l.split('\r')).filter(|l| !l.trim_start().starts_with("Building [")).collect();
+    // The errors above this line are of a compile without Cargo, which Cargo then did again.
+    if let Some(gave_up) = lines.iter().rposition(|l| l.starts_with("[ridx-direct] fallback to Cargo")) {
+        lines.drain(..=gave_up);
+    }
     let reported = lines.iter().position(|l| l.trim_start().starts_with("error:") || l.trim_start().starts_with("error[")).map(|i| {
         // Cargo's line ends with `:` when the details follow on the lines after it.
         let first = lines[i].trim().trim_end_matches(':');
