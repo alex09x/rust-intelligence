@@ -181,6 +181,7 @@ pub fn build_check_command_with_no_deps(
         args.push("--target".to_string());
         args.push(tgt.clone());
     }
+    args.extend(super::low_memory::job_args().iter().map(|a| a.to_string()));
 
     let mut envs = vec![
         ("RIDX_OUT_DIR".to_string(), variant_out_dir.display().to_string()),

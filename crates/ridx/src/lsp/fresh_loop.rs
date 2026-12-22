@@ -319,7 +319,8 @@ pub fn experimental_capabilities() -> Value {
         "methods": { "ridx/expandMacro": 1, "ridx/modulePath": 1, "ridx/safeDelete": 2, "ridx/status": 2, "ridx/structuralReplace": 1, "ridx/syntaxTree": 1, "textDocument/diagnostic": 1, "workspace/symbol": 1 },
         "requestOptions": { "minVersion": 1, "liveDefinition": 1 },
         // `{"buildScripts": false}`: no build script or procedural macro runs (prod-code, m=20739).
-        "initializationOptions": { "buildScripts": 1 }
+        // `{"lowMemory": true}`: one compiler at a time.
+        "initializationOptions": { "buildScripts": 1, "lowMemory": 1 }
     } })
 }
 
@@ -352,6 +353,7 @@ mod tests {
         assert_eq!(ridx["methods"]["textDocument/diagnostic"], 1, "{caps}");
         // prod-code (m=20739): `{"buildScripts": false}` is honoured.
         assert_eq!(ridx["initializationOptions"]["buildScripts"], 1, "{caps}");
+        assert_eq!(ridx["initializationOptions"]["lowMemory"], 1, "{caps}");
     }
 
     /// prod-code (m=19837): with `ridx-driver` missing the first index failed, and `references` answered `[]`, which

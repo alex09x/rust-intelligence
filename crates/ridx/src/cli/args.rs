@@ -45,6 +45,13 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub stdio: bool,
 
+    /// Run one compiler at a time for a lower memory peak. For `ridx index`, `ridx scip` and `ridx lsp` (its background
+    /// index and diagnostics too). Indexes the same, but a build from scratch takes longer, several times on a machine
+    /// with many cores. Lowers the peak without capping it: one large crate still takes what it takes. Also
+    /// `RIDX_LOW_MEMORY=1`, or `"lowMemory": true` in the `initializationOptions` of an editor
+    #[arg(long, global = true)]
+    pub low_memory: bool,
+
     /// Print empty JSON configuration schema for editor drop-in compatibility (`rust-analyzer --print-config-schema`)
     #[arg(long)]
     pub print_config_schema: bool,

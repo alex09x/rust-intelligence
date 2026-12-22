@@ -194,9 +194,9 @@ pub(crate) fn run_in_parallel(
 }
 
 /// How many units compile at once: the machine's cores, as Cargo runs them, at most 8 (a driver takes 1.5–3 GB on a
-/// large crate).
+/// large crate), and one with `--low-memory`.
 pub(crate) fn direct_jobs() -> usize {
-    std::thread::available_parallelism().map_or(1, |n| n.get()).min(8)
+    std::thread::available_parallelism().map_or(1, |n| n.get()).min(super::super::low_memory::at_most(8))
 }
 
 #[cfg(test)]

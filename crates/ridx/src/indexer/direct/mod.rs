@@ -210,6 +210,7 @@ pub fn try_direct_crate_indexing(
 
     let direct_lock_hash = super::feature_graph::compute_cargo_lock_hash(work_dir);
     let target_kinds_file = variant_out_dir.join("target_kinds.json");
+    let turn = super::low_memory::Turn::wait();
     // Execute direct indexing on changed targets, each once its dependencies are built, several at once.
     let compile = |target_id: &str| -> UnitOutcome {
         let Some((crate_name, args, env_vars, _, sidecar)) = crate_map.get(target_id) else { return UnitOutcome::Failed };
@@ -244,6 +245,7 @@ pub fn try_direct_crate_indexing(
         let mut cmd = Command::new(driver_bin);
         cmd.args(&sanitized_args);
         cmd.envs(crate::indexer::no_build::envs());
+        cmd.envs(turn.envs());
         cmd.current_dir(work_dir);
         cmd.env("RIDX_OUT_DIR", variant_out_dir);
         cmd.env("RIDX_CACHE_DIR", cache_dir);
@@ -295,7 +297,9 @@ pub fn try_direct_crate_indexing(
             mark_incomplete(base_out_dir);
         }
     };
-    let Some(left_out) = graph::run_in_parallel(&sorted_target_ids, &dependencies_of, graph::direct_jobs(), |t| cutoff.visit(t, &compile)) else {
+    let ran = graph::run_in_parallel(&sorted_target_ids, &dependencies_of, graph::direct_jobs(), |t| cutoff.visit(t, &compile));
+    drop(turn);
+    let Some(left_out) = ran else {
         fall_back();
         return None;
     };

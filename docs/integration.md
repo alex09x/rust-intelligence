@@ -262,6 +262,31 @@ compiling at once. Other crates keep their normal parallelism. The same limit ca
 background checks when the project uses the default compiler without a custom wrapper.
 The lock trades startup time for lower peak memory. It does not merge targets or feature sets.
 
+**Low memory mode** runs one compiler at a time. Without it ridx picks the parallelism as before. **next release**
+
+```bash
+ridx index . --low-memory
+ridx scip . --output index.scip --low-memory
+ridx lsp --low-memory                    # an editor: the server's arguments
+```
+
+For the server, `initializationOptions: {"lowMemory": true}` (declared as
+`capabilities.experimental.ridx.initializationOptions.lowMemory: 1`) or `RIDX_LOW_MEMORY=1` in its environment
+does the same. The variable works for every command.
+
+- **What it limits.** Cargo or Mitts gets `--jobs 1`, and crates compiled without Cargo after an edit go one by one.
+  The server's background index, its diagnostics and the compile of unsaved text wait for each other, and so do
+  other workspaces and servers in this mode that share the cache directory. They take turns through the lock
+  `.low-memory.lock` there. Your own `cargo build` and runs without the mode are not held back.
+- **What stays the same.** The targets, the features, the diagnostics and the content of the index. A SCIP file
+  written either way is identical.
+- **What it costs.** Time, and more of it the more cores the machine has. ripgrep with all features from an empty
+  cache, on a Mac with 24 cores: about 26 s where the normal run takes 5 s, with a peak of about 0.4 GB where it takes
+  3 GB (the resident memory of all processes added up, which counts shared pages more than once). After an edit
+  that recompiles 29 targets: 4.3 s and 1.4 s.
+- **What it does not promise.** A limit in gigabytes. One large crate needs what its compiler needs, and a build
+  script may start processes of its own. `ridx scip --no-index` starts no compiler, so the flag changes nothing there.
+
 - The index of a workspace is `target/ridx/` under the workspace root; the check it runs uses
   `target/ridx_cargo/`. Shards of registry dependencies and the standard library are shared by every
   workspace through the cache directory (`$RIDX_CACHE_DIR`, default the platform cache directory).
@@ -303,7 +328,8 @@ A caller that wants a sandbox starts `ridx` in it with a scrubbed environment.
 | What | Status |
 |---|---|
 | The environment rule above | available |
-| A budget for index builds shared by every workspace on a machine: concurrent jobs, then a memory cap | planned (before the wrapper) |
+| One compiler at a time for every workspace on a machine: `--low-memory` (§8) | next release |
+| A budget for index builds shared by every workspace on a machine: a chosen number of jobs, then a memory cap | planned (before the wrapper) |
 | A wrapper command for `ridx-driver` and its rustc children (as `RUSTC_WRAPPER`), for a sandbox launcher | planned |
 
 ## 10. Requirements

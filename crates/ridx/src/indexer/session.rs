@@ -51,6 +51,8 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
         // No lock, no copy (review of a21afbc0: a file system without locks copied without one).
         Err(fs::TryLockError::Error(e)) => return Err(format!("cannot lock {}: {e}", base.join(".index.lock").display())),
     }
+    // With `--low-memory` the build waits its turn the same way, asked for again as `BUSY` is.
+    let Some(_turn) = super::low_memory::Turn::take() else { return Err(BUSY.into()) };
     // One read of the manifest: the variant chosen and the manifest the session keeps are of the same publication.
     let manifest = fs::read(base.join("ridx_manifest.json")).map_err(|_| "no published index".to_string())?;
     let variant_rel = published_variant(&manifest)?;
@@ -111,6 +113,9 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
         } else {
             pending = rest;
         }
+        // One at a time with `--low-memory`; the others of the wave stay ready.
+        let later = wave.split_off(super::low_memory::at_most(wave.len()));
+        pending.splice(0..0, later);
         let running = wave
             .iter()
             .map(|u| {
