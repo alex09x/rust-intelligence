@@ -161,6 +161,7 @@ ridx hover . src/main.rs:12:15
 ridx type-at . src/main.rs:12:15
 ridx symbols . Config
 ridx inspect .                   # shards, crates and record counts
+ridx scip . -o index.scip        # the index as a SCIP file, for other tools
 ridx compare -c all . my_crate::run   # side by side with rust-analyzer
 ```
 

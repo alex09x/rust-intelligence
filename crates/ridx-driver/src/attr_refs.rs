@@ -8,60 +8,42 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! An attribute or derive macro's name where it is written (`#[tokio::test]`, `#[derive(Deserialize)]`) is a reference
-//! to the macro. Expansion removes the attribute from the HIR; the code it produced still carries the call site and
-//! the macro's definition in its expansion data.
+//! A macro's name where it is written (`m!(..)`, `#[tokio::test]`, `#[derive(Deserialize)]`) is a reference to the
+//! macro. Expansion removes the call from the HIR. Often nothing in the code it made says so either: `$e` leaves the
+//! argument alone, `$e * 2` an operator and a literal. The compiler's table of expansions names every call.
 
 use super::*;
-use rustc_span::hygiene::{ExpnKind, MacroKind};
-use rustc_span::{BytePos, Span};
+use rustc_span::hygiene::{ExpnData, ExpnKind, LocalExpnId, MacroKind};
+use rustc_span::BytePos;
 
-impl<'tcx> HirVisitor<'tcx> {
-    /// Records the macro named at the call site of the attribute or derive expansion that produced `span`. Macros of
-    /// the standard library (`derive(Clone)`) are left out: their paths are the paths of their traits.
-    pub(crate) fn note_macro_call_site(&mut self, span: Span) {
-        if !span.from_expansion() {
-            return;
+impl HirVisitor<'_> {
+    /// Records the macro of every call written in this crate's sources.
+    pub(crate) fn note_macro_calls(&mut self) {
+        // The ids are handed out in order, so the next one bounds those in use.
+        let end = LocalExpnId::fresh_empty().as_u32();
+        for id in (1..end).map(LocalExpnId::from_u32) {
+            // An id whose expansion never happened (a crate with errors) has no data, and asking for it panics.
+            if !id.to_expn_id().expn_hash().is_root() {
+                self.note_macro_call(&id.expn_data());
+            }
         }
-        let data = span.ctxt().outer_expn_data();
-        if matches!(data.kind, ExpnKind::Macro(MacroKind::Bang, _)) {
-            self.note_bang_call_site(data);
-            return;
-        }
-        let (ExpnKind::Macro(MacroKind::Attr | MacroKind::Derive, _), Some(did)) = (data.kind, data.macro_def_id) else {
-            return;
-        };
-        if matches!(self.tcx.crate_name(did.krate).as_str(), "core" | "std" | "alloc") || data.call_site.from_expansion() {
-            return;
-        }
-        let site = data.call_site;
-        let Ok(text) = self.tcx.sess.source_map().span_to_snippet(site) else { return };
-        let Some((start, len)) = macro_name_in(&text) else { return };
-        // The name written may be an alias (`use serde::Serialize as Ser`); only the macro's own name is matched.
-        if self.tcx.opt_item_name(did).is_none_or(|n| n.as_str() != &text[start..start + len]) {
-            return;
-        }
-        let lo = site.lo() + BytePos(start as u32);
-        self.add_ref_from_res(site.with_lo(lo).with_hi(lo + BytePos(len as u32)), Res::Def(self.tcx.def_kind(did), did));
     }
 
-    /// Records the function-like macro written in the source (`tracing::info_span!(..)`, `pin!(x)`) whose expansion
-    /// produced the code. Macros the expansion itself calls (`info_span!` → `span!`) are not written there: the chain
-    /// of call sites is followed out to the first one in the source. Standard-library macros are left out.
-    fn note_bang_call_site(&mut self, mut data: rustc_span::hygiene::ExpnData) {
-        while data.call_site.from_expansion() {
-            data = data.call_site.ctxt().outer_expn_data();
-        }
-        let (ExpnKind::Macro(MacroKind::Bang, _), Some(did)) = (data.kind, data.macro_def_id) else {
-            return;
-        };
-        if matches!(self.tcx.crate_name(did.krate).as_str(), "core" | "std" | "alloc") {
-            return;
-        }
+    /// Records the macro named at the call site of an expansion. A call the expansion of another macro makes
+    /// (`info_span!` calls `span!`) is not written in the sources. Macros of the standard library are left out:
+    /// the paths of its derives (`derive(Clone)`) are the paths of their traits.
+    fn note_macro_call(&mut self, data: &ExpnData) {
         let site = data.call_site;
+        let (&ExpnKind::Macro(kind, _), Some(did)) = (&data.kind, data.macro_def_id) else { return };
+        if site.is_dummy() || site.from_expansion() || matches!(self.tcx.crate_name(did.krate).as_str(), "core" | "std" | "alloc") {
+            return;
+        }
         let Ok(text) = self.tcx.sess.source_map().span_to_snippet(site) else { return };
-        let Some((start, len)) = bang_macro_name_in(&text) else { return };
-        if self.tcx.opt_item_name(did).is_none_or(|n| n.as_str() != &text[start..start + len]) {
+        let bang = kind == MacroKind::Bang;
+        let Some((start, len)) = (if bang { bang_macro_name_in(&text) } else { macro_name_in(&text) }) else { return };
+        // The name of a function-like call may be an alias (`use m as n; n!()`), as a path's is. An attribute's or a
+        // derive's span may lie elsewhere, so only the macro's own name is taken there.
+        if !bang && self.tcx.opt_item_name(did).is_none_or(|n| n.as_str() != &text[start..start + len]) {
             return;
         }
         let lo = site.lo() + BytePos(start as u32);

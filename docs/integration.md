@@ -16,6 +16,7 @@ Status in this document: **available** means implemented and covered by tests (*
 | `ridx lsp` (stdio) | Editors and interactive tools. Standard LSP plus the `ridx/*` methods below. | available |
 | `ridx def / refs / type-at / hover / symbols / inspect --json` | Scripts and batch jobs. One query per process on a built index; each call loads the index. | available |
 | `ridx index <dir>` | Building or refreshing the index of a Cargo workspace outside a server. | available |
+| `ridx scip <dir> --output <file>` | The index as a SCIP file, for tools that read that format (§11). | next release |
 
 `ridx lsp` accepts rust-analyzer's command-line flags (`--log-file`, `-v`, `--stdio`, ...), so a client
 configured for rust-analyzer can start it unchanged.
@@ -312,3 +313,36 @@ The driver links to that compiler's internal libraries. The prebuilt binaries ne
 toolchain and `rust-src`. Building from source also requires `rustc-dev`. The installer reads
 the exact compiler version from the verified archive without changing your project's toolchain.
 See the [README](../README.md#install).
+
+## 11. SCIP export
+
+`ridx scip [PATH] --output FILE` writes the index as one [SCIP](https://github.com/scip-code/scip) file.
+Everything in it comes from the compiler's index; no other analyzer runs. **next release**
+
+```bash
+ridx scip . --output index.scip --all-features     # refresh the index, then write it
+ridx scip . --output index.scip --no-index         # write the index there is
+```
+
+- **Building.** Without `--no-index` the command does what `ridx index` does with the same flags: it builds the
+  index if there is none and reindexes only what changed otherwise. The workspace has to compile with the
+  driver's Rust (§10), and build scripts and proc macros run (§9). If a crate does not compile, the file is
+  still written and a warning says so: the crate is there as the same target and features last built it, and is
+  left out, by name, if they never did. Like `ridx index`, it makes the selected
+  target and features the index that `ridx lsp` and the other commands read next.
+- **`--no-index`** starts no compiler. It takes the index that is current, so it cannot be combined with
+  `--features`, `--target` and the other build flags. A file edited since it was indexed is left out of the
+  export, and a warning names it.
+- **What one file covers**: one target and one feature set, those of the index. Code behind a `#[cfg]` that is
+  off there has no occurrences. For another system pass `--target <triple>` and write a second file. That needs
+  the target's standard library (`rustup target add <triple> --toolchain <driver's Rust>`), and a C compiler for
+  the target if a dependency builds C code.
+- **Paths** are relative to `PATH`, which may be a member of a workspace. Names from outside it are external
+  symbols. `target/` is left out.
+- **Symbols** have the scheme `rust-intelligence` and the package's Cargo name and version. Ranges are in UTF-8
+  bytes. A definition has the range of its whole item; for an item made by a macro call that is the call.
+- **Not in the file**: links in doc comments, operators and automatic dereferencing (`a + b` is no reference to
+  `Add::add`), calls written inside the body of a `macro_rules!`, and calls of the standard library's macros
+  (`println!`, `vec!`).
+
+The last line of the output gives the time of indexing and of the export separately.

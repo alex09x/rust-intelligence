@@ -68,14 +68,14 @@ impl Drop for CwdGuard {
     }
 }
 
-struct TestDir(PathBuf);
+pub(crate) struct TestDir(pub PathBuf);
 impl Drop for TestDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
 
-fn new_test_dir(prefix: &str) -> TestDir {
+pub(crate) fn new_test_dir(prefix: &str) -> TestDir {
     static CNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let id = CNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let path = std::env::temp_dir().join(format!("{}_{}_{}", prefix, std::process::id(), id));
@@ -103,6 +103,7 @@ pub mod inlay_shift_tests;
 pub mod last_good_tests;
 pub mod library_symbol_tests;
 pub mod lsp_server;
+pub mod macro_call_tests;
 pub mod path_module_tests;
 pub mod pipeline_tests;
 pub mod seed_replace_tests;

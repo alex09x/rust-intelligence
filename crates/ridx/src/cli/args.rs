@@ -111,6 +111,49 @@ pub enum Commands {
         no_build_scripts: bool,
     },
 
+    /// Write the index of a workspace as a SCIP file, bringing the index up to date first
+    Scip {
+        /// Path to Cargo workspace or crate directory (default: current directory)
+        #[arg(default_value = ".")]
+        path: PathBuf,
+
+        /// The SCIP file to write
+        #[arg(long, short)]
+        output: PathBuf,
+
+        /// Export the index there is, without running the compiler
+        #[arg(long, conflicts_with_all = ["release", "features", "no_default_features", "all_features", "target", "builder", "no_build_scripts"])]
+        no_index: bool,
+
+        /// Run cargo check in release mode
+        #[arg(long)]
+        release: bool,
+
+        /// Space or comma separated list of features to activate
+        #[arg(long)]
+        features: Option<String>,
+
+        /// Do not activate the `default` feature
+        #[arg(long)]
+        no_default_features: bool,
+
+        /// Activate all available features
+        #[arg(long)]
+        all_features: bool,
+
+        /// Build for the target triple
+        #[arg(long)]
+        target: Option<String>,
+
+        /// Build tool to run compiler check (cargo or mitts)
+        #[arg(long, value_enum)]
+        builder: Option<IndexBuilder>,
+
+        /// Run no build script and no procedural macro (see `ridx index --help`)
+        #[arg(long)]
+        no_build_scripts: bool,
+    },
+
     /// Inspect binary header, record counts, and memory layout of a .ridx index file or workspace
     Inspect {
         /// Path to .ridx index file or directory (default: auto-discover target/ridx)

@@ -23,7 +23,10 @@ must be tracked separately. **rust-analyzer is the comparison baseline.**
   language features, workspace operations, and client/server capability negotiation.
 - Keep RIDX storage, compiler extraction, Cargo integration, and live analysis as
   internal components supporting that LSP surface.
-- Exclude LSIF/SCIP export, BSP, DAP, separate Base Protocol 0.9 support, and custom
+- Write the index as a SCIP file (`ridx scip`,
+  [#88](https://github.com/alex09x/rust-intelligence/issues/88)) for tools that read that
+  format. This is the only export: it holds what the index has and adds no analysis.
+- Exclude LSIF export, BSP, DAP, separate Base Protocol 0.9 support, and custom
   editor protocol extensions from this roadmap. The framing and lifecycle required
   by LSP itself remain in scope.
 - Compare RIDX directly with rust-analyzer through the same LSP harness. Tokio and

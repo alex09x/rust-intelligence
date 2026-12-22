@@ -1,7 +1,7 @@
-<!-- translation-source: f75483b8409534503af98a34edc031c902b218d1 -->
+<!-- translation-source: b35384fdf8c8a323467659114362d4b388ebf8f8 -->
 
 > [!NOTE]
-> هذه ترجمة لملف README الإنجليزي عند الإيداع [f75483b](https://github.com/alex09x/rust-intelligence/blob/f75483b8409534503af98a34edc031c902b218d1/README.md). النسخة المرجعية والأحدث هي [ملف README باللغة الإنجليزية](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> هذه ترجمة لملف README الإنجليزي عند الإيداع [b35384f](https://github.com/alex09x/rust-intelligence/blob/b35384fdf8c8a323467659114362d4b388ebf8f8/README.md). النسخة المرجعية والأحدث هي [ملف README باللغة الإنجليزية](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -193,6 +193,7 @@ ridx hover . src/main.rs:12:15
 ridx type-at . src/main.rs:12:15
 ridx symbols . Config
 ridx inspect .                   # shards, crates and record counts
+ridx scip . -o index.scip        # the index as a SCIP file, for other tools
 ridx compare -c all . my_crate::run   # side by side with rust-analyzer
 ```
 

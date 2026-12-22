@@ -38,6 +38,7 @@ pub mod tree;
 mod tree_dump;
 pub mod ty_infer;
 
+pub use char_class::is_ident_continue_char;
 pub use lexer::lex;
 pub use parser::{parse, parse_for_offset};
 pub use syntax_kind::SyntaxKind;

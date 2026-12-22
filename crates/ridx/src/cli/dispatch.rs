@@ -39,6 +39,13 @@ pub fn run_cli(command: Commands) {
                 builder,
             });
         }
+        Commands::Scip { path, output, no_index, release, features, no_default_features, all_features, target, builder, no_build_scripts } => {
+            if no_build_scripts {
+                crate::indexer::no_build::set(true);
+            }
+            let options = IndexOptions { path, release, features, no_default_features, all_features, target, builder, ..Default::default() };
+            super::scip_cmd::cmd_scip(options, no_index, output);
+        }
         Commands::Inspect { index_path, json } => {
             let ws = resolve_workspace(index_path);
             cmd_inspect(&ws, json);
