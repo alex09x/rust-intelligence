@@ -10,6 +10,7 @@
 
 use super::*;
 use crate::lsp::{dispatch::workspace_root_of, presentation::flycheck::FlycheckState, protocol::uri_to_path, MultiRootWorkspace};
+use serde_json::Value;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Cargo may write the lock while building the very index that records its
@@ -47,7 +48,8 @@ impl Drop for Batch {
 
 impl Reindexer {
     /// The first index and flycheck each compile the complete dependency graph.
-    /// Avoid running both copies at once. Already indexed folders start as usual.
+    /// Avoid running both copies at once. The start check of a folder already indexed ends in milliseconds unless it
+    /// compiles too.
     pub(crate) fn startup_checks(&self, mut roots: Vec<PathBuf>) -> Vec<PathBuf> {
         let mut states = self.roots.lock().unwrap_or_else(|e| e.into_inner());
         roots.retain(|root| {

@@ -195,6 +195,10 @@ pub fn dispatch_lsp_message<W: Write>(
             // The compiler's diagnostics of the code as it is, without waiting for a first save (rust-analyzer checks
             // on start too): a crate opened with an unresolved name showed no error at all.
             let roots = super::cargo_root::check_roots(lifecycle.reindex.start_queued(), mr);
+            // Not an index `--index-path` names elsewhere: the check would load the one in `target/ridx` in its place.
+            if index_path.is_none_or(|p| p.join("Cargo.toml").is_file() || p.ends_with("target/ridx")) {
+                lifecycle.reindex.check_loaded(&roots);
+            }
             lifecycle.flycheck.trigger_checks(lifecycle.reindex.startup_checks(roots));
             if lifecycle.client_watches_files() {
                 send_response(writer, &super::reindex::watch_registration(json!(lifecycle.next_refresh_id())))?;
@@ -278,7 +282,7 @@ pub fn dispatch_lsp_message<W: Write>(
 
         "workspace/didChangeWorkspaceFolders" => {
             for root in mr.handle_did_change_workspace_folders(&msg) {
-                lifecycle.reindex.index_if_missing(&root);
+                lifecycle.reindex.index_at_start(&root);
             }
             return Ok(true);
         }

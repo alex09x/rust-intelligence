@@ -115,6 +115,29 @@ fn test_a_session_index_compiles_the_buffers_crates_and_leaves_the_published_ind
     assert!(alone.report.unheld.contains(&new), "{:?}", alone.report);
 }
 
+/// Issue #92: each build of a session compiled its crates with an empty incremental cache, inside the session's
+/// directory. A unit goes on with the cache it was compiled with, one without any with the direct path's.
+#[test]
+fn test_each_build_goes_on_with_the_incremental_cache_of_the_last_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let cargo = root.join("target/ridx_cargo/dev/debug/incremental");
+    let own = root.join("target/ridx-direct/incremental");
+    let outside = "incremental=/elsewhere/incremental".to_string();
+    for (recorded, used) in [(format!("incremental={}", cargo.display()), &cargo), (outside, &own)] {
+        let flags = ["-C", recorded.as_str()];
+        published(&root, &[UnitSpec { flags: &flags, ..A }], VARIANT);
+        for n in 1..=2 {
+            let session = root.join(format!("target/ridx/sessions/1-{n}"));
+            build_session_index_with(&driver(&root, "d", ""), &root, &session, &[(root.join("a/src/lib.rs"), format!("pub fn a() {{ {n}; }}\n"))]).unwrap();
+            let calls = read(session.join(VARIANT).join("calls"));
+            assert!(calls.contains(&format!("-C incremental={} ", used.display())) && calls.matches("incremental=").count() == 1, "build {n}: {calls}");
+            fs::remove_dir_all(&session).unwrap();
+            assert!(own.is_dir(), "it stays when the session goes");
+        }
+    }
+}
+
 /// Review of ca0c1ec7: a compile that writes no shard (a parse error) gets back the shard set aside, even when a reindex
 /// replaced the published one meanwhile.
 #[test]

@@ -24,7 +24,7 @@ pub(crate) mod views;
 
 use super::manifest::{publish_manifest, ManifestParams};
 use super::types::{IndexOptions, PublishedVariant};
-use args::{recorded_incremental_dir, sanitize_compiler_args_for_direct};
+use args::{incremental_dir, sanitize_compiler_args_for_direct};
 use colored::*;
 use config::verify_build_config_unchanged;
 use graph::{build_workspace_dependency_graphs, topo_sort_crates, UnitOutcome};
@@ -231,11 +231,9 @@ pub fn try_direct_crate_indexing(
             eprintln!("[ridx-direct] fallback to Cargo: '{crate_name}' was kept from the index of another configuration");
             return UnitOutcome::Failed;
         }
-        // The unit goes on with the cache of its last compile, Cargo's after a Cargo index, which a Cargo run after this
-        // one finds updated. rustc locks a session while it uses it and never rewrites a finished one. Starting from an
-        // empty cache of the direct path's own, the first edit after a Cargo index recompiled every unit from nothing
-        // (prod-code, issue #7).
-        let incr = recorded_incremental_dir(args).filter(|dir| dir.starts_with(work_dir.join("target"))).unwrap_or(&direct_incr);
+        // Starting from an empty cache of the direct path's own, the first edit after a Cargo index recompiled every unit
+        // from nothing (prod-code, issue #7). A Cargo run after this one finds the cache updated.
+        let incr = incremental_dir(args, work_dir, &direct_incr);
         let recompiled_crates = direct_libs.lock().unwrap().clone();
         let sanitized_args = sanitize_compiler_args_for_direct(args, &direct_deps, incr, &recompiled_crates);
         if sanitized_args.is_empty() {
@@ -315,13 +313,11 @@ pub fn try_direct_crate_indexing(
     };
     let manifest_file = base_out_dir.join("ridx_manifest.json");
     let deps_dir = variant_out_dir.join(".deps");
-    let sysroot_cas_key = super::manifest::resolve_sysroot_cas_key(&deps_dir, &manifest_file, driver_bin, opts.target.as_deref());
-
-    let prev_crate_features = fs::read(variant_out_dir.join("variant_manifest.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<ridx_format::VariantManifest>(&b).ok())
-        .map(|m| m.crate_features)
-        .unwrap_or_default();
+    let previous = fs::read(variant_out_dir.join("variant_manifest.json")).ok().and_then(|b| serde_json::from_slice::<ridx_format::VariantManifest>(&b).ok());
+    // The variant's name holds the target built for: it is the one of its last run.
+    let target = opts.target.clone().or_else(|| previous.as_ref()?.target.clone());
+    let sysroot_cas_key = super::manifest::resolve_sysroot_cas_key(&deps_dir, &manifest_file, driver_bin, target.as_deref());
+    let prev_crate_features = previous.map(|m| m.crate_features).unwrap_or_default();
 
     let params = ManifestParams {
         variant_id,
@@ -332,7 +328,8 @@ pub fn try_direct_crate_indexing(
         work_dir,
         manifest_path,
         profile_name,
-        target: opts.target.clone(),
+        target,
+        requested_target: opts.target.clone(),
         features: opts.features.clone(),
         no_default_features: opts.no_default_features,
         all_features: opts.all_features,

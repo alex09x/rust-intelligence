@@ -135,6 +135,13 @@ pub fn recorded_incremental_dir(args: &[String]) -> Option<&Path> {
         .map(Path::new)
 }
 
+/// The incremental cache a compile of the unit goes on with: the one of its last compile, Cargo's after a Cargo index,
+/// when it is in the `target` of `work_dir`, else `own`. rustc locks a session while it uses it and never rewrites a
+/// finished one, and a compile that fails leaves the last finished one in place.
+pub fn incremental_dir<'a>(args: &'a [String], work_dir: &Path, own: &'a Path) -> &'a Path {
+    recorded_incremental_dir(args).filter(|dir| dir.starts_with(work_dir.join("target"))).unwrap_or(own)
+}
+
 /// The output directory the unit was last compiled into: `target/ridx-direct/deps` after a direct compile.
 pub fn recorded_out_dir(args: &[String]) -> Option<&Path> {
     args.iter().enumerate().filter_map(|(i, arg)| if arg == "--out-dir" { args.get(i + 1).map(String::as_str) } else { arg.strip_prefix("--out-dir=") }).next_back().map(Path::new)

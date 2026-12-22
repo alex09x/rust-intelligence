@@ -11,7 +11,6 @@
 //! Execution and orchestration of Cargo indexing with compiler driver wrapping.
 
 use super::builder::{build_check_command, IndexBuilder};
-use super::cargo::{extract_config_target, find_cargo_configs};
 use super::direct::try_direct_crate_indexing;
 use super::driver::find_driver_binary;
 use super::last_good::settle_after_check;
@@ -99,8 +98,7 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
     };
     let variant_id = variant_of_now();
 
-    let config_target = find_cargo_configs(&work_dir).iter().find_map(|cfg| fs::read_to_string(cfg).ok().and_then(|c| extract_config_target(&c)));
-    let effective_target = target.clone().or_else(|| std::env::var("CARGO_BUILD_TARGET").ok()).or(config_target);
+    let effective_target = target.clone().or_else(|| super::cargo::default_target(&work_dir));
 
     let variant_rel_dir = format!("variants/{}", variant_id);
     let variant_out_dir = base_out_dir.join(&variant_rel_dir);
@@ -333,6 +331,7 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
         manifest_path: &manifest_path,
         profile_name,
         target: effective_target,
+        requested_target: target,
         features,
         no_default_features,
         all_features,

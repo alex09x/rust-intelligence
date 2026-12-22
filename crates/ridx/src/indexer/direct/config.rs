@@ -83,15 +83,11 @@ pub fn verify_build_config_unchanged(work_dir: &Path, base_out_dir: &Path, opts:
     let p_feat = val.get("features").and_then(|v| v.as_str());
     let p_nodef = val.get("no_default_features").and_then(|v| v.as_bool()).unwrap_or(false);
     let p_allfeat = val.get("all_features").and_then(|v| v.as_bool()).unwrap_or(false);
-    let p_target = val.get("target").and_then(|v| v.as_str());
+    // As given: a target of `.cargo/config` read as an option changed, and sent every run to Cargo.
+    let p_target = crate::indexer::manifest::requested_target(val["requested_target"].as_str(), val["target"].as_str(), work_dir);
     let p_pkg = val.get("package_filter").and_then(|v| v.as_str());
 
-    if opts.features.as_deref() != p_feat
-        || opts.no_default_features != p_nodef
-        || opts.all_features != p_allfeat
-        || opts.target.as_deref() != p_target
-        || opts.package.as_deref() != p_pkg
-    {
+    if opts.features.as_deref() != p_feat || opts.no_default_features != p_nodef || opts.all_features != p_allfeat || opts.target != p_target || opts.package.as_deref() != p_pkg {
         eprintln!("[ridx-direct] fallback to Cargo: build options (features/target/package) changed");
         return None;
     }

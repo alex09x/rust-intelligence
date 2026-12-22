@@ -12,10 +12,10 @@
 //! it once `ridx index` has run again, which the server then picks up by itself (the manifest changes on disk). So a
 //! batch of saved sources in an indexed workspace, or a build configuration change, starts
 //! `ridx index <root>` in the background: one run per root at a time, the changes made while it runs folded into one
-//! more run after it. A Cargo workspace opened without an index gets its first one the same way, as rust-analyzer
-//! analyzes any project it opens. `RIDX_REINDEX_ON_SAVE=0` turns both off.
+//! more run after it. A Cargo workspace opened gets a run the same way (`reindex_start.rs`): its first index, as
+//! rust-analyzer analyzes any project it opens, or the check that the one it has is of its files.
+//! `RIDX_REINDEX_ON_SAVE=0` turns all of it off.
 
-use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -34,6 +34,8 @@ struct RootState {
     running_since: Option<SystemTime>,
     /// The initial diagnostic check waits for this root's cold build to release its compiler processes.
     startup_check: bool,
+    /// The current run compares the index on disk with the files and the compiler, once per session.
+    start_check: bool,
     /// Another run was asked for while this one runs.
     again: bool,
     /// The number of the latest run started.
@@ -89,9 +91,7 @@ impl Reindexer {
         let mut roots = self.roots.lock().unwrap_or_else(|e| e.into_inner());
         for (root, run) in &taken {
             if let Some(st) = roots.get_mut(root) {
-                st.covered = st.covered.max(*run);
-                let covered = st.covered;
-                st.changed.retain(|_, read_by| *read_by > covered);
+                st.cover(*run);
             }
         }
         taken.into_iter().map(|(r, _)| r).collect()
@@ -197,40 +197,6 @@ impl Reindexer {
         running
     }
 
-    /// Builds the first index of `root` when it is a Cargo workspace without one, once per session. In Zed on
-    /// hl-order-book-server, never indexed, a click on `NativeExecutor` went nowhere: the index answers navigation,
-    /// and nothing built it.
-    /// Roots are keyed canonical, as the workspace keys them (review of 30e62913: a folder given as `/var/…` and its
-    /// files as `/private/var/…` were two roots).
-    pub fn index_if_missing(&self, root: &Path) {
-        let root = ridx_format::canonicalize_best_effort(root);
-        if needs_first_index(&root) && !self.roots.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&root) {
-            crate::lsp::logger::log_info(&format!("no index in {}: indexing it", root.display()));
-            self.start(&root, None);
-        }
-    }
-
-    /// The roots `initialize` queued (the client's folders lifted to their workspaces, or the one of the current
-    /// directory when it named none), not yet started.
-    pub fn queued_roots(&self) -> Vec<PathBuf> {
-        self.queued.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-
-    /// Keeps a workspace folder from `initialize` for `start_queued`.
-    pub fn queue_first_index(&self, root: &Path) {
-        self.queued.lock().unwrap_or_else(|e| e.into_inner()).push(root.to_path_buf());
-    }
-
-    /// Indexes the folders queued at `initialize` that have no index, now that the client is `initialized`, and
-    /// returns all of them.
-    pub fn start_queued(&self) -> Vec<PathBuf> {
-        let queued = std::mem::take(&mut *self.queued.lock().unwrap_or_else(|e| e.into_inner()));
-        for root in &queued {
-            self.index_if_missing(root);
-        }
-        queued
-    }
-
     /// The root indexed this session that holds `file` (canonical), the innermost: during a first run it is in no
     /// loaded workspace yet, and the nearest `Cargo.toml` above a file is its member crate's.
     pub fn root_for(&self, file: &Path) -> Option<PathBuf> {
@@ -264,13 +230,7 @@ impl Reindexer {
         }
     }
 
-    /// Runs `ridx index root` in the background, for a file changed to `change`'s content.
-    fn start(&self, root: &Path, change: Option<(PathBuf, Option<u64>)>) {
-        let Some(exe) = ridx_exe() else { return };
-        let Some(registration) = self.record(root, change) else { return };
-        self.spawn(root, exe, registration);
-    }
-
+    /// Runs `ridx index root` in the background, once more while changes wait for a run.
     fn spawn(&self, root: &Path, exe: PathBuf, registration: u64) {
         let roots = Arc::clone(&self.roots);
         let finished = Arc::clone(&self.finished);
@@ -278,6 +238,7 @@ impl Reindexer {
         let root = root.to_path_buf();
         std::thread::spawn(move || loop {
             let started = std::time::Instant::now();
+            let before = Self::manifest_to_check(&roots, &root);
             // The run's output goes to `target/ridx/reindex.log`: why a crate did not build stays readable.
             let log = root.join(REINDEX_LOG);
             let _ = log.parent().map(std::fs::create_dir_all);
@@ -288,7 +249,10 @@ impl Reindexer {
             let ok = index_command(&exe, &root).stderr(out).status().is_ok_and(|s| s.success());
             let msg = format!("reindexed {} in {:.1} s ({}; log {})", root.display(), started.elapsed().as_secs_f64(), if ok { "ok" } else { "failed" }, log.display());
             crate::lsp::logger::log_info(&msg);
-            let (index, error) = if ok {
+            let unchanged = ok && before.is_some() && before == std::fs::read(root.join(MANIFEST)).ok();
+            let (index, error) = if unchanged {
+                (None, None)
+            } else if ok {
                 match ridx_format::WorkspaceIndex::open(&root) {
                     Ok(ws) => (Some(ws), None),
                     Err(e) => (None, Some(format!("could not load the index of {}: {e}", root.display()))),
@@ -296,14 +260,15 @@ impl Reindexer {
             } else {
                 (None, Some(failure_reason(&log)))
             };
-            if !Self::end_run(&roots, &finished, &ended, &root, registration, error, index) {
+            if !Self::end_run(&roots, &finished, &ended, &root, registration, error, index, unchanged) {
                 break;
             }
         });
     }
 
     /// Ends the run of `root` under `registration`, failed with `error` or not, with the index it published opened;
-    /// whether another one starts now.
+    /// whether another one starts now. `unchanged`: it published nothing.
+    #[allow(clippy::too_many_arguments)]
     fn end_run(
         roots: &Mutex<HashMap<PathBuf, RootState>>,
         finished: &Mutex<Vec<(PathBuf, u64)>>,
@@ -312,6 +277,7 @@ impl Reindexer {
         registration: u64,
         error: Option<String>,
         index: Option<ridx_format::WorkspaceIndex>,
+        unchanged: bool,
     ) -> bool {
         let lock = root.join("Cargo.lock");
         let check_lock = error.is_none() && roots.lock().unwrap_or_else(|e| e.into_inner()).get(root).is_some_and(|s| s.again && s.changed.contains_key(&lock));
@@ -321,9 +287,8 @@ impl Reindexer {
         let Some(st) = roots.get_mut(root).filter(|st| st.registration == registration) else { return false };
         if error.is_none() {
             st.cover_generated_lock(&lock, published);
-            if st.pending <= st.run {
-                let _ = std::fs::remove_file(root.join(schedule::MARKER));
-            }
+        }
+        if !st.ends_unchanged(error.as_deref(), unchanged) && error.is_none() {
             st.opened = index;
             finished.lock().unwrap_or_else(|e| e.into_inner()).push((root.to_path_buf(), st.run));
         }
@@ -344,26 +309,12 @@ impl Reindexer {
 mod events;
 #[path = "reindex_schedule.rs"]
 mod schedule;
+#[path = "reindex_start.rs"]
+mod start;
 pub use events::{is_checked_source, refresh_methods, watch_registration};
 
 fn reindex_off() -> bool {
     std::env::var("RIDX_REINDEX_ON_SAVE").is_ok_and(|v| v == "0")
-}
-
-/// Whether `root` is a Cargo workspace of the user's without an index: not one the toolchain or Cargo's caches hold
-/// (a library's sources opened as a folder).
-/// With `buildScripts: false`, an index built with them run is no index of this session's either: the compiles of
-/// its buffers would load its macros (the driver refuses them).
-fn needs_first_index(root: &Path) -> bool {
-    let published_without_build_scripts = || {
-        let manifest: Option<Value> = std::fs::read(root.join(MANIFEST)).ok().and_then(|b| serde_json::from_slice(&b).ok());
-        manifest
-            .is_some_and(|m| m["variant_dir"].as_str().is_some_and(|d| Path::new(d).file_name().is_some_and(|n| n.to_string_lossy().starts_with(ridx_format::NO_BUILD_DIR_PREFIX))))
-    };
-    !reindex_off()
-        && !is_cached_source(root)
-        && root.join("Cargo.toml").is_file()
-        && (!root.join(MANIFEST).is_file() || root.join(schedule::MARKER).is_file() || (crate::indexer::no_build::enabled() && !published_without_build_scripts()))
 }
 
 /// Whether `path` lies in sources the toolchain or Cargo's caches hold, not the user's.

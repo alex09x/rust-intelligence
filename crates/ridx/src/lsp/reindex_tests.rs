@@ -21,9 +21,9 @@ fn startup_checks_wait_only_for_cold_roots_and_survive_a_failed_index() {
     assert_eq!(r.startup_checks(vec![cold.clone(), warm.clone()]), [warm]);
     assert!(r.check_deferred(&cold));
     r.record(&cold, Some((cold.join("lib.rs"), Some(1))));
-    assert!(Reindexer::end_run(&r.roots, &r.finished, &r.ended, &cold, registration, None, None));
+    assert!(Reindexer::end_run(&r.roots, &r.finished, &r.ended, &cold, registration, None, None, false));
     assert!(r.take_startup_checks(&r.progress_snapshot().1).is_empty());
-    assert!(!Reindexer::end_run(&r.roots, &r.finished, &r.ended, &cold, registration, Some("build failed".into()), None));
+    assert!(!Reindexer::end_run(&r.roots, &r.finished, &r.ended, &cold, registration, Some("build failed".into()), None, false));
     let ended = r.progress_snapshot().1;
     assert_eq!(r.take_startup_checks(&ended), std::slice::from_ref(&cold));
     assert!(r.take_startup_checks(&ended).is_empty());
@@ -46,7 +46,7 @@ fn each_burst_during_a_run_requests_one_more_index() {
     let root = Path::new("/workspace");
     let change = |v| r.record(root, Some((root.join("src/lib.rs"), Some(v))));
     let registration = change(0).unwrap();
-    let finish = || Reindexer::end_run(&r.roots, &r.finished, &r.ended, root, registration, None, None);
+    let finish = || Reindexer::end_run(&r.roots, &r.finished, &r.ended, root, registration, None, None, false);
     for first in [0, 10] {
         for v in first + 1..=first + 10 {
             assert!(change(v).is_none());
@@ -76,7 +76,7 @@ fn generated_lock_does_not_queue_a_second_index_but_an_edit_does() {
         if source {
             assert!(re.record(root, Some((root.join("lib.rs"), Some(3)))).is_none());
         }
-        assert_eq!(Reindexer::end_run(&re.roots, &re.finished, &re.ended, root, id, None, None), again);
+        assert_eq!(Reindexer::end_run(&re.roots, &re.finished, &re.ended, root, id, None, None, false), again);
         re.take_finished();
         assert_eq!(re.pending_of(root), again);
     }
@@ -165,36 +165,6 @@ fn test_refresh_requests_follow_the_client_capabilities() {
     assert!(r.take_finished().is_empty(), "taken once");
 }
 
-/// In Zed on hl-order-book-server, never indexed, a click on `NativeExecutor` went nowhere: a Cargo workspace
-/// without an index gets its first one, not a folder without `Cargo.toml`, nor a library's sources in a cache.
-#[test]
-fn test_a_cargo_workspace_without_an_index_is_indexed() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    assert!(!needs_first_index(root), "no Cargo.toml");
-    std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"w\"\n").unwrap();
-    assert!(needs_first_index(root));
-    let registry = root.join(".cargo/registry/src/index.crates.io-1/serde-1.0.0");
-    std::fs::create_dir_all(&registry).unwrap();
-    std::fs::write(registry.join("Cargo.toml"), "[package]\nname = \"serde\"\n").unwrap();
-    assert!(!needs_first_index(&registry), "a dependency's sources");
-    std::fs::create_dir_all(root.join("target/ridx")).unwrap();
-    std::fs::write(root.join(MANIFEST), "{}").unwrap();
-    assert!(!needs_first_index(root), "indexed");
-
-    let r = Reindexer::new();
-    r.index_if_missing(dir.path());
-    assert!(r.running().is_empty(), "the test binary runs no indexing");
-    r.roots.lock().unwrap().entry(PathBuf::from("/b")).or_default().running_since = Some(SystemTime::now());
-    r.roots.lock().unwrap().entry(PathBuf::from("/a")).or_default().running_since = Some(SystemTime::now());
-    r.roots.lock().unwrap().entry(PathBuf::from("/idle")).or_default();
-    assert_eq!(r.running(), [PathBuf::from("/a"), PathBuf::from("/b")]);
-
-    r.queue_first_index(dir.path());
-    r.start_queued();
-    assert!(r.queued.lock().unwrap().is_empty(), "the folders of `initialize` are taken at `initialized`");
-}
-
 /// Review of 30e62913: during a first run a save in a member crate went to that crate, a save in an unindexed second
 /// root to the indexed first one, and a root reached through a symlink was a second root.
 #[test]
@@ -277,7 +247,7 @@ fn test_a_change_is_pending_until_an_index_read_after_it_is_loaded() {
     let lib = || (PathBuf::from("/w/src/lib.rs"), Some(1));
     let end = |error: Option<&str>| {
         let registration = r.roots.lock().unwrap()[root].registration;
-        Reindexer::end_run(&r.roots, &r.finished, &r.ended, root, registration, error.map(str::to_string), None)
+        Reindexer::end_run(&r.roots, &r.finished, &r.ended, root, registration, error.map(str::to_string), None, false)
     };
     assert!(!r.pending_of(root), "nothing recorded");
     assert!(r.record(root, Some(lib())).is_some(), "a run starts");
@@ -308,7 +278,7 @@ fn test_status_names_the_files_no_loaded_index_covers_yet() {
     let root = Path::new("/w");
     let end = |error: Option<&str>| {
         let registration = r.roots.lock().unwrap()[root].registration;
-        Reindexer::end_run(&r.roots, &r.finished, &r.ended, root, registration, error.map(str::to_string), None)
+        Reindexer::end_run(&r.roots, &r.finished, &r.ended, root, registration, error.map(str::to_string), None, false)
     };
     assert_eq!(r.staleness_of(root), (vec![], None), "an unknown root");
     r.record(root, Some((PathBuf::from("/w/src/lib.rs"), Some(1))));

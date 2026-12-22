@@ -143,6 +143,7 @@ pub(crate) fn try_resolve_workspace(path_opt: Option<PathBuf>) -> Result<Workspa
                         } else {
                             manifest_dir
                         };
+                        let target = crate::indexer::requested_target(manifest.requested_target.as_deref(), manifest.target.as_deref(), &ws_dir);
                         (
                             ws_dir,
                             Some(base_dir),
@@ -151,7 +152,7 @@ pub(crate) fn try_resolve_workspace(path_opt: Option<PathBuf>) -> Result<Workspa
                             manifest.features,
                             manifest.no_default_features,
                             manifest.all_features,
-                            manifest.target,
+                            target,
                         )
                     } else {
                         let p_str = p.to_string_lossy();
@@ -221,6 +222,7 @@ pub(crate) fn try_resolve_workspace(path_opt: Option<PathBuf>) -> Result<Workspa
                         } else {
                             return Err(format!("Cannot find Cargo workspace for manifest at {:?}.", manifest_dir));
                         };
+                        let target = crate::indexer::requested_target(manifest.requested_target.as_deref(), manifest.target.as_deref(), &ws_dir);
                         (
                             ws_dir,
                             Some(manifest_dir),
@@ -229,7 +231,7 @@ pub(crate) fn try_resolve_workspace(path_opt: Option<PathBuf>) -> Result<Workspa
                             manifest.features,
                             manifest.no_default_features,
                             manifest.all_features,
-                            manifest.target,
+                            target,
                         )
                     } else if let Some(ws) = find_enclosing_workspace(&cur) {
                         (ws, None, None, false, None, false, false, None)

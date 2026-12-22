@@ -22,7 +22,9 @@ pub struct ManifestParams<'a> {
     pub work_dir: &'a Path,
     pub manifest_path: &'a Path,
     pub profile_name: &'a str,
+    /// The target built for, and the one `--target` gave.
     pub target: Option<String>,
+    pub requested_target: Option<String>,
     pub features: Option<String>,
     pub no_default_features: bool,
     pub all_features: bool,
@@ -34,6 +36,15 @@ pub struct ManifestParams<'a> {
     pub crate_features: &'a std::collections::BTreeMap<String, Vec<String>>,
     /// Whether every crate of the check built: a partial index sends the next run to Cargo again.
     pub complete: bool,
+}
+
+/// The `--target` the next build of a published index is given, from its manifest's `requested_target` and `target`: the
+/// one it was given. A manifest without the first says only what it was built for, which may be the default of now.
+pub fn requested_target(requested: Option<&str>, built_for: Option<&str>, work_dir: &Path) -> Option<String> {
+    match requested {
+        Some(target) => Some(target.to_string()).filter(|t| !t.is_empty()),
+        None => built_for.map(str::to_string).filter(|t| super::cargo::default_target(work_dir).as_ref() != Some(t)),
+    }
 }
 
 pub fn publish_manifest(params: ManifestParams<'_>) -> Result<(), String> {
@@ -60,6 +71,7 @@ pub fn publish_manifest(params: ManifestParams<'_>) -> Result<(), String> {
         "manifest_path": params.manifest_path.display().to_string(),
         "profile": params.profile_name,
         "target": params.target,
+        "requested_target": params.requested_target.unwrap_or_default(),
         "features": params.features,
         "no_default_features": params.no_default_features,
         "all_features": params.all_features,

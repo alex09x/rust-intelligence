@@ -15,7 +15,7 @@
 //! its shard (see the driver's `broken_crate`), and what the compiler reported on the buffers' text comes back with the
 //! session (`SessionOutput::report`).
 
-use super::direct::args::sanitize_compiler_args_for_direct;
+use super::direct::args::{incremental_dir, sanitize_compiler_args_for_direct};
 use super::session_report::{diagnostics_of, json_diagnostics, paths_untold, CompilerReport};
 use std::collections::HashSet;
 use std::fs;
@@ -89,7 +89,7 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
     let unowned: Vec<PathBuf> = sources.iter().filter(|s| !units.iter().any(|u| u.may_own(s))).cloned().collect();
     let (new_tests, unresolved) = super::session_units::new_test_units(&variant.join(".deps"), root, &unowned);
     units.extend(new_tests);
-    let ctx = Ctx { driver, root, variant: &variant, list_file: &list_file, deps: session_dir.join("direct/deps"), incr: session_dir.join("direct/incremental"), turn };
+    let ctx = Ctx { driver, root, variant: &variant, list_file: &list_file, deps: session_dir.join("direct/deps"), incr: root.join("target/ridx-direct/incremental"), turn };
     fs::create_dir_all(&ctx.deps).and_then(|_| fs::create_dir_all(&ctx.incr)).map_err(|e| format!("direct directory: {e}"))?;
 
     // Compiled in waves, each unit once the edited libraries it uses are done, side by side within a wave (a file of
@@ -185,6 +185,8 @@ struct Ctx<'a> {
     variant: &'a Path,
     list_file: &'a Path,
     deps: PathBuf,
+    /// For a unit that recorded no cache of its own. It outlives the session: in the session's directory, removed with
+    /// it, each build compiled its crates from nothing (issue #92).
     incr: PathBuf,
     turn: super::low_memory::Turn,
 }
@@ -274,7 +276,7 @@ fn compile(ctx: &Ctx, unit: &super::session_units::Unit, args: &[String]) -> Res
     // and never into the published one.
     let shard = unit.object.as_ref().and_then(|o| o.file_name()).map(|name| ctx.variant.join(name));
     let backup = shard.as_ref().map(|s| s.with_extension("ridx.published")).filter(|b| shard.as_ref().is_some_and(|s| fs::rename(s, b).is_ok()));
-    let args = json_diagnostics(sanitize_compiler_args_for_direct(args, &ctx.deps, &ctx.incr, &HashSet::new()));
+    let args = json_diagnostics(sanitize_compiler_args_for_direct(args, &ctx.deps, incremental_dir(&unit.args, ctx.root, &ctx.incr), &HashSet::new()));
     let mut cmd = Command::new(ctx.driver);
     cmd.args(&args).current_dir(ctx.root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
     // The environment the unit was built with first, then the session's own over it: a recorded `RIDX_OUT_DIR` (a
