@@ -50,14 +50,16 @@ fn same(a: &str, b: &str) -> bool {
 struct Document {
     /// Its URI as the client gave it.
     named: String,
-    /// Opened through a linked folder, which names it again after it is closed. Any other keeps its name.
+    /// Opened through a linked folder.
     by_link: bool,
+    open: bool,
 }
 
 #[derive(Default)]
 struct State {
     folders: Vec<Folder>,
-    /// The documents opened, by the `key` of the URI the server has for them.
+    /// The documents opened, by the `key` of the URI the server has for them. They keep their names after they are closed:
+    /// their diagnostics are cleared under the name they were sent with.
     opened: HashMap<String, Document>,
 }
 
@@ -91,6 +93,10 @@ impl State {
         // Added again: a link may lead elsewhere by now.
         self.folders.retain(|f| f.named != named);
         self.folders.push(Folder { named: named.to_string(), path: path_to_uri(&path), real, removed: false });
+        // The folders name again what is closed, and what its name no longer leads to.
+        let mut opened = std::mem::take(&mut self.opened);
+        opened.retain(|real, d| !d.by_link || (d.open && self.to_real(&d.named).is_some_and(|now| key(&now) == *real)));
+        self.opened = opened;
     }
 
     fn remove(&mut self, uri: &str) {
@@ -180,14 +186,13 @@ impl OpenedAs {
                 let mut state = self.0.write().unwrap_or_else(|e| e.into_inner());
                 // Without a link, as the server spells it in an answer: a folder with a link to it may be added later.
                 let real = state.to_real(uri);
-                let document = Document { named: uri.to_string(), by_link: real.is_some() };
+                let document = Document { named: uri.to_string(), by_link: real.is_some(), open: true };
                 state.opened.insert(key(&real.unwrap_or_else(|| path_to_uri(&uri_to_path(uri)))), document);
             }
             Some("textDocument/didClose") => {
-                // By its name: the link may lead elsewhere since.
                 let uri = params["textDocument"]["uri"].as_str().unwrap_or("");
                 let mut state = self.0.write().unwrap_or_else(|e| e.into_inner());
-                state.opened.retain(|_, d| !(d.by_link && d.named == uri));
+                state.opened.values_mut().filter(|d| d.named == uri).for_each(|d| d.open = false);
             }
             _ => {}
         }
@@ -327,18 +332,24 @@ mod tests {
         let mut changes = Map::new();
         changes.insert(file.clone(), json!([]));
         assert_eq!(sent(&names, &json!({ "changes": changes }))["changes"], json!({ other.as_str(): [] }));
-        // Closed: the folder names it.
+        // Closed: its diagnostics are cleared under the name they had.
         names.read(&mut of("textDocument/didClose"));
+        assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(other));
+        let add = |uri: &str| {
+            names.read(&mut json!({ "method": "workspace/didChangeWorkspaceFolders", "params": { "event": { "added": [{ "uri": uri }], "removed": [] } } }));
+        };
+        add(&link);
         assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(format!("{link}/src/lib.rs")));
-        // Closed after the link was led elsewhere: the name is not the old file's any more.
+        // Open while the link is led elsewhere: its name is another file's now.
         names.read(&mut of("textDocument/didOpen"));
+        add(&link);
+        assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(other));
         let base = dir.path().canonicalize().unwrap();
         std::fs::remove_file(base.join("a link")).unwrap();
         std::os::unix::fs::symlink(base.join("real/inner"), base.join("a link")).unwrap();
-        names.read(&mut json!({ "method": "workspace/didChangeWorkspaceFolders", "params": { "event": { "added": [{ "uri": link }], "removed": [] } } }));
-        assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(other));
-        names.read(&mut of("textDocument/didClose"));
+        add(&link);
         assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(file));
+        assert_eq!(sent(&names, &json!({ "uri": format!("{real}/inner/src/lib.rs") }))["uri"], json!(format!("{link}/src/lib.rs")));
     }
 
     #[test]
