@@ -30,6 +30,7 @@ mod live_move;
 pub mod logger;
 pub mod navigation;
 mod off_token;
+mod opened_as;
 pub mod params;
 pub mod presentation;
 pub mod protocol;
@@ -109,7 +110,9 @@ pub fn run_lsp_server_stream<R: BufRead + Send + 'static, W: Write>(mut reader: 
     let cancelled_reader = Arc::clone(&cancelled_requests);
     let requests = Arc::new(requests::Requests::default());
     let requests_reader = Arc::clone(&requests);
-    let mut writer = requests::RetiringWriter::new(writer, Arc::clone(&requests), Arc::clone(&cancelled_requests));
+    let names = Arc::new(opened_as::OpenedAs::default());
+    let names_reader = Arc::clone(&names);
+    let mut writer = requests::RetiringWriter::new(writer, Arc::clone(&requests), Arc::clone(&cancelled_requests), names);
 
     std::thread::Builder::new().name("lsp-reader".into()).spawn(move || loop {
         let mut content_length: Option<usize> = None;
@@ -142,7 +145,8 @@ pub fn run_lsp_server_stream<R: BufRead + Send + 'static, W: Write>(mut reader: 
             return;
         }
 
-        if let Ok(msg) = serde_json::from_slice::<Value>(&body_buf) {
+        if let Ok(mut msg) = serde_json::from_slice::<Value>(&body_buf) {
+            names_reader.read(&mut msg);
             requests_reader.read(&msg, &cancelled_reader);
             if tx.send(msg).is_err() {
                 return;

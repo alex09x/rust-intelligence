@@ -13,7 +13,8 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - The module or enum before the braces of an import (`a` in `use a::{B, C}`, `b` in `use crate::a::b::{C, D}`) is now a use of it. Find references left these places out, so renaming the module kept its old name there and the project stopped compiling. Go to definition on `a` in `use a::{B, C}` stayed where it was.
 - Go to declaration on a module name leads to its `mod name;`. It opened the module's file, as go to definition does.
 - `self` at the head of a path is the module it is written in. In a file with `use std::fmt::{self}` it led to `std::fmt`.
-- Find references on `crate` lists its uses.
+- Find references on `crate` lists its uses, and tells a library from a binary of the same name.
+- In a folder opened through a symbolic link, answers name files by the path the client opened. They had the real path, so an editor opened a second copy of a file.
 
 The index records more than before, so the first run after the update builds it anew.
 
