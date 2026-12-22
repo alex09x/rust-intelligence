@@ -104,11 +104,6 @@ jobs:
       - name: Install Mitts and restore its build cache
         uses: alex09x/mitts@v0
 
-      # The tests of ridx-driver load rustc_driver.dll. Mitts puts the sysroot's `lib` on PATH, where Windows keeps none.
-      - name: Compiler DLLs on PATH
-        if: runner.os == 'Windows'
-        run: cygpath -w "$(rustc --print sysroot)/bin" >> "$GITHUB_PATH"
-
       - name: Build the driver the end-to-end tests run
         run: mitts build --locked -p ridx-driver
 
