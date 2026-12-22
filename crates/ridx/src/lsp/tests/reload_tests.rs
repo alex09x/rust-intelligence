@@ -13,7 +13,54 @@ use crate::lsp::*;
 use ridx_format::writer::{IndexWriter, RawDefinition, RawType};
 use ridx_format::DefKind;
 use serde_json::json;
-use std::io::Cursor;
+use std::io::{BufRead, Cursor, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+/// An input that notes when the server has read all of it.
+struct NotingEnd {
+    input: Cursor<Vec<u8>>,
+    read_all: Arc<AtomicBool>,
+}
+
+impl Read for NotingEnd {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.input.read(buf)
+    }
+}
+
+impl BufRead for NotingEnd {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        let rest = self.input.fill_buf()?;
+        if rest.is_empty() {
+            self.read_all.store(true, Ordering::SeqCst);
+        }
+        Ok(rest)
+    }
+    fn consume(&mut self, n: usize) {
+        self.input.consume(n);
+    }
+}
+
+/// An output whose writes wait until the input is read.
+struct AfterInput {
+    read_all: Arc<AtomicBool>,
+    out: Vec<u8>,
+}
+
+impl Write for AfterInput {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let start = std::time::Instant::now();
+        while !self.read_all.load(Ordering::SeqCst) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "the server stopped reading its input");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        self.out.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 #[test]
 fn test_sync_reloaded_index_advances_compiled_baseline() {
@@ -214,9 +261,13 @@ fn test_lsp_server_stream_cancellation_and_shutdown() {
         "method": "exit"
     })));
 
-    let mut output = Vec::new();
-    let res = run_lsp_server_stream(Cursor::new(input), &mut output, None);
+    // The server may answer request 3 before it has read its cancel, as the protocol allows. Here the first answer waits
+    // until all the input is read, so the cancel is noted before request 3 is handled.
+    let read_all = Arc::new(AtomicBool::new(false));
+    let mut output = AfterInput { read_all: read_all.clone(), out: Vec::new() };
+    let res = run_lsp_server_stream(NotingEnd { input: Cursor::new(input), read_all }, &mut output, None);
     assert!(res.is_ok());
+    let output = output.out;
 
     let responses = parse_lsp_responses(&output);
     assert_eq!(responses[0]["id"], 1);
