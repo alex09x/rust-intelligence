@@ -243,19 +243,19 @@ mitts test --workspace
 
 If you use ridx in research or documentation, please cite the archived release on Zenodo:
 [10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) for the project (it resolves to the latest
-version), [10.5281/zenodo.25466682](https://doi.org/10.5281/zenodo.25466682) for exactly 0.4.0.
+version), [10.5281/zenodo.25508262](https://doi.org/10.5281/zenodo.25508262) for exactly 0.4.3.
 [`CITATION.cff`](CITATION.cff) holds the metadata GitHub's "Cite this repository" uses.
 
 ```bibtex
-@software{panasenko_2026_25466682,
+@software{panasenko_2026_25508262,
   author    = {Panasenko, Alexander},
   title     = {Rust Intelligence (ridx) — a Rust language server answering from a compiler-built on-disk index},
   month     = dec,
   year      = 2026,
   publisher = {Zenodo},
-  version   = {0.4.0},
-  doi       = {10.5281/zenodo.25466682},
-  url       = {https://doi.org/10.5281/zenodo.25466682},
+  version   = {0.4.3},
+  doi       = {10.5281/zenodo.25508262},
+  url       = {https://doi.org/10.5281/zenodo.25508262},
 }
 ```
 
