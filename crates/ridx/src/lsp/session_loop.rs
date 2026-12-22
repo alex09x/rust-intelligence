@@ -117,6 +117,17 @@ pub(crate) fn step(
     replaced
 }
 
+/// Has `ridx index` build the libraries a session found gone (`target/ridx_cargo` deleted to free the disk): the
+/// requests waiting for the session are served from the index that run publishes. Asked for once, even with a run going,
+/// which may have looked before they were missed; again only after a run that failed. A run that ended well and left them
+/// missing would do the same again.
+pub(crate) fn restore_libraries(session: &SessionIndexer, reindex: &super::reindex::Reindexer) {
+    session.restore_libraries(|root, asked| {
+        let (running, error) = reindex.status_of(root);
+        (asked && running) || ((!asked || error.is_some()) && reindex.run_again(root))
+    });
+}
+
 /// Whether every buffer of `buffers` is still open as it was taken (the same opening).
 fn still_open(buffers: &[Snapshot], ov: &crate::overlay::OverlayManager) -> bool {
     buffers.iter().all(|b| ov.get(&b.key).is_some_and(|o| o.instance == b.instance))

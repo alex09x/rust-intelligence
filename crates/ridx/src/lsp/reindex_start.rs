@@ -36,6 +36,16 @@ impl Reindexer {
         }
     }
 
+    /// Runs `ridx index` on `root` though none of its files changed, after the run going if there is one: a session found
+    /// the libraries of its index gone. Whether the server runs any.
+    pub(crate) fn run_again(&self, root: &Path) -> bool {
+        let Some(exe) = ridx_exe().filter(|_| keeps_index(root)) else { return false };
+        if let Some(registration) = self.record_mode(root, None, false) {
+            self.spawn(root, exe, registration);
+        }
+        true
+    }
+
     /// Records the first run of `root`: the registration to start it under, or `None` when one was started this session
     /// or an index chosen elsewhere answers for it.
     pub(super) fn record_start(&self, root: &Path) -> Option<u64> {

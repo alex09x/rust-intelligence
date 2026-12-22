@@ -17,6 +17,7 @@ pub(crate) mod cutoff;
 pub mod graph;
 pub(crate) mod interface;
 mod kept;
+pub(crate) mod libraries;
 mod messages;
 pub(crate) mod unit_plan;
 pub(crate) mod units;
@@ -29,6 +30,7 @@ use args::{incremental_dir, sanitize_compiler_args_for_direct};
 use colored::*;
 use config::verify_build_config_unchanged;
 use graph::{build_workspace_dependency_graphs, topo_sort_crates, UnitOutcome};
+use libraries::{is_lib, lib_names};
 use ridx_format::WorkspaceIndex;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
@@ -79,6 +81,10 @@ pub fn try_direct_crate_indexing(
     let (active_variant, complete) = published_variant(base_out_dir)?;
     if !complete {
         eprintln!("[ridx-direct] fallback to Cargo: the last check left a target without an index");
+        return None;
+    }
+    if let Some(why) = libraries::asked_for_cargo(base_out_dir) {
+        eprintln!("[ridx-direct] fallback to Cargo: {why}");
         return None;
     }
 
@@ -233,15 +239,15 @@ pub fn try_direct_crate_indexing(
             eprintln!("[ridx-direct] fallback to Cargo: '{crate_name}' was kept from the index of another configuration");
             return UnitOutcome::Failed;
         }
+        if let Some(why) = libraries::gone(crate_name, args, work_dir) {
+            eprintln!("[ridx-direct] fallback to Cargo: {why}");
+            return UnitOutcome::Failed;
+        }
         // Starting from an empty cache of the direct path's own, the first edit after a Cargo index recompiled every unit
         // from nothing (prod-code, issue #7). A Cargo run after this one finds the cache updated.
         let incr = incremental_dir(args, work_dir, &direct_incr);
         let recompiled_crates = direct_libs.lock().unwrap().clone();
         let sanitized_args = sanitize_compiler_args_for_direct(args, &direct_deps, incr, &recompiled_crates);
-        if sanitized_args.is_empty() {
-            eprintln!("[ridx-direct] fallback to Cargo: empty sanitized args for '{crate_name}'");
-            return UnitOutcome::Failed;
-        }
         let mut cmd = Command::new(driver_bin);
         cmd.args(&sanitized_args);
         cmd.envs(crate::indexer::no_build::envs());
@@ -358,20 +364,6 @@ pub fn try_direct_crate_indexing(
     eprintln!("  {} Direct fast-path indexing finished in {:.1} ms ({compiled} of {} affected units compiled)", "RIDX Success:".green().bold(), dur, sorted_target_ids.len());
 
     Some(PublishedVariant { base_out_dir: base_out_dir.to_path_buf(), variant_out_dir: variant_out_dir.to_path_buf(), variant_id: variant_id.to_string() })
-}
-
-/// Whether the unit compiled with `args` is a library (or another target), not a test harness.
-fn is_lib(args: &[String]) -> bool {
-    !args.iter().any(|a| a == "--test")
-}
-
-/// The names a library is passed under in `--extern` (crate and package name, with `-` or `_`), and its unit id.
-fn lib_names(target_id: &str, name: &str, env: &HashMap<String, String>) -> Vec<String> {
-    let mut names = vec![target_id.to_string(), name.to_string(), name.replace('-', "_")];
-    if let Some(pkg) = env.get("CARGO_PKG_NAME") {
-        names.extend([pkg.clone(), pkg.replace('-', "_")]);
-    }
-    names
 }
 
 /// Marks the published manifest as not complete, so the next run goes to Cargo.

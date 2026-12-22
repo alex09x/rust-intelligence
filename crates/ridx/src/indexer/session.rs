@@ -16,6 +16,7 @@
 //! session (`SessionOutput::report`).
 
 use super::direct::args::{incremental_dir, sanitize_compiler_args_for_direct};
+use super::direct::libraries;
 use super::session_report::{diagnostics_of, json_diagnostics, paths_untold, CompilerReport};
 use std::collections::HashSet;
 use std::fs;
@@ -89,6 +90,10 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
     let unowned: Vec<PathBuf> = sources.iter().filter(|s| !units.iter().any(|u| u.may_own(s))).cloned().collect();
     let (new_tests, unresolved) = super::session_units::new_test_units(&variant.join(".deps"), root, &unowned);
     units.extend(new_tests);
+    if let Some(why) = units.iter().find_map(|u| libraries::gone(&u.name, &u.args, root)) {
+        libraries::ask_for_cargo(&base, &why);
+        return Err(LIBRARIES_GONE.into());
+    }
     let ctx = Ctx { driver, root, variant: &variant, list_file: &list_file, deps: session_dir.join("direct/deps"), incr: root.join("target/ridx-direct/incremental"), turn };
     fs::create_dir_all(&ctx.deps).and_then(|_| fs::create_dir_all(&ctx.incr)).map_err(|e| format!("direct directory: {e}"))?;
 
@@ -178,6 +183,10 @@ pub struct SessionOutput {
 
 /// The error of a session that waits for a run of `ridx index` holding the index's lock.
 pub const BUSY: &str = "the published index is being rebuilt";
+
+/// The error of a session whose crates were compiled against libraries that are gone. The next run of `ridx index`
+/// builds them again.
+pub const LIBRARIES_GONE: &str = "libraries the index was compiled against are gone, and `ridx index` has not built them again";
 
 struct Ctx<'a> {
     driver: &'a Path,

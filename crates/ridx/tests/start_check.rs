@@ -8,9 +8,10 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! Issue #93: a server takes the index on disk as current only once it compared it with the files.
+//! What a server does with the index it finds on disk: takes it as current only once it compared it with the files
+//! (issue #93), and has the libraries it was compiled against built again when they are gone.
 
-use ridx::indexer::{find_driver_binary, IndexBuilder, IndexOptions};
+use ridx::indexer::{find_driver_binary, try_run_indexing, IndexBuilder, IndexOptions};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
@@ -115,7 +116,7 @@ fn test_a_file_changed_without_a_server_is_indexed_on_start() {
     };
     write("");
     let options = IndexOptions { path: root.clone(), all_features: true, builder: Some(IndexBuilder::Cargo), cache_dir: Some(cache.clone()), ..Default::default() };
-    ridx::indexer::try_run_indexing(options).expect("index");
+    try_run_indexing(options).expect("index");
     let manifest = || std::fs::read(root.join("target/ridx/ridx_manifest.json")).unwrap();
     let published = manifest();
     let uri = ridx::lsp::protocol::path_to_uri(root.join("src/lib.rs").to_str().unwrap());
@@ -143,4 +144,40 @@ fn test_a_file_changed_without_a_server_is_indexed_on_start() {
     assert_eq!(references(&mut server, 3), [1, 8]);
     let now: Value = serde_json::from_slice(&manifest()).unwrap();
     assert_eq!(now["all_features"], true);
+}
+
+/// `target/ridx_cargo` takes gigabytes and gets deleted. The diagnostics of a buffer then named libraries that are gone in
+/// place of its errors; the request waits now for the run that builds them.
+#[test]
+fn test_a_diagnostic_request_has_libraries_that_are_gone_built_again() {
+    if find_driver_binary().is_none() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let (root, cache) = (dir.join("w"), dir.join("cache"));
+    for (name, dependency, text) in [("base", "", "pub fn base() -> u32 {\n    1\n}\n"), ("app", "base = { path = \"../base\" }\n", "")] {
+        std::fs::create_dir_all(root.join(name).join("src")).unwrap();
+        std::fs::write(root.join(name).join("Cargo.toml"), format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n{dependency}"))
+            .unwrap();
+        std::fs::write(root.join(name).join("src/lib.rs"), text).unwrap();
+    }
+    std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"base\", \"app\"]\nresolver = \"2\"\n").unwrap();
+    let app = root.join("app/src/lib.rs");
+    std::fs::write(&app, "pub fn app() -> u32 {\n    base::base()\n}\n").unwrap();
+    try_run_indexing(IndexOptions { path: root.clone(), builder: Some(IndexBuilder::Cargo), cache_dir: Some(cache.clone()), ..Default::default() }).expect("index");
+
+    let mut server = Server::start(&root, &cache);
+    server.settled();
+    std::fs::remove_dir_all(root.join("target/ridx_cargo")).unwrap();
+    let uri = ridx::lsp::protocol::path_to_uri(app.to_str().unwrap());
+    let typed = "pub fn app() -> bool {\n    base::base()\n}\n";
+    server.send(json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument": { "uri": uri, "languageId": "rust", "version": 1, "text": typed } } }));
+    let asked = Instant::now();
+    let pull = json!({ "textDocument": { "uri": uri }, "minVersion": 1, "minVersionTimeoutMs": 120_000 });
+    let answer = server.ask("textDocument/diagnostic", pull);
+    let codes: Vec<&str> = answer["items"].as_array().into_iter().flatten().map(|d| d["code"].as_str().unwrap_or("none")).collect();
+    let log = std::fs::read_to_string(root.join("target/ridx/reindex.log")).unwrap_or_default();
+    assert_eq!(codes, ["E0308"], "{answer} after {:?}: {log}", asked.elapsed());
+    assert!(root.join("target/ridx_cargo").is_dir(), "{log}");
 }

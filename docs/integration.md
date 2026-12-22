@@ -298,6 +298,11 @@ does the same. The variable works for every command.
   `target/ridx_cargo/`. Shards of registry dependencies and the standard library are shared by every
   workspace through the cache directory (`$RIDX_CACHE_DIR`, default the platform cache directory).
   **available**
+- `target/ridx_cargo/` holds the libraries the workspace's crates are compiled against, and the files its build
+  scripts wrote. It can be deleted to free the disk, and the index goes on answering. The next run after a change
+  builds it again through Cargo. A diagnostic pull with `minVersion` needs the libraries too: the server then
+  starts that run itself, and the pull waits for it. With `RIDX_REINDEX_ON_SAVE=0` the server starts no runs, so
+  the pull ends with `reason: "timeout"` until you run `ridx index`. **available since 0.5.2**
 - One build at a time per index: a run takes the exclusive lock `target/ridx/.index.lock` and another run
   waits for it. Several `ridx lsp` processes may read the same index at once; each keeps only its own
   session's buffers. **available**

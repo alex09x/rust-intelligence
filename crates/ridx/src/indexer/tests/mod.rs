@@ -102,6 +102,7 @@ pub mod feature_seed_unindexed_tests;
 pub mod inlay_shift_tests;
 pub mod last_good_tests;
 pub mod library_symbol_tests;
+pub mod lost_libraries_tests;
 pub mod lsp_server;
 pub mod macro_call_tests;
 pub mod path_module_tests;
