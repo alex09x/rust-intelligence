@@ -17,7 +17,7 @@
 
 use super::protocol::{path_to_uri, uri_to_path};
 use serde_json::{Map, Value};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{RwLock, RwLockReadGuard};
 
@@ -47,11 +47,29 @@ fn same(a: &str, b: &str) -> bool {
     }
 }
 
+struct Document {
+    /// Its URI as the client gave it.
+    named: String,
+    /// Opened through a linked folder.
+    by_link: bool,
+    open: bool,
+}
+
 #[derive(Default)]
 struct State {
     folders: Vec<Folder>,
-    /// Documents the client opened by another path than a linked folder's: their URI stays, after they are closed too.
-    opened_real: HashSet<String>,
+    /// The documents opened, by the `key` of the URI the server has for them. They keep their names after they are closed:
+    /// their diagnostics are cleared under the name they were sent with.
+    opened: HashMap<String, Document>,
+}
+
+/// One for all URIs that are the `same`.
+fn key(uri: &str) -> String {
+    if cfg!(windows) {
+        uri.to_ascii_lowercase()
+    } else {
+        uri.to_string()
+    }
 }
 
 #[derive(Default)]
@@ -75,6 +93,14 @@ impl State {
         // Added again: a link may lead elsewhere by now.
         self.folders.retain(|f| f.named != named);
         self.folders.push(Folder { named: named.to_string(), path: path_to_uri(&path), real, removed: false });
+        // The folders name again what its name no longer leads to, and what was closed in a folder taken out.
+        let mut opened = std::mem::take(&mut self.opened);
+        opened.retain(|real, d| {
+            let named = path_to_uri(&uri_to_path(&d.named));
+            let kept = d.open || self.folders.iter().any(|f| !f.removed && under(&named, &f.path).is_some());
+            !d.by_link || (kept && self.to_real(&d.named).is_some_and(|now| key(&now) == *real))
+        });
+        self.opened = opened;
     }
 
     fn remove(&mut self, uri: &str) {
@@ -96,8 +122,8 @@ impl State {
     }
 
     fn to_named(&self, uri: &str) -> Option<String> {
-        if self.opened_real.contains(uri) {
-            return None;
+        if let Some(document) = self.opened.get(&key(uri)) {
+            return Some(document.named.clone());
         }
         // The innermost folder names a file, and the real path when the client opened a folder by it too.
         let folder = self.folders.iter().filter(|f| under(uri, &f.real).is_some()).max_by_key(|f| (!f.removed, f.real.len(), !f.is_link()))?;
@@ -162,12 +188,15 @@ impl OpenedAs {
             Some("textDocument/didOpen") => {
                 let uri = params["textDocument"]["uri"].as_str().unwrap_or("");
                 let mut state = self.0.write().unwrap_or_else(|e| e.into_inner());
-                if let Some(real) = state.to_real(uri) {
-                    state.opened_real.remove(&real);
-                } else {
-                    // As the server spells it in an answer. A folder with a link to it may be added later.
-                    state.opened_real.insert(path_to_uri(&uri_to_path(uri)));
-                }
+                // Without a link, as the server spells it in an answer: a folder with a link to it may be added later.
+                let real = state.to_real(uri);
+                let document = Document { named: uri.to_string(), by_link: real.is_some(), open: true };
+                state.opened.insert(key(&real.unwrap_or_else(|| path_to_uri(&uri_to_path(uri)))), document);
+            }
+            Some("textDocument/didClose") => {
+                let uri = params["textDocument"]["uri"].as_str().unwrap_or("");
+                let mut state = self.0.write().unwrap_or_else(|e| e.into_inner());
+                state.opened.values_mut().filter(|d| d.named == uri).for_each(|d| d.open = false);
             }
             _ => {}
         }
@@ -280,8 +309,9 @@ mod tests {
         let (_dir, real, link, names) = session();
         let file = format!("{real}/src/lib.rs");
         let open = |uri: &str| json!({ "method": "textDocument/didOpen", "params": { "textDocument": { "uri": uri } } });
-        names.read(&mut open(&file.replacen("file://", "file://localhost", 1)));
-        assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(file));
+        let other = file.replacen("file://", "file://localhost", 1);
+        names.read(&mut open(&other));
+        assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(other));
         names.read(&mut open(&format!("{link}/src/lib.rs")));
         assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(format!("{link}/src/lib.rs")));
         // Opened before the folder was: it keeps its name too.
@@ -295,6 +325,44 @@ mod tests {
         names.read(&mut json!({ "method": "workspace/didChangeWorkspaceFolders", "params": { "event": { "added": [{ "uri": format!("{real}/inner") }], "removed": [] } } }));
         assert_eq!(sent(&names, &json!({ "uri": format!("{real}/inner/a.rs") }))["uri"], json!(format!("{real}/inner/a.rs")));
         assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(format!("{link}/src/lib.rs")));
+    }
+
+    #[test]
+    fn test_an_open_document_is_named_letter_for_letter() {
+        let (dir, real, link, names) = session();
+        let (file, other) = (format!("{real}/src/lib.rs"), format!("{link}/src/%6Cib.rs"));
+        let of = |method: &str| json!({ "method": method, "params": { "textDocument": { "uri": other } } });
+        names.read(&mut of("textDocument/didOpen"));
+        let mut changes = Map::new();
+        changes.insert(file.clone(), json!([]));
+        assert_eq!(sent(&names, &json!({ "changes": changes }))["changes"], json!({ other.as_str(): [] }));
+        // Closed: its diagnostics are cleared under the name they had.
+        names.read(&mut of("textDocument/didClose"));
+        assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(other));
+        let change = |added: &[&str], removed: &[&str]| {
+            let of = |uris: &[&str]| uris.iter().map(|u| json!({ "uri": u })).collect::<Vec<_>>();
+            names.read(&mut json!({ "method": "workspace/didChangeWorkspaceFolders", "params": { "event": { "added": of(added), "removed": of(removed) } } }));
+        };
+        let other_folder = format!("{real}/inner");
+        change(&[&other_folder], &[]);
+        assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(other), "a folder that has nothing to do with it");
+        change(&[&link], &[&link]);
+        assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(other), "in one message it never left");
+        // Its folder is taken out: the next change lets its name go.
+        change(&[], &[&link]);
+        change(&[&other_folder], &[]);
+        assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(format!("{link}/src/lib.rs")));
+        // Open while the link is led elsewhere: its name is another file's now.
+        change(&[&link], &[&other_folder]);
+        names.read(&mut of("textDocument/didOpen"));
+        change(&[&link], &[]);
+        assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(other));
+        let base = dir.path().canonicalize().unwrap();
+        std::fs::remove_file(base.join("a link")).unwrap();
+        std::os::unix::fs::symlink(base.join("real/inner"), base.join("a link")).unwrap();
+        change(&[&link], &[]);
+        assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(file));
+        assert_eq!(sent(&names, &json!({ "uri": format!("{real}/inner/src/lib.rs") }))["uri"], json!(format!("{link}/src/lib.rs")));
     }
 
     #[test]
