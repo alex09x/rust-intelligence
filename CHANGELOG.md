@@ -13,6 +13,9 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 ### Fixed
 - Find References and Rename include every written call of a workspace or dependency macro. A call was missing when its expansion named nothing by a path, as in `twice!(total)` made of `$e * 2` (#88).
 
+### Changed
+- The first index run after the update builds the whole index once, so the calls above are found without `cargo clean`. The old index answers until that run ends. The format stays at v5.
+
 ## [0.4.3] - 2026-12-21
 
 ### Fixed

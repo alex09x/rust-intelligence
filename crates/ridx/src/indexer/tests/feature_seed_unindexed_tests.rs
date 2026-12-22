@@ -57,7 +57,7 @@ fn ws(name: &str, indexed: &[(&str, &str)]) -> Ws {
     }
     let vm = serde_json::json!({
         "version": "2.0", "format_version": ridx_format::CURRENT_FORMAT_VERSION, "generation": 1,
-        "driver_toolchain": crate::indexer::cargo::driver_toolchain(),
+        "driver_toolchain": crate::indexer::cargo::driver_toolchain(), "extractor_revision": ridx_format::EXTRACTOR_REVISION,
         "active_variant_id": "v_prev", "variant_dir": "variants/v_prev", "profile": "dev",
         "target": serde_json::Value::Null, "crate_features": {}
     });

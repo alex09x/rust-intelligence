@@ -127,6 +127,7 @@ pub fn compute_variant_id_with_env(
     // 8. RIDX binary format and extractor version
     ridx_format::CURRENT_FORMAT_VERSION.hash(&mut hasher);
     ridx_format::EXTRACTOR_VERSION.hash(&mut hasher);
+    ridx_format::EXTRACTOR_REVISION.hash(&mut hasher);
 
     let hash = hasher.finish();
     format!("{profile}-{:016x}", hash)
