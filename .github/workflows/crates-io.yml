@@ -53,15 +53,18 @@ jobs:
         with:
           ref: ${{ steps.source.outputs.commit }}
           persist-credentials: false
+      - uses: alex09x/mitts@v0
+        with:
+          cache: 'false'
       - name: Check versions and build the packages without publishing credentials
         run: |
           set -euo pipefail
           rustup show active-toolchain || rustup toolchain install
-          cargo metadata --no-deps --locked --format-version 1 |
+          mitts metadata --no-deps --locked --format-version 1 |
             jq -e --arg version "${TAG#v}" '
               [.packages[] | select(.publish != [])] |
               (map(.name) | sort) == ["ridx", "ridx-driver", "ridx-format", "ridx-syntax"] and all(.version == $version)'
-          cargo package --workspace --exclude ridx-test-support --locked
+          mitts package --workspace --exclude ridx-test-support --locked
 
   publish:
     needs: verify
@@ -76,18 +79,29 @@ jobs:
           ref: ${{ needs.verify.outputs.commit }}
           persist-credentials: false
       - run: rustup show active-toolchain || rustup toolchain install
+      - uses: alex09x/mitts@v0
+        with:
+          cache: 'false'
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
-      - name: Publish dependencies first and skip versions already uploaded
+      # One command for all of them: Mitts orders the crates and resolves each against the archives of those before it.
+      # It does not wait for the index to show an upload, which a command per crate would need.
+      - name: Publish the crates whose version is not uploaded yet
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: |
           set -euo pipefail
+          missing=()
           for crate in ridx-format ridx-syntax ridx-driver ridx; do
             index=$(curl --fail --silent --show-error --retry 3 "https://index.crates.io/ri/dx/$crate")
             if jq -se --arg v "${TAG#v}" 'any(.vers == $v)' <<<"$index" >/dev/null; then
               echo "$crate ${TAG#v} is already on crates.io"
-              continue
+            else
+              missing+=(-p "$crate")
             fi
-            cargo publish --locked --no-verify -p "$crate"
           done
+          if [ ${#missing[@]} -eq 0 ]; then
+            echo "Nothing to publish."
+            exit 0
+          fi
+          mitts publish --locked --no-verify "${missing[@]}"
