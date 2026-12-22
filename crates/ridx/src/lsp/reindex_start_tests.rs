@@ -47,7 +47,7 @@ fn test_an_index_chosen_elsewhere_is_not_replaced() {
     let root = dir.path();
     let checked = |index_path: Option<PathBuf>| {
         let r = Reindexer::new();
-        r.answers_from(index_path.as_deref());
+        r.answers_from(index_path.as_deref(), Some(root));
         r.record_start(root).is_some()
     };
     assert!(checked(Some("/elsewhere".into())), "a workspace without an index gets its first one");
@@ -56,6 +56,9 @@ fn test_an_index_chosen_elsewhere_is_not_replaced() {
     for other in ["/elsewhere".into(), root.join("target/ridx/variants/dev-1"), root.join("w.ridx")] {
         assert!(!checked(Some(other.clone())), "{other:?}");
     }
+    let r = Reindexer::new();
+    r.answers_from(Some(Path::new("/elsewhere")), Some(Path::new("/another/workspace")));
+    assert!(r.record_start(root).is_some(), "the index chosen is of another workspace");
 }
 
 /// Issue #93: the index on disk was taken as current. Changes are pending until its check ends, and a check that finds

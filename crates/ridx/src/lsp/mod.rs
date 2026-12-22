@@ -97,7 +97,7 @@ pub fn run_lsp_server_stream<R: BufRead + Send + 'static, W: Write>(mut reader: 
 
     let mut overlay_mgr = crate::overlay::OverlayManager::new();
     let mut lifecycle = LifecycleManager::new();
-    lifecycle.reindex.answers_from(index_path.as_deref());
+    lifecycle.reindex.answers_from(index_path.as_deref(), multi_root.roots().next());
     let cancelled_requests: Arc<Mutex<HashSet<Value>>> = Arc::new(Mutex::new(HashSet::new()));
 
     let (tx, rx) = std::sync::mpsc::sync_channel::<Value>(64);

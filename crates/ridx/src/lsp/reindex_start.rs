@@ -37,10 +37,10 @@ impl Reindexer {
     }
 
     /// Records the first run of `root`: the registration to start it under, or `None` when one was started this session
-    /// or the server answers from an index chosen elsewhere.
+    /// or an index chosen elsewhere answers for it.
     pub(super) fn record_start(&self, root: &Path) -> Option<u64> {
         let indexed = root.join(MANIFEST).is_file();
-        if indexed && self.chosen_elsewhere.load(std::sync::atomic::Ordering::Relaxed) {
+        if indexed && self.chosen_elsewhere.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(root) {
             return None;
         }
         let mut roots = self.roots.lock().unwrap_or_else(|e| e.into_inner());
@@ -55,11 +55,11 @@ impl Reindexer {
         st.begin()
     }
 
-    /// Notes the index the server was started with (`--index-path`), if any: a workspace's own is replaced by background
-    /// runs, one elsewhere is not.
-    pub fn answers_from(&self, index_path: Option<&Path>) {
+    /// Notes the index the server was started with (`--index-path`), if any, and the workspace it answers for: its own
+    /// is replaced by background runs, one elsewhere is not.
+    pub fn answers_from(&self, index_path: Option<&Path>, root: Option<&Path>) {
         let own = index_path.is_none_or(|p| p.join("Cargo.toml").is_file() || p.ends_with("target/ridx"));
-        self.chosen_elsewhere.store(!own, std::sync::atomic::Ordering::Relaxed);
+        *self.chosen_elsewhere.lock().unwrap_or_else(|e| e.into_inner()) = root.filter(|_| !own).map(Path::to_path_buf);
     }
 
     /// The manifest the start check of `root` compares its index under; `None` for any other run.
