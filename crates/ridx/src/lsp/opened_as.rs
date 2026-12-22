@@ -12,7 +12,8 @@
 //!
 //! The compiler, and so the index, names files by their real path. An answer with it opened a second buffer of a file
 //! the client already had. The names are translated where messages come in and go out, so nothing between them sees two
-//! paths of one file. A session without such a folder passes its messages through untouched.
+//! paths of one file. A session without such a folder passes its messages through untouched. A link inside the folder is
+//! not followed: files behind it have their real path in the answers.
 
 use super::protocol::{path_to_uri, uri_to_path};
 use serde_json::{Map, Value};
@@ -49,8 +50,7 @@ fn same(a: &str, b: &str) -> bool {
 #[derive(Default)]
 struct State {
     folders: Vec<Folder>,
-    /// Documents the client opened by their real path all the same: their URI stays, after they are closed too, as an
-    /// answer to an earlier request may still be on its way.
+    /// Documents the client opened by another path than a linked folder's: their URI stays, after they are closed too.
     opened_real: HashSet<String>,
 }
 
@@ -91,7 +91,7 @@ impl State {
             return None;
         }
         let uri = path_to_uri(&uri_to_path(uri));
-        let folder = self.folders.iter().filter(|f| under(&uri, &f.path).is_some()).max_by_key(|f| (f.path.len(), !f.removed))?;
+        let folder = self.folders.iter().filter(|f| under(&uri, &f.path).is_some()).max_by_key(|f| (!f.removed, f.path.len()))?;
         folder.is_link().then(|| format!("{}{}", folder.real, &uri[folder.path.len()..]))
     }
 
@@ -100,7 +100,7 @@ impl State {
             return None;
         }
         // The innermost folder names a file, and the real path when the client opened a folder by it too.
-        let folder = self.folders.iter().filter(|f| under(uri, &f.real).is_some()).max_by_key(|f| (f.real.len(), !f.removed, !f.is_link()))?;
+        let folder = self.folders.iter().filter(|f| under(uri, &f.real).is_some()).max_by_key(|f| (!f.removed, f.real.len(), !f.is_link()))?;
         folder.is_link().then(|| format!("{}{}", folder.named, &uri[folder.real.len()..]))
     }
 }
@@ -159,17 +159,14 @@ impl OpenedAs {
                 }
                 return;
             }
-            Some("textDocument/didOpen") if self.state().has_links() => {
+            Some("textDocument/didOpen") => {
                 let uri = params["textDocument"]["uri"].as_str().unwrap_or("");
                 let mut state = self.0.write().unwrap_or_else(|e| e.into_inner());
                 if let Some(real) = state.to_real(uri) {
                     state.opened_real.remove(&real);
                 } else {
-                    // As the server spells it in an answer.
-                    let uri = path_to_uri(&uri_to_path(uri));
-                    if state.to_named(&uri).is_some() {
-                        state.opened_real.insert(uri);
-                    }
+                    // As the server spells it in an answer. A folder with a link to it may be added later.
+                    state.opened_real.insert(path_to_uri(&uri_to_path(uri)));
                 }
             }
             _ => {}
@@ -262,6 +259,13 @@ mod tests {
         let next = path_to_uri(base.join("next").to_str().unwrap());
         names.read(&mut change(&[&next], &[]));
         assert_eq!(sent(&names, &json!({ "uri": file(&real) }))["uri"], file(&next));
+        // A link to a folder inside, taken out: the folder around it names its files.
+        std::os::unix::fs::symlink(base.join("real/inner"), base.join("short")).unwrap();
+        let short = path_to_uri(base.join("short").to_str().unwrap());
+        names.read(&mut change(&[&short], &[]));
+        assert_eq!(sent(&names, &json!({ "uri": file(&format!("{real}/inner")) }))["uri"], file(&short));
+        names.read(&mut change(&[], &[&short]));
+        assert_eq!(sent(&names, &json!({ "uri": file(&format!("{real}/inner")) }))["uri"], file(&format!("{next}/inner")));
         // The link leads elsewhere when it comes back.
         std::fs::create_dir(base.join("moved")).unwrap();
         std::fs::remove_file(base.join("a link")).unwrap();
@@ -280,6 +284,13 @@ mod tests {
         assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(file));
         names.read(&mut open(&format!("{link}/src/lib.rs")));
         assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(format!("{link}/src/lib.rs")));
+        // Opened before the folder was: it keeps its name too.
+        let (_dir, real, link, _) = session();
+        let (names, file) = (OpenedAs::default(), format!("{real}/src/lib.rs"));
+        names.read(&mut open(&file));
+        names.initialized(&json!({ "params": { "rootUri": link } }));
+        assert_eq!(sent(&names, &json!({ "uri": file }))["uri"], json!(file));
+        names.read(&mut open(&format!("{link}/src/lib.rs")));
         // A folder inside, added by its real path: the innermost folder names a file.
         names.read(&mut json!({ "method": "workspace/didChangeWorkspaceFolders", "params": { "event": { "added": [{ "uri": format!("{real}/inner") }], "removed": [] } } }));
         assert_eq!(sent(&names, &json!({ "uri": format!("{real}/inner/a.rs") }))["uri"], json!(format!("{real}/inner/a.rs")));
