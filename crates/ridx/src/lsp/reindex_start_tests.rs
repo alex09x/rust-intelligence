@@ -44,16 +44,16 @@ fn test_a_cargo_workspace_is_indexed_when_it_opens() {
 #[test]
 fn test_an_index_chosen_elsewhere_is_not_replaced() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+    let root = &ridx_format::canonicalize_best_effort(dir.path());
     let checked = |index_path: Option<PathBuf>| {
         let r = Reindexer::new();
         r.answers_from(index_path.as_deref(), Some(root));
         r.record_start(root).is_some()
     };
-    assert!(checked(Some("/elsewhere".into())), "a workspace without an index gets its first one");
+    assert!(checked(None) && !checked(Some("/elsewhere".into())), "without one of its own too");
     indexed(root);
     assert!(checked(None) && checked(Some(root.to_path_buf())) && checked(Some(root.join("target/ridx"))), "its own");
-    for other in ["/elsewhere".into(), root.join("target/ridx/variants/dev-1"), root.join("w.ridx")] {
+    for other in ["/elsewhere".into(), "/copy/target/ridx".into(), root.join("target/ridx/variants/dev-1"), root.join("w.ridx")] {
         assert!(!checked(Some(other.clone())), "{other:?}");
     }
     let r = Reindexer::new();

@@ -40,7 +40,7 @@ impl Reindexer {
     /// or an index chosen elsewhere answers for it.
     pub(super) fn record_start(&self, root: &Path) -> Option<u64> {
         let indexed = root.join(MANIFEST).is_file();
-        if indexed && self.chosen_elsewhere.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(root) {
+        if self.chosen_elsewhere.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(root) {
             return None;
         }
         let mut roots = self.roots.lock().unwrap_or_else(|e| e.into_inner());
@@ -58,8 +58,9 @@ impl Reindexer {
     /// Notes the index the server was started with (`--index-path`), if any, and the workspace it answers for: its own
     /// is replaced by background runs, one elsewhere is not.
     pub fn answers_from(&self, index_path: Option<&Path>, root: Option<&Path>) {
-        let own = index_path.is_none_or(|p| p.join("Cargo.toml").is_file() || p.ends_with("target/ridx"));
-        *self.chosen_elsewhere.lock().unwrap_or_else(|e| e.into_inner()) = root.filter(|_| !own).map(Path::to_path_buf);
+        let chosen = index_path.map(ridx_format::canonicalize_best_effort);
+        let elsewhere = root.filter(|root| chosen.is_some_and(|p| p != *root && p != root.join("target/ridx")));
+        *self.chosen_elsewhere.lock().unwrap_or_else(|e| e.into_inner()) = elsewhere.map(Path::to_path_buf);
     }
 
     /// The manifest the start check of `root` compares its index under; `None` for any other run.
