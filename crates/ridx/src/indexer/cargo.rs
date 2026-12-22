@@ -67,6 +67,12 @@ pub fn find_cargo_configs_with_home(work_dir: &Path, cargo_home: Option<&Path>) 
     configs
 }
 
+/// The target Cargo builds for when it is given none, `None` for the host.
+pub fn default_target(work_dir: &Path) -> Option<String> {
+    let configured = || find_cargo_configs(work_dir).iter().find_map(|cfg| extract_config_target(&std::fs::read_to_string(cfg).ok()?));
+    std::env::var("CARGO_BUILD_TARGET").ok().or_else(configured)
+}
+
 pub fn extract_config_target(content: &str) -> Option<String> {
     let mut in_build = false;
     for line in content.lines() {

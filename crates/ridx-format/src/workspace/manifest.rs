@@ -214,8 +214,12 @@ pub struct VariantManifest {
     pub base_out_dir: Option<String>,
     #[serde(default)]
     pub profile: String,
+    /// The target built for, whoever chose it.
     #[serde(default)]
     pub target: Option<String>,
+    /// The `--target` given, empty when none was; `None` before 0.5.1, which wrote only `target`.
+    #[serde(default)]
+    pub requested_target: Option<String>,
     #[serde(default)]
     pub features: Option<String>,
     #[serde(default)]

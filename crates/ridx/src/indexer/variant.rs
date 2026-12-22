@@ -105,7 +105,9 @@ pub fn compute_variant_id_with_env(
     // 6. Toolchain version and host details via rustc -Vv
     // The driver's pinned compiler can change independently of the project's rustc.
     super::cargo::driver_toolchain().hash(&mut hasher);
-    if let Ok(out) = Command::new("rustc").arg("-Vv").output() {
+    // The workspace's `rustc`, as the build runs it: rustup picks it by directory, and `ridx index PATH` run from another
+    // project named a variant the server, which runs in the workspace, did not find.
+    if let Ok(out) = Command::new("rustc").arg("-Vv").current_dir(work_dir).output() {
         if out.status.success() {
             out.stdout.hash(&mut hasher);
         }

@@ -160,7 +160,7 @@ pub(crate) fn intercept<W: Write>(
             for item in event["added"].as_array().into_iter().flatten() {
                 let root = gate.folders.add(&super::protocol::uri_to_path(item["uri"].as_str().unwrap_or("")));
                 mr.add_root(root.clone());
-                lifecycle.reindex.index_if_missing(&root);
+                lifecycle.reindex.index_at_start(&root);
             }
             return Ok(None);
         }
