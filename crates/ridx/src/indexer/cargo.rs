@@ -98,6 +98,21 @@ pub fn extract_config_target(content: &str) -> Option<String> {
     None
 }
 
+/// The names of the variables the `[env]` table of Cargo's configuration sets for the crates of `work_dir`. Cargo says
+/// how it merged its files, with a command it calls unstable; without its answer there are none.
+pub fn config_env_names(work_dir: &Path) -> Vec<String> {
+    if find_cargo_configs(work_dir).is_empty() {
+        return Vec::new();
+    }
+    let mut cargo = std::process::Command::new("cargo");
+    cargo.args(["config", "get", "env", "--format", "json-value", "-Zunstable-options"]).current_dir(work_dir).env("RUSTC_BOOTSTRAP", "1");
+    if let Some(toolchain) = driver_toolchain().filter(|_| std::env::var_os("RUSTUP_TOOLCHAIN").is_none()) {
+        cargo.env("RUSTUP_TOOLCHAIN", toolchain);
+    }
+    let table = cargo.output().ok().and_then(|out| serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&out.stdout).ok());
+    table.into_iter().flatten().map(|(name, _)| name).collect()
+}
+
 pub fn collect_all_workspace_manifests(dir: &Path, manifests: &mut Vec<PathBuf>) {
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {

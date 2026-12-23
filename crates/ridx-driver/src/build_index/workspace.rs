@@ -197,36 +197,6 @@ fn publish_workspace_sidecar(
     target_triple: &str,
     cargo_lock_hash: Option<&str>,
 ) {
-    let mut env_map = std::collections::HashMap::new();
-    for (k, v) in std::env::vars() {
-        // The jobserver is this run's: on Windows its name is random, and as part of the unit's key it had every unit
-        // look changed on the next run.
-        if k == "CARGO_MAKEFLAGS" {
-            continue;
-        }
-        if k.starts_with("CARGO_") || k == "OUT_DIR" || k == "TARGET" || k == "HOST" {
-            env_map.insert(k, v);
-        }
-    }
-    if let Ok(out_dir_val) = std::env::var("OUT_DIR") {
-        let out_path = Path::new(&out_dir_val);
-        if let Some(build_dir) = out_path.parent() {
-            for cand in ["output", "root-output"] {
-                let cand_file = build_dir.join(cand);
-                if let Ok(contents) = fs::read_to_string(&cand_file) {
-                    for line in contents.lines() {
-                        let trimmed = line.trim();
-                        let env_payload = trimmed.strip_prefix("cargo:rustc-env=").or_else(|| trimmed.strip_prefix("cargo::rustc-env="));
-                        if let Some(payload) = env_payload {
-                            if let Some((k, v)) = payload.split_once('=') {
-                                env_map.insert(k.trim().to_string(), v.trim().to_string());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
     let cas_key = sysroot::compute_sysroot_cas_key(tcx);
     let sysroot_src = sysroot::discover_rust_src_path(tcx);
     sysroot::ensure_sysroot_indexed(tcx, sysroot_src.as_deref());
@@ -246,7 +216,7 @@ fn publish_workspace_sidecar(
         "file_hashes": file_hashes,
         "own_sources": crate::metadata::own_source_files(tcx),
         "compiler_args": compiler_args,
-        "env": env_map,
+        "env": super::unit_env::set_by_cargo(std::env::vars_os()),
         "enabled_features": enabled_features,
         "target": target_triple,
         "cargo_lock_hash": cargo_lock_hash,

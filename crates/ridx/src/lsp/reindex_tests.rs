@@ -320,6 +320,9 @@ fn test_a_failed_run_gives_the_first_error_cargo_wrote() {
     let progress = "    Building [=====>      ] 5/9: bad                    \rerror[E0425]: cannot find function `undefined_fn` in this scope\n --> src/main.rs:3:5\n\nerror: could not compile `bad`\n    Building [======>     ] 6/9: c                      \rError: cargo check exited with status 101\n";
     let r = reason(progress);
     assert!(r.starts_with("ridx index failed: error[E0425]: cannot find function `undefined_fn` in this scope (src/main.rs:3:5) (output in "), "{r}");
+    let without_cargo = "error[E0463]: can't find crate for `b`\n --> src/lib.rs:1:5\n\n[ridx-direct] fallback to Cargo: direct rustc execution failed for 'a'\n";
+    let r = reason(&format!("{without_cargo}{compile}"));
+    assert!(r.starts_with("ridx index failed: error[E0425]: cannot find function"), "Cargo's own, not that of the compile before it: {r}");
     let r = reason("    Checking big v0.1.0 (/w/big)\n    Building [===>        ] 3/9: big                    \r");
     assert!(r.starts_with("ridx index failed: Checking big v0.1.0 (/w/big) (output in "), "the progress is no line of its own: {r}");
 }

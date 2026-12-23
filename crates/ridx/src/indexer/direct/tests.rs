@@ -466,7 +466,8 @@ fn test_a_unit_keeps_the_incremental_cache_it_was_compiled_with() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let driver = root.join("recording-driver");
-    fs::write(&driver, "#!/bin/sh\nprintf '%s\\n' \"$@\" > args.txt\ntouch \"$RIDX_OUT_DIR/.deps/w-1.json\"\n").unwrap();
+    // Asked for the sysroot too, from the directory of these sources.
+    fs::write(&driver, "#!/bin/sh\n[ \"$1\" != --sysroot-cas-key ] || exit 0\nprintf '%s\\n' \"$@\" > args.txt\ntouch \"$RIDX_OUT_DIR/.deps/w-1.json\"\n").unwrap();
     fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
     let outside = tempfile::tempdir().unwrap();
     let cargo_cache = root.join("target/ridx_cargo/dev/debug/incremental");
@@ -479,7 +480,7 @@ fn test_a_unit_keeps_the_incremental_cache_it_was_compiled_with() {
         shard.write_to(&mut fs::File::create(variant.join("w-1.ridx")).unwrap()).unwrap();
         let sidecar = variant.join(".deps/w-1.json");
         let mut j: serde_json::Value = serde_json::from_slice(&fs::read(&sidecar).unwrap()).unwrap();
-        j["compiler_args"] = serde_json::json!(["rustc", "src/lib.rs", "-C", format!("incremental={}", recorded.display())]);
+        j["compiler_args"] = serde_json::json!(["rustc", "src/lib.rs", "--emit=dep-info,metadata", "-C", format!("incremental={}", recorded.display())]);
         fs::write(&sidecar, serde_json::to_vec(&j).unwrap()).unwrap();
         fs::write(root.join("src/lib.rs"), "pub fn a() { let _x = 1; }\n").unwrap();
         assert!(reindex_with(&root, &driver));

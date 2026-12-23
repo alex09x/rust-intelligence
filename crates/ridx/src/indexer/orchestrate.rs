@@ -235,6 +235,7 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
     let (program, args, mut envs) =
         build_check_command(&opts, builder, &manifest_path, &work_dir, &driver_bin, &variant_out_dir, &cache_dir, &cargo_target_dir, &target_kinds_file, ld_path.as_deref());
     envs.extend(turn.envs());
+    envs.push((ridx_format::UNIT_ENV.to_string(), super::cargo::config_env_names(&work_dir).join(",")));
 
     let run_check = |args: &[String]| -> Result<(bool, String, String, Option<i32>), String> {
         let mut cmd = Command::new(&program);

@@ -12,6 +12,10 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ### Fixed
 
+- A diagnostic pull with `minVersion` goes on from the compiler cache the index left, also while the text has errors. In 0.5.1 the first pull of a crate deleted that cache. Until a version without errors, every pull compiled the crate from nothing, and so did the reindex after a save. In a workspace of 281 crates the first pull of a text with an error went from 35 s to 16 s, and that reindex from 34 s to 19 s (#97).
+- A crate that reads a variable of its build script with `env!` no longer counts as broken after each save. The crates that depend on it kept their last index, and a diagnostic pull reported that the variable is not defined. The same goes for `CARGO` and for the variables of the `[env]` table in `.cargo/config.toml` (#100).
+- The index records the variables Cargo set for a crate and nothing else of the environment. It used to record every variable that starts with `CARGO_`.
+- After a save, `ridx index` prints the errors of the compiler as text. It printed the messages meant for Cargo, one line of JSON each.
 - The module or enum before the braces of an import (`a` in `use a::{B, C}`, `b` in `use crate::a::b::{C, D}`) is now a use of it. Find references left these places out, so renaming the module kept its old name there and the project stopped compiling. Go to definition on `a` in `use a::{B, C}` stayed where it was.
 - Go to declaration on a module name leads to its `mod name;`. It opened the module's file, as go to definition does.
 - `self` at the head of a path is the module it is written in. In a file with `use std::fmt::{self}` it led to `std::fmt`.
