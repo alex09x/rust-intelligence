@@ -53,12 +53,13 @@ pub(crate) fn with_live_members(
     if let Some(moves) = moves {
         moves.supplement(msg, &mut response);
     }
+    let above = crate::lsp::editing::action_parse::mask_comments_and_strings(&text[..line_start + cursor]);
     let site = super::completion_edits::EditSite {
         before: &line[..cursor],
         after: &line[cursor..],
         line_0based,
         col_utf16: utf16_col_0based,
-        in_use_item: super::completion_edits::in_use_item(text, line_start + cursor),
+        in_use_item: super::completion_edits::in_use_item(&above, above.len()),
         doc_text: text,
         file: std::path::Path::new(&file),
     };

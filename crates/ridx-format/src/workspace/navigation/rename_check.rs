@@ -68,19 +68,9 @@ pub(super) fn detect_enclosing_fn_bounds(ws: &WorkspaceIndex, def: &ResolvedDefi
     Some(((fn_k + 1) as u32, ((fn_end_idx + 1) as u32).min(next_dup)))
 }
 
-pub(crate) fn canonicalize_symbol_path(ws: &WorkspaceIndex, default_crate: &str, raw_path: &str) -> String {
-    let trimmed = strip_generics(raw_path).trim();
-    if trimmed.starts_with('<') {
-        return trimmed.to_string();
-    }
-    let first = extract_root_crate(trimmed);
-    if trimmed.contains("::") && (first == default_crate || matches!(first, "core" | "alloc" | "std" | "proc_macro") || ws.has_crate(first)) {
-        trimmed.to_string()
-    } else if !default_crate.is_empty() {
-        format!("{default_crate}::{trimmed}")
-    } else {
-        trimmed.to_string()
-    }
+/// `path`, written by `reader`, as every crate writes it, without its generic arguments.
+pub(crate) fn canonicalize_symbol_path(reader: &IndexReader<memmap2::Mmap>, path: &str) -> String {
+    reader.complete(strip_generics(path).trim()).into_owned()
 }
 
 pub(crate) fn same_trait_assoc_family(def_path: &str, other_path: &str) -> bool {
@@ -105,6 +95,9 @@ impl WorkspaceIndex {
         }
         if def.reader_idx.is_some_and(|i| self.is_reader_external(i)) || self.is_external_target(def.file, &def.resolved_path(), def.unit_key) {
             return Err(RenameRefusal::ExternalSymbol { name: target_name.to_string() });
+        }
+        if def.kind == DefKind::Mod && def.reader_idx.is_some_and(|i| self.readers[i].crate_name() == def.path) {
+            return Err(RenameRefusal::CrateName { name: def.path.to_string() });
         }
         if def.kind == DefKind::Fn && target_name == "main" && !def.path.strip_suffix("::main").unwrap_or("").contains("::") {
             if let Some((target_kind, target_title)) = self.cargo_main_entrypoint(&def.resolved_path()) {
@@ -185,15 +178,10 @@ impl WorkspaceIndex {
             return false;
         }
         let clean_parent = strip_generics(parent).trim().trim_end_matches("::");
-        let local_parent = clean_parent.strip_prefix(&format!("{def_crate}::")).unwrap_or(clean_parent);
-        let global_parent = format!("{def_crate}::{local_parent}");
-        for &ri in self.readers_for_crate_fast(def_crate).iter().chain(def.reader_idx.as_slice()) {
-            let Some(r) = self.readers.get(ri) else { continue };
-            if [clean_parent, local_parent, global_parent.as_str()].iter().any(|&p| super::decl_lookup::reader_has_def_kind_at_path(r, p, DefKind::Struct)) {
-                return true;
-            }
-        }
-        false
+        let global_parent = item_path::full(clean_parent, def_crate);
+        let same_crate = self.readers_for_crate_fast(def_crate);
+        let mut readers = same_crate.iter().chain(def.reader_idx.as_slice()).filter_map(|&ri| self.readers.get(ri));
+        readers.any(|r| super::decl_lookup::reader_has_def_kind_at_path(r, &r.recorded(&global_parent), DefKind::Struct))
     }
 
     fn check_macro_body_multi_target_coupled(
@@ -203,12 +191,9 @@ impl WorkspaceIndex {
         def_crate: &str,
         cache: &crate::workspace::rename_cache::RenameWorkspaceCache,
     ) -> Option<String> {
-        let def_local_mod = def
-            .path
-            .rsplit_once("::")
-            .map(|(parent, _)| strip_generics(parent).trim())
-            .and_then(|p| p.rsplit_once("::").map(|(m, _)| m.strip_prefix(&format!("{def_crate}::")).unwrap_or(m)))
-            .unwrap_or("");
+        // The module of the owner, as source text has it after `crate::`.
+        let owner = def.path.rsplit_once("::").map(|(parent, _)| strip_generics(parent).trim());
+        let def_local_mod = owner.and_then(|o| o.rsplit_once("::")).map_or("", |(module, _)| item_path::to_root(module, def_crate));
         let file_multi = cache.file_self_method_owners.get(&(def.file.to_string(), target_name.to_string())).copied().unwrap_or(0) >= 2;
         let mod_multi = !def_local_mod.is_empty() && cache.mod_self_method_owners.get(&(def_local_mod.to_string(), target_name.to_string())).copied().unwrap_or(0) >= 2;
         if !file_multi && !mod_multi {
@@ -245,21 +230,14 @@ impl WorkspaceIndex {
     }
 
     fn scan_macro_expansion_ref_hazards(&self, def: &ResolvedDefinition<'_>, target_name: &str, def_crate: &str, check_m2: bool, check_pm_attr: bool) -> (bool, bool) {
-        let local_path = def.path.strip_prefix(&format!("{def_crate}::")).unwrap_or(def.path);
-        let global_path = if local_path.starts_with('<') { local_path.to_string() } else { format!("{def_crate}::{local_path}") };
-        let def_canon = canonicalize_symbol_path(self, def_crate, def.path);
+        let global_path = self.complete_path(def.reader_idx, def.path);
+        let def_canon = def.reader_idx.map_or_else(|| strip_generics(def.path).to_string(), |idx| canonicalize_symbol_path(&self.readers[idx], def.path));
         let name_chars = target_name.chars().count() as u32;
         let source_readers: Vec<usize> = match def.reader_idx {
             Some(ri) => vec![ri],
             None => self.readers_for_crate_fast(def_crate).into_owned(),
         };
 
-        let mut all_queries = vec![def.path.to_string(), local_path.to_string(), global_path];
-        for sp in super::qualified_path::consumer_spellings(local_path, def_crate).into_iter().chain(super::qualified_path::impl_consumer_spellings(local_path, def_crate)) {
-            if !all_queries.contains(&sp) {
-                all_queries.push(sp);
-            }
-        }
         let mut any_macro_exp = false;
         for (i, reader) in self.readers.iter().enumerate() {
             if self.is_reader_external(i)
@@ -268,10 +246,8 @@ impl WorkspaceIndex {
                 continue;
             }
             let r_crate = reader.crate_name();
-            for q in &all_queries {
-                if q.is_empty() || (r_crate != def_crate && q == local_path) {
-                    continue;
-                }
+            let own_path = reader.recorded(&global_path);
+            for q in std::iter::once(&*own_path).chain((own_path != global_path).then_some(&*global_path)) {
                 // A proc macro's generated call is no name use (`find_references` skips it): ask for macro-written refs.
                 any_macro_exp = any_macro_exp || (check_pm_attr && reader.has_macro_expansion_reference(q, def.start_line));
                 for r in reader.find_references(q) {
@@ -304,7 +280,7 @@ impl WorkspaceIndex {
                             continue;
                         }
                         let tp2 = reader.get_str(r2.target_path_offset());
-                        if tp2.rsplit("::").next() == Some(target_name) && canonicalize_symbol_path(self, r_crate, tp2) != def_canon && !same_trait_assoc_family(def.path, tp2) {
+                        if tp2.rsplit("::").next() == Some(target_name) && canonicalize_symbol_path(reader, tp2) != def_canon && !same_trait_assoc_family(def.path, tp2) {
                             return (true, true);
                         }
                     }
@@ -326,10 +302,9 @@ impl WorkspaceIndex {
         let short_item = path.rsplit("::").next().unwrap_or(path);
         let entry_pair = reader_idx.and_then(|ri| {
             let r = self.readers.get(ri)?;
-            let sub = strip_crate_prefix(path, r.crate_name()).unwrap_or(path);
             let e = r
                 .find_definition_by_path(path)
-                .or_else(|| r.find_definition_by_path(sub))
+                .or_else(|| r.find_definition_by_path(&r.recorded(path)))
                 .or_else(|| r.definitions().iter().find(|d| d.span().start_line() == start_line && r.get_str(d.name_offset()) == short_item))?;
             Some((r, e))
         });
@@ -362,7 +337,7 @@ impl WorkspaceIndex {
         let owner_short = parent.rsplit("::").next().unwrap_or("").to_string();
         let is_trait_owner = !parent.is_empty()
             && (self.find_definition_by_path(parent).is_some_and(|d| d.kind == DefKind::Trait)
-                || self.find_definition_by_path(&format!("{def_crate}::{parent}")).is_some_and(|d| d.kind == DefKind::Trait));
+                || self.find_definition_by_path(&item_path::full(parent, &def_crate)).is_some_and(|d| d.kind == DefKind::Trait));
         if is_trait_owner {
             let p_first = extract_root_crate(parent);
             if !p_first.is_empty() && p_first != owner_short && self.has_crate(p_first) {

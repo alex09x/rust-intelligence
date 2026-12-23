@@ -13,7 +13,7 @@
 use super::relations::Relation;
 use super::source::Source;
 use super::symbols::{last_name, symbol, Package, Symbols};
-use ridx_format::{canonicalize_best_effort, normalized_source_hash, DefKind, RefEntry, WorkspaceIndex};
+use ridx_format::{canonicalize_best_effort, item_path, normalized_source_hash, DefEntry, DefKind, RefEntry, WorkspaceIndex};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -230,7 +230,8 @@ impl<'a> Collector<'a> {
         let ws = self.ws;
         let mut kinds: HashMap<&str, HashMap<&str, DefKind>> = HashMap::new();
         for d in definitions {
-            kinds.entry(ws.readers()[d.reader].crate_name()).or_default().entry(d.path).or_insert(d.kind);
+            let krate = ws.readers()[d.reader].crate_name();
+            kinds.entry(krate).or_default().entry(item_path::to_root(d.path, krate)).or_insert(d.kind);
         }
         let mut places: Places<'a> = HashMap::new();
         for d in definitions {
@@ -243,7 +244,7 @@ impl<'a> Collector<'a> {
             let kind_of = |path: &str| kinds.get(krate).and_then(|k| k.get(path)).copied();
             let package = self.packages.entry(d.reader).or_insert_with(|| package(ws, d.reader));
             let id = self.out.symbols.unique(symbol(package, krate, d.path, d.kind, kind_of), krate);
-            let of_trait = d.path.rsplit_once("::").is_some_and(|(owner, _)| kind_of(owner) == Some(DefKind::Trait));
+            let of_trait = item_path::to_root(d.path, krate).rsplit_once("::").is_some_and(|(owner, _)| kind_of(owner) == Some(DefKind::Trait));
             let info = Info { name: bare(d.name).to_string(), kind: d.kind, of_trait, takes_self: d.signature.contains("self"), external: false };
             self.out.infos.insert(id, info);
             at.push((d.path, id));
@@ -308,14 +309,14 @@ impl<'a> Collector<'a> {
             Some(u) => self.packages.entry(u).or_insert_with(|| package(ws, u)),
             None => &none,
         };
-        let inner = if path == krate { "" } else { path.strip_prefix(krate).and_then(|p| p.strip_prefix("::")).unwrap_or(path) };
         // The containers as the crate itself has them, so its own export gives the same symbol.
         let kinds = unit.map(|u| {
             let r = &ws.readers()[u];
-            let all = || r.definitions().iter().map(|d| (r.get_str(d.path_offset()), DefKind::from(d.kind))).filter(|(_, k)| has_symbol(*k)).collect();
+            let from_root = |d: &DefEntry| item_path::to_root(r.get_str(d.path_offset()), krate);
+            let all = || r.definitions().iter().map(|d| (from_root(d), DefKind::from(d.kind))).filter(|(_, k)| has_symbol(*k)).collect();
             &*self.kinds.entry(u).or_insert_with(all)
         });
-        let id = self.out.symbols.shared(symbol(package, krate, inner, kind, |p| kinds.and_then(|k| k.get(p)).copied()));
+        let id = self.out.symbols.shared(symbol(package, krate, path, kind, |p| kinds.and_then(|k| k.get(p)).copied()));
         self.out.infos.entry(id).or_insert_with(|| Info { name: name.to_string(), kind, of_trait: false, takes_self: true, external: true });
         id
     }

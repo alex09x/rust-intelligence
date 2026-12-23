@@ -151,12 +151,12 @@ pub(crate) fn fixed_postfix_items(prefix: &str, positional: &[&str]) -> Vec<Valu
         .collect()
 }
 
-/// The imported traits (full paths) that are not among the receiver's `owners` but have a supertrait that is.
+/// The imported traits (complete paths) that are not among the receiver's `owners` but have a supertrait that is.
 fn extension_traits(ws: &WorkspaceIndex, file_traits: &HashSet<String>, owners: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for tr in file_traits.iter().filter(|t| t.contains("::")) {
         let Some(def) = ws.find_definition_by_path(tr).filter(|d| d.kind == DefKind::Trait) else { continue };
-        let path = def.path.to_string();
+        let path = ws.full_path(&def).into_owned();
         if owners.contains(&path) || out.contains(&path) {
             continue;
         }

@@ -10,6 +10,8 @@
 
 use super::reference_record::{matches_reference_target, points_at_definition, push_reference, ReferenceTarget};
 use super::*;
+use std::borrow::Cow;
+
 impl WorkspaceIndex {
     /// Finds all references to a symbol, optionally scoped to a target dependency unit.
     pub fn find_references_for_unit<'a>(&'a self, target_path: &str, target_unit_key: Option<&str>) -> Vec<WorkspaceReference<'a>> {
@@ -28,23 +30,24 @@ impl WorkspaceIndex {
         let mut seen_refs = std::collections::HashSet::new();
         let raw_target_idx = if let Some(target_unit) = target_unit_key { self.unit_keys.iter().position(|u| u.as_deref() == Some(target_unit)) } else { None };
         let mut target_crate = super::qualified_path::extract_root_crate(target_path);
-        if !self.has_crate(target_crate) && !matches!(target_crate, "core" | "alloc" | "std" | "proc_macro") {
+        let declares = |r: &IndexReader<memmap2::Mmap>| r.find_definition_by_path(target_path).is_some();
+        let declared_in_unit = raw_target_idx.map(|t| &self.readers[t]).filter(|r| declares(r));
+        if let Some(r) = declared_in_unit {
+            target_crate = r.crate_name();
+        } else if !self.names_a_crate(target_crate) {
             let parent_path = target_path.rsplit_once("::").map(|(p, _)| p);
             let mut resolved = false;
             if let Some(t_idx) = raw_target_idx {
                 let r = &self.readers[t_idx];
-                if !target_path.contains("::") || r.find_definition_by_path(target_path).is_some() || parent_path.is_some_and(|p| r.find_definition_by_path(p).is_some()) {
+                if !target_path.contains("::") || parent_path.is_some_and(|p| r.find_definition_by_path(p).is_some()) {
                     target_crate = r.crate_name();
                     resolved = true;
                 }
             }
             if !resolved {
-                for r in &self.readers {
-                    if r.find_definition_by_path(target_path).is_some() {
-                        target_crate = r.crate_name();
-                        resolved = true;
-                        break;
-                    }
+                if let Some(r) = self.readers.iter().find(|r| declares(r)) {
+                    target_crate = r.crate_name();
+                    resolved = true;
                 }
             }
             if !resolved {
@@ -64,8 +67,7 @@ impl WorkspaceIndex {
                 .copied()
                 .find(|&idx| {
                     let r = &self.readers[idx];
-                    let sub = target_path.strip_prefix(&format!("{target_crate}::")).unwrap_or(target_path);
-                    r.find_definition_by_path(target_path).is_some() || r.find_definition_by_path(sub).is_some()
+                    declares(r) || r.find_definition_by_path(&r.recorded(target_path)).is_some()
                 })
                 .or_else(|| fast.first().copied())
         };
@@ -95,11 +97,7 @@ impl WorkspaceIndex {
             Some((ef.to_string(), full, el))
         } else if let Some(t_idx) = target_idx {
             let r = &self.readers[t_idx];
-            let def_opt = r.find_definition_by_path(target_path).or_else(|| {
-                let rest = target_path.strip_prefix(&format!("{target_crate}::"))?;
-                r.find_definition_by_path(&format!("{}::{rest}", r.crate_name()))
-            });
-            def_opt.map(|def| {
+            r.find_definition_by_path(target_path).map(|def| {
                 let span = def.span();
                 let file = r.get_file(span.file_id());
                 (file.to_string(), resolve_full(t_idx, file), span.start_line())
@@ -110,75 +108,37 @@ impl WorkspaceIndex {
 
         let prefix = super::qualified_path::extract_root_crate(target_path);
         let is_alias_for_target =
-            if let Some(target_unit) = effective_unit_key { self.reader_extern_units.iter().any(|m| m.get(prefix).is_some_and(|uk| uk == target_unit)) } else { false };
+            declared_in_unit.is_none() && effective_unit_key.is_some_and(|target_unit| self.reader_extern_units.iter().any(|m| m.get(prefix).is_some_and(|uk| uk == target_unit)));
 
-        let local_path = if target_path.starts_with(&format!("{target_crate}::")) {
-            &target_path[target_crate.len() + 2..]
-        } else if !target_path.starts_with('<') && is_alias_for_target && target_path.contains("::") {
-            &target_path[prefix.len() + 2..]
-        } else {
-            target_path
+        let unaliased = (is_alias_for_target && !item_path::is_full(target_path, target_crate) && !target_path.starts_with('<') && target_path.contains("::"))
+            .then(|| format!("{target_crate}::{}", &target_path[prefix.len() + 2..]));
+        let spelled = unaliased.as_deref().unwrap_or(target_path);
+        // The target as its own shard writes it, and as the shards of other crates do.
+        let home = target_idx.map(|t| &self.readers[t]);
+        let local_path = home.map_or(Cow::Borrowed(spelled), |r| r.recorded(spelled));
+        let global_path = match home {
+            // The root of a crate: the token `crate`.
+            _ if spelled.is_empty() => Cow::Borrowed(""),
+            Some(r) if explicit_def.is_none_or(|d| d.2 != DefKind::Local) => r.complete(spelled),
+            _ => item_path::full(spelled, target_crate),
         };
-        let is_global_angle = local_path.starts_with('<') && {
-            let c = super::qualified_path::extract_root_crate(local_path);
-            c == target_crate || matches!(c, "core" | "alloc" | "std" | "proc_macro") || self.has_crate(c)
-        };
-        // A crate's root is spelled by its name alone (`tt` in `tt::Leaf`), in its own crate and in its consumers.
-        let is_crate_root = target_path == target_crate;
-        let global_path_buf = if is_global_angle || is_crate_root { local_path.to_string() } else { format!("{target_crate}::{local_path}") };
-        let global_path = global_path_buf.as_str();
-        let mut spellings = super::qualified_path::consumer_spellings(local_path, target_crate);
-        if target_path.starts_with(&format!("{target_crate}::")) {
-            let doubled = format!("{target_crate}::{global_path}");
-            if !spellings.contains(&doubled) {
-                spellings.push(doubled);
-            }
-            for sp in super::qualified_path::consumer_spellings(global_path, target_crate) {
-                if !spellings.contains(&sp) {
-                    spellings.push(sp);
-                }
-            }
-        }
-        for imp_sp in super::qualified_path::impl_consumer_spellings(local_path, target_crate) {
-            if !spellings.contains(&imp_sp) {
-                spellings.push(imp_sp);
-            }
-        }
-        for cand in super::std_map::std_path_candidates(global_path) {
-            if cand != global_path && cand != local_path && cand != target_path && !spellings.contains(&cand) {
-                spellings.push(cand);
-            }
-        }
+        let mut spellings = super::std_map::std_path_candidates(&global_path);
         if explicit_def.map(|d| d.2) == Some(DefKind::Macro) {
             if let Some((_, macro_name)) = local_path.rsplit_once("::") {
                 let root_macro = format!("{target_crate}::{macro_name}");
-                if !spellings.contains(&root_macro) {
-                    spellings.push(root_macro);
-                }
-                if !spellings.contains(&macro_name.to_string()) {
-                    spellings.push(macro_name.to_string());
-                }
+                spellings.extend(home.map(|r| r.recorded(&root_macro).into_owned()));
+                spellings.push(root_macro);
             }
         }
         if let Some((ty, tr, tail)) = super::qualified_path::split_qualified_parts(target_path) {
             let tr_crate = super::qualified_path::extract_root_crate(tr);
             if ty.len() == 1 && ty.as_bytes()[0].is_ascii_uppercase() && matches!(tr_crate, "core" | "alloc" | "std") {
-                let trait_item = format!("{tr}{tail}");
-                for cand in super::std_map::std_path_candidates(&trait_item) {
-                    if !spellings.contains(&cand) {
-                        spellings.push(cand);
-                    }
-                }
+                spellings.extend(super::std_map::std_path_candidates(&format!("{tr}{tail}")));
             }
         }
 
         // Every crate has its root at the empty path: a library and a binary of one name are told apart by the file.
-        let disambiguate_line = target_path.is_empty()
-            || explicit_def.is_some()
-                && target_idx.is_some_and(|t| {
-                    let r = &self.readers[t];
-                    r.has_multiple_definitions_at_path(target_path) || r.has_multiple_definitions_at_path(local_path) || r.has_multiple_definitions_at_path(global_path)
-                });
+        let disambiguate_line = target_path.is_empty() || explicit_def.is_some() && home.is_some_and(|r| r.has_multiple_definitions_at_path(&local_path));
         let ref_target = ReferenceTarget {
             kind: explicit_def.map(|d| d.2),
             name: explicit_def.map(|d| d.3),
@@ -198,7 +158,8 @@ impl WorkspaceIndex {
 
         let mut match_memo = std::collections::HashMap::<(usize, &str), bool>::new();
         let mut coord_cands = std::collections::HashMap::<&str, Vec<String>>::new();
-        let mut alias_spellings = std::collections::HashMap::<&str, Vec<String>>::new();
+        let mut alias_spellings = std::collections::HashMap::<&str, String>::new();
+        let from_root = item_path::to_root(&local_path, target_crate);
         let mut alias_unit_memo = std::collections::HashMap::<(Option<&str>, &str), bool>::new();
 
         for (i, reader) in self.readers.iter().enumerate() {
@@ -256,26 +217,18 @@ impl WorkspaceIndex {
                 }
             }
 
-            // References with canonical target_path (querying both local and global path representations)
+            // The target as this shard writes it, then as others do.
             let source_root = self.source_roots.get(i).and_then(|r| r.as_deref()).or(self.workspace_root.as_deref());
-
-            let mut query_path_vec = Vec::new();
-            if local_path == global_path {
-                query_path_vec.push(target_path);
-            } else if is_same_package {
-                query_path_vec.push(local_path);
-                query_path_vec.push(global_path);
-                if target_path != local_path && target_path != global_path {
-                    query_path_vec.push(target_path);
-                }
-            } else {
-                query_path_vec.push(global_path);
-                if target_path != global_path && target_path != local_path {
-                    query_path_vec.push(target_path);
+            let own_path = if is_same_package { reader.recorded(&global_path) } else { Cow::Borrowed(&*global_path) };
+            let mut query_paths = vec![&*own_path];
+            // A relative path is the target in the crate that wrote it only.
+            let as_given = (is_same_package || target_path != local_path).then_some(target_path);
+            for path in std::iter::once(&*global_path).chain(as_given).chain(spellings.iter().map(String::as_str)) {
+                if !query_paths.contains(&path) {
+                    query_paths.push(path);
                 }
             }
-            query_path_vec.extend(spellings.iter().map(String::as_str));
-            for &q_path in &query_path_vec {
+            for q_path in query_paths {
                 let refs = reader.find_references(q_path);
                 for r in refs {
                     let r_target_unit = reader.target_unit(r);
@@ -318,15 +271,15 @@ impl WorkspaceIndex {
             }
 
             if let Some(ref coords) = target_def_coords {
-                if !target_path.starts_with('<') && !target_path.contains("<impl ") && local_path.contains("::") {
-                    if let Some((mod_prefix, item_name)) = local_path.rsplit_once("::") {
+                if !target_path.starts_with('<') && !target_path.contains("<impl ") {
+                    if let Some((mod_prefix, item_name)) = from_root.rsplit_once("::") {
                         let parent_mod = mod_prefix.rsplit_once("::").map(|(p, _)| p);
                         for cname in [target_crate, reader_crate] {
                             // The candidates depend only on the crate name: built once per name for all readers.
                             let cands = coord_cands.entry(cname).or_insert_with(|| {
                                 [
                                     Some(format!("{cname}::{item_name}")),
-                                    (cname != target_crate).then(|| format!("{cname}::{local_path}")),
+                                    (cname != target_crate).then(|| format!("{cname}::{from_root}")),
                                     parent_mod.map(|pm| format!("{cname}::{pm}::{item_name}")),
                                     (cname == target_crate).then(|| parent_mod.map(|pm| format!("{pm}::{item_name}"))).flatten(),
                                 ]
@@ -350,22 +303,22 @@ impl WorkspaceIndex {
             if let Some(extern_map) = self.reader_extern_units.get(i) {
                 for (alias, uk) in extern_map {
                     if alias != target_crate {
-                        if let Some(target_unit) = target_unit_key {
-                            // A reader enters the match only through the unit of the target's crate it links, so the
-                            // answer is shared by every reader linking the same one.
-                            let linked = extern_map.get(target_crate).map(String::as_str);
-                            let ok = *alias_unit_memo.entry((linked, uk.as_str())).or_insert_with(|| self.matches_unit(i, uk.as_str(), target_unit, target_crate));
-                            if !ok {
-                                continue;
-                            }
-                        }
-                        // The spellings depend only on the alias: built once per alias for all readers.
-                        let aliased = alias_spellings.entry(alias.as_str()).or_insert_with(|| {
-                            let mut s = super::qualified_path::consumer_spellings(local_path, alias);
-                            s.push(format!("{alias}::{local_path}"));
-                            s
+                        // A reader enters the match only through the unit of the target's crate it links, so the
+                        // answer is shared by every reader linking the same one.
+                        let linked = extern_map.get(target_crate).map(String::as_str);
+                        let is_alias = *alias_unit_memo.entry((linked, uk.as_str())).or_insert_with(|| match target_unit_key {
+                            Some(target_unit) => self.matches_unit(i, uk.as_str(), target_unit, target_crate),
+                            None => target_idx.is_some_and(|t| self.readers_for_unit_fast(uk).contains(&t)),
                         });
-                        for r in aliased.iter().flat_map(|p| reader.find_references(p)) {
+                        if !is_alias {
+                            continue;
+                        }
+                        // The spelling depends only on the alias: built once per alias for all readers. The crate itself is
+                        // recorded by its own name, and the alias is what stands in the text.
+                        let of_crate = (*global_path == *target_crate).then(|| ReferenceTarget { name: Some(alias), ..ref_target.clone() });
+                        let aliased =
+                            alias_spellings.entry(alias.as_str()).or_insert_with(|| if of_crate.is_some() { target_crate.to_string() } else { format!("{alias}::{from_root}") });
+                        for r in reader.find_references(aliased) {
                             let r_target_unit = reader.target_unit(r);
                             if let Some(target_unit) = target_unit_key {
                                 if !r_target_unit.is_empty() {
@@ -378,7 +331,7 @@ impl WorkspaceIndex {
                                     }
                                 }
                             }
-                            if !matches_reference_target(reader, r, &ref_target) {
+                            if !matches_reference_target(reader, r, of_crate.as_ref().unwrap_or(&ref_target)) {
                                 continue;
                             }
 

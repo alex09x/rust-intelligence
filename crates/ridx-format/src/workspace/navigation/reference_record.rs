@@ -21,7 +21,7 @@ pub(super) type DefCoords = (String, String, u32);
 
 /// Optional target definition metadata used to filter out path collisions (such as field vs
 /// method of the same name, block-local duplicate paths, or outer macro-callsite spans).
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct ReferenceTarget<'a> {
     pub kind: Option<DefKind>,
     pub name: Option<&'a str>,

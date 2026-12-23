@@ -17,6 +17,7 @@ mod exact_symbols;
 mod impl_lookup;
 pub(crate) mod impl_parse;
 mod owner_types;
+mod path_text;
 pub(crate) mod qualified_path;
 mod reference_record;
 mod references;
@@ -37,19 +38,15 @@ mod workspace_symbol_match;
 mod workspace_symbol_use;
 
 pub use blast_radius::{BlastRadiusIndex, DirectBlastRadius};
-pub use workspace_symbol::{path_segments, path_without_generics, qualified_self_type};
+pub use path_text::{path_segments, path_without_generics, qualified_self_type};
 
 use super::manifest::{LocationReferences, WorkspaceHover, WorkspaceReference, WorkspaceSymbol};
 use super::std_map;
 use super::WorkspaceIndex;
 use crate::format::{DefEntry, DefKind};
+use crate::item_path;
 use crate::reader::{IndexReader, ResolvedDefinition};
 use std::path::{Path, PathBuf};
-
-#[inline]
-pub(crate) fn strip_crate_prefix<'a>(s: &'a str, crate_name: &str) -> Option<&'a str> {
-    s.strip_prefix(crate_name)?.strip_prefix("::")
-}
 
 impl WorkspaceIndex {
     pub(crate) fn make_resolved_definition<'a>(&'a self, reader_idx: usize, def: &DefEntry) -> ResolvedDefinition<'a> {
@@ -87,35 +84,8 @@ impl WorkspaceIndex {
             return None;
         }
         let resolve_def = |res: ResolvedDefinition<'a>| -> ResolvedDefinition<'a> {
-            if res.kind == DefKind::Use && depth < 4 {
-                if let Some(sig) = res.signature {
-                    let sig_clean = sig.trim_end_matches("::*");
-                    let rel_sig = sig_clean.strip_prefix("self::").unwrap_or(sig_clean);
-                    if let Some((owner_mod, _)) = res.path.rsplit_once("::") {
-                        if let Some(target) = self.find_definition_by_path_depth(&format!("{owner_mod}::{rel_sig}"), depth + 1) {
-                            if target.kind != DefKind::Use && target.kind != DefKind::Local {
-                                return target;
-                            }
-                        }
-                    }
-                    if let Some(r_idx) = res.reader_idx {
-                        let cname = self.readers[r_idx].crate_name();
-                        if !rel_sig.starts_with(&format!("{cname}::")) {
-                            if let Some(target) = self.find_definition_by_path_depth(&format!("{cname}::{rel_sig}"), depth + 1) {
-                                if target.kind != DefKind::Use && target.kind != DefKind::Local {
-                                    return target;
-                                }
-                            }
-                        }
-                    }
-                    if let Some(target) = self.find_definition_by_path_depth(sig_clean, depth + 1) {
-                        if target.kind != DefKind::Use && target.kind != DefKind::Local {
-                            return target;
-                        }
-                    }
-                }
-            }
-            res
+            let target = if res.kind == DefKind::Use && depth < 4 { self.imported(&res, depth + 1) } else { None };
+            target.unwrap_or(res)
         };
 
         for candidate in super::std_map::std_path_candidates(path) {
@@ -127,11 +97,12 @@ impl WorkspaceIndex {
             // Fast path: if path starts with `<crate_name>::` or equals `<crate_name>`, check that crate first
             for &i in first_readers.iter() {
                 let reader = &self.readers[i];
-                let sub = strip_crate_prefix(candidate_str, first_seg).unwrap_or(candidate_str);
+                let own = reader.recorded(candidate_str);
+                let at_root = item_path::to_root(candidate_str, first_seg);
                 if let Some(def) =
-                    reader.find_definition_by_path(candidate_str).or_else(|| (sub != candidate_str).then(|| reader.find_definition_by_path(sub)).flatten()).or_else(|| {
-                        (sub != candidate_str && !sub.contains("::"))
-                            .then(|| reader.definitions().iter().find(|d| DefKind::from(d.kind) == DefKind::Macro && reader.get_str(d.name_offset()) == sub))
+                    reader.find_definition_by_path(candidate_str).or_else(|| (own != candidate_str).then(|| reader.find_definition_by_path(&own)).flatten()).or_else(|| {
+                        (at_root != candidate_str && !at_root.is_empty() && !at_root.contains("::"))
+                            .then(|| reader.definitions().iter().find(|d| DefKind::from(d.kind) == DefKind::Macro && reader.get_str(d.name_offset()) == at_root))
                             .flatten()
                     })
                 {
@@ -174,8 +145,9 @@ impl WorkspaceIndex {
                             return Some(resolve_def(self.make_resolved_definition(i, def)));
                         }
                     }
-                    if let Some(sub_owner) = strip_crate_prefix(owner, first_seg) {
-                        for def in reader.find_definitions_by_owner(sub_owner) {
+                    let own = reader.recorded(owner);
+                    if own != owner {
+                        for def in reader.find_definitions_by_owner(&own) {
                             if reader.get_str(def.name_offset()) == item_name {
                                 return Some(resolve_def(self.make_resolved_definition(i, def)));
                             }
@@ -256,8 +228,8 @@ impl WorkspaceIndex {
         None
     }
 
-    /// Finds all owners/bounds associated with a definition.
-    pub fn find_owners_of_definition<'a>(&'a self, def: &ResolvedDefinition<'a>) -> Vec<&'a str> {
+    /// Finds the complete paths of all owners/bounds associated with a definition.
+    pub fn find_owners_of_definition(&self, def: &ResolvedDefinition<'_>) -> Vec<String> {
         for i in self.candidate_reader_indices_for_file(def.file) {
             let reader = &self.readers[i];
             let Some(target_file) = self.target_file_for_reader(i, def.file) else {
@@ -265,11 +237,10 @@ impl WorkspaceIndex {
             };
 
             if let Some(_fid) = reader.find_file_id(target_file.as_ref()) {
-                if let Some(def_entry) = reader.find_definition_by_path(def.path) {
-                    let def_idx = (def_entry as *const _ as usize - reader.definitions().as_ptr() as usize) / std::mem::size_of::<DefEntry>();
-                    let owners = reader.find_owners_by_def_index(def_idx as u32);
+                if let Some(number) = reader.definition_index_by_path(def.path) {
+                    let owners = reader.find_owners_by_def_index(number);
                     if !owners.is_empty() {
-                        return owners;
+                        return owners.into_iter().map(|owner| reader.complete_type(owner).into_owned()).collect();
                     }
                 }
             }

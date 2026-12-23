@@ -58,6 +58,11 @@ pub(super) fn conditional(t: &SyntaxTree<'_>, node: NodeId) -> bool {
     t.children(node).any(|n| t.kind(n) == K::Attr && t.text(n).contains("cfg"))
 }
 
+/// The names of the modules the file declares, inline ones too.
+pub(super) fn module_names(t: &SyntaxTree<'_>) -> BTreeSet<String> {
+    t.children(t.root()).filter(|&n| t.kind(n) == K::Module).filter_map(|n| t.child(n, K::Name)).map(|n| t.text(n).to_owned()).collect()
+}
+
 fn public(t: &SyntaxTree<'_>, node: NodeId) -> bool {
     t.child(node, K::Visibility).is_some_and(|n| t.text(n) == "pub")
 }

@@ -18,7 +18,9 @@ mod cursor_path;
 mod cursor_path_assoc;
 mod definition_at;
 mod discover;
+mod exports;
 pub mod file_module;
+mod linked;
 pub mod manifest;
 pub mod navigation;
 mod notes;
@@ -32,7 +34,10 @@ pub mod rename_cache;
 pub mod rename_factory_idx;
 pub mod rename_parse;
 pub mod rename_refusal;
+mod root_items;
+pub use root_items::is_type_or_module;
 pub mod std_map;
+mod std_names;
 pub mod sysroot;
 pub mod target_kind;
 pub mod unit_match;
@@ -74,10 +79,13 @@ mod unit_match_tests;
 mod variant_definition_tests;
 
 pub(crate) use discover::collect_ridx_files;
+pub use exports::Exports;
+pub use linked::LinkedCrates;
 pub use manifest::*;
 pub use path_index::PathIndex;
 pub use prelude::is_prelude_trait;
 pub use rename_refusal::RenameRefusal;
+pub use std_names::StdNames;
 pub use target_kind::{classify_target, classify_target_with_manifest, TargetKind};
 pub use unit_match::UnitMatchIndex;
 
@@ -361,18 +369,10 @@ impl WorkspaceIndex {
 }
 
 /// Checks whether a path points to an external dependency cache or toolchain
-/// (e.g. Cargo registry, Cargo git checkouts, Rustup toolchains, standard library).
+/// (Cargo's or Mitts' unpacked packages, Rustup toolchains, standard library).
 pub fn is_external_dependency_path(path: &Path) -> bool {
-    if let Ok(cargo_home) = std::env::var("CARGO_HOME") {
-        let ch = Path::new(&cargo_home);
-        if path.starts_with(ch.join("registry")) || path.starts_with(ch.join("git")) {
-            return true;
-        }
-    }
-
-    // One separator: a Windows path can mix them (`<temp>\.cargo/registry\...`).
     let path_str = path.to_string_lossy().replace('\\', "/");
-    ["/.cargo/registry/", "/.cargo/git/", "/.rustup/toolchains/", "/lib/rustlib/", "/target/ridx/dependencies/"].iter().any(|c| path_str.contains(c))
+    ["/.rustup/toolchains/", "/lib/rustlib/", "/target/ridx/dependencies/"].iter().any(|c| path_str.contains(c)) || crate::in_source_cache(path)
 }
 
 #[cfg(test)]

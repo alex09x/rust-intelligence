@@ -76,9 +76,10 @@ fn test_code_action_auto_import_e0425_from_workspace_symbol() {
     let file_path = temp.path().join("main.rs");
     std::fs::write(&file_path, "fn main() { let _ = Widget::new(); }\n").expect("write file");
 
+    let lib = temp.path().join("lib.rs");
     let mut builder = FixtureIndexBuilder::new("app", "0.1.0");
-    let (code, _) = builder.add_defs_with_ids("pub struct «Widget»;\n", file_path.to_str().unwrap(), "app", DefKind::Struct);
-    std::fs::write(&file_path, code).expect("write code");
+    let (code, _) = builder.add_defs_with_ids("pub struct «Widget»;\n", lib.to_str().unwrap(), "app", DefKind::Struct);
+    std::fs::write(&lib, code).expect("write code");
     let ridx_file = temp.path().join("app.ridx");
     builder.write_to_file(&ridx_file);
     mr.add_root(ridx_file);
@@ -92,7 +93,7 @@ fn test_code_action_auto_import_e0425_from_workspace_symbol() {
     assert_eq!(res["id"], 100);
     let actions = res["result"].as_array().expect("actions array");
     assert_eq!(actions.len(), 1);
-    assert_eq!(actions[0]["title"], "Import `app::Widget`");
+    assert_eq!(actions[0]["title"], "Import `crate::Widget`");
     assert_eq!(actions[0]["kind"], "quickfix");
 }
 
@@ -103,9 +104,10 @@ fn test_code_action_auto_import_e0412_from_workspace_symbol() {
     let file_path = temp.path().join("types.rs");
     std::fs::write(&file_path, "fn test<T: TraitItem>() {}\n").expect("write file");
 
+    let lib = temp.path().join("lib.rs");
     let mut builder = FixtureIndexBuilder::new("app", "0.1.0");
-    let (code, _) = builder.add_defs_with_ids("pub trait «TraitItem» {}\n", file_path.to_str().unwrap(), "app", DefKind::Trait);
-    std::fs::write(&file_path, code).expect("write code");
+    let (code, _) = builder.add_defs_with_ids("pub trait «TraitItem» {}\n", lib.to_str().unwrap(), "app", DefKind::Trait);
+    std::fs::write(&lib, code).expect("write code");
     let ridx_file = temp.path().join("app.ridx");
     builder.write_to_file(&ridx_file);
     mr.add_root(ridx_file);
@@ -119,7 +121,7 @@ fn test_code_action_auto_import_e0412_from_workspace_symbol() {
     assert_eq!(res["id"], 100);
     let actions = res["result"].as_array().expect("actions array");
     assert_eq!(actions.len(), 1);
-    assert_eq!(actions[0]["title"], "Import `app::TraitItem`");
+    assert_eq!(actions[0]["title"], "Import `crate::TraitItem`");
     assert_eq!(actions[0]["kind"], "quickfix");
 }
 
@@ -130,9 +132,10 @@ fn test_code_action_auto_import_cannot_find_message_fallback() {
     let file_path = temp.path().join("helper.rs");
     std::fs::write(&file_path, "fn run() { calc(); }\n").expect("write file");
 
+    let lib = temp.path().join("lib.rs");
     let mut builder = FixtureIndexBuilder::new("app", "0.1.0");
-    let (code, _) = builder.add_defs_with_ids("pub fn «calc»() {}\n", file_path.to_str().unwrap(), "app", DefKind::Fn);
-    std::fs::write(&file_path, code).expect("write code");
+    let (code, _) = builder.add_defs_with_ids("pub fn «calc»() {}\n", lib.to_str().unwrap(), "app", DefKind::Fn);
+    std::fs::write(&lib, code).expect("write code");
     let ridx_file = temp.path().join("app.ridx");
     builder.write_to_file(&ridx_file);
     mr.add_root(ridx_file);
@@ -146,7 +149,7 @@ fn test_code_action_auto_import_cannot_find_message_fallback() {
     assert_eq!(res["id"], 100);
     let actions = res["result"].as_array().expect("actions array");
     assert_eq!(actions.len(), 1);
-    assert_eq!(actions[0]["title"], "Import `app::calc`");
+    assert_eq!(actions[0]["title"], "Import `crate::calc`");
 }
 
 #[test]
@@ -156,9 +159,10 @@ fn test_code_action_auto_import_deduplicates_identical_paths() {
     let file_path = temp.path().join("dedup.rs");
     std::fs::write(&file_path, "fn check() { item(); }\n").expect("write file");
 
+    let lib = temp.path().join("lib.rs");
     let mut builder = FixtureIndexBuilder::new("app", "0.1.0");
-    let (code, _) = builder.add_defs_with_ids("pub fn «item»() {}\n", file_path.to_str().unwrap(), "app", DefKind::Fn);
-    std::fs::write(&file_path, code).expect("write code");
+    let (code, _) = builder.add_defs_with_ids("pub fn «item»() {}\n", lib.to_str().unwrap(), "app", DefKind::Fn);
+    std::fs::write(&lib, code).expect("write code");
     let ridx_file = temp.path().join("app.ridx");
     builder.write_to_file(&ridx_file);
     mr.add_root(ridx_file);
@@ -172,7 +176,7 @@ fn test_code_action_auto_import_deduplicates_identical_paths() {
     assert_eq!(res["id"], 100);
     let actions = res["result"].as_array().expect("actions array");
     assert_eq!(actions.len(), 1);
-    assert_eq!(actions[0]["title"], "Import `app::item`");
+    assert_eq!(actions[0]["title"], "Import `crate::item`");
 }
 
 #[test]

@@ -85,6 +85,21 @@ impl LiveEngine {
         }
     }
 
+    /// Drops the def map of unit `r_idx` when one of its changed files was edited again since, in a function body too: what
+    /// follows the edit is at another place now. Returns whether it was so.
+    pub(super) fn drop_moved_def_map(&mut self, r_idx: usize, manual: &HashMap<PathBuf, String>, overlays: Option<&OverlayManager>) -> bool {
+        let Some(changed) = self.dirty_crates.get(&r_idx) else { return false };
+        let moved = changed.def_map.dirty_files.iter().any(|&fid| {
+            let path = self.src.ws_root.join(&self.src.files[fid.0 as usize].rel_path);
+            let made_from = self.state.changed_texts.get(&(CrateId(r_idx as u32), fid)).map(|t| t.text.as_str());
+            lookup_live_text(&path, &path, manual, overlays).as_deref() != made_from
+        });
+        if moved {
+            self.dirty_crates.remove(&r_idx);
+        }
+        moved
+    }
+
     pub(super) fn collect_crate_dirty_files(
         &mut self,
         r_idx: usize,

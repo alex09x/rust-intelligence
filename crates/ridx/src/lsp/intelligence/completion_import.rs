@@ -13,54 +13,74 @@
 //! public path (`std::collections::HashSet`, not the definition path through the private `hash::set`; `ahash::AHashSet`,
 //! with its crate), declared `pub` unless it is a std item, and no name the file already imports from elsewhere.
 
+use super::auto_import::is_prelude_symbol;
+use super::declared_vis::{visibility, Vis};
+use super::package_roots::{bin_root_of, crate_root, lib_root};
+use super::std_import::StdImports;
+use crate::live::ModuleLevel;
 use crate::lsp::editing::public_path::{crate_path, public_path};
-use crate::lsp::navigation::type_definition_parse::{on_disk, sysroot_rust_src};
-use ridx_format::{DefKind, WorkspaceSymbol};
+use crate::lsp::navigation::type_definition_parse::on_disk;
+use ridx_format::{is_type_or_module, item_path, DefKind, Exports, LinkedCrates, WorkspaceIndex, WorkspaceSymbol};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// Kinds of items a `use` can bring in by name.
-pub(super) fn importable(s: &WorkspaceSymbol<'_>) -> bool {
-    matches!(
+/// Whether a `use` can bring in `s` by its name: an item of a module, not one inside a function.
+pub(super) fn is_importable(ws: &WorkspaceIndex, s: &WorkspaceSymbol<'_>) -> bool {
+    let is_item = matches!(
         s.kind,
         DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::TyAlias | DefKind::Fn | DefKind::Const | DefKind::Static | DefKind::Macro | DefKind::Mod
-    ) && !s.name.is_empty()
-        && s.name.chars().all(|c| c.is_alphanumeric() || c == '_')
-        && !s.name.starts_with(|c: char| c.is_ascii_digit())
+    );
+    let is_name = || !s.name.is_empty() && s.name.chars().all(|c| c.is_alphanumeric() || c == '_') && !s.name.starts_with(|c: char| c.is_ascii_digit());
+    let owner = || ws.find_definition_by_path(&item_path::full(s.path.rsplit_once("::")?.0, s.crate_name));
+    let in_function =
+        || s.path.contains("{closure}") || s.path.contains("{block}") || owner().is_some_and(|owner| matches!(owner.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Closure));
+    is_item && is_name() && !in_function()
 }
+
+/// Where `import_path` finds what the prelude has in scope already: no `use` is to be written for it.
+pub(super) const PRELUDE: &str = "std::prelude::v1::";
 
 /// The path a `use` of `s` writes from a file of crate `current_crate`; `None` when no path is known to reach it.
 /// `cache` keeps what was found for the completion's other candidates.
-pub(super) fn import_path(s: &WorkspaceSymbol<'_>, current_crate: Option<&str>, current_file: &str, ws: &ridx_format::WorkspaceIndex, cache: &mut ImportCache) -> Option<String> {
-    let first = s.path.split("::").next().unwrap_or("");
-    let full = if first == s.crate_name || matches!(first, "std" | "core" | "alloc") { s.path.to_string() } else { format!("{}::{}", s.crate_name, s.path) };
+pub(super) fn import_path<'a>(s: &WorkspaceSymbol<'_>, current_crate: Option<&str>, current_file: &str, ws: &'a WorkspaceIndex, cache: &mut ImportCache<'a>) -> Option<String> {
+    let std_crate = |name: &str| matches!(name, "std" | "core" | "alloc");
+    let of_std = std_crate(s.crate_name) && std_crate(s.path.split("::").next().unwrap_or(""));
+    let full = if of_std { s.path.to_string() } else { item_path::full(s.path, s.crate_name).into_owned() };
     let (krate, _) = full.split_once("::")?;
-    let in_crate = Some(krate) == current_crate;
-    let def = defining_file(s);
+    if of_std && cache.is_in_prelude(s, &full) {
+        return Some(format!("{PRELUDE}{}", s.name));
+    }
+    // What the file's package calls the crate of `s`: `serde1` for `serde1 = { package = "serde" }`.
+    let linked_as = cache.linked.as_ref().and_then(|linked| linked.name_for(s));
+    let in_crate = Some(krate) == current_crate && linked_as.is_none_or(|name| name == krate);
+    // A crate of the index that the file's crate does not depend on cannot be named there.
+    let name = if in_crate || std_crate(krate) || cache.linked.is_none() { krate } else { linked_as? };
+    // On disk: a crate's source root and its file path overlap (`ws/native` + `native/src/lib.rs`).
+    let def = on_disk(s.resolved_path());
     // A binary (`src/main.rs`, a module of it, a `[[bin]]` path) shares the package's crate name, but its `crate::` is
     // the binary: an item of the package's library is reached through the library, as from another crate, and an
     // item of a binary is seen from nowhere else.
     let current_in_bin = in_crate && cache.in_bin_only(ws, current_file);
     // An item of any binary (this package's or another's) is reached from that binary only.
     let def_in_bin = cache.in_bin_only(ws, &def.to_string_lossy());
-    let key = format!("{in_crate}:{current_in_bin}:{def_in_bin}:{full}");
+    let key = format!("{in_crate}:{current_in_bin}:{def_in_bin}:{:?}:{name}:{full}", s.kind);
     if let Some(found) = cache.roots.get(&key) {
         return found.clone();
     }
     let via_lib = || {
         let lib = lib_root(&def)?;
-        match visibility(s) {
+        match visibility(s, &def) {
             Vis::ExportedMacro => Some(format!("{krate}::{}", s.name)),
             Vis::Pub => public_path(&lib, &full),
             _ => None,
         }
     };
     let found = match krate {
-        "std" | "core" | "alloc" if !in_crate => std_path(krate, &full, current_file),
+        "std" | "core" | "alloc" if !in_crate => cache.std.get_or_insert_with(|| StdImports::for_file(ws, current_file)).path_of(s, &full),
         _ if current_in_bin && !def_in_bin => via_lib(),
         _ if def_in_bin && !current_in_bin => None,
         _ => {
-            let vis = visibility(s);
+            let vis = visibility(s, &def);
             // Within a binary its root is the file the binary starts at (`src/main.rs`, `src/bin/*`, a `[[bin]]`
             // path); it must be the binary that defines the item (a package's binaries do not see each other), and
             // from a module of a binary, whose root is not known, nothing is offered.
@@ -85,118 +105,17 @@ pub(super) fn import_path(s: &WorkspaceSymbol<'_>, current_crate: Option<&str>, 
             path.map(|p| if in_crate { p.replacen(&format!("{krate}::"), "crate::", 1) } else { p })
         }
     };
+    // Reading the modules on the way to an item does not tell every path other crates have for it: `regex::Regex` comes
+    // from a glob of a module elsewhere (`pub use crate::regex::string::*;`). The index has resolved those. A module like
+    // `__private` is there for the macros of its crate.
+    let from_outside = !std_crate(krate) && !def_in_bin && (!in_crate || current_in_bin);
+    let found = if from_outside { found.filter(|path| !path.contains("::__")).or_else(|| cache.exported(ws, s)) } else { found };
+    let found = if name == krate { found } else { found.map(|path| path.replacen(krate, name, 1)) };
+    // Beside a module `config` of its own, a file names the crate `config` by `::config`.
+    let is_hidden = |path: &String| path.split("::").next().is_some_and(|krate| cache.level.as_ref().is_some_and(|level| level.hides_crate(krate)));
+    let found = found.map(|path| if is_hidden(&path) { format!("::{path}") } else { path });
     cache.roots.insert(key, found.clone());
     found
-}
-
-/// The path a `use` of a std, core or alloc item `full` writes from `current_file`: by `std::` where std re-exports
-/// the module (`core::cmp` is `std::cmp`), else by the crate that defines it; in a `#![no_std]` crate, never `std::`.
-fn std_path(krate: &str, full: &str, current_file: &str) -> Option<String> {
-    let library = sysroot_rust_src()?.join("library");
-    let path = public_path(&library.join(krate).join("src/lib.rs"), full)?;
-    if krate == "std" || is_no_std(Path::new(current_file)) {
-        return Some(path);
-    }
-    let module = path.split("::").nth(1)?;
-    let std_lib = std::fs::read_to_string(library.join("std/src/lib.rs")).ok()?;
-    let reexported = super::use_tree::level_uses(&std_lib, (0, std_lib.len()))
-        .iter()
-        .any(|(_, tree)| super::use_tree::use_leaves(tree).iter().any(|l| l.path == format!("core::{module}") || l.path == format!("alloc_crate::{module}")));
-    Some(if reexported { path.replacen(&format!("{krate}::"), "std::", 1) } else { path })
-}
-
-/// Whether the crate of `file` is `#![no_std]`.
-fn is_no_std(file: &Path) -> bool {
-    crate_root(file).and_then(|r| std::fs::read_to_string(r).ok()).is_some_and(|t| t.contains("#![no_std]"))
-}
-
-/// Whether `file` is the root of a crate, so that `super` names no module from it: of one of its package's crates (a
-/// library, a binary, an example, a test, a bench or the build script), or a file of no package (`rustc file.rs`).
-pub(super) fn is_crate_root(file: &Path) -> bool {
-    let Some(dir) = package_dir(file) else { return true };
-    let conventional = file.strip_prefix(dir).is_ok_and(|rel| {
-        let parts: Vec<_> = rel.iter().filter_map(|p| p.to_str()).collect();
-        matches!(parts.as_slice(), ["build.rs"] | ["examples" | "tests" | "benches", _] | ["examples" | "tests" | "benches", _, "main.rs"])
-    });
-    conventional || lib_root(file).as_deref() == Some(file) || bin_root_of(file).is_some()
-}
-
-/// The root file of the package above `file`: its library's, else `src/main.rs`.
-fn crate_root(file: &Path) -> Option<PathBuf> {
-    lib_root(file).or_else(|| Some(package_dir(file)?.join("src/main.rs")).filter(|p| p.is_file()))
-}
-
-fn package_dir(file: &Path) -> Option<&Path> {
-    file.ancestors().skip(1).find(|d| d.join("Cargo.toml").is_file())
-}
-
-/// The library root of the package above `file`: its `Cargo.toml`'s `[lib] path`, else `src/lib.rs`.
-fn lib_root(file: &Path) -> Option<PathBuf> {
-    let dir = package_dir(file)?;
-    let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap_or_default();
-    let lib_path = manifest.split("[lib]").nth(1).and_then(|sec| {
-        let sec = sec.split("\n[").next().unwrap_or(sec);
-        sec.lines().find_map(|l| l.trim().strip_prefix("path").map(str::trim).and_then(|v| v.strip_prefix('=')).map(|v| v.trim().trim_matches('"').to_string()))
-    });
-    [lib_path.map(|p| dir.join(p)), Some(dir.join("src/lib.rs"))].into_iter().flatten().find(|p| p.is_file())
-}
-
-/// `file` itself when it is the root of a binary target: `src/main.rs`, `src/bin/<name>.rs`, `src/bin/<name>/main.rs`,
-/// or the `path` of a `[[bin]]` of the package's `Cargo.toml`; `None` for a module of a binary.
-fn bin_root_of(file: &Path) -> Option<PathBuf> {
-    let dir = package_dir(file)?;
-    let rel = file.strip_prefix(dir).ok()?.to_string_lossy().replace('\\', "/");
-    let parts: Vec<&str> = rel.split('/').collect();
-    let conventional = rel == "src/main.rs" || matches!(parts.as_slice(), ["src", "bin", f] if f.ends_with(".rs")) || matches!(parts.as_slice(), ["src", "bin", _, "main.rs"]);
-    let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap_or_default();
-    let declared = manifest.split("[[bin]]").skip(1).any(|sec| {
-        let sec = sec.split("\n[").next().unwrap_or(sec);
-        sec.lines()
-            .filter_map(|l| l.trim().strip_prefix("path")?.trim().strip_prefix('=').map(|v| v.trim().trim_matches('"').trim_start_matches("./").to_string()))
-            .any(|p| p == rel)
-    });
-    (conventional || declared).then(|| file.to_path_buf())
-}
-
-/// The file `s` is declared in, on disk (a crate's source root and its file path overlap: `ws/native` + `native/src/lib.rs`).
-fn defining_file(s: &WorkspaceSymbol<'_>) -> PathBuf {
-    on_disk(s.resolved_path())
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Vis {
-    Pub,
-    /// `pub(crate)`, `pub(super)`, `pub(in …)`.
-    Crate,
-    ExportedMacro,
-    Private,
-}
-
-/// How `s` is declared: the text before its name, attributes on its line or the lines above (`#[inline] pub fn`,
-/// `#[macro_export]`) and a `pub` alone on the line before (`pub\nfn`) taken into account.
-fn visibility(s: &WorkspaceSymbol<'_>) -> Vis {
-    let Ok(text) = std::fs::read_to_string(defining_file(s)) else { return Vis::Private };
-    let lines: Vec<&str> = text.lines().collect();
-    let at = s.span.start_line().saturating_sub(1) as usize;
-    let Some(line) = lines.get(at) else { return Vis::Private };
-    let mut head = line.split(s.name).next().unwrap_or("").trim_start();
-    while let Some(rest) = head.strip_prefix("#[") {
-        head = rest.split_once(']').map_or("", |(_, after)| after).trim_start();
-    }
-    let attrs_above = lines[..at].iter().rev().map(|l| l.trim()).take_while(|l| l.starts_with("#[") || l.starts_with("///") || *l == "pub").collect::<Vec<_>>();
-    if head.starts_with("macro_rules!") {
-        // `#[macro_export]` on the line above, or on the macro's own line before `macro_rules!`.
-        let before_macro = line.split("macro_rules!").next().unwrap_or("");
-        let exported = before_macro.contains("#[macro_export") || attrs_above.iter().any(|l| l.starts_with("#[macro_export"));
-        return if exported { Vis::ExportedMacro } else { Vis::Private };
-    }
-    if head.starts_with("pub(") {
-        Vis::Crate
-    } else if head.starts_with("pub ") || attrs_above.first() == Some(&"pub") {
-        Vis::Pub
-    } else {
-        Vis::Private
-    }
 }
 
 /// Whether the file's own `use` items already bring a name `name` into scope, by whatever path: importing another
@@ -231,7 +150,7 @@ impl ImportedAt {
     }
 
     /// Reads from the index the module above `file`, when the file imports everything of it.
-    pub(super) fn with_parent_of(mut self, ws: &ridx_format::WorkspaceIndex, file: &str) -> Self {
+    pub(super) fn with_parent_of(mut self, ws: &WorkspaceIndex, file: &str) -> Self {
         if self.globs_parent {
             self.parent = ws.module_of_file(file).filter(|m| !m.is_empty()).map(|m| m.rsplit_once("::").map_or(String::new(), |(p, _)| p.to_string()));
         }
@@ -252,36 +171,64 @@ impl ImportedAt {
 
 /// The crate-relative module `s` is declared in (`""` at the crate root).
 fn module_of<'a>(s: &WorkspaceSymbol<'a>) -> &'a str {
-    let rel = s.path.strip_prefix(s.crate_name).and_then(|r| r.strip_prefix("::")).unwrap_or(s.path);
-    rel.rsplit_once("::").map_or("", |(m, _)| m)
+    item_path::to_root(s.path, s.crate_name).rsplit_once("::").map_or("", |(m, _)| m)
 }
 
-/// What `import_path` learned during one completion: the public path found per definition path, and whether a file
-/// lies in a binary only (asked once per file, not once per candidate).
+/// What `import_path` learned during one completion: the public path found per item, and whether a file lies in a
+/// binary only (asked once per file, not once per candidate).
 #[derive(Default)]
-pub(super) struct ImportCache {
+pub(super) struct ImportCache<'a> {
+    /// The crates that a path in the file typed in can start with; `None` when the index does not tell them.
+    linked: Option<LinkedCrates<'a>>,
+    /// The names of the module typed in, where the `use` goes; `None` for a file that no unit of the index has.
+    level: Option<ModuleLevel>,
+    std: Option<StdImports<'a>>,
     roots: HashMap<String, Option<String>>,
     bin_only: HashMap<String, bool>,
     crate_roots: HashMap<String, Option<PathBuf>>,
+    /// What each library exports, by the number of its reader.
+    exports: HashMap<usize, Option<Exports>>,
 }
 
-impl ImportCache {
-    fn in_bin_only(&mut self, ws: &ridx_format::WorkspaceIndex, file: &str) -> bool {
+impl<'a> ImportCache<'a> {
+    pub(super) fn for_file(ws: &'a WorkspaceIndex, file: &str, level: Option<ModuleLevel>) -> Self {
+        Self { linked: ws.crates_linked_from(file), level, ..Self::default() }
+    }
+
+    /// Whether the module typed in takes no `use` of an item `name`: it has the name for one of its own, or uses it for a
+    /// crate. After `use config::config;` the crate `config` cannot be named there any more; a macro or function hides none.
+    pub(super) fn is_name_taken(&self, name: &str, kind: DefKind) -> bool {
+        let hides_a_crate = is_type_or_module(kind) && self.linked.as_ref().is_some_and(|linked| linked.has(name));
+        hides_a_crate || self.level.as_ref().is_some_and(|level| level.has(name, kind))
+    }
+
+    /// Whether the prelude brings `s`, the item at `full`, into the module typed in.
+    fn is_in_prelude(&self, s: &WorkspaceSymbol<'_>, full: &str) -> bool {
+        // An export of the standard library has the path of the original for a signature.
+        self.level.as_ref().map_or_else(|| is_prelude_symbol(full), |level| level.has_in_prelude(full) || s.signature.is_some_and(|original| level.has_in_prelude(original)))
+    }
+
+    fn in_bin_only(&mut self, ws: &WorkspaceIndex, file: &str) -> bool {
         *self.bin_only.entry(file.to_string()).or_insert_with(|| ws.file_in_bin_only(file))
+    }
+
+    /// The shortest path by which other crates name `s`, `None` when it is not `pub` or no module exports it.
+    fn exported(&mut self, ws: &WorkspaceIndex, s: &WorkspaceSymbol<'_>) -> Option<String> {
+        // An item of a library can be told of the unit of its tests, which no crate names.
+        let is_library = |idx: &usize| ws.target_kind_at(*idx).is_none_or(|kind| kind.is_lib());
+        let idx = reader_of(ws, s).filter(is_library).or_else(|| readers_of_crate(ws, s.crate_name).find(is_library))?;
+        self.exports.entry(idx).or_insert_with(|| ws.exports(idx)).as_ref()?.path_of(&ws.readers()[idx], s.path, s.kind)
     }
 
     /// The root file of the crate of `s` as its index records it (the unit's first file), for an item in `def`: a crate
     /// can take its modules from another package's sources (`crates/core/src/lib.rs` with
     /// `#[path = "../../../src/api/mod.rs"] pub mod api;`), and the package above `def` is not its root then.
-    fn crate_root_of(&mut self, ws: &ridx_format::WorkspaceIndex, s: &WorkspaceSymbol<'_>, def: &Path) -> Option<PathBuf> {
+    fn crate_root_of(&mut self, ws: &WorkspaceIndex, s: &WorkspaceSymbol<'_>, def: &Path) -> Option<PathBuf> {
         let key = format!("{}\0{}", s.crate_name, s.unit_key.unwrap_or_default());
         self.crate_roots
             .entry(key)
             .or_insert_with(|| {
-                let mut of_crate = ws.readers().iter().filter(|r| r.crate_name() == s.crate_name).peekable();
-                let first = of_crate.peek().copied();
-                let reader = of_crate.find(|r| s.unit_key.is_some_and(|u| r.unit_key() == u)).or(first)?;
-                let root = Path::new(reader.get_file(0));
+                let root = Path::new(ws.readers()[reader_of(ws, s)?].get_file(0));
                 if root.as_os_str().is_empty() || root.extension().is_none_or(|e| e != "rs") {
                     return None;
                 }
@@ -292,6 +239,16 @@ impl ImportCache {
             })
             .clone()
     }
+}
+
+fn readers_of_crate<'a>(ws: &'a WorkspaceIndex, name: &'a str) -> impl Iterator<Item = usize> + 'a {
+    (0..).zip(ws.readers()).filter(move |(_, r)| r.crate_name() == name).map(|(idx, _)| idx)
+}
+
+/// The reader that holds `s`: that of its unit, else the first of its crate.
+fn reader_of(ws: &WorkspaceIndex, s: &WorkspaceSymbol<'_>) -> Option<usize> {
+    let of_unit = s.unit_key.and_then(|unit| readers_of_crate(ws, s.crate_name).find(|&idx| ws.readers()[idx].unit_key() == unit));
+    of_unit.or_else(|| readers_of_crate(ws, s.crate_name).next())
 }
 
 /// The byte ranges of the inline modules of `text` (`mod tests { … }`, nested ones too), braces included: what is

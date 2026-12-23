@@ -39,6 +39,8 @@ pub(super) struct Source {
     pub shifted: Vec<(Item, (u32, u32))>,
     pub modules: Vec<String>,
     pub imports: Vec<use_tree::Leaf>,
+    /// The modules and imports of the file: a path that starts with such a name does not start at a crate.
+    own_names: BTreeSet<String>,
     pub base: PathBuf,
     pub module: Vec<String>,
     pub root: PathBuf,
@@ -125,6 +127,7 @@ impl Source {
         let (items, modules) = declarations_in(&text, &tree);
         let api = expansions::read(&tree, true, ws, path);
         let routes = routes::imports(&tree);
+        let mut own_names = surface::module_names(&tree);
         let mut changed_rules = BTreeMap::new();
         if !client {
             for name in previous_surface.exports.keys().chain(api.exports.keys()) {
@@ -148,7 +151,8 @@ impl Source {
             .collect();
         let removed = difference(&previous, &items);
         let added = difference(&items, &previous);
-        let imports = use_tree::level_uses(&text, (0, text.len())).into_iter().flat_map(|(_, s)| use_tree::use_leaves(&s)).collect();
+        let imports: Vec<_> = use_tree::level_uses(&text, (0, text.len())).into_iter().flat_map(|(_, s)| use_tree::use_leaves(&s)).collect();
+        own_names.extend(imports.iter().filter(|l| l.name.as_deref() != Some(l.path.trim_start_matches("::"))).filter_map(|l| l.name.clone()));
         let krate = crate_name(ws, file, &base).unwrap_or_default();
         let externs = ws.extern_crate_names_for_file(path).unwrap_or_default().into_iter().map(str::to_owned).collect();
         let mut doc = DocumentOverlay::parse_detached(text);
@@ -168,6 +172,7 @@ impl Source {
             shifted,
             modules,
             imports,
+            own_names,
             base,
             module,
             root: root.to_owned(),
@@ -186,12 +191,17 @@ impl Source {
     }
 
     pub fn binds(&self, prefix: &str, dest: &Source, krate: &str) -> bool {
-        let mut parts = prefix.split("::");
-        let Some(first) = parts.next() else { return false };
-        if self.base != dest.base {
-            return !krate.is_empty() && first == krate && parts.eq(dest.module.iter().map(String::as_str));
+        if self.base == dest.base {
+            return self.local_module(prefix).is_some_and(|p| p == dest.module);
         }
-        self.local_module(prefix).is_some_and(|p| p == dest.module)
+        let mut parts = prefix.strip_prefix("::").unwrap_or(prefix).split("::");
+        !krate.is_empty() && self.may_start_at_a_crate(prefix) && parts.next() == Some(krate) && parts.eq(dest.module.iter().map(String::as_str))
+    }
+
+    /// Whether the crate is meant by a name of a crate at the start of `path`: `::config` always is one, `config` only
+    /// where the file has nothing else of this name.
+    pub(super) fn may_start_at_a_crate(&self, path: &str) -> bool {
+        !path.split("::").next().is_some_and(|first| self.own_names.contains(first))
     }
 
     pub(super) fn local_module(&self, prefix: &str) -> Option<Vec<String>> {

@@ -9,12 +9,12 @@
  */
 
 //! The libraries a unit was compiled against, which its recorded arguments name. They may be gone: `target/ridx_cargo`
-//! takes gigabytes and is deleted to free the disk, and a build of Mitts deletes those of the build before. rustc then
-//! reports a library missing and resolves nothing the unit takes from it, and a save published that index, with the
-//! references gone, as a success. Such a unit is Cargo's to compile, which builds its libraries first.
+//! takes gigabytes and is deleted to free the disk. rustc then reports a library missing and resolves nothing the unit
+//! takes from it, and a save published that index, with the references gone, as a success. Such a unit is Cargo's to
+//! compile, which builds its libraries first.
 
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -24,7 +24,7 @@ const GONE: &str = "libraries_gone.txt";
 
 /// Which library the unit `name`, compiled with `args` in `root`, needs and has not; `None` when all are there.
 pub(crate) fn gone(name: &str, args: &[String], root: &Path) -> Option<String> {
-    missing(args, root).map(|library| format!("'{name}' needs {}, which is gone", library.display()))
+    missing(args, root).map(|library| format!("'{name}' needs {}, which is not there", library.display()))
 }
 
 /// The first path of `args` that is not there: the file of an `--extern`, or a directory of `-L dependency=`, where
@@ -47,10 +47,10 @@ fn missing(args: &[String], root: &Path) -> Option<PathBuf> {
 }
 
 /// What rustc says of a library it looked for in vain, of the `messages` of a compile: the file of one behind those the
-/// unit names went from a directory that stayed (`missing` does not know its name), or one went since. An `extern crate`
-/// of a crate the unit was never given is an error of the text.
+/// unit names went from a directory that stayed (`missing` does not know its name), one went since, or the one there is
+/// of another build than those that use it. An `extern crate` of a crate the unit was never given is an error of the text.
 pub(crate) fn not_found(messages: &[Value]) -> Option<&str> {
-    let behind = |text: &str| text.starts_with("can't find crate for ") && text.contains("` which `");
+    let behind = |text: &str| (text.starts_with("can't find crate for ") || text.starts_with("found possibly newer version of crate ")) && text.contains("` which `");
     messages.iter().filter_map(|m| m["message"].as_str()).find(|text| behind(text) || text.starts_with("extern location for "))
 }
 
@@ -59,13 +59,45 @@ pub(super) fn is_lib(args: &[String]) -> bool {
     !args.iter().any(|a| a == "--test")
 }
 
-/// The names a library is passed under in `--extern` (crate and package name, with `-` or `_`), and its unit id.
-pub(super) fn lib_names(target_id: &str, name: &str, env: &HashMap<String, String>) -> Vec<String> {
-    let mut names = vec![target_id.to_string(), name.to_string(), name.replace('-', "_")];
-    if let Some(pkg) = env.get("CARGO_PKG_NAME") {
-        names.extend([pkg.clone(), pkg.replace('-', "_")]);
+/// The crates the unit compiled with `args` uses (`--extern`): the name it has for each, and the file of the library. A crate
+/// of the sysroot has no file.
+pub(super) fn externs(args: &[String]) -> Vec<(&str, Option<&Path>)> {
+    let mut found = Vec::new();
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        let spec = if arg == "--extern" { args.next() } else { arg.strip_prefix("--extern=") };
+        let Some(spec) = spec else { continue };
+        let (name, file) = spec.split_once('=').map_or((spec, None), |(name, file)| (name, Some(Path::new(file))));
+        // Behind its options, as in `noprelude:name`.
+        found.push((name.rsplit(':').next().unwrap_or(name), file));
     }
-    names
+    found
+}
+
+/// The file, without its extension, that the unit of the crate `name` compiled with `args` leaves for those that use it:
+/// `lib<name>` and its `-C extra-filename`. It tells the libraries of one name apart.
+pub(crate) fn file_stem(name: &str, args: &[String]) -> String {
+    let mut extra = "";
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let option = if arg == "-C" { args.next().map(String::as_str) } else { arg.strip_prefix("-C") };
+        extra = option.and_then(|option| option.strip_prefix("extra-filename=")).unwrap_or(extra);
+    }
+    format!("lib{name}{extra}")
+}
+
+/// Which library the unit `name`, compiled with `args`, takes from another check than the index's (`deps` has no record of it:
+/// it has other features, or an earlier run of Mitts named it otherwise) and has as it was before an edit: its crate is one of
+/// `recompiled`, the files of those compiled without the builder since. Only the builder makes it again.
+pub(super) fn outdated(name: &str, args: &[String], recompiled: &HashSet<String>, deps: &Path) -> Option<String> {
+    let of_crate = |file: &str| file.split('-').next().unwrap_or(file).to_string();
+    let as_before = |file: &&Path| {
+        let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) else { return false };
+        let in_index = recompiled.contains(stem) || deps.join(format!("{}.json", stem.strip_prefix("lib").unwrap_or(stem))).is_file();
+        !in_index && recompiled.iter().any(|other| of_crate(other) == of_crate(stem))
+    };
+    let library = externs(args).into_iter().filter_map(|(_, file)| file).find(as_before)?;
+    Some(format!("'{name}' needs {}, which is older than its crate", library.display()))
 }
 
 /// Sends the next run of the index in `base_out_dir` to Cargo.
@@ -109,9 +141,28 @@ mod tests {
     }
 
     #[test]
+    fn test_a_library_of_another_check_is_outdated_by_a_save_of_its_crate() {
+        let deps = tempfile::tempdir().unwrap();
+        for unit in ["base-1", "util-1", "util-9"] {
+            fs::write(deps.path().join(format!("{unit}.json")), "").unwrap();
+        }
+        let named = |recompiled: &[&str], library: &str| {
+            let recompiled = recompiled.iter().map(|file| file.to_string()).collect();
+            let args = ["rustc", "--extern", "std", "--extern", &format!("other=/deps/{library}.rmeta")].map(str::to_string);
+            outdated("app", &args, &recompiled, deps.path()).is_some()
+        };
+        assert!(named(&["libbase-1"], "libbase-2"), "with another feature");
+        assert!(!named(&["libbase-1"], "libbase-1"), "the one compiled here");
+        assert!(!named(&[], "libbase-1") && !named(&[], "libbase-2"), "none was compiled here");
+        assert!(!named(&["libutil-1"], "libutil-9"), "another crate of the index with that name");
+        assert!(!named(&["libbase-1"], "libbase_more-2") && !named(&["libbase_more-1"], "libbase-2"));
+    }
+
+    #[test]
     fn test_rustc_tells_a_library_it_did_not_find() {
         let told = |text: &str| not_found(&[serde_json::json!({ "message": "mismatched types" }), serde_json::json!({ "message": text })]).is_some();
         assert!(told("can't find crate for `base` which `mid` depends on"));
+        assert!(told("found possibly newer version of crate `base` which `mid` depends on"));
         assert!(told("extern location for mid does not exist: /w/out/libmid.rmeta"));
         assert!(!told("can't find crate for `typo`") && !told("cannot find function `base` in crate `mid`"));
     }

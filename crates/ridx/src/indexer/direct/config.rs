@@ -185,10 +185,13 @@ pub struct Untracked {
 /// Cargo (10 to 15 s), and Cargo left it out again.
 pub fn untracked_rs_files(crate_dir: &Path, tracked: &HashSet<String>, manifest_mtime: SystemTime, known_before: Option<&HashSet<String>>) -> Untracked {
     let mut files = vec![crate_dir.join("build.rs")];
-    for sub in ["src", "tests", "benches", "examples"] {
-        files.extend(rs_files_under(&crate_dir.join(sub), |_| true));
-    }
+    files.extend(rs_files_of(crate_dir));
     classify(files, Some(crate_dir), tracked, manifest_mtime, known_before)
+}
+
+/// The `.rs` files in the directories of the package in `crate_dir` where Cargo looks for targets.
+pub(super) fn rs_files_of(crate_dir: &Path) -> Vec<PathBuf> {
+    ["src", "tests", "benches", "examples"].iter().flat_map(|sub| rs_files_under(&crate_dir.join(sub), |_| true)).collect()
 }
 
 /// Of `files`, the untracked ones, as [`untracked_rs_files`] tells them (relative paths of `crate_dir` count as

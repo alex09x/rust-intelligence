@@ -45,7 +45,7 @@ impl<'a> Receiver<'a> {
             }
             receiver.arguments = arguments.into();
         }
-        if !receiver.name.split("::").all(plain) {
+        if !receiver.name.strip_prefix("::").unwrap_or(receiver.name).split("::").all(plain) {
             return None;
         }
         let start = t.range(seg).start;

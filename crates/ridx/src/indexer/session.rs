@@ -91,8 +91,7 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
     let (new_tests, unresolved) = super::session_units::new_test_units(&variant.join(".deps"), root, &unowned);
     units.extend(new_tests);
     if let Some(why) = units.iter().find_map(|u| libraries::gone(&u.name, &u.args, root)) {
-        libraries::ask_for_cargo(&base, &why);
-        return Err(LIBRARIES_GONE.into());
+        return Err(libraries_gone(&base, &manifest, &why));
     }
     let ctx = Ctx { driver, root, variant: &variant, list_file: &list_file, deps: session_dir.join("direct/deps"), incr: root.join("target/ridx-direct/incremental"), turn };
     fs::create_dir_all(&ctx.deps).and_then(|_| fs::create_dir_all(&ctx.incr)).map_err(|e| format!("direct directory: {e}"))?;
@@ -170,8 +169,7 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
         }
     }
     if let Some(why) = libraries::not_found(&report.messages) {
-        libraries::ask_for_cargo(&base, why);
-        return Err(LIBRARIES_GONE.into());
+        return Err(libraries_gone(&base, &manifest, why));
     }
     report.unheld = sources.difference(&held).cloned().collect();
     report.unresolved = unresolved.into_iter().collect();
@@ -191,6 +189,17 @@ pub const BUSY: &str = "the published index is being rebuilt";
 /// The error of a session whose crates were compiled against libraries that are gone. The next run of `ridx index`
 /// builds them again.
 pub const LIBRARIES_GONE: &str = "libraries the index was compiled against are gone, and `ridx index` has not built them again";
+
+/// The error of a session that found libraries gone (`why`), and the next run sent to Cargo for them. When the index in
+/// `base` was published again since the session took `manifest`, they went with the one before, and the new one has its
+/// own.
+fn libraries_gone(base: &Path, manifest: &[u8], why: &str) -> String {
+    if fs::read(base.join("ridx_manifest.json")).is_ok_and(|now| now != manifest) {
+        return BUSY.into();
+    }
+    libraries::ask_for_cargo(base, why);
+    LIBRARIES_GONE.into()
+}
 
 struct Ctx<'a> {
     driver: &'a Path,
@@ -330,7 +339,7 @@ fn compile(ctx: &Ctx, unit: &super::session_units::Unit, args: &[String]) -> Res
 /// Puts every file of `from` into `to`, never its subdirectories: a shard as a link (they are large and only ever
 /// replaced, never written in place), anything else as a copy, since the driver rewrites sidecars in place and a
 /// link would carry that into the published index.
-fn link_files(from: &Path, to: &Path) -> Result<(), String> {
+pub(super) fn link_files(from: &Path, to: &Path) -> Result<(), String> {
     for entry in fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?.flatten() {
         let path = entry.path();
         if path.is_file() {

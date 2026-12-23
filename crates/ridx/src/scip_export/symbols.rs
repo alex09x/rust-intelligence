@@ -12,7 +12,7 @@
 //! `rust-intelligence cargo app 0.1.0 app/a/Shape#area().`, a method of a trait's implementation
 //! `app/impl#[Shape][Area]area().`. A raw identifier keeps its `r#`: readers compare the name with the source text.
 
-use ridx_format::DefKind;
+use ridx_format::{item_path, DefKind};
 use scip::types::symbol_information::Kind;
 use std::collections::HashMap;
 
@@ -94,8 +94,10 @@ pub(super) struct Package {
     pub version: String,
 }
 
-/// The symbol of `path` in crate `krate` of `package`; `kind_of` gives the kind of the item a prefix of the path names.
+/// The symbol of `path` in crate `krate` of `package`; `kind_of` gives the kind of the item at a path from the root of the
+/// crate.
 pub(super) fn symbol(package: &Package, krate: &str, path: &str, kind: DefKind, kind_of: impl Fn(&str) -> Option<DefKind>) -> String {
+    let path = item_path::to_root(path, krate);
     let or_dot = |s: &str| if s.is_empty() { ".".to_string() } else { s.replace(' ', "  ") };
     let mut out = format!("{SCHEME} cargo {} {} {}/", or_dot(&package.name), or_dot(&package.version), escaped(krate));
     let parts = segments(path);
@@ -191,7 +193,7 @@ mod tests {
         let kinds = |p: &str| match p {
             "a" => Some(DefKind::Mod),
             "a::Shape" => Some(DefKind::Enum),
-            "outer" => Some(DefKind::Fn),
+            "outer" | "my_app" => Some(DefKind::Fn),
             _ => None,
         };
         let s = |path: &str, kind| symbol(&package, "my_app", path, kind, kinds).strip_prefix("rust-intelligence cargo my-app 0.1.0 my_app/").unwrap().to_string();
@@ -206,6 +208,9 @@ mod tests {
         assert_eq!(s("a::r#type", DefKind::Fn), "a/`r#type`().");
         assert_eq!(s("r#mod::f", DefKind::Fn), "`r#mod`/f().");
         assert_eq!(s("", DefKind::Mod), "");
+        // What starts with the name of the crate is complete: the `f` at the root, and an item named like the crate.
+        assert_eq!((s("my_app", DefKind::Mod), s("my_app::f", DefKind::Fn)), (String::new(), "f().".to_string()));
+        assert_eq!((s("my_app::my_app", DefKind::Fn), s("my_app::my_app::f", DefKind::Fn)), ("my_app().".to_string(), "my_app().f().".to_string()));
     }
 
     #[test]

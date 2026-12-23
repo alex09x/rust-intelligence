@@ -8,13 +8,8 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! Spellings of a qualified item path (`<Type as Trait>::name`) in other crates.
-//!
-//! The crate that defines an item writes the paths of its own types and traits relative to its
-//! root (`<stats::Stats as core::clone::Clone>::clone`); a crate that uses the item writes them
-//! from its own root, with the defining crate in front (`<grep_printer::stats::Stats as
-//! core::clone::Clone>::clone`). References are indexed by the user's spelling, so a lookup by
-//! the defining crate's spelling alone misses every call from another crate.
+//! The parts of a qualified item path: the type and the trait of `<Type as Trait>::name`, the trait of
+//! `module::<impl Trait for Type>::name`, and the crate the item is in.
 
 /// The index of the `>` that closes the `<` the string starts with, and of the ` as ` between the
 /// type and the trait, both at the nesting depth of that first `<`.
@@ -142,143 +137,18 @@ pub(crate) fn extract_root_crate(path: &str) -> &str {
     seg.split(['<', '>', ' ']).next().unwrap_or(seg)
 }
 
-/// A component that a crate can prefix: a path, not `&T`, `[T]`, `(A, B)` or `dyn`.
-fn is_path(component: &str) -> bool {
-    component.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && !component.starts_with("dyn ")
-}
-
-/// The spellings of the qualified `path` as a crate named `krate` that depends on the defining
-/// crate writes it: the type, the trait, or both prefixed with `krate::`. Empty for a path that
-/// is not of the form `<Type as Trait>::name`.
-pub(super) fn consumer_spellings(path: &str, krate: &str) -> Vec<String> {
-    let Some((sep, close)) = split_qualified(path) else {
-        return Vec::new();
-    };
-    let (ty, tr, tail) = (&path[1..sep], &path[sep + 4..close], &path[close..]);
-    let prefixed = |c: &str| {
-        if is_path(c) {
-            format!("{krate}::{c}")
-        } else {
-            c.to_string()
-        }
-    };
-    let mut out = Vec::new();
-    for (t, r) in [(prefixed(ty), tr.to_string()), (ty.to_string(), prefixed(tr)), (prefixed(ty), prefixed(tr))] {
-        let spelled = format!("<{t} as {r}{tail}");
-        if spelled != path && !out.contains(&spelled) {
-            out.push(spelled);
-        }
-    }
-    if let Some((outer, inner_rest)) = ty.split_once('<') {
-        if let Some(inner) = inner_rest.strip_suffix('>') {
-            if is_path(inner) && !inner.starts_with(&format!("{krate}::")) {
-                let ty_inner = format!("{outer}<{krate}::{inner}>");
-                for r in [tr.to_string(), prefixed(tr)] {
-                    let spelled = format!("<{ty_inner} as {r}{tail}");
-                    if spelled != path && !out.contains(&spelled) {
-                        out.push(spelled);
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Consumer crate spellings for `[module::]<impl Type>::tail` and `[module::]<impl Trait for Type>::tail`.
-pub(super) fn impl_consumer_spellings(path: &str, krate: &str) -> Vec<String> {
-    let Some(idx) = path.find("<impl ") else {
-        return Vec::new();
-    };
-    if idx > 0 && !path[..idx].ends_with("::") {
-        return Vec::new();
-    }
-    let mod_prefix = &path[..idx];
-    let rest = &path[idx..];
-    let bytes = rest.as_bytes();
-    let (mut depth, mut for_pos, mut close) = (0usize, None, None);
-    for (i, &b) in bytes.iter().enumerate() {
-        match b {
-            b'<' => depth += 1,
-            b'>' if i > 0 && bytes[i - 1] == b'-' => {}
-            b'>' => {
-                depth -= 1;
-                if depth == 0 {
-                    close = Some(i);
-                    break;
-                }
-            }
-            b' ' if depth == 1 && for_pos.is_none() && rest[i..].starts_with(" for ") => for_pos = Some(i),
-            _ => {}
-        }
-    }
-    let Some(cl) = close else {
-        return Vec::new();
-    };
-    let tail = &rest[cl..];
-    let pref_mod = if mod_prefix.is_empty() || mod_prefix.starts_with(&format!("{krate}::")) { mod_prefix.to_string() } else { format!("{krate}::{mod_prefix}") };
-    let pref_comp = |c: &str| {
-        if is_path(c) && !c.starts_with(&format!("{krate}::")) && !matches!(extract_root_crate(c), "core" | "alloc" | "std") {
-            format!("{krate}::{c}")
-        } else {
-            c.to_string()
-        }
-    };
-    let mut out = Vec::new();
-    if let Some(fp) = for_pos {
-        let (tr, ty) = (rest[6..fp].trim(), rest[fp + 5..cl].trim());
-        for (r, t) in [(pref_comp(tr), ty.to_string()), (tr.to_string(), pref_comp(ty)), (pref_comp(tr), pref_comp(ty))] {
-            let spelled = format!("{pref_mod}<impl {r} for {t}{tail}");
-            if spelled != path && !out.contains(&spelled) {
-                out.push(spelled);
-            }
-        }
-    } else {
-        let ty = rest[6..cl].trim();
-        let spelled = format!("{pref_mod}<impl {}{tail}", pref_comp(ty));
-        if spelled != path {
-            out.push(spelled);
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
-    use super::consumer_spellings;
-
-    #[test]
-    fn the_type_the_trait_or_both_get_the_crate_in_front() {
-        assert_eq!(
-            consumer_spellings("<stats::Stats as sink::Sink>::clone", "grep_printer"),
-            vec![
-                "<grep_printer::stats::Stats as sink::Sink>::clone",
-                "<stats::Stats as grep_printer::sink::Sink>::clone",
-                "<grep_printer::stats::Stats as grep_printer::sink::Sink>::clone",
-            ]
-        );
-    }
+    use super::{extract_impl_trait, extract_root_crate, split_qualified_parts};
 
     #[test]
     fn nested_generics_and_arrows_do_not_end_the_type_early() {
-        let v = consumer_spellings("<Take<St> as futures_core::FusedStream>::is_terminated", "tokio_stream");
-        assert_eq!(v[0], "<tokio_stream::Take<St> as futures_core::FusedStream>::is_terminated");
-        let f = consumer_spellings("<Box<dyn Fn() -> u8> as Tr>::call", "k");
-        assert_eq!(f[0], "<k::Box<dyn Fn() -> u8> as Tr>::call");
-    }
-
-    #[test]
-    fn a_reference_or_slice_type_is_not_prefixed_and_other_paths_have_no_spelling() {
-        let v = consumer_spellings("<&'a str as Tr>::f", "k");
-        assert_eq!(v, vec!["<&'a str as k::Tr>::f"]);
-        assert!(consumer_spellings("stats::Stats::clone", "k").is_empty());
-        assert!(consumer_spellings("sys::<impl Tr for S>::f", "k").is_empty());
-        assert!(consumer_spellings("<S as Tr", "k").is_empty());
+        assert_eq!(split_qualified_parts("<Box<dyn Fn() -> u8> as Tr<U>>::call"), Some(("Box<dyn Fn() -> u8>", "Tr<U>", "::call")));
+        assert_eq!(split_qualified_parts("<S as Tr"), None);
     }
 
     #[test]
     fn extract_root_crate_respects_coherence_hierarchy() {
-        use super::extract_root_crate;
         assert_eq!(extract_root_crate("<T as alloc::string::ToString>::to_string"), "alloc");
         assert_eq!(extract_root_crate("<alloc::string::String as core::ops::Deref>::deref"), "alloc");
         assert_eq!(extract_root_crate("<&[u8] as std::io::Write>::write_all"), "std");
@@ -288,13 +158,8 @@ mod tests {
     }
 
     #[test]
-    fn extract_impl_trait_and_impl_consumer_spellings() {
-        use super::{extract_impl_trait, impl_consumer_spellings};
+    fn only_the_impl_of_a_trait_names_one() {
         assert_eq!(extract_impl_trait("fmt_mod::<impl fmt_mod::Encoder for &mut core::fmt::Formatter<'a>>::EncodeMap"), Some("fmt_mod::Encoder"));
         assert_eq!(extract_impl_trait("ast::expr_ext::<impl ast::generated::nodes::BinExpr>::rhs"), None);
-        assert_eq!(
-            impl_consumer_spellings("ast::expr_ext::<impl ast::generated::nodes::BinExpr>::rhs", "syntax"),
-            vec!["syntax::ast::expr_ext::<impl syntax::ast::generated::nodes::BinExpr>::rhs"]
-        );
     }
 }

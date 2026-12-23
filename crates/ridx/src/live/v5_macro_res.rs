@@ -120,7 +120,7 @@ fn mod_gid_from_crate_path(db: &RidxV5ItemDb<'_>, r_idx: usize, module_path: &st
     if rel.is_empty() {
         return db.crate_root_gid(r_idx);
     }
-    let found = db.find_def_in_reader_by_path(r_idx, rel);
+    let found = db.find_def_in_reader_by_path(r_idx, &db.ws.readers()[r_idx].from_root(rel));
     if found.is_some() {
         found
     } else {

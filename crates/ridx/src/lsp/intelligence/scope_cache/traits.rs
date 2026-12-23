@@ -272,7 +272,7 @@ fn expand_glob_traits_uncached(ws: &WorkspaceIndex, prefix: &str, importer_crate
                 continue;
             }
             let raw = candidate_reader.get_str(def.path_offset());
-            let full = if raw.starts_with(&format!("{crate_name}::")) { raw.to_string() } else { format!("{crate_name}::{raw}") };
+            let full = ridx_format::item_path::full(raw, crate_name);
             let in_module = |p: &str| p.strip_prefix(&prefix_colon).is_some_and(|rest| !rest.contains("::") || rest.ends_with("::*") && !rest[..rest.len() - 3].contains("::"));
             if !(in_module(raw) || in_module(&full)) {
                 continue;
@@ -287,15 +287,13 @@ fn expand_glob_traits_uncached(ws: &WorkspaceIndex, prefix: &str, importer_crate
             if target.is_empty() || !use_item_is_pub(ws, candidate_reader.get_file(def.span().file_id()), def.span().start_line()) {
                 continue;
             }
+            let target = candidate_reader.complete(target.trim_end_matches("::*"));
             if name == "*" {
-                // A crate-relative module (`schedule::condition`) is in the crate that re-exports it.
-                let module = target.trim_end_matches("::*");
-                let first = module.split("::").next().unwrap_or(module);
-                nested.push(if ws.has_crate(first) { module.to_string() } else { format!("{crate_name}::{module}") });
-            } else if let Some(t) = ws.find_definition_by_path(target).filter(|d| d.kind == DefKind::Trait) {
+                nested.push(target.into_owned());
+            } else if let Some(t) = ws.find_definition_by_path(&target).filter(|d| d.kind == DefKind::Trait) {
                 set.insert(name.to_string());
                 set.insert(t.path.to_string());
-                set.insert(target.to_string());
+                set.insert(target.into_owned());
             }
         }
     }
@@ -319,9 +317,9 @@ pub fn collect_file_referenced_traits(ws: &WorkspaceIndex, file_path: &str) -> H
             // Glob imports, also inside a group (`use bevy::{prelude::*, ..}`), are the file's `*` use items.
             for def in reader.definitions().iter().filter(|d| d.span().file_id() == fid && DefKind::from(d.kind) == DefKind::Use) {
                 if reader.get_str(def.name_offset()) == "*" {
-                    let target = reader.get_str(def.sig_offset()).trim_end_matches("::*").to_string();
+                    let target = reader.get_str(def.sig_offset()).trim_end_matches("::*");
                     if !target.is_empty() {
-                        expand_glob_traits(ws, &target, reader.crate_name(), &mut set, 0);
+                        expand_glob_traits(ws, &reader.complete(target), reader.crate_name(), &mut set, 0);
                     }
                 }
             }

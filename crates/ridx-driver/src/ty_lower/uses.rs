@@ -22,7 +22,7 @@ use rustc_middle::ty::{self, FloatTy, IntTy, TyCtxt, UintTy};
 use rustc_span::def_id::{CrateNum, DefId, LocalDefId, CRATE_DEF_ID, LOCAL_CRATE};
 use rustc_span::edition::Edition;
 use rustc_span::hygiene::{AstPass, ExpnKind};
-use rustc_span::symbol::{kw, sym};
+use rustc_span::symbol::{kw, sym, Ident};
 
 use super::fields::def_visibility;
 use super::TcxTypeLowerer;
@@ -59,6 +59,21 @@ fn map_prim_ty(prim: hir::PrimTy) -> UsePrimTy {
         hir::PrimTy::Float(FloatTy::F32) => UsePrimTy::F32,
         hir::PrimTy::Float(FloatTy::F64) => UsePrimTy::F64,
         hir::PrimTy::Float(FloatTy::F128) => UsePrimTy::F128,
+    }
+}
+
+/// The last name before the braces that the import `id` of the `use` item `item` is written in: `fmt` for the `self` of
+/// `use std::fmt::{self, Display};`, which brings in `fmt`.
+fn group_of(item: &hir::Item<'_>, id: LocalDefId) -> Option<Ident> {
+    fn search(tree: &hir::UseTree<'_>, id: LocalDefId, outer: Option<Ident>) -> Option<Ident> {
+        let hir::UseKind::Nested { items } = tree.kind else { return None };
+        let name = tree.prefix.segments.last().map(|s| s.ident).or(outer);
+        items.iter().find_map(|(child, _, child_id)| if *child_id == id { name } else { search(child, id, name) })
+    }
+    if let hir::ItemKind::Use(tree) = &item.kind {
+        search(tree, id, None)
+    } else {
+        None
     }
 }
 
@@ -214,6 +229,7 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
                             });
                         }
                         hir::UseKind::Single(ident) => {
+                            let ident = if ident.name == kw::SelfLower { group_of(item, local_did).unwrap_or(ident) } else { ident };
                             if ident.name == kw::Underscore {
                                 flags |= USE_FLAG_UNDERSCORE;
                             }

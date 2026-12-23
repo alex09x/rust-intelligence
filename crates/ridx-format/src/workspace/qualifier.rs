@@ -18,15 +18,17 @@
 //! 6. Fallback: single unique workspace match.
 
 use super::prelude::prelude_candidate_paths;
+use super::root_items::is_type_or_module;
 use super::WorkspaceIndex;
 use crate::format::{DefEntry, DefKind, ItemVis, UseOwner};
+use crate::item_path;
 use crate::reader::ResolvedDefinition;
 
 impl WorkspaceIndex {
     // rustc flattens public reexports in the module's use table. An item
     // exported through several globs need not have a definition at module::name.
     fn glob_export(&self, from: usize, import: u32, module: &str, name: &str) -> Option<ResolvedDefinition<'_>> {
-        let (krate, path) = module.split_once("::").unwrap_or((module, ""));
+        let krate = module.split("::").next().unwrap_or(module);
         let modules = self.readers_for_crate_fast(krate);
         // A crate name alone cannot select between versions or build targets.
         let source = &self.readers[from];
@@ -41,38 +43,32 @@ impl WorkspaceIndex {
                 continue;
             }
             let reader = &self.readers[idx];
-            let owner = if path.is_empty() {
+            let owner = if module == krate {
                 UseOwner::CrateRoot
             } else {
-                let Some(id) = reader.definition_index_by_path(path) else { continue };
+                let Some(id) = reader.definition_index_by_path(&reader.recorded(module)) else { continue };
                 UseOwner::Def(id)
             };
             let Some(binding) = reader.use_by_name(owner, name).filter(|u| u.vis == ItemVis::Public) else { continue };
-            let Some(target) = binding.type_def.and_then(|id| reader.ty_arena().def(id)) else { continue };
-            if let Some(local) = target.local_def_idx {
-                return self.resolve_file_item(idx, reader.definitions().get(local as usize)?, None);
-            }
-            if let Some(unit) = target.extern_unit {
-                for &other in self.readers_for_unit_fast(unit).iter() {
-                    let dest = &self.readers[other];
-                    let relative = target.path.strip_prefix(dest.crate_name()).and_then(|s| s.strip_prefix("::")).unwrap_or(target.path);
-                    if let Some(def) = dest.find_definition_by_path(relative) {
-                        return self.resolve_file_item(other, def, None);
-                    }
-                }
+            if let Some(def) = binding.type_def.and_then(|target| self.use_target(idx, target)) {
+                return is_type_or_module(def.kind).then_some(def);
             }
         }
         None
+    }
+
+    /// What the path `rest` names inside the module or type `def`.
+    pub(super) fn item_inside(&self, def: &ResolvedDefinition<'_>, rest: &str) -> Option<ResolvedDefinition<'_>> {
+        let krate = def.reader_idx.map_or("", |i| self.readers[i].crate_name());
+        let within = if krate.is_empty() { std::borrow::Cow::Borrowed(def.path) } else { item_path::full(def.path, krate) };
+        self.find_definition_by_path(&format!("{within}::{rest}"))
     }
 
     fn resolve_file_item<'a>(&'a self, idx: usize, def: &'a DefEntry, rest_opt: Option<&str>) -> Option<ResolvedDefinition<'a>> {
         let kind = DefKind::from(def.kind);
         if kind == DefKind::Use {
             let resolved = self.make_resolved_definition(idx, def);
-            let target_opt = resolved
-                .signature
-                .and_then(|sig| self.find_definition_by_path(sig))
-                .or_else(|| self.find_indexed_definition_at(resolved.file, resolved.start_line, resolved.start_col));
+            let target_opt = self.imported(&resolved, 0).or_else(|| self.find_indexed_definition_at(resolved.file, resolved.start_line, resolved.start_col));
             if let Some(target) = target_opt {
                 if target.kind == DefKind::Use
                     || target.kind == DefKind::Local
@@ -81,7 +77,7 @@ impl WorkspaceIndex {
                     return None;
                 }
                 if let Some(rest) = rest_opt {
-                    return self.find_definition_by_path(&format!("{}::{rest}", target.path));
+                    return self.item_inside(&target, rest);
                 } else {
                     return Some(target);
                 }
@@ -90,7 +86,7 @@ impl WorkspaceIndex {
         } else if matches!(kind, DefKind::Mod | DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::TyAlias) {
             let local_def = self.make_resolved_definition(idx, def);
             if let Some(rest) = rest_opt {
-                return self.find_definition_by_path(&format!("{}::{rest}", local_def.path));
+                return self.item_inside(&local_def, rest);
             } else {
                 return Some(local_def);
             }
@@ -103,13 +99,11 @@ impl WorkspaceIndex {
     pub(super) fn module_seen_from<'a>(&'a self, file: &str, path: &str) -> Option<ResolvedDefinition<'a>> {
         let own = self.reader_index_for_file(file).and_then(|idx| {
             let reader = &self.readers[idx];
-            let is_root = path == reader.crate_name();
-            let def = reader.find_definition_by_path(if is_root { "" } else { path }).filter(|d| DefKind::from(d.kind) == DefKind::Mod)?;
-            let mut module = self.make_resolved_definition(idx, def);
-            if is_root {
-                (module.name, module.path) = (reader.crate_name(), reader.crate_name());
+            if path == reader.crate_name() {
+                return self.crate_root(idx);
             }
-            Some(module)
+            let def = reader.find_definition_by_path(&reader.recorded(path)).filter(|d| DefKind::from(d.kind) == DefKind::Mod)?;
+            Some(self.make_resolved_definition(idx, def))
         });
         own.or_else(|| self.find_definition_by_path(path))
     }
@@ -120,13 +114,24 @@ impl WorkspaceIndex {
             return None;
         }
 
+        // `::config` starts at a crate, whatever `config` is in the file.
+        if let Some(path) = qual.strip_prefix("::") {
+            let (name, rest) = path.split_once("::").map_or((path, None), |(name, rest)| (name, Some(rest)));
+            return match (self.crate_at_path_start(file, &format!("::{name}")), rest) {
+                (Some(krate), None) => self.crate_root(krate),
+                (Some(krate), Some(rest)) => self.item_through_uses(krate, rest).or_else(|| self.find_definition_by_path(path)),
+                (None, _) => self.find_definition_by_path(path),
+            };
+        }
+
         if qual == "crate" {
             return self.module_seen_from(file, self.crate_name_for_file(file)?);
         }
 
         if let Some(rest) = qual.strip_prefix("crate::") {
             let cname = self.crate_name_for_file(file)?;
-            return self.find_definition_by_path(&format!("{cname}::{rest}"));
+            let found = self.find_definition_by_path(&format!("{cname}::{rest}"));
+            return found.or_else(|| self.item_through_uses(self.reader_index_for_file(file)?, rest));
         }
 
         // Handle `super::` qualifiers by navigating up from the file's module path
@@ -158,8 +163,10 @@ impl WorkspaceIndex {
             .or_else(|| reader_indices.first().copied().or_else(|| self.candidate_reader_indices_for_file(file).into_iter().next()));
         let mod_path_opt = crate_idx.and_then(|idx| self.module_path_for_reader(idx, file));
 
-        let is_sysroot = !explicit_self && matches!(first_seg, "core" | "alloc" | "std");
-        let is_dep_crate = !explicit_self && !is_sysroot && self.has_crate(first_seg);
+        // The crate that the file's crate links under this name: `core_base = { package = "base" }` has another in the index.
+        let linked = crate_idx.and_then(|idx| self.linked_crate(idx, first_seg));
+        let is_linked = || linked.is_some() || crate_idx.map_or_else(|| self.has_crate(first_seg), |idx| self.sees_crate(idx, first_seg));
+        let is_crate = !explicit_self && (matches!(first_seg, "core" | "alloc" | "std") || is_linked());
 
         // 1. File scope: check definitions and imports declared directly in `file` across matching readers
         let mut seen_globs = std::collections::HashSet::new();
@@ -168,15 +175,15 @@ impl WorkspaceIndex {
             if let Some(fid) = self.target_file_id_for_reader(idx, file) {
                 let target_file = reader.get_file(fid);
                 // Fast path: check if local item exists with path `<mod_path>::<first_seg>`
-                if !is_sysroot && !is_dep_crate {
-                    if let Some(ref mod_path) = mod_path_opt {
-                        let fast_target = format!("{mod_path}::{first_seg}");
-                        if let Some(def) = reader.find_definition_by_path(&fast_target) {
-                            let span = def.span();
-                            if span.file_id == fid {
-                                if let Some(res) = self.resolve_file_item(idx, def, rest_opt) {
-                                    return Some(res);
-                                }
+                if let Some(ref mod_path) = mod_path_opt {
+                    let fast_target = format!("{mod_path}::{first_seg}");
+                    if let Some(def) = reader.find_definition_by_path(&reader.recorded(&fast_target)) {
+                        // An import of a crate's name hides the crate when it is a module or type (`use config::config;`),
+                        // not when it is a macro or function (`use anyhow::anyhow;`).
+                        let hides_crate = || self.resolve_file_item(idx, def, None).is_some_and(|d| is_type_or_module(d.kind) && !self.is_crate_root(&d));
+                        if def.span().file_id == fid && (!is_crate || hides_crate()) {
+                            if let Some(res) = self.resolve_file_item(idx, def, rest_opt) {
+                                return Some(res);
                             }
                         }
                     }
@@ -186,7 +193,7 @@ impl WorkspaceIndex {
                 let file_defs = self.unit_match.defs_in_file_up_to(idx, fid, u32::MAX);
                 for def in file_defs.iter().filter_map(|&(_, _, di)| defs.get(di as usize)) {
                     if reader.get_str(def.name_offset()) == first_seg {
-                        if (is_sysroot || is_dep_crate) && DefKind::from(def.kind) == DefKind::Use {
+                        if is_crate && DefKind::from(def.kind) == DefKind::Use {
                             continue;
                         }
                         if let Some(res) = self.resolve_file_item(idx, def, rest_opt) {
@@ -196,7 +203,7 @@ impl WorkspaceIndex {
                 }
 
                 // Glob imports declared in `file`: `use X::*` (and `use super::*`)
-                if !is_sysroot && !is_dep_crate {
+                if !is_crate {
                     let cname = reader.crate_name();
                     for &(_, _, di) in file_defs {
                         let Some(def) = defs.get(di as usize) else { continue };
@@ -242,18 +249,17 @@ impl WorkspaceIndex {
                                     }
                                 } else if let Some(rest) = raw_target.strip_prefix("crate::") {
                                     format!("{cname}::{rest}")
-                                } else {
+                                } else if raw_target.is_empty() {
                                     raw_target
+                                } else {
+                                    reader.complete(&raw_target).into_owned()
                                 };
 
                                 if !glob_target.is_empty() && seen_globs.insert(glob_target.clone()) {
                                     let probe = format!("{glob_target}::{first_seg}");
                                     if let Some(mut found) = self.glob_export(idx, di, &glob_target, first_seg).or_else(|| self.find_definition_by_path(&probe)) {
                                         if found.kind == DefKind::Use {
-                                            let target = found
-                                                .signature
-                                                .and_then(|sig| self.find_definition_by_path(sig))
-                                                .or_else(|| self.find_indexed_definition_at(found.file, found.start_line, found.start_col));
+                                            let target = self.imported(&found, 0).or_else(|| self.find_indexed_definition_at(found.file, found.start_line, found.start_col));
                                             if let Some(target) = target {
                                                 if target.kind != DefKind::Local && target.kind != DefKind::Use {
                                                     found = target;
@@ -265,7 +271,7 @@ impl WorkspaceIndex {
                                             }
                                         }
                                         if let Some(rest) = rest_opt {
-                                            if let Some(sub) = self.find_definition_by_path(&format!("{}::{rest}", found.path)) {
+                                            if let Some(sub) = self.item_inside(&found, rest) {
                                                 return Some(sub);
                                             }
                                         } else {
@@ -284,7 +290,7 @@ impl WorkspaceIndex {
         if let Some(idx) = crate_idx {
             let cname = self.readers[idx].crate_name();
 
-            if !is_sysroot && !is_dep_crate {
+            if !is_crate {
                 // Try enclosing module
                 if let Some(ref mod_path) = mod_path_opt {
                     if let Some(def) = self.find_definition_by_path(&format!("{mod_path}::{qual_trimmed}")) {
@@ -316,11 +322,13 @@ impl WorkspaceIndex {
             }
         }
 
-        // 4. External dependencies: check if `first_seg` is a loaded dependency crate (not sysroot)
-        if self.has_crate(first_seg) && first_seg != "core" && first_seg != "alloc" && first_seg != "std" {
+        // 4. External dependencies: the linked crate, else a crate of that name (not sysroot)
+        if (linked.is_some() || self.has_crate(first_seg)) && !matches!(first_seg, "core" | "alloc" | "std") {
             let rest = rest_opt?;
-            if let Some(def) = self.find_definition_by_path(&format!("{first_seg}::{rest}")) {
-                return Some(def);
+            let krate = linked.map_or(first_seg, |idx| self.readers[idx].crate_name());
+            let found = self.find_definition_by_path(&format!("{krate}::{rest}")).or_else(|| self.item_through_uses(linked?, rest));
+            if found.is_some() {
+                return found;
             }
         }
 
@@ -341,9 +349,7 @@ impl WorkspaceIndex {
             if is_inaccessible {
                 continue;
             }
-            let prefix = format!("{}::", reader.crate_name());
-            let sub = qual_trimmed.strip_prefix(&prefix).unwrap_or(qual_trimmed);
-            if let Some(def) = reader.find_definition_by_path(qual_trimmed).or_else(|| reader.find_definition_by_path(sub)) {
+            if let Some(def) = reader.find_definition_by_path(qual_trimmed).or_else(|| reader.find_definition_by_path(&reader.recorded(qual_trimmed))) {
                 if DefKind::from(def.kind) == DefKind::Use {
                     continue;
                 }

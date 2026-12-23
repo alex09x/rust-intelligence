@@ -59,17 +59,9 @@ impl Unit {
         !self.args.iter().any(|a| a == "--test") && crate_types(&self.args).iter().all(|t| matches!(t.as_str(), "lib" | "rlib" | "dylib" | "proc-macro"))
     }
 
-    /// The name of the metadata file it writes, without extension: `lib<crate>` and its `-C extra-filename`.
+    /// The name of the metadata file it writes, without extension.
     pub(super) fn artifact_stem(&self) -> String {
-        let mut extra = "";
-        let mut args = self.args.iter();
-        while let Some(a) = args.next() {
-            let opt = if a == "-C" { args.next().map(String::as_str) } else { a.strip_prefix("-C") };
-            if let Some(e) = opt.and_then(|o| o.strip_prefix("extra-filename=")) {
-                extra = e;
-            }
-        }
-        format!("lib{}{extra}", self.name)
+        super::direct::libraries::file_stem(&self.name, &self.args)
     }
 
     /// Its `--extern` arguments: the name it binds (as `rewrite_extern_arg` reads it), the stem of the file bound, and

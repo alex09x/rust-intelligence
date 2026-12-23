@@ -41,7 +41,7 @@ fn read_mod_source(ws: &WorkspaceIndex, crate_name: &str, mod_path: &str) -> Opt
         let rel_candidates = if mod_path == crate_name {
             vec!["lib.rs".to_string()]
         } else {
-            let local_m = mod_path.strip_prefix(&format!("{crate_name}::")).unwrap_or(mod_path).replace("::", "/");
+            let local_m = item_path::to_root(mod_path, crate_name).replace("::", "/");
             vec![format!("{local_m}/mod.rs"), format!("{local_m}.rs")]
         };
         for sr in &src_roots {
@@ -67,7 +67,7 @@ pub(super) fn collect_enum_valid_mod_paths(ws: &WorkspaceIndex, cache: &RenameWo
         return mod_paths;
     }
     let clean = strip_generics(def.path);
-    let full_def = if clean.starts_with(&format!("{def_crate}::")) { clean.to_string() } else { format!("{def_crate}::{clean}") };
+    let full_def = item_path::full(clean, def_crate);
     let Some((orig_mod, _)) = full_def.rsplit_once("::") else { return mod_paths };
     mod_paths.insert(orig_mod.to_string());
 
@@ -92,8 +92,7 @@ pub(super) fn collect_enum_valid_mod_paths(ws: &WorkspaceIndex, cache: &RenameWo
                 }
             }
             let dp = r.get_str(d.path_offset());
-            let full_p = if dp.starts_with(&format!("{rc}::")) { dp.to_string() } else { format!("{rc}::{dp}") };
-            if let Some((m, _)) = full_p.rsplit_once("::") {
+            if let Some((m, _)) = item_path::full(dp, rc).rsplit_once("::") {
                 mod_paths.insert(m.to_string());
             }
         }

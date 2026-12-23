@@ -10,7 +10,6 @@
 
 //! Path parsing and generic parameter helpers for `DefKind::Impl` paths.
 
-use super::strip_crate_prefix;
 use crate::format::{fnv1a_64, DefKind};
 use crate::reader::IndexReader;
 
@@ -38,27 +37,17 @@ pub(crate) fn is_impl_inside_fn(reader: &IndexReader<memmap2::Mmap>, raw_impl: &
     if st_base.contains("::<impl ") || st_base.starts_with('<') || st_base.contains("::{closure#") || raw_impl.contains("::{closure#") {
         return true;
     }
-    let r_crate = reader.crate_name();
-    let st_local = strip_crate_prefix(st_base, r_crate).unwrap_or(st_base);
-    if let Some((parent, _)) = st_local.rsplit_once("::") {
-        let pc = parent.strip_suffix("::_").unwrap_or(parent);
-        if has_fn_at_path(reader, pc) || has_fn_at_path(reader, &format!("{r_crate}::{pc}")) {
-            return true;
-        }
+    let is_in_fn = |parent: &str| has_fn_at_path(reader, parent.strip_suffix("::_").unwrap_or(parent));
+    if st_base.rsplit_once("::").is_some_and(|(parent, _)| is_in_fn(parent)) {
+        return true;
     }
-    if let Some(open_idx) = matching_angle_open_for_end(raw_impl) {
-        if open_idx >= 2 && raw_impl[open_idx..].starts_with("<impl ") {
-            let prefix = raw_impl[..open_idx - 2].strip_suffix("::_").unwrap_or(&raw_impl[..open_idx - 2]);
-            if prefix.contains("::<impl ") {
-                return true;
-            }
-            let prefix_local = strip_crate_prefix(prefix, r_crate).unwrap_or(prefix);
-            if has_fn_at_path(reader, prefix_local) || has_fn_at_path(reader, prefix) {
-                return true;
-            }
+    match matching_angle_open_for_end(raw_impl) {
+        Some(open_idx) if open_idx >= 2 && raw_impl[open_idx..].starts_with("<impl ") => {
+            let parent = &raw_impl[..open_idx - 2];
+            parent.contains("::<impl ") || is_in_fn(parent)
         }
+        _ => false,
     }
-    false
 }
 
 pub(crate) fn parse_impl_def_path(raw: &str) -> (Option<&str>, &str) {

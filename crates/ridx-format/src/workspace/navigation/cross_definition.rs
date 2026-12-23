@@ -12,10 +12,11 @@ use super::*;
 
 /// Whether a definition that starts on `line` can be the one `res` points at. A name alone does
 /// not identify the target of a use of an enum variant, which the index holds no definition for:
-/// the struct or import of the same name stands in the same file. Such a target with a known
-/// line only matches a definition on that line; any other target keeps the match by name.
+/// the struct or import of the same name stands in the same file. Nor that of a field of the standard
+/// library: `status` of `Output` is no `Command::status`. Such a target with a known line only matches
+/// a definition on that line; any other target keeps the match by name.
 fn is_on_line_of(res: &ResolvedDefinition<'_>, line: u32) -> bool {
-    !matches!(res.kind, DefKind::Variant | DefKind::VariantCtor) || res.start_line == 0 || res.start_line == line
+    !matches!(res.kind, DefKind::Variant | DefKind::VariantCtor | DefKind::Field) || res.start_line == 0 || res.start_line == line
 }
 
 /// Whether a definition of `kind` can stand for `res` when found by name: macros live in a namespace of their own
@@ -29,6 +30,11 @@ impl WorkspaceIndex {
     pub(super) fn find_cross_definition<'a>(&'a self, referrer_idx: usize, res: &ResolvedDefinition<'a>) -> Option<ResolvedDefinition<'a>> {
         let target_path = res.path;
         let extern_alias = target_path.split("::").next().unwrap_or(target_path);
+        // The crate itself, and no item of it: one named like the crate has the crate's name in front (`config::config`).
+        if res.kind == DefKind::Mod && target_path == extern_alias && self.has_crate(target_path) {
+            let of_unit = res.unit_key.and_then(|unit| self.readers_for_unit_fast(unit).first().copied());
+            return of_unit.or_else(|| self.linked_crate(referrer_idx, target_path)).and_then(|idx| self.crate_root(idx));
+        }
 
         // 1. Determine target unit key for this extern alias if known
         let target_unit: Option<&str> = res.unit_key.or_else(|| self.reader_extern_units.get(referrer_idx).and_then(|m| m.get(extern_alias).map(|s| s.as_str())));
@@ -55,11 +61,12 @@ impl WorkspaceIndex {
         if !candidate_readers.is_empty() {
             let mut resolved_candidates = Vec::new();
             for &(j, r) in &candidate_readers {
-                let mut cand_def = r.find_definition_by_path(target_path);
+                let at = |path: &str| r.definition_like(path, res.kind, res.start_line);
+                let mut cand_def = at(target_path);
                 if cand_def.is_none() && target_path.starts_with(&format!("{extern_alias}::")) {
                     let sub = &target_path[extern_alias.len() + 2..];
                     let mapped_path = format!("{}::{sub}", r.crate_name());
-                    cand_def = r.find_definition_by_path(&mapped_path);
+                    cand_def = at(&mapped_path);
                 }
                 if cand_def.is_none() && res.file != "external" && !res.file.is_empty() {
                     let file_id_opt = (0..r.header().files_count).find(|&fid| {
@@ -88,8 +95,8 @@ impl WorkspaceIndex {
                     }
                 }
                 if cand_def.is_none() && (res.file == "external" || res.file.is_empty() || res.start_line == 0) && target_path.starts_with(&format!("{extern_alias}::")) {
-                    let sub = &target_path[extern_alias.len() + 2..];
-                    cand_def = r.find_definition_by_path(sub).filter(|d| DefKind::from(d.kind) != DefKind::Use);
+                    let own = r.from_root(&target_path[extern_alias.len() + 2..]);
+                    cand_def = at(&own).filter(|d| DefKind::from(d.kind) != DefKind::Use);
                 }
                 if let Some(def) = cand_def {
                     let def_span = def.span();
@@ -148,18 +155,19 @@ impl WorkspaceIndex {
         let mut candidates = Vec::new();
         for &j in self.readers_for_crate_fast(target_crate).iter() {
             let r = &self.readers[j];
-            let def_opt = r.find_definition_by_path(target_path).or_else(|| {
-                let rest = target_path.strip_prefix(&format!("{target_crate}::"))?;
-                let d = r.find_definition_by_path(rest)?;
+            let at = |path: &str| r.definition_like(path, res.kind, res.start_line);
+            let def_opt = at(target_path).or_else(|| {
+                let own = r.recorded(target_path);
+                let d = at(&own)?;
                 (DefKind::from(d.kind) != DefKind::Use
                     && (res.start_line == 0 || is_on_line_of(res, d.span().start_line()))
-                    && (res.file == "external" || res.file.is_empty() || res.start_line == 0 || !r.has_multiple_definitions_at_path(rest)))
+                    && (res.file == "external" || res.file.is_empty() || res.start_line == 0 || !r.has_multiple_definitions_at_path(&own)))
                 .then_some(d)
             });
             if let Some(def) = def_opt {
                 let def_span = def.span();
                 let def_path = r.get_str(def.path_offset());
-                let full_path = if !def_path.starts_with(r.crate_name()) && target_path.starts_with(&format!("{}::", r.crate_name())) { target_path } else { def_path };
+                let full_path = if !item_path::is_full(def_path, r.crate_name()) && item_path::is_full(target_path, r.crate_name()) { target_path } else { def_path };
                 candidates.push(ResolvedDefinition {
                     name: r.get_str(def.name_offset()),
                     path: full_path,
@@ -289,7 +297,7 @@ impl WorkspaceIndex {
                 continue;
             }
             let crate_name = r.crate_name();
-            let mut matches_crate = target_path.starts_with(&format!("{crate_name}::"));
+            let mut matches_crate = item_path::is_full(target_path, crate_name);
             if !matches_crate {
                 if let Some(def) = r.find_definition_by_path(target_path) {
                     if r.get_str(def.name_offset()) == target_name {

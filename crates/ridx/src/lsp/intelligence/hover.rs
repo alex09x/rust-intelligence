@@ -83,13 +83,7 @@ pub fn handle_hover(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr
 
     // 2. Check overlay definition and inferred signature (for dirty buffers or when index has no info)
     if let Some(def) = overlay_mgr.find_definition_at(&file, line_1based, col_1based) {
-        let hover_text = if let Some(sig) = def.signature { format!("```rust\n{}\n```", sig) } else { format!("```rust\n{} {}\n```", def.kind.as_str(), def.name) };
-        return Ok(json!({
-            "contents": {
-                "kind": "markdown",
-                "value": hover_text
-            }
-        }));
+        return Ok(super::hover_unindexed::declaration_hover(workspace, overlay_mgr, &file, &def));
     }
 
     if let Some(ws) = workspace {
@@ -234,13 +228,17 @@ pub(crate) fn format_hover_full(
     cursor_file: Option<&str>,
     cursor: HoverCursor<'_>,
 ) -> Value {
+    // Its declaration and docs are read from the file as it is now, where its lines may have moved since it was indexed.
+    let now = hover.definition.as_ref().map(|d| crate::lsp::navigation::place::as_of_now(ws, d, overlay_mgr));
     if let (Some(d), Some(w), Some(c)) = (hover.definition.as_ref(), ws, conv.as_deref_mut()) {
+        let now = now.as_ref().unwrap_or(d);
         // The source-based renderer reads arbitrary (macro-generated, std) source; a slip must cost the layout, not the server.
         let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            super::hover_render::render_hover(d, hover.inferred_type, cursor.call_args, cursor.at_definition, w, overlay_mgr, c)
+            let layout = (cursor.at_definition || d.kind == DefKind::Local).then(|| w.note_at_definition(d, ridx_format::NOTE_LAYOUT)).flatten();
+            super::hover_render::render_hover(now, hover.inferred_type, cursor.call_args, layout, w, overlay_mgr, c)
         }));
         if let Ok(Some(mut text)) = rendered {
-            if let Some(prov) = super::hover_enrich::format_provenance_and_blast_radius(d, w) {
+            if let Some(prov) = super::hover_enrich::format_provenance_and_blast_radius(now, d, w) {
                 text.push_str(if text.contains("\n---\n") { "\n\n" } else { "\n\n---\n\n" });
                 text.push_str(&prov);
             }
@@ -253,12 +251,7 @@ pub(crate) fn format_hover_full(
             DefKind::Variant | DefKind::VariantCtor => {
                 if let Some((enum_path, _)) = d.path.rsplit_once("::") {
                     let cname = d.reader_idx.and_then(|idx| ws.and_then(|w| w.readers().get(idx))).map(|r| r.crate_name()).unwrap_or("");
-                    let full = if !cname.is_empty() && !enum_path.starts_with(&format!("{cname}::")) && enum_path != cname {
-                        format!("{cname}::{enum_path}")
-                    } else {
-                        enum_path.to_string()
-                    };
-                    blocks.push(full);
+                    blocks.push(ridx_format::item_path::full(enum_path, cname).into_owned());
                 }
                 if let Some(sig) = d.signature {
                     blocks.push(sig.strip_prefix("variant ").unwrap_or(sig).to_string());
@@ -283,7 +276,7 @@ pub(crate) fn format_hover_full(
                         blocks.push(format!("type {}: {sig}", d.name));
                     }
                 } else if let Some(ref mut c) = conv {
-                    if let Some(src_hdr) = super::hover_enrich::extract_source_decl_header(d, ws, overlay_mgr, c) {
+                    if let Some(src_hdr) = super::hover_enrich::extract_source_decl_header(now.as_ref().unwrap_or(d), ws, overlay_mgr, c) {
                         blocks.push(src_hdr);
                     } else {
                         blocks.push(format!("type {}", d.name));
@@ -307,7 +300,7 @@ pub(crate) fn format_hover_full(
                 if let Some(sig) = d.signature {
                     blocks.push(format_signature(d.name, sig));
                 } else if let Some(ref mut c) = conv {
-                    if let Some(src_hdr) = super::hover_enrich::extract_source_decl_header(d, ws, overlay_mgr, c) {
+                    if let Some(src_hdr) = super::hover_enrich::extract_source_decl_header(now.as_ref().unwrap_or(d), ws, overlay_mgr, c) {
                         blocks.push(src_hdr);
                     } else {
                         blocks.push(format!("{} {}", d.kind.as_str(), d.name));
@@ -350,12 +343,12 @@ pub(crate) fn format_hover_full(
     if let Some(ref d) = hover.definition {
         let mut extra_sections = Vec::new();
         if let Some(ref mut c) = conv {
-            if let Some(doc) = super::hover_enrich::extract_source_doc_comment(d, ws, overlay_mgr, c, cursor_file) {
+            if let Some(doc) = super::hover_enrich::extract_source_doc_comment(now.as_ref().unwrap_or(d), ws, overlay_mgr, c, cursor_file) {
                 extra_sections.push(doc);
             }
         }
         if let Some(w) = ws {
-            if let Some(prov) = super::hover_enrich::format_provenance_and_blast_radius(d, w) {
+            if let Some(prov) = super::hover_enrich::format_provenance_and_blast_radius(now.as_ref().unwrap_or(d), d, w) {
                 extra_sections.push(prov);
             }
         }

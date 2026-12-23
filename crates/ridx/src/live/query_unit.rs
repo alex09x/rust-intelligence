@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use ridx_format::{join_resolving_overlap, DefKind, UseOwner, WorkspaceIndex};
+use ridx_format::{item_path, join_resolving_overlap, DefKind, UseOwner, WorkspaceIndex};
 use ridx_syntax::name_res::{CrateId, FileId, GlobalDefId, ImplTargetKey};
 
 use super::meta::CorpusSourceDb;
@@ -172,6 +172,7 @@ pub(super) fn register_single_file_spans(ws: &WorkspaceIndex, src: &CorpusSource
     if state.metas[r_idx].root_rs_abs.as_deref().is_some_and(|rp| rp == canon || (src.canon_root != src.ws_root && rp.canonicalize().ok().as_deref() == Some(canon))) {
         return String::new();
     }
+    let krate = state.metas[r_idx].crate_name.as_str();
     let mut best_mod: Option<&str> = None;
     for &didx in file_defs {
         let d = &defs[didx as usize];
@@ -191,11 +192,11 @@ pub(super) fn register_single_file_spans(ws: &WorkspaceIndex, src: &CorpusSource
                 | DefKind::Static
                 | DefKind::Macro
         ) {
-            let raw_p = rdr.get_str(d.path_offset());
-            if d.def_id() == 0 || raw_p.is_empty() {
+            let from_root = item_path::to_root(rdr.get_str(d.path_offset()), krate);
+            if d.def_id() == 0 || from_root.is_empty() {
                 return String::new();
             }
-            let parent = raw_p.rsplit_once("::").map_or("", |(p, _)| p);
+            let parent = from_root.rsplit_once("::").map_or("", |(p, _)| p);
             if parent.is_empty() {
                 return String::new();
             }
@@ -212,7 +213,7 @@ pub(super) fn register_single_file_spans(ws: &WorkspaceIndex, src: &CorpusSource
             if !d.is_reexport() && DefKind::from(d.kind) == DefKind::Mod {
                 for ue in rdr.uses_for_owner(UseOwner::Def(didx as u32)) {
                     if ue.def_index.and_then(|ui| defs.get(ui as usize)).is_some_and(|ud| ud.span().file_id() == rfid) {
-                        return rdr.get_str(d.path_offset()).to_string();
+                        return item_path::to_root(rdr.get_str(d.path_offset()), krate).to_string();
                     }
                 }
             }

@@ -13,6 +13,7 @@
 use super::super::protocol::PositionConverter;
 use super::hover::format_signature;
 use super::hover_enrich::extract_source_decl_header;
+use super::signature_literal::declaration_of_literal;
 use crate::overlay::OverlayManager;
 use ridx_format::{DefKind, ResolvedDefinition, WorkspaceIndex};
 use serde_json::{json, Value};
@@ -84,51 +85,6 @@ pub(crate) fn extract_callee_before_delim(chars: &[char], delim_pos: usize) -> O
     Some((name_start, name_end, is_macro))
 }
 
-fn extract_struct_literal_header(def: &ResolvedDefinition<'_>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Option<String> {
-    if def.start_line == 0 || def.file.is_empty() || def.file == "external" {
-        return None;
-    }
-    let resolved = def.resolved_path();
-    let file_str = resolved.to_str().unwrap_or(def.file);
-    let mut parts = Vec::new();
-    let mut saw_open = false;
-    let mut brace_depth = 0i32;
-    for line_no in def.start_line..=(def.start_line + 30) {
-        let line_opt = if let Some(ov) = overlay_mgr.get(file_str) {
-            ov.text.lines().nth(line_no.saturating_sub(1) as usize).map(|s| s.to_string())
-        } else {
-            conv.get_line(file_str, line_no).map(|s| s.to_string())
-        };
-        let Some(raw) = line_opt else { break };
-        let clean = raw.split("//").next().unwrap_or("").trim();
-        if clean.is_empty() || clean.starts_with("#[") {
-            continue;
-        }
-        for b in clean.bytes() {
-            if b == b'{' {
-                saw_open = true;
-                brace_depth += 1;
-            } else if b == b'}' {
-                brace_depth -= 1;
-            }
-        }
-        parts.push(clean.to_string());
-        if saw_open && brace_depth <= 0 {
-            break;
-        }
-    }
-    if !saw_open {
-        return None;
-    }
-    let joined = parts.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
-    let prefix = if def.kind == DefKind::Variant && !joined.starts_with("enum ") && !joined.starts_with("struct ") {
-        format!("enum {}::{}", def.path.rsplit_once("::").map(|(p, _)| p).unwrap_or(def.name), joined)
-    } else {
-        joined
-    };
-    Some(prefix)
-}
-
 pub(crate) fn format_resolved_def_sig(
     def: &ResolvedDefinition<'_>,
     callee_name: &str,
@@ -138,10 +94,14 @@ pub(crate) fn format_resolved_def_sig(
     conv: &mut PositionConverter,
 ) -> Option<String> {
     if is_brace_literal {
-        if !matches!(def.kind, DefKind::Struct | DefKind::Variant | DefKind::Union) {
-            return None;
-        }
-        return extract_struct_literal_header(def, overlay_mgr, conv).or_else(|| Some(format!("struct {} {{ }}", def.name)));
+        let (keyword, name) = match def.kind {
+            DefKind::Struct => ("struct", def.name),
+            DefKind::Union => ("union", def.name),
+            DefKind::Variant => ("enum", def.path),
+            _ => return None,
+        };
+        let now = crate::lsp::navigation::place::as_of_now(Some(ws), def, Some(overlay_mgr));
+        return declaration_of_literal(&now, overlay_mgr, conv).or_else(|| Some(format!("{keyword} {name} {{ }}")));
     }
     if let Some(sig) = def.signature {
         if sig.starts_with(&format!("fn {callee_name}")) || sig.starts_with(&format!("pub fn {callee_name}")) {

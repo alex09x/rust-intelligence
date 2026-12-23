@@ -186,8 +186,10 @@ pub fn handle_safe_delete(msg: &Value, ws: Option<&WorkspaceIndex>, ov: &Overlay
             return refuse(if i == 0 { "unknownSymbol" } else { "unknownMember" }, Vec::new());
         };
         // Every edge the index has to it: the definition's own (impls, aliases) and the path's, a macro's expansion
-        // and a whole impl header included (review of f4f8b604: the first alone dropped some).
-        let by_path = ws.find_references(found.target_path);
+        // and a whole impl header included (review of f4f8b604: the first alone dropped some). The path names its crate:
+        // another one may have an item at `util::idle` too.
+        let target_path = ws.complete_path(found.target_reader_idx, found.target_path);
+        let by_path = ws.find_references(&target_path);
         let mut edges: Vec<super::safe_delete_edges::Edge> = found
             .references
             .iter()
@@ -200,7 +202,7 @@ pub fn handle_safe_delete(msg: &Value, ws: Option<&WorkspaceIndex>, ov: &Overlay
             .collect();
         // And every edge the shards store to it, unfiltered: a macro's expansion too (review of 4009c2c4).
         // A use the shards hold but cannot place is still a use (review of b0b16e39).
-        let Ok(stored) = super::safe_delete_edges::raw_edges(ws, &canonical, l, c, found.target_path) else {
+        let Ok(stored) = super::safe_delete_edges::raw_edges(ws, &canonical, l, c, &target_path) else {
             return refuse("unlocatedUses", Vec::new());
         };
         edges.extend(stored);

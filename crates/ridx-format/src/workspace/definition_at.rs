@@ -125,7 +125,9 @@ impl WorkspaceIndex {
                 continue;
             };
 
-            if res.kind == DefKind::Mod && (res.start_line != line || col < res.start_col) {
+            // A module the cursor is only inside of. One the compiler recorded a use of is what the name there means.
+            let named = def_inside.is_none() && inner_ref.is_some_and(|r| !r.is_macro_expansion());
+            if res.kind == DefKind::Mod && !named && (res.start_line != line || col < res.start_col) {
                 if let Some(ref_def) = self.find_ref_targeting_position_in_reader(i, fid, line, col) {
                     res = ref_def;
                 } else {
@@ -164,6 +166,9 @@ impl WorkspaceIndex {
                     None if generated || (enclosing_elsewhere && self.source_file_path(file).is_some()) => continue,
                     None => {}
                 }
+            }
+            if res.kind == DefKind::Mod && res.path.is_empty() {
+                (res.name, res.path) = (reader.crate_name(), reader.crate_name());
             }
             let resolved = self.finalize_reader_resolution(i, res);
             let wide_resolved = fallback_wide_ref.map(|(wi, wres)| self.finalize_reader_resolution(wi, wres));

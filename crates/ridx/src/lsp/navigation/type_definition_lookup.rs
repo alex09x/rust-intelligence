@@ -16,7 +16,7 @@ use super::type_definition_parse::{extract_rmeta_default_generics, lookup_unstab
 use crate::lsp::protocol::{path_to_uri, PositionConverter};
 use memmap2::Mmap;
 use ridx_format::workspace::std_map::std_path_candidates;
-use ridx_format::{join_resolving_overlap, DefEntry, DefKind, IndexReader, WorkspaceIndex};
+use ridx_format::{item_path, join_resolving_overlap, DefEntry, DefKind, IndexReader, WorkspaceIndex};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -57,6 +57,7 @@ fn expand_candidates(path: &str) -> Vec<String> {
     out
 }
 
+/// The type at `target_path`, which is complete (as other crates write it) or a bare name from the text.
 pub(super) fn lookup_type_hit<'a>(ws: &'a WorkspaceIndex, file_readers: &[usize], query_file: &str, target_path: &str, is_canonical_owner: bool) -> Option<TypeHit<'a>> {
     let query_path = Path::new(query_file);
     let crate_units: Vec<(&str, &str)> = file_readers.iter().filter_map(|&idx| ws.readers().get(idx)).map(|reader| (reader.crate_name(), reader.unit_key())).collect();
@@ -91,7 +92,8 @@ pub(super) fn lookup_type_hit<'a>(ws: &'a WorkspaceIndex, file_readers: &[usize]
                 }
                 let def = &reader.definitions()[d_u32 as usize];
                 let def_path = reader.get_str(def.path_offset());
-                if !candidate_queries(cand, crate_name).iter().any(|q| q == def_path) {
+                let is_target = if cand.contains("::") { reader.recorded(cand) == def_path } else { item_path::to_root(def_path, crate_name) == cand.as_str() };
+                if !is_target {
                     continue;
                 }
                 let raw_file = reader.get_file(def.span().file_id());
@@ -288,6 +290,7 @@ fn default_generic_col_bounds(line_str: &str, name_end_col_1based: u32) -> Optio
     None
 }
 
+/// The complete paths of the types (and traits) that the text of a range refers to.
 pub(super) fn collect_type_refs_in_range(
     reader: &IndexReader<Mmap>,
     file_id: u32,
@@ -309,29 +312,18 @@ pub(super) fn collect_type_refs_in_range(
         let kind = DefKind::from(r.kind);
         let raw_tp = reader.get_str(r.target_path_offset());
         let tp_opt = match kind {
-            DefKind::Struct | DefKind::StructCtor | DefKind::Enum | DefKind::Union | DefKind::TyAlias => Some(raw_tp.to_string()),
-            DefKind::Trait if include_traits => Some(raw_tp.to_string()),
-            DefKind::AssocTy if include_traits => raw_tp.rsplit_once("::").map(|(p, _)| p.to_string()),
+            DefKind::Struct | DefKind::StructCtor | DefKind::Enum | DefKind::Union | DefKind::TyAlias => Some(raw_tp),
+            DefKind::Trait if include_traits => Some(raw_tp),
+            DefKind::AssocTy if include_traits => raw_tp.rsplit_once("::").map(|(p, _)| p),
             _ => None,
         };
-        if let Some(tp) = tp_opt {
+        if let Some(tp) = tp_opt.map(|tp| reader.complete(tp).into_owned()) {
             if !out.contains(&tp) {
                 out.push(tp);
             }
         }
     }
     out
-}
-
-fn candidate_queries(cand: &str, crate_name: &str) -> Vec<String> {
-    match (cand.contains("::"), crate_name.is_empty()) {
-        (true, false) => {
-            let alt = cand.strip_prefix(&format!("{crate_name}::")).map_or_else(|| format!("{crate_name}::{cand}"), str::to_string);
-            vec![cand.to_string(), alt]
-        }
-        (false, false) => vec![format!("{crate_name}::{cand}"), cand.to_string()],
-        _ => vec![cand.to_string()],
-    }
 }
 
 pub(super) fn resolve_reader_file(ws: &WorkspaceIndex, reader_idx: usize, raw_file: &str) -> PathBuf {

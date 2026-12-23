@@ -58,10 +58,10 @@ pub(super) fn binding_to_res_target(b: ResolvedBinding) -> Option<ResTarget> {
     if b.prim_ty != 0 {
         return PrimTy::from_code(b.prim_ty).map(ResTarget::Prim);
     }
-    if b.def.is_some() || b.local.is_some() || b.local_mod.is_some() {
+    if b.def.is_some() || b.local.is_some() {
         return Some(ResTarget::Def { def: b.def, local: b.local, kind: b.kind });
     }
-    None
+    b.local_mod.is_some().then(|| ResTarget::Def { def: GlobalDefId::of_new_module(b.local_mod), local: b.local, kind: b.kind })
 }
 
 impl<'a, 's> FileResolver<'a, 's> {

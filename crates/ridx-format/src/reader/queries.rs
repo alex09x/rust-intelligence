@@ -18,26 +18,23 @@ impl<B: AsRef<[u8]>> IndexReader<B> {
     }
 
     pub(crate) fn definition_index_by_path(&self, path: &str) -> Option<u32> {
-        let hash = fnv1a_64(path.as_bytes());
-        let defs_hash = self.defs_by_hash();
-        let defs = self.definitions();
+        self.definitions_at_path(path).next().map(|(index, _)| index)
+    }
 
-        let partition = defs_hash.binary_search_by_key(&hash, |e| e.hash());
-        if let Ok(idx) = partition {
-            // Check matching hash range
-            let mut i = idx;
-            while i > 0 && defs_hash[i - 1].hash() == hash {
-                i -= 1;
-            }
-            while i < defs_hash.len() && defs_hash[i].hash() == hash {
-                let def = &defs[defs_hash[i].index() as usize];
-                if self.get_str(def.path_offset()) == path {
-                    return Some(defs_hash[i].index());
-                }
-                i += 1;
-            }
-        }
-        None
+    /// Every definition recorded at `path`, with its number.
+    pub(crate) fn definitions_at_path<'a>(&'a self, path: &'a str) -> impl Iterator<Item = (u32, &'a DefEntry)> {
+        let hash = fnv1a_64(path.as_bytes());
+        let (by_hash, defs) = (self.defs_by_hash(), self.definitions());
+        let same_hash = by_hash[by_hash.partition_point(|e| e.hash() < hash)..].iter().take_while(move |e| e.hash() == hash);
+        same_hash.map(|e| (e.index(), &defs[e.index() as usize])).filter(move |(_, d)| self.get_str(d.path_offset()) == path)
+    }
+
+    /// The definition at `path` that is a `kind`, the one on `line` if there are several; any one there when none is. A
+    /// module, a function and a macro may share their path.
+    pub(crate) fn definition_like(&self, path: &str, kind: DefKind, line: u32) -> Option<&DefEntry> {
+        let of_kind = self.definitions_at_path(path).filter(|(_, def)| DefKind::from(def.kind) == kind);
+        let (number, _) = of_kind.min_by_key(|(_, def)| def.span().start_line() != line).or_else(|| self.definitions_at_path(path).next())?;
+        self.definitions().get(number as usize)
     }
 
     /// Returns true when more than one definition in this shard shares `path` at distinct lines.

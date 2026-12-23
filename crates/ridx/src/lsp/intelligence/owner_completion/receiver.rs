@@ -89,8 +89,8 @@ fn resolve_receiver_on_line(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_
     if before_dot.ends_with('?') && rend_col > 1 {
         let without_q = before_dot[..before_dot.len() - 1].trim_end();
         if let Some((inner_ty, _)) = ws
-            .type_entry_at(file, line_1based, rend_col - 1)
-            .map(|(t, o)| (t.to_string(), o.unwrap_or_default().to_string()))
+            .complete_type_entry_at(file, line_1based, rend_col - 1)
+            .map(|(ty, owner)| (ty, owner.unwrap_or_default()))
             .or_else(|| resolve_receiver_on_line(ws, ctx, line_1based, line_slice, without_q))
         {
             if let Some(inner) = extract_nth_non_lifetime_type_arg(&inner_ty, 0) {
@@ -99,9 +99,9 @@ fn resolve_receiver_on_line(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_
                 }
             }
         }
-        if let Some((ty, Some(owner))) = ws.type_entry_at(file, line_1based, rend_col) {
+        if let Some((ty, Some(owner))) = ws.complete_type_entry_at(file, line_1based, rend_col) {
             if owner.ends_with("::ControlFlow") || owner == "ControlFlow" {
-                if let Some(inner) = extract_nth_non_lifetime_type_arg(ty, 1) {
+                if let Some(inner) = extract_nth_non_lifetime_type_arg(&ty, 1) {
                     if let Some(res) = resolve_owner_from_type_str(ws, file, inner) {
                         return Some(res);
                     }
@@ -110,18 +110,18 @@ fn resolve_receiver_on_line(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_
         }
     }
 
-    let type_entry = ws.type_entry_at(file, line_1based, rend_col).or_else(|| ws.type_entry_at(file, line_1based, rcol));
-    if let Some((ty, Some(owner))) = type_entry {
+    let type_entry = ws.complete_type_entry_at(file, line_1based, rend_col).or_else(|| ws.complete_type_entry_at(file, line_1based, rcol));
+    if let Some((ty, Some(owner))) = &type_entry {
         if owner.starts_with('<') || ty.starts_with('<') {
             if let Some(res) = resolve_owner_from_type_str(ws, file, ty) {
                 return Some(res);
             }
         }
         if owner != "()" {
-            return Some((ty.to_string(), owner.to_string()));
+            return Some((ty.clone(), owner.clone()));
         }
     }
-    if let Some((ty, None)) = type_entry {
+    if let Some((ty, None)) = &type_entry {
         if ty != "()" {
             if let Some(res) = resolve_owner_from_type_str(ws, file, ty) {
                 return Some(res);
@@ -149,7 +149,7 @@ fn resolve_receiver_on_line(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_
         if matches!(def.kind, DefKind::Field | DefKind::Const | DefKind::Static | DefKind::Local) {
             if let Some(sig) = def.signature {
                 let ty_part = sig.split(':').nth(1).unwrap_or(sig).split('=').next().unwrap_or(sig).trim();
-                if let Some(res) = resolve_owner_from_type_str(ws, file, ty_part) {
+                if let Some(res) = resolve_owner_from_type_str(ws, file, &ws.complete_type(def.reader_idx, ty_part)) {
                     return Some(res);
                 }
             }
@@ -200,9 +200,9 @@ fn resolve_call_receiver(ws: &WorkspaceIndex, file: &str, line_1based: u32, line
         return None;
     }
     let cend_col = line_slice.get(..before_paren.len()).map(|s| s.chars().count() as u32)?;
-    if let Some((ty, Some(owner))) = ws.type_entry_at(file, line_1based, cend_col) {
+    if let Some((ty, Some(owner))) = ws.complete_type_entry_at(file, line_1based, cend_col) {
         if !ty.starts_with("fn(") && !ty.starts_with("fn ") && owner != "()" {
-            return Some((ty.to_string(), owner.to_string()));
+            return Some((ty, owner));
         }
     }
     let def = ws
@@ -215,18 +215,21 @@ fn resolve_call_receiver(ws: &WorkspaceIndex, file: &str, line_1based: u32, line
     let ret = sig[arrow + 2..].split("where").next().unwrap_or(&sig[arrow + 2..]).trim();
     if peel_type_modifiers(ret) == "Self" {
         if let Some((parent, _)) = def.path.rsplit_once("::") {
-            return resolve_owner_from_type_str(ws, file, extract_parent_type(parent));
+            return resolve_owner_from_type_str(ws, file, &ws.complete_type(def.reader_idx, extract_parent_type(parent)));
         }
     }
-    resolve_owner_from_type_str(ws, file, ret)
+    resolve_owner_from_type_str(ws, file, &ws.complete_type(def.reader_idx, ret))
 }
 
+/// `bevy_ecs::system::Query` of `bevy::bevy_ecs::system::Query`: a crate another one passes on. A module can have the name
+/// of a crate too (`config::config::Config`), and an item in it is found as written.
 fn strip_facade_crate<'a>(ws: &WorkspaceIndex, path: &'a str) -> Option<&'a str> {
     let (_first, rest) = path.split_once("::")?;
-    ws.has_crate(rest.split("::").next().unwrap_or(rest)).then_some(rest)
+    (ws.has_crate(rest.split("::").next().unwrap_or(rest)) && ws.find_definition_by_path(path).is_none()).then_some(rest)
 }
 
-/// Resolves a raw type string into `(ty_name, owner)` using workspace index definitions and bounds.
+/// Resolves a type, written with complete paths or as in `file`, into `(ty_name, owner)` using workspace index
+/// definitions and bounds. The owner is a complete path.
 pub fn resolve_owner_from_type_str(ws: &WorkspaceIndex, file: &str, ty_str: &str) -> Option<(String, String)> {
     let s = peel_type_modifiers(ty_str);
     if s.is_empty() || matches!(s, "()" | "_" | "!") {
@@ -251,13 +254,13 @@ pub fn resolve_owner_from_type_str(ws: &WorkspaceIndex, file: &str, ty_str: &str
                     .find_definition_by_path(trait_base)
                     .or_else(|| ws.resolve_qualifier(file, trait_base))
                     .or_else(|| strip_facade_crate(ws, trait_base).and_then(|sub| ws.find_definition_by_path(sub)))
-                    .map(|d| d.path.to_string());
+                    .map(|d| ws.full_path(&d));
                 for q_owner in [Some(trait_base), canon_trait.as_deref()].into_iter().flatten() {
                     for def in ws.find_definitions_by_owner_for_file(file, q_owner) {
                         if def.kind == DefKind::AssocTy && def.name == assoc_name {
                             if let Some(sig) = def.signature.and_then(|sig| sig.split_once(':').map(|(_, b)| b)) {
-                                let bound = sig.split('+').next().unwrap_or("").trim().trim_end_matches(';');
-                                if let Some(res) = resolve_owner_from_type_str(ws, def.file, bound).or_else(|| resolve_owner_from_type_str(ws, file, bound)) {
+                                let bound = ws.complete_type(def.reader_idx, sig.split('+').next().unwrap_or("").trim().trim_end_matches(';'));
+                                if let Some(res) = resolve_owner_from_type_str(ws, def.file, &bound).or_else(|| resolve_owner_from_type_str(ws, file, &bound)) {
                                     return Some(res);
                                 }
                             }
@@ -266,14 +269,14 @@ pub fn resolve_owner_from_type_str(ws: &WorkspaceIndex, file: &str, ty_str: &str
                     if let Some((trait_mod, _)) = q_owner.rsplit_once("::") {
                         for cand in [format!("{trait_mod}::{assoc_name}"), format!("{trait_mod}::{assoc_name}Access")] {
                             if let Some(d) = ws.find_definition_by_path(&cand) {
-                                return Some((s.to_string(), d.path.to_string()));
+                                return Some((s.to_string(), ws.full_path(&d).into_owned()));
                             }
                         }
                     }
                 }
             }
-            let owner = ws.resolve_qualifier(file, assoc_name).or_else(|| ws.find_definition_by_path(assoc_name)).map(|d| d.path).unwrap_or(assoc_name);
-            return Some((s.to_string(), owner.to_string()));
+            let owner = ws.resolve_qualifier(file, assoc_name).or_else(|| ws.find_definition_by_path(assoc_name)).map_or(assoc_name.into(), |d| ws.full_path(&d));
+            return Some((s.to_string(), owner.into_owned()));
         }
     }
     let base = base_type_path(s.split('+').next().unwrap_or(s).trim());
@@ -284,11 +287,14 @@ pub fn resolve_owner_from_type_str(ws: &WorkspaceIndex, file: &str, ty_str: &str
         return Some((s.to_string(), base.to_string()));
     }
     if let Some(sub) = strip_facade_crate(ws, base) {
-        let owner = ws.find_definition_by_path(sub).map(|d| d.path).unwrap_or(sub);
-        return Some((s.to_string(), owner.to_string()));
+        let owner = ws.find_definition_by_path(sub).map_or(sub.into(), |d| ws.full_path(&d));
+        return Some((s.to_string(), owner.into_owned()));
     }
-    let owner = ws.find_definition_by_path(base).or_else(|| ws.resolve_qualifier(file, base)).map(|d| d.path).unwrap_or(base);
-    Some((s.to_string(), owner.to_string()))
+    // A name alone is as `file` has it: many crates have a type `Error` or `Builder` at their root.
+    let (by_path, in_scope) = (|| ws.find_definition_by_path(base), || ws.resolve_qualifier(file, base));
+    let def = if base.contains("::") { by_path().or_else(in_scope) } else { in_scope().or_else(by_path) };
+    let owner = def.map_or(base.into(), |d| ws.full_path(&d));
+    Some((s.to_string(), owner.into_owned()))
 }
 
 /// Expands the primary `(ty_name, owner)` into `(primary_owners, extra_impl_traits)`.
@@ -305,7 +311,7 @@ pub fn expand_dot_owners(
     if let Some(sub) = strip_facade_crate(ws, owner) {
         push_unique(&mut owners, sub.to_string());
         if let Some(def) = ws.find_definition_by_path(sub) {
-            push_unique(&mut owners, def.path.to_string());
+            push_unique(&mut owners, ws.full_path(&def).into_owned());
         }
     }
     let base_owner = base_type_path(owner);
@@ -331,7 +337,7 @@ pub fn expand_dot_owners(
             let inner_base = base_type_path(inner);
             push_unique(&mut owners, inner_base.to_string());
             if let Some(target) = ws.find_definition_by_path(inner_base).or_else(|| ws.resolve_qualifier(ctx.file, inner_base)) {
-                push_unique(&mut owners, target.path.to_string());
+                push_unique(&mut owners, ws.full_path(&target).into_owned());
             }
         }
     }

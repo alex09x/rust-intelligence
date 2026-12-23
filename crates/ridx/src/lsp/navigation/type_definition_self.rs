@@ -51,7 +51,7 @@ pub(super) fn resolve_self_into_locs(
         let def_path = c.reader.get_str(def.path_offset());
         let def_kind = DefKind::from(def.kind);
         if def_kind == Trait {
-            if let Some(loc) = lookup_type_by_path(ws, file_readers, file, def_path, true, conv) {
+            if let Some(loc) = lookup_type_by_path(ws, file_readers, file, &c.reader.complete(def_path), true, conv) {
                 push_unique_locs(locs, loc);
                 return;
             }
@@ -76,7 +76,7 @@ pub(super) fn resolve_self_into_locs(
         for cand_ty in cands {
             let base = strip_generics(peel_type_modifiers(cand_ty));
             if !base.is_empty() && !is_primitive_or_builtin(base) {
-                resolve_path_with_alias_expansion(ws, file_readers, file, base, true, 0, locs, conv);
+                resolve_path_with_alias_expansion(ws, file_readers, file, &c.reader.complete(base), true, 0, locs, conv);
             }
         }
         if locs.len() > before {

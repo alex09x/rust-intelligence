@@ -10,6 +10,7 @@
 
 //! Canonical owner type and generic trait bound resolution for `.ridx` format v3.
 
+use crate::item_path::item_path;
 use rustc_middle::ty::TyCtxt;
 
 /// Resolves the canonical owner path string for an inferred expression or pattern type.
@@ -23,14 +24,14 @@ pub fn resolve_owner_from_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: rustc_middle::ty::Ty<'
     let peeled = ty.peel_refs();
     if let Some(adt_def) = peeled.ty_adt_def() {
         let did = adt_def.did();
-        let path = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(did)));
+        let path = item_path(tcx, did);
         return Some(path);
     }
     match peeled.kind() {
         rustc_middle::ty::TyKind::Dynamic(predicates, ..) => {
             if let Some(principal) = predicates.principal() {
                 let did = principal.def_id();
-                let path = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(did)));
+                let path = item_path(tcx, did);
                 return Some(path);
             }
         }
@@ -79,7 +80,7 @@ pub fn resolve_owner_from_param<'tcx>(tcx: TyCtxt<'tcx>, param_ty: rustc_middle:
                     if tcx.lang_items().sized_trait() == Some(trait_did) || tcx.trait_is_auto(trait_did) {
                         continue;
                     }
-                    let trait_path = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(trait_did)));
+                    let trait_path = item_path(tcx, trait_did);
                     if trait_path.starts_with("core::marker::") {
                         continue;
                     }

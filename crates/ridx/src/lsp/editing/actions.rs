@@ -11,6 +11,7 @@
 //! Code actions, quickfixes, and deferred action resolution.
 
 use super::action_assists::{collect_decl_assists, is_decl_assist_data_kind, resolve_decl_assist};
+use super::action_parse::{line_starts_of, utf16_pos_to_byte};
 pub use super::atomic_write::{is_readonly_dependency, validate_workspace_edit};
 use crate::lsp::error::{LspError, LspResult};
 use crate::lsp::protocol::uri_to_path;
@@ -102,7 +103,7 @@ pub fn handle_code_action_with_options(msg: &Value, workspace: Option<&Workspace
             }
         }
         if matches_kind("refactor.rewrite") {
-            if let Some(action) = super::action_qualified_use::qualified_use_action(&doc_text, uri, range, doc_version, ws) {
+            if let Some(action) = super::action_qualified_use::qualified_use_action(&doc_text, uri, range, doc_version, ws, overlay_mgr) {
                 validate_workspace_edit(&action["edit"], workspace)?;
                 actions.push(action);
             }
@@ -141,17 +142,14 @@ pub fn handle_code_action_with_options(msg: &Value, workspace: Option<&Workspace
                         validate_workspace_edit(&action["edit"], workspace)?;
                         actions.push(action);
                     }
-                } else if (code == "E0425" || code == "E0412" || message.contains("cannot find")) && workspace.is_some() {
-                    if let Some(ident) = message.split('`').nth(1) {
-                        if let Some(ws) = workspace {
-                            let mut seen_paths = std::collections::HashSet::new();
-                            for s in ws.exact_symbols_by_name(ident) {
-                                if s.name == ident && seen_paths.insert(s.path.to_string()) {
-                                    let action = make_auto_import_action(uri, s.path, doc_version, diag);
-                                    validate_workspace_edit(&action["edit"], workspace)?;
-                                    actions.push(action);
-                                }
-                            }
+                } else if let Some(ws) = workspace {
+                    let at = &diag_range["start"];
+                    let place = at["line"].as_u64().zip(at["character"].as_u64());
+                    let cursor = place.and_then(|(line, col)| utf16_pos_to_byte(&doc_text, &line_starts_of(&doc_text), line as u32, col as u32)).unwrap_or(0);
+                    for path in crate::lsp::intelligence::missing_name::imports_for(message, ws, overlay_mgr, &file, cursor) {
+                        if let Some(action) = make_auto_import_action(uri, &doc_text, cursor, &path, doc_version, diag) {
+                            validate_workspace_edit(&action["edit"], workspace)?;
+                            actions.push(action);
                         }
                     }
                 }
@@ -239,7 +237,8 @@ pub fn handle_code_action_resolve(msg: &Value, workspace: Option<&WorkspaceIndex
         resolved["edit"] = action["edit"].clone();
     } else if kind == "quickfix.auto_import" {
         let import_path = data.get("import_path").and_then(|p| p.as_str()).ok_or_else(|| LspError::invalid_params("data missing import_path"))?;
-        let action = make_auto_import_action(uri, import_path, live_ver, &Value::Null);
+        let cursor = data.get("cursor").and_then(|at| at.as_u64()).unwrap_or(0) as usize;
+        let action = make_auto_import_action(uri, &doc_text, cursor, import_path, live_ver, &Value::Null).ok_or_else(|| LspError::request_failed("No line for an import"))?;
         resolved["edit"] = action["edit"].clone();
     } else if kind == "quickfix" {
         let range = data.get("range").ok_or_else(|| LspError::invalid_params("data missing range"))?;
@@ -336,16 +335,10 @@ fn make_quickfix_action(uri: &str, title: &str, range: &Value, new_text: &str, d
     )
 }
 
-fn make_auto_import_action(uri: &str, import_path: &str, doc_version: Option<i32>, diag: &Value) -> Value {
-    let zero_range = json!({
-        "start": { "line": 0, "character": 0 },
-        "end": { "line": 0, "character": 0 }
-    });
-    let edit = json!({
-        "range": zero_range,
-        "newText": format!("use {import_path};\n")
-    });
-    wrap_single_edit_action(
+/// The action that imports `import_path` into the module around byte `cursor` of `text`. `None` when that has no line for it.
+fn make_auto_import_action(uri: &str, text: &str, cursor: usize, import_path: &str, doc_version: Option<i32>, diag: &Value) -> Option<Value> {
+    let edit = crate::lsp::intelligence::use_place::UsePlace::at(text, cursor)?.edit(import_path);
+    Some(wrap_single_edit_action(
         uri,
         &format!("Import `{import_path}`"),
         "quickfix",
@@ -353,10 +346,11 @@ fn make_auto_import_action(uri: &str, import_path: &str, doc_version: Option<i32
             "uri": uri,
             "version": doc_version,
             "kind": "quickfix.auto_import",
-            "import_path": import_path
+            "import_path": import_path,
+            "cursor": cursor
         }),
         edit,
         doc_version,
         diag,
-    )
+    ))
 }
