@@ -23,14 +23,17 @@ use ridx_format::{is_type_or_module, item_path, DefKind, Exports, WorkspaceIndex
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// Kinds of items a `use` can bring in by name.
-pub(super) fn importable(s: &WorkspaceSymbol<'_>) -> bool {
-    matches!(
+/// Whether a `use` can bring in `s` by its name: an item of a module, not one inside a function.
+pub(super) fn is_importable(ws: &WorkspaceIndex, s: &WorkspaceSymbol<'_>) -> bool {
+    let is_item = matches!(
         s.kind,
         DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::TyAlias | DefKind::Fn | DefKind::Const | DefKind::Static | DefKind::Macro | DefKind::Mod
-    ) && !s.name.is_empty()
-        && s.name.chars().all(|c| c.is_alphanumeric() || c == '_')
-        && !s.name.starts_with(|c: char| c.is_ascii_digit())
+    );
+    let is_name = || !s.name.is_empty() && s.name.chars().all(|c| c.is_alphanumeric() || c == '_') && !s.name.starts_with(|c: char| c.is_ascii_digit());
+    let owner = || ws.find_definition_by_path(&item_path::full(s.path.rsplit_once("::")?.0, s.crate_name));
+    let in_function =
+        || s.path.contains("{closure}") || s.path.contains("{block}") || owner().is_some_and(|owner| matches!(owner.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Closure));
+    is_item && is_name() && !in_function()
 }
 
 /// Where `import_path` finds what the prelude has in scope already: no `use` is to be written for it.

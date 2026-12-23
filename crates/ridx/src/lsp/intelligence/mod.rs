@@ -33,6 +33,7 @@ pub(crate) mod hover_render;
 mod hover_unindexed;
 pub mod inlay;
 mod live_completion;
+pub(crate) mod missing_name;
 pub mod owner_completion;
 mod package_roots;
 pub mod scope_cache;
@@ -43,6 +44,7 @@ mod signature_decl;
 pub(crate) mod signature_fmt;
 mod std_import;
 pub mod syntax_pos;
+pub(crate) mod use_place;
 pub(crate) mod use_tree;
 
 #[cfg(test)]

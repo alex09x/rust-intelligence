@@ -11,8 +11,9 @@
 //! The paths by which other crates name the items of a crate, from its `pub` modules and the `pub use`s the compiler
 //! resolved: `regex::bytes::Regex` for the item at `regex::regex::bytes::Regex`, which a glob in the module `bytes` exports.
 
+use super::root_items::Namespace;
 use super::WorkspaceIndex;
-use crate::format::{DefKind, ItemVis, UseOwner};
+use crate::format::{DefEntry, DefKind, ItemVis, UseOwner};
 use crate::item_path;
 use crate::reader::IndexReader;
 use std::collections::{HashMap, VecDeque};
@@ -92,10 +93,17 @@ impl Exports {
             return Some(format!("{krate}::{}", name_of(path)));
         }
         let declared = self.modules.get(module_of(path, krate)).map(|module| format!("{module}::{}", name_of(path)));
-        // What a module with a glob declares itself hides the item of that name the glob brings in.
+        // What a module with a glob names itself hides the item of that name the glob brings in, when both are types or both
+        // are values. A struct can be both.
+        let space = Namespace::of(kind);
+        let hides = |(number, def): (u32, &DefEntry)| match DefKind::from(def.kind) {
+            DefKind::Use => reader.uses_iter().any(|import| import.def_index == Some(number) && space.is_in(&import)),
+            DefKind::Struct if space == Namespace::Values => true,
+            declared => Namespace::of(declared) == space,
+        };
         let declared = declared.filter(|at| {
             let there = reader.from_root(item_path::to_root(at, krate));
-            there == path || reader.find_definition_by_path(&there).is_none()
+            there == path || !reader.definitions_at_path(&there).any(hides)
         });
         [self.items.get(path).cloned(), declared].into_iter().flatten().min_by_key(|at| at.matches("::").count())
     }
@@ -127,13 +135,14 @@ mod tests {
         }
         let number = |path: &str| items.iter().position(|item| item.0 == path).unwrap() as u32;
         for Import(owner, name, target) in imports {
+            let is_value = Namespace::of(items[number(target) as usize].1) == Namespace::Values;
             let target = writer.intern_ty_def(RawTyDef::Local { path: target, local_def_idx: number(target) });
             writer.add_use(RawUse {
                 owner: if owner.is_empty() { UseOwner::CrateRoot } else { UseOwner::Def(number(owner)) },
-                def_index: None,
+                def_index: items.iter().position(|item| item.0 == *name && item.1 == DefKind::Use).map(|number| number as u32),
                 name,
-                type_def: Some(target),
-                value_def: None,
+                type_def: (!is_value).then_some(target),
+                value_def: is_value.then_some(target),
                 macro_def: None,
                 vis: ItemVis::Public,
                 flags: if *name == "*" { USE_FLAG_REEXPORT | USE_FLAG_GLOB } else { USE_FLAG_REEXPORT },
@@ -199,6 +208,41 @@ mod tests {
             ("__private::ForMacros", Struct, None),
         ] {
             assert_eq!(exports.path_of(&regex, item, kind).as_deref(), exported, "{item}");
+        }
+    }
+
+    #[test]
+    fn a_name_of_the_module_hides_only_what_can_have_that_name_no_more() {
+        use DefKind::{Fn, Mod, Struct, Use};
+        use ItemVis::{Private, Public};
+        let items = [
+            ("", Mod, Public),
+            ("api", Mod, Private),
+            ("api::Both", Struct, Public),
+            ("Both", Fn, Public),
+            ("api::parse", Fn, Public),
+            ("parse", Mod, Public),
+            ("api::Row", Fn, Public),
+            ("Row", Struct, Public),
+            ("other", Mod, Private),
+            ("other::Item", Struct, Public),
+            ("api::Item", Struct, Public),
+            ("api::item", Fn, Public),
+            ("Item", Use, Private),
+            ("item", Use, Private),
+        ];
+        let krate = shard("app", &items, &[Import("", "*", "api"), Import("", "Item", "other::Item"), Import("", "item", "other::Item")]);
+        let exports = Exports::of(&krate);
+        for (item, kind, exported) in [
+            ("api::Both", Struct, Some("app::Both")),
+            ("Both", Fn, Some("app::Both")),
+            ("api::parse", Fn, Some("app::parse")),
+            ("api::Row", Fn, None),
+            // A `use` hides what the glob has too, but a type hides no function.
+            ("api::Item", Struct, None),
+            ("api::item", Fn, Some("app::item")),
+        ] {
+            assert_eq!(exports.path_of(&krate, item, kind).as_deref(), exported, "{item}");
         }
     }
 

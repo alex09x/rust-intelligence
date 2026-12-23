@@ -25,6 +25,7 @@ use super::action_parse::{line_starts_of, mask_comments_and_strings, utf16_pos_t
 use super::action_raw_string::build_multi_edits_workspace_edit;
 use crate::live::NameTarget;
 use crate::lsp::intelligence::completion_edits::in_use_item;
+use crate::lsp::intelligence::use_place::UsePlace;
 use crate::lsp::intelligence::{auto_import, completion_import, use_tree};
 use crate::lsp::navigation::live_db_for;
 use crate::lsp::protocol::uri_to_path;
@@ -117,7 +118,7 @@ pub(crate) fn qualified_use_edits(doc: &str, line0: u32, col: u32, crates_at: &C
         if auto_import::is_prelude_symbol(&text) {
             return None;
         }
-        edits.insert(0, auto_import::insert_use_edit_at(doc, start, &text)?);
+        edits.insert(0, UsePlace::at(doc, start)?.edit(&text));
     } else if imports.iter().any(|leaf| leaf.path.trim_start_matches("::") != text) {
         return None;
     }

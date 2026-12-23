@@ -324,12 +324,14 @@ pub fn handle_signature_help(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
     if !is_brace_literal {
         if let Some(d) = decl_def.as_ref().filter(|d| matches!(d.kind, DefKind::Fn | DefKind::AssocFn)) {
             let name = d.name.rsplit("::").next().unwrap_or(d.name);
+            let now = crate::lsp::navigation::place::as_of_now(workspace, d, Some(overlay_mgr));
             let decl_file = super::hover_render::def_file(d);
-            let on_disk = || std::fs::read_to_string(&decl_file).ok().and_then(|t| super::fn_params::signature_in(&t, d.start_line, name));
+            // Of an open file with unsaved text the buffer says what the parameters are.
+            buffer_decl = buffer_decl.or_else(|| Some((overlay_mgr.get(decl_file.to_str()?).filter(|o| o.is_dirty())?, now.start_line)));
+            let on_disk = || std::fs::read_to_string(&decl_file).ok().and_then(|t| super::fn_params::signature_in(&t, now.start_line, name));
             if let Some(source_sig) = buffer_decl.is_none().then(on_disk).flatten() {
                 sig = source_sig;
             }
-            let now = crate::lsp::navigation::place::as_of_now(workspace, d, Some(overlay_mgr));
             documentation = super::hover_enrich::extract_source_doc_comment(&now, workspace, Some(overlay_mgr), conv, Some(&file));
         }
         if let Some(source_sig) = buffer_decl.and_then(|(buffer, line)| super::fn_params::signature_in(&buffer.text, line, &callee_name)) {

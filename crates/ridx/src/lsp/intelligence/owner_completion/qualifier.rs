@@ -153,8 +153,19 @@ pub fn extract_colon_qualifier(trimmed_before: &str) -> String {
     before_colon.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':').collect::<Vec<_>>().into_iter().rev().collect()
 }
 
-/// The module or type that the last name of the path in `trimmed_before` stands for, by name resolution over the text as
-/// it is now. Its spelling alone cannot tell a crate from a module of the same name that the scope of the cursor imports.
+/// What stands before `::`, by name resolution over the text as it is now. Its spelling alone cannot tell a crate from a
+/// module of the same name that the scope of the cursor imports.
+#[derive(Default)]
+pub enum BeforeColons<'a> {
+    /// Resolution does not know: the spelling has to do.
+    #[default]
+    Unknown,
+    Indexed(ResolvedDefinition<'a>),
+    /// Only text typed since the last index declares it. What the index has by that name is something else.
+    New,
+}
+
+/// The module or type that the last name of the path in `trimmed_before` stands for.
 pub(crate) fn named_before_colons<'a>(
     ws: &'a WorkspaceIndex,
     overlays: &OverlayManager,
@@ -162,16 +173,17 @@ pub(crate) fn named_before_colons<'a>(
     file: &str,
     line: u32,
     trimmed_before: &str,
-) -> Option<ResolvedDefinition<'a>> {
-    let path = trimmed_before.strip_suffix("::")?.trim_end();
-    if !path.ends_with(|c: char| c.is_alphanumeric() || c == '_') {
-        return None;
-    }
+) -> BeforeColons<'a> {
+    let is_name = |path: &&str| path.ends_with(|c: char| c.is_alphanumeric() || c == '_');
+    let Some(path) = trimmed_before.strip_suffix("::").map(str::trim_end).filter(is_name) else { return BeforeColons::Unknown };
     let col = path.chars().count() as u32;
-    let is_dirty = overlays.get(file).is_some_and(|o| o.is_dirty());
-    let compiled = || if is_dirty { None } else { ws.indexed_callee(&ws.resolved_reader_file_ids(file), file, line, col) };
-    let named = UnsavedName::at(ws, overlays, conv, file, line, col).and_then(|name| name.def).or_else(compiled);
-    named.filter(|def| is_type_or_module(def.kind))
+    let named = match UnsavedName::at(ws, overlays, conv, file, line, col) {
+        Some(UnsavedName { def: Some(def), .. }) => Some(def),
+        Some(UnsavedName { place: Some(place), .. }) if place.live => return BeforeColons::New,
+        _ if overlays.get(file).is_some_and(|o| o.is_dirty()) => None,
+        _ => ws.indexed_callee(&ws.resolved_reader_file_ids(file), file, line, col),
+    };
+    named.filter(|def| is_type_or_module(def.kind)).map_or(BeforeColons::Unknown, BeforeColons::Indexed)
 }
 
 #[cfg(test)]

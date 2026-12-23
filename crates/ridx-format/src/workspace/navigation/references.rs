@@ -313,8 +313,11 @@ impl WorkspaceIndex {
                         if !is_alias {
                             continue;
                         }
-                        // The spelling depends only on the alias: built once per alias for all readers.
-                        let aliased = alias_spellings.entry(alias.as_str()).or_insert_with(|| format!("{alias}::{from_root}"));
+                        // The spelling depends only on the alias: built once per alias for all readers. The crate itself is
+                        // recorded by its own name, and the alias is what stands in the text.
+                        let of_crate = (*global_path == *target_crate).then(|| ReferenceTarget { name: Some(alias), ..ref_target.clone() });
+                        let aliased =
+                            alias_spellings.entry(alias.as_str()).or_insert_with(|| if of_crate.is_some() { target_crate.to_string() } else { format!("{alias}::{from_root}") });
                         for r in reader.find_references(aliased) {
                             let r_target_unit = reader.target_unit(r);
                             if let Some(target_unit) = target_unit_key {
@@ -328,7 +331,7 @@ impl WorkspaceIndex {
                                     }
                                 }
                             }
-                            if !matches_reference_target(reader, r, &ref_target) {
+                            if !matches_reference_target(reader, r, of_crate.as_ref().unwrap_or(&ref_target)) {
                                 continue;
                             }
 

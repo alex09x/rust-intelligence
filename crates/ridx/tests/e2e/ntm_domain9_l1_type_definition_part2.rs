@@ -298,9 +298,9 @@ fn test_l1_type_definition_no_exact_match_returns_null() {
 fn test_l1_type_definition_same_file_wins_over_other_file() {
     let mut ws = SyntheticWorkspaceFixture::new().unwrap();
     ws.add_crate("pkg_same_file", "0.1.0").unwrap();
-    ws.add_source_file_with_defs("pkg_same_file", "src/a.rs", "pub struct «Config»;\n", DefKind::Struct).unwrap();
+    ws.add_source_file_with_prefix_defs("pkg_same_file", "src/a.rs", "pub struct «Config»;\n", "pkg_same_file::a", DefKind::Struct).unwrap();
     let b_code = "pub struct «Config»;\npub fn run() { let cfg = Config; }\n";
-    ws.add_source_file_with_defs("pkg_same_file", "src/b.rs", b_code, DefKind::Struct).unwrap();
+    ws.add_source_file_with_prefix_defs("pkg_same_file", "src/b.rs", b_code, "pkg_same_file::b", DefKind::Struct).unwrap();
     ws.add_type_at("pkg_same_file", "src/b.rs", 2, 20, 2, 23, "Config").unwrap();
     let shard = ws.build_crate_index("pkg_same_file").unwrap();
     let index = WorkspaceIndex::open(&shard).unwrap();

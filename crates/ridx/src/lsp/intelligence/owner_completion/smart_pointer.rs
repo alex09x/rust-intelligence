@@ -294,7 +294,7 @@ mod tests {
             trimmed_before: "",
             overlay_text: None,
             is_dirty: false,
-            named: None,
+            named: Default::default(),
         };
         let mut file_traits = None;
         let (owners, _) = expand_dot_owners(&ws, &ctx, "QuantumLatch<'a, quantum_crate::TelemetryCore>", "QuantumLatch", &mut file_traits);

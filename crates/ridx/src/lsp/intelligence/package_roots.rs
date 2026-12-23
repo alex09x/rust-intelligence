@@ -10,12 +10,19 @@
 
 //! The root files of the crates of a file's package, by its `Cargo.toml` and the places Cargo looks at.
 
+use crate::lsp::navigation::type_definition_parse::on_disk;
+use ridx_format::WorkspaceIndex;
 use std::path::{Path, PathBuf};
 
-/// Whether the crate of `file` is `#![no_std]`.
-pub(super) fn is_no_std(file: &Path) -> bool {
-    let root = if is_crate_root(file) { Some(file.to_path_buf()) } else { crate_root(file) };
-    root.and_then(|r| std::fs::read_to_string(r).ok()).is_some_and(|t| t.contains("#![no_std]"))
+/// Whether a crate of `file` is `#![no_std]`. The index tells which target a module is part of; one that it does not have
+/// yet is taken for a module of the package's library.
+pub(super) fn is_no_std(ws: &WorkspaceIndex, file: &str) -> bool {
+    let path = Path::new(file);
+    let mut roots = if is_crate_root(path) { vec![path.to_path_buf()] } else { ws.crate_root_files(file).into_iter().map(on_disk).collect() };
+    if roots.is_empty() {
+        roots.extend(crate_root(path));
+    }
+    roots.iter().any(|root| std::fs::read_to_string(root).is_ok_and(|text| text.contains("#![no_std]")))
 }
 
 /// Whether `file` is the root of a crate, so that `super` names no module from it: of one of its package's crates (a

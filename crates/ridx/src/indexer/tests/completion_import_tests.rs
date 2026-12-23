@@ -196,13 +196,21 @@ fn imports_come_from_the_crates_a_file_links() {
         write(&ws, &format!("{name}/Cargo.toml"), &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n{dependencies}"));
         write(&ws, &format!("{name}/src/lib.rs"), text);
     }
+    // A binary without std beside a library that has it.
+    let part = "pub fn go() {\n    user::make();\n}\n";
+    write(&ws, "user/src/main.rs", "#![no_std]\nmod part;\nfn main() {\n    part::go();\n}\n");
+    write(&ws, "user/src/part.rs", part);
     try_run_indexing(index_opts(&ws, &cas, &driver)).expect("index");
     let mut server = Server::start(&ws);
-    let mut typed = |krate: usize, name: &str| {
-        let text = format!("{}fn typed() {{ let _ = {name}", crates[krate].2);
-        let uri = server.open_with(&ws.join(crates[krate].0).join("src/lib.rs"), &text);
+    let mut typed_in = |file: &str, text: &str, name: &str| {
+        let text = format!("{text}fn typed() {{ let _ = {name}");
+        let uri = server.open_with(&ws.join(file), &text);
         offered(&server.completion(&uri, text.lines().count() as u32 - 1, text.lines().last().unwrap().len() as u32))
     };
+    let hash_map = ("HashMap".to_string(), Some("use std::collections::HashMap;".to_string()));
+    assert!(typed_in("user/src/lib.rs", crates[1].2, "HashMa").contains(&hash_map));
+    assert_eq!(typed_in("user/src/part.rs", part, "HashMa"), []);
+    let mut typed = |krate: usize, name: &str| typed_in(&format!("{}/src/lib.rs", crates[krate].0), crates[krate].2, name);
     let import = vec![("Gadget".to_string(), Some("use gadgets::Gadget;".to_string()))];
     assert_eq!(typed(1, "Gadge"), import);
     assert_eq!(typed(2, "Gadge"), []);

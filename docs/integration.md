@@ -161,7 +161,8 @@ rust-analyzer), `generate_impl`, `generate_new`, `generate_single_field_struct_f
 `make_usual_string`, `promote_local_to_const`, `remove_hash`, `replace_qualified_name_with_use`,
 `wrap_return_type_in_option`, `wrap_return_type_in_result`; ridx's own: `organize_imports`, `prefix_with_underscore`,
 `remove_unnecessary_mut`. An action is never asked for by its place in the list. Where ridx offers an assist in fewer places than
-rust-analyzer, it is where the result would not compile: `inline_local_variable` inlines a binding used once, as
+rust-analyzer, it is where the result would not compile: `auto_import` takes a name rustc does not find in scope and offers
+the items of that name which the crate can import there, by a path that can be written there; `inline_local_variable` inlines a binding used once, as
 a value copied where it goes (an argument, a `let` by value, a returned, tupled, cast or arithmetic operand, a
 block's value; not a scrutinee a `ref` pattern borrows, a comparison, a receiver or a borrow, through parentheses
 too), outside a loop, a closure or an `async` block, in a function with no `use` and no name beyond ASCII, with
@@ -307,8 +308,10 @@ does the same. The variable works for every command.
 - `ridx index --builder mitts` builds with [Mitts](https://mittsbuild.com) in place of Cargo, and so does every run with
   `RIDX_INDEX_BUILDER=mitts` in its environment, those the server starts included. A SCIP file written either way is
   identical. Mitts deletes the files of a build when it ends, so ridx copies what the index needs later to
-  `target/ridx_cargo/<id>/ridx-kept/`: the files the build scripts wrote, and the libraries. The next run replaces
-  them. **available**, and the copies are kept since 0.5.2
+  `target/ridx_cargo/<id>/ridx-kept/`: the files the build scripts wrote, and the libraries. A workspace has an index
+  for each set of features and other build options. The generated files stay for all of them, and the libraries for the
+  two built last. In an older one the first change is compiled by Mitts again. **available**, and the copies are kept
+  since 0.5.2
 - One build at a time per index: a run takes the exclusive lock `target/ridx/.index.lock` and another run
   waits for it. Several `ridx lsp` processes may read the same index at once; each keeps only its own
   session's buffers. **available**

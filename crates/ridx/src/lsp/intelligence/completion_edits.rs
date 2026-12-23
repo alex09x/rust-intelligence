@@ -323,12 +323,13 @@ fn strip_placeholders(text: &str) -> String {
     out
 }
 
-/// Whether `offset` of `text` lies inside a `use` item: between it and the keyword before it stands only what a use tree
-/// can hold (`use a::{b::{c}, d`), comments aside.
-pub fn in_use_item(text: &str, offset: usize) -> bool {
+/// Whether `offset` of a text without its comments (see [`mask_comments_and_strings`]) lies inside a `use` item: between
+/// it and the keyword before it stands only what a use tree can hold (`use a::{b::{c}, d`).
+///
+/// [`mask_comments_and_strings`]: crate::lsp::editing::action_parse::mask_comments_and_strings
+pub fn in_use_item(masked: &str, offset: usize) -> bool {
     let of_a_tree = |c: char| c.is_alphanumeric() || c.is_whitespace() || matches!(c, '_' | '#' | ':' | ',' | '*' | '{' | '}');
-    for line in text[..offset.min(text.len())].rsplit('\n') {
-        let line = line.split_once("//").map_or(line, |(code, _)| code);
+    for line in masked[..offset.min(masked.len())].rsplit('\n') {
         let tree = line.rsplit(|c| !of_a_tree(c)).next().unwrap_or("");
         let keyword = tree
             .rmatch_indices("use")

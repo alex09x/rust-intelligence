@@ -14,7 +14,7 @@ use super::package_roots::is_no_std;
 use crate::lsp::editing::public_path::public_path;
 use crate::lsp::navigation::type_definition_parse::sysroot_rust_src;
 use ridx_format::{StdNames, WorkspaceIndex, WorkspaceSymbol};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// The standard library as the crate of one file names it.
 pub(super) struct StdImports<'a> {
@@ -30,7 +30,7 @@ impl<'a> StdImports<'a> {
         Self {
             names: ws.std_names(),
             library: sysroot_rust_src().map(|src| src.join("library")),
-            has_std: !is_no_std(Path::new(file)) || ws.declares_extern_crate(file, "std"),
+            has_std: !is_no_std(ws, file) || ws.declares_extern_crate(file, "std"),
             has_alloc: ws.declares_extern_crate(file, "alloc"),
         }
     }

@@ -11,7 +11,7 @@
 //! Completion after a crate (`serde::`, `::serde::`, `crate::`): the items at its root, also those its `use`s bring in,
 //! and nothing of its modules. A module of the crate that has the crate's name is one of these items.
 
-use super::{extract_colon_qualifier, item, OwnerCompletionContext, MAX_COMPLETION_ITEMS};
+use super::{extract_colon_qualifier, item, BeforeColons, OwnerCompletionContext, MAX_COMPLETION_ITEMS};
 use crate::lsp::intelligence::syntax_pos::{classify_colon_position, is_def_allowed_in_position};
 use crate::lsp::protocol::lsp_completion_kind;
 use ridx_format::{item_path, WorkspaceIndex};
@@ -26,9 +26,10 @@ pub fn crate_root_items(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_>) -
     }
     let path = extract_colon_qualifier(ctx.trimmed_before);
     let root = match &ctx.named {
-        Some(def) if !ws.is_crate_root(def) || matches!(def.path, "core" | "alloc" | "std") => return None,
-        Some(def) => def.reader_idx?,
-        None => ws.crate_at_path_start(ctx.file, &path)?,
+        BeforeColons::New => return None,
+        BeforeColons::Indexed(def) if !ws.is_crate_root(def) || matches!(def.path, "core" | "alloc" | "std") => return None,
+        BeforeColons::Indexed(def) => def.reader_idx?,
+        BeforeColons::Unknown => ws.crate_at_path_start(ctx.file, &path)?,
     };
     let inside = matches!(path.split("::").next(), Some("crate" | "self" | "super")) || ws.reader_index_for_file(ctx.file) == Some(root);
     let at_root = ws.items_at_root(root, inside);

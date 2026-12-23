@@ -39,14 +39,15 @@ impl ModuleLevel {
     }
 
     /// Whether the module declares or imports something called `name` where an item of the kind `kind` would have its
-    /// name: a `use` of the item would be the second one (E0252, E0255).
+    /// name: a `use` of the item would be the second one (E0252, E0255). The constructor of a struct is a value.
     pub fn has(&self, name: &str, kind: DefKind) -> bool {
-        let names = match kind {
-            DefKind::Macro => &self.named[2],
-            kind if is_type_or_module(kind) => &self.named[0],
-            _ => &self.named[1],
-        };
-        names.contains(name)
+        let [types, values, macros] = &self.named;
+        match kind {
+            DefKind::Macro => macros.contains(name),
+            DefKind::Struct => types.contains(name) || values.contains(name),
+            kind if is_type_or_module(kind) => types.contains(name),
+            _ => values.contains(name),
+        }
     }
 
     /// Whether `name`, the name of a crate, stands for something else in the module, so that a path to the crate has to
@@ -113,4 +114,19 @@ fn module_around(st: &SyntaxTree<'_>, mod_tree: &ModuleTree, fid: FileId, at: u3
         items = body;
     }
     Some(module)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_taken_where_the_item_would_have_it() {
+        let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<HashSet<_>>();
+        let level = ModuleLevel { named: [names(&["Row", "config"]), names(&["Both", "load"]), names(&["config"])], ..Default::default() };
+        // A function and a type can have one name; a struct has it for its constructor too.
+        assert!(!level.has("Row", DefKind::Fn) && !level.has("Both", DefKind::Enum) && !level.has("load", DefKind::Mod));
+        assert!(level.has("Row", DefKind::Struct) && level.has("Both", DefKind::Struct) && level.has("Both", DefKind::Const));
+        assert!(level.has("config", DefKind::Macro) && level.has("config", DefKind::Mod) && !level.has("config", DefKind::Fn));
+    }
 }

@@ -63,8 +63,7 @@ pub struct OwnerCompletionContext<'a> {
     pub trimmed_before: &'a str,
     pub overlay_text: Option<&'a str>,
     pub is_dirty: bool,
-    /// What the name before `::` stands for, when name resolution knows it.
-    pub named: Option<ResolvedDefinition<'a>>,
+    pub named: BeforeColons<'a>,
 }
 
 impl<'a> OwnerCompletionContext<'a> {
@@ -73,7 +72,11 @@ impl<'a> OwnerCompletionContext<'a> {
     where
         'a: 'w,
     {
-        self.named.clone().or_else(|| ws.resolve_qualifier(self.file, qual))
+        match &self.named {
+            BeforeColons::Indexed(def) => Some(def.clone()),
+            BeforeColons::Unknown => ws.resolve_qualifier(self.file, qual),
+            BeforeColons::New => None,
+        }
     }
 }
 
@@ -273,6 +276,8 @@ pub fn try_owner_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_
             super::self_completion::resolve_self_owners(ws, ctx.file, ctx.line_1based, ctx.line_slice, ctx.overlay_text)?
         } else if let Some(owners) = super::generic_completion::resolve_generic_param_owners(ws, ctx.file, ctx.line_1based, ctx.line_slice, ctx.overlay_text, ctx.is_dirty, &qual) {
             owners
+        } else if matches!(ctx.named, BeforeColons::New) {
+            return None;
         } else {
             let target_owner = ctx
                 .module_or_type(ws, &qual)

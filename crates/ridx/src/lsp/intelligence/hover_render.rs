@@ -339,6 +339,7 @@ fn docs_of<'a>(d: &ResolvedDefinition<'a>, ws: &'a WorkspaceIndex, overlay_mgr: 
     }
     let (_, tr, item) = split_qualified_self(d.path)?;
     let trait_item = ws.find_definition_by_path(&format!("{}::{item}", without_generics(&ws.complete_path(d.reader_idx, tr))))?;
+    let trait_item = crate::lsp::navigation::place::as_of_now(Some(ws), &trait_item, overlay_mgr);
     Some((super::hover_enrich::extract_source_doc_comment(&trait_item, Some(ws), overlay_mgr, conv, None)?, trait_item))
 }
 

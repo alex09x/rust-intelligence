@@ -11,7 +11,7 @@
 //! Streaming, low-latency fallback completion for dot- and colon-triggered queries.
 
 use super::super::protocol::lsp_completion_kind;
-use super::owner_completion::{extract_colon_qualifier, signature_takes_receiver, OwnerCompletionContext};
+use super::owner_completion::{extract_colon_qualifier, signature_takes_receiver, BeforeColons, OwnerCompletionContext};
 use crate::overlay::DocumentOverlay;
 use ridx_format::{item_path, DefKind, WorkspaceIndex};
 use serde_json::{json, Value};
@@ -91,10 +91,10 @@ pub fn try_fallback_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext
         (format!("{norm}::"), format!("::{norm}::"), norm.to_string(), target_crate)
     } else {
         let qual = extract_colon_qualifier(ctx.trimmed_before);
-        if qual.is_empty() {
+        if qual.is_empty() || matches!(ctx.named, BeforeColons::New) {
             return (Vec::new(), false);
         }
-        if qual.contains("::") && ctx.named.is_none() {
+        if qual.contains("::") && matches!(ctx.named, BeforeColons::Unknown) {
             let first_seg = qual.split("::").next().unwrap_or(&qual);
             if !ws.has_crate(first_seg) && ws.resolve_qualifier(ctx.file, first_seg).is_none() {
                 // The root qualifier is not an indexed crate or resolvable module.

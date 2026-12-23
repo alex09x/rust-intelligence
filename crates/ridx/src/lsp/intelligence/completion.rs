@@ -13,7 +13,7 @@
 use super::super::error::{LspError, LspResult};
 use super::super::protocol::{lsp_completion_kind, uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
-use ridx_format::{item_path, WorkspaceIndex};
+use ridx_format::WorkspaceIndex;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -103,7 +103,7 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
         if let Some(ws) = workspace {
             // Fast path: try O(1) owner-index and autoderef lookup (<100 µs)
             let is_dirty = overlay_opt.map(|o| o.is_dirty()).unwrap_or(false);
-            let named = if is_colon { super::owner_completion::named_before_colons(ws, overlay_mgr, conv, &file, line_1based, trimmed_before) } else { None };
+            let named = if is_colon { super::owner_completion::named_before_colons(ws, overlay_mgr, conv, &file, line_1based, trimmed_before) } else { Default::default() };
             let owner_ctx = super::owner_completion::OwnerCompletionContext {
                 file: &file,
                 line_1based,
@@ -224,31 +224,19 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
         let level = crate::lsp::navigation::live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).module_level(ws, &file, cursor_byte as u32, Some(overlay_mgr));
         let mut import_cache = super::completion_import::ImportCache::for_file(ws, &file, level);
         let imported_here = super::completion_import::ImportedAt::new(doc_text, cursor_byte).with_parent_of(ws, &file);
+        let use_place = overlay_opt.and_then(|o| super::use_place::UsePlace::at(&o.text, cursor_byte));
         let mut seen_imports = HashSet::new();
 
         for s in ws_symbols {
-            // Only what a name brings in: no impl block, associated item, field, local or another module's import.
-            if !super::completion_import::importable(&s) || (type_position && super::completion_builtin::is_value_kind(s.kind)) {
-                continue;
-            }
             let resolved = s.resolved_path();
             let res_str = resolved.to_str().unwrap_or(s.file);
             let is_same_file = res_str == file || s.file == file;
-            if overlay_opt.is_some() && is_same_file {
+            if (overlay_opt.is_some() && is_same_file) || (type_position && super::completion_builtin::is_value_kind(s.kind)) {
                 continue;
             }
-
-            // Filter out synthetic compiler items (closures, blocks)
-            if s.path.contains("{closure}") || s.path.contains("{block}") {
+            // Only what a name brings in: no impl block, associated item, field, local or another module's import.
+            if !super::completion_import::is_importable(ws, &s) {
                 continue;
-            }
-            // Filter out nested helpers inside functions, methods, or closures using owner kind
-            if let Some((parent_path, _)) = s.path.rsplit_once("::") {
-                if let Some(parent_def) = ws.find_definition_by_path(&item_path::full(parent_path, s.crate_name)) {
-                    if matches!(parent_def.kind, ridx_format::DefKind::Fn | ridx_format::DefKind::AssocFn | ridx_format::DefKind::Closure) {
-                        continue;
-                    }
-                }
             }
             let is_same_module = is_same_file || is_symbol_in_current_module(&file, s.file);
             // A name from elsewhere comes with its `use`, by a path that surely reaches it; a name the file already
@@ -264,16 +252,18 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
                 }
             };
             let in_scope = import_path.is_none();
+            let needs_use = import_path.as_ref().is_some_and(|path| !path.starts_with(super::completion_import::PRELUDE));
+            // `mod a { fn f() {} }` has no line for the `use` that the name needs.
+            if needs_use && overlay_opt.is_some() && use_place.is_none() {
+                continue;
+            }
             // A function and a module can share a path: one `use` brings in both, and each is a name to complete. In the
             // standard library the second is a macro that needs no `use` (`std::vec` and `vec!`, `Debug` and its derive).
             let of_std = matches!(s.crate_name, "std" | "core" | "alloc");
             let namespace = (!of_std).then_some((s.kind == ridx_format::DefKind::Macro, ridx_format::is_type_or_module(s.kind)));
             if (in_scope && seen_names.insert(s.name.to_string())) || (!in_scope && !seen_names.contains(s.name) && seen_imports.insert((import_path.clone(), namespace))) {
                 let import_path = import_path.unwrap_or_default();
-                // The level typed at does not import the name, so the edit goes into that level's imports without looking
-                // at the others again.
-                let needs_use = !in_scope && !import_path.starts_with(super::completion_import::PRELUDE);
-                let auto_import_edit = overlay_opt.filter(|_| needs_use).and_then(|ov| super::auto_import::insert_use_edit_at(&ov.text, cursor_byte, &import_path));
+                let auto_import_edit = use_place.as_ref().filter(|_| needs_use).map(|place| place.edit(&import_path));
 
                 let detail = if let Some(sig) = s.signature { sig.to_string() } else { s.path.to_string() };
 

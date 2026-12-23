@@ -108,6 +108,7 @@ fn a_text_that_is_not_saved_is_answered_as_it_reads() {
 
     names_declared_since(&mut Server::start(&root), &root);
     places_on_moved_lines(&mut Server::start(&root), &root);
+    declarations_changed_in_their_open_file(&mut Server::start(&root), &root);
     members_of_the_type_of_the_right_crate(&mut Server::start(&root), &root);
 }
 
@@ -147,6 +148,18 @@ fn places_on_moved_lines(server: &mut Server, root: &Path) {
     let range = server.ask("prepareRename", &file, &app, "le|ft.left_side()");
     let range = if range["range"].is_object() { &range["range"] } else { &range };
     assert_eq!(*range, json!({ "start": { "line": line, "character": start }, "end": { "line": line, "character": start + 4 } }));
+}
+
+/// The calls are as they were indexed, and what they call is being changed.
+fn declarations_changed_in_their_open_file(server: &mut Server, root: &Path) {
+    let changed = format!("// one\n// two\n{}", LEFT_SHAPE.replace("fn left_side(&self)", "fn left_side(&self, scale: u32)"));
+    server.open_with(&root.join("left/src/shape.rs"), &changed);
+    let file = root.join("app/src/lib.rs");
+    let help = server.ask("signatureHelp", &file, APP, "left_side(|)");
+    assert_eq!(help["signatures"][0]["label"], "fn left_side(&self, scale: u32) -> u32", "{help}");
+    // The method of the impl has no docs of its own, and those of the trait are two lines further down.
+    let hover = server.ask("hover", &file, APP, "left.|area()");
+    assert!(hover["contents"]["value"].as_str().is_some_and(|text| text.contains("How large.")), "{hover}");
 }
 
 fn members_of_the_type_of_the_right_crate(server: &mut Server, root: &Path) {

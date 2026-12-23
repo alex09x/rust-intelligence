@@ -84,6 +84,33 @@ pub(crate) fn extract_callee_before_delim(chars: &[char], delim_pos: usize) -> O
     Some((name_start, name_end, is_macro))
 }
 
+/// The byte at which `name` stands in `line` as a word of its own: the place nearest to the 1-based character column `col`,
+/// where the index saw it.
+fn name_on_line(line: &str, name: &str, col: u32) -> Option<usize> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let words = line.match_indices(name).map(|(at, _)| at).filter(|&at| !line[..at].ends_with(is_word) && !line[at + name.len()..].starts_with(is_word));
+    words.min_by_key(|&at| (line[..at].chars().count() + 1).abs_diff(col as usize))
+}
+
+/// The first of `ends` in `text` outside generics, parentheses and brackets, which can hold braces too: `struct A<const N:
+/// usize = { 4 }> {`.
+fn first_outside(text: &str, ends: &[char]) -> Option<usize> {
+    let (mut depth, mut before) = (0usize, ' ');
+    for (at, c) in text.char_indices() {
+        if depth == 0 && ends.contains(&c) {
+            return Some(at);
+        }
+        match c {
+            '<' | '(' | '[' | '{' => depth += 1,
+            '>' if matches!(before, '-' | '=') => {}
+            '>' | ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        before = c;
+    }
+    None
+}
+
 /// The declaration whose fields a literal of `def` names, on one line: `pub struct User { name: String, }`, and `enum
 /// shapes::Shape::Square { side: u32 }` for a variant. `None` for one without named fields.
 fn extract_struct_literal_header(def: &ResolvedDefinition<'_>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Option<String> {
@@ -102,16 +129,15 @@ fn extract_struct_literal_header(def: &ResolvedDefinition<'_>, overlay_mgr: &Ove
         };
         let Some(raw) = line_opt else { break };
         // Before the name of a variant its line may hold others.
-        let skipped = if is_variant && line_no == def.start_line { def.start_col.saturating_sub(1) as usize } else { 0 };
-        let raw: String = raw.chars().skip(skipped).collect();
-        let clean = raw.split("//").next().unwrap_or("").trim();
+        let skipped = if is_variant && line_no == def.start_line { name_on_line(&raw, def.name, def.start_col)? } else { 0 };
+        let clean = raw[skipped..].split("//").next().unwrap_or("").trim();
         if !clean.is_empty() && !clean.starts_with("#[") {
             text.extend([" ", clean]);
         }
     }
     // What ends the declaration of a unit or a tuple comes before any brace.
     let ends: &[char] = if is_variant { &['{', '(', ',', '=', '}'] } else { &['{', ';'] };
-    let open = text.find(ends).filter(|&at| text[at..].starts_with('{'))?;
+    let open = first_outside(&text, ends).filter(|&at| text[at..].starts_with('{'))?;
     let mut depth = 0usize;
     let close = text[open..].char_indices().find_map(|(at, c)| {
         match c {
@@ -308,13 +334,16 @@ pub enum Outcome {
         why: String,
     },
 }
+pub struct Buffer<const N: usize = { 4 }> where [u8; N]: Sized {
+    pub data: [u8; N],
+}
+pub enum Square { Round, Square { side: u32 } }
 pub fn after() {}
 ";
         std::fs::write(&file, text).unwrap();
         let mut conv = PositionConverter::new();
-        let mut label = |kind: DefKind, path: &str, line: u32| {
+        let mut label_at = |kind: DefKind, path: &str, line: u32, start_col: u32| {
             let name = path.rsplit("::").next().unwrap();
-            let start_col = text.lines().nth(line as usize - 1).unwrap().find(name).unwrap() as u32 + 1;
             let def = ResolvedDefinition {
                 name,
                 path,
@@ -333,6 +362,10 @@ pub fn after() {}
             };
             extract_struct_literal_header(&def, &OverlayManager::new(), &mut conv)
         };
+        let mut label = |kind: DefKind, path: &str, line: u32| {
+            let name = path.rsplit("::").next().unwrap();
+            label_at(kind, path, line, text.lines().nth(line as usize - 1).unwrap().find(name).unwrap() as u32 + 1)
+        };
         assert_eq!(label(DefKind::Struct, "User", 1).as_deref(), Some("pub struct User<T> where T: Clone { pub name: T, }"));
         assert_eq!(label(DefKind::Struct, "Unit", 5), None);
         assert_eq!(label(DefKind::Struct, "Pair", 6), None);
@@ -342,5 +375,12 @@ pub fn after() {}
         assert_eq!(label(DefKind::Variant, "Shape::Rect", 7).as_deref(), Some("enum Shape::Rect { w: u32, h: u32 }"));
         assert_eq!(label(DefKind::Variant, "Outcome::Done", 10), None);
         assert_eq!(label(DefKind::Variant, "Outcome::Failed", 11).as_deref(), Some("enum Outcome::Failed { why: String, }"));
+        // Braces in the generics are not those of the fields.
+        let buffer = "pub struct Buffer<const N: usize = { 4 }> where [u8; N]: Sized { pub data: [u8; N], }";
+        assert_eq!(label(DefKind::Struct, "Buffer", 15).as_deref(), Some(buffer));
+        // The line was changed since the index saw the name on it, or has the name no more.
+        assert_eq!(label_at(DefKind::Variant, "Shape::Square", 7, 20).as_deref(), Some("enum Shape::Square { side: u32 }"));
+        assert_eq!(label_at(DefKind::Variant, "Square::Square", 18, 24).as_deref(), Some("enum Square::Square { side: u32 }"));
+        assert_eq!(label_at(DefKind::Variant, "Shape::Oval", 7, 18), None);
     }
 }

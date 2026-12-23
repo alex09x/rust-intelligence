@@ -163,7 +163,9 @@ impl WorkspaceIndex {
             .or_else(|| reader_indices.first().copied().or_else(|| self.candidate_reader_indices_for_file(file).into_iter().next()));
         let mod_path_opt = crate_idx.and_then(|idx| self.module_path_for_reader(idx, file));
 
-        let is_linked = || crate_idx.map_or_else(|| self.has_crate(first_seg), |idx| self.sees_crate(idx, first_seg));
+        // The crate that the file's crate links under this name: `core_base = { package = "base" }` has another in the index.
+        let linked = crate_idx.and_then(|idx| self.linked_crate(idx, first_seg));
+        let is_linked = || linked.is_some() || crate_idx.map_or_else(|| self.has_crate(first_seg), |idx| self.sees_crate(idx, first_seg));
         let is_crate = !explicit_self && (matches!(first_seg, "core" | "alloc" | "std") || is_linked());
 
         // 1. File scope: check definitions and imports declared directly in `file` across matching readers
@@ -320,14 +322,13 @@ impl WorkspaceIndex {
             }
         }
 
-        // 4. External dependencies: check if `first_seg` is a loaded dependency crate (not sysroot)
-        if self.has_crate(first_seg) && first_seg != "core" && first_seg != "alloc" && first_seg != "std" {
+        // 4. External dependencies: the linked crate, else a crate of that name (not sysroot)
+        if (linked.is_some() || self.has_crate(first_seg)) && !matches!(first_seg, "core" | "alloc" | "std") {
             let rest = rest_opt?;
-            if let Some(def) = self.find_definition_by_path(&format!("{first_seg}::{rest}")) {
-                return Some(def);
-            }
-            if let Some(def) = crate_idx.and_then(|idx| self.linked_crate(idx, first_seg)).and_then(|idx| self.item_through_uses(idx, rest)) {
-                return Some(def);
+            let krate = linked.map_or(first_seg, |idx| self.readers[idx].crate_name());
+            let found = self.find_definition_by_path(&format!("{krate}::{rest}")).or_else(|| self.item_through_uses(linked?, rest));
+            if found.is_some() {
+                return found;
             }
         }
 
