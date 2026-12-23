@@ -4,6 +4,8 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-23
+
 ### Added
 
 - `ridx scip` writes what implements what: a type has a relationship with each trait it implements, and an item of a trait's `impl` with the item of the trait. Tools that read calls through a trait or list the implementations of a type take them from there; they had no such links before.
@@ -41,6 +43,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - The code of a library behind a feature that a program of its package requires is in the index. It was there only for a program with the name of the library, and a save with an unclosed bracket in it took it out. Go to definition from another program into that code led nowhere after a save.
 - A target with `required-features` that did not compile when the index was made gets into the index with the save that mends it. It stayed out until the next full check.
 - A save that changes what a library offers also updates the examples, tests and benchmarks of its package that have `required-features`. They lost their uses of the library. Such a save runs the full check.
+- A new integration test gets the edition of its package also when the directory the server started in no longer exists. It got the edition of another target.
 
 The index records more than before, so the first run after the update builds it anew.
 
