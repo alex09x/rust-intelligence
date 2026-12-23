@@ -219,7 +219,8 @@ impl OverlayManager {
         if matches!(stripped, "" | "crate" | "super" | "self") {
             return None;
         }
-        let normalized_prefix = stripped.replace("::", "/");
+        // The file of `mod r#type;` is `type.rs`.
+        let normalized_prefix = stripped.replace("r#", "").replace("::", "/");
 
         let mut candidates = Vec::new();
         for (file_path, overlay) in &self.overlays {

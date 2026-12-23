@@ -12,24 +12,25 @@
 
 use super::unsaved_name::UnsavedName;
 use super::*;
+use ridx_format::raw_names::is_token_of;
 
 pub(super) fn lookup(workspace: Option<&WorkspaceIndex>, overlays: &OverlayManager, conv: &mut PositionConverter, file: &str, line: u32, col: u32) -> Option<Value> {
     let doc = overlays.get(file)?;
     if let Some(found) = workspace.and_then(|ws| UnsavedName::at(ws, overlays, conv, file, line, col)?.location(ws, overlays, conv)) {
         return Some(found);
     }
-    let (name, start, _) = doc.get_ident_and_span_at(line, col)?;
+    let (written, start, _) = doc.get_ident_and_span_at(line, col)?;
     let offset = doc.line_starts.get(line.checked_sub(1)? as usize)? + start;
     let before = doc.text.get(..offset)?.trim_end();
     if before.ends_with('.') && !before.ends_with("..") {
         // Do not pick an unrelated global of the same name for a member.
         let ws = workspace.filter(|_| doc.is_dirty())?;
-        if doc.opaque.iter().any(|&(a, b)| a <= offset && offset < b) {
+        if doc.is_opaque(offset) {
             return None;
         }
         let db = live_db_for(ws);
         let completion = db.lock().unwrap_or_else(|e| e.into_inner()).dot_completion(ws, file, offset as u32, Some(overlays));
-        let loc = completion.cands.into_iter().find(|c| c.label == name && c.kind == DefKind::Field)?.def_location?;
+        let loc = completion.cands.into_iter().find(|c| is_token_of(&written, &c.label) && c.kind == DefKind::Field)?.def_location?;
         return place::of_live(ws, &loc, overlays, conv);
     }
     let prefix = doc.get_path_prefix_at(line, col);
@@ -37,7 +38,7 @@ pub(super) fn lookup(workspace: Option<&WorkspaceIndex>, overlays: &OverlayManag
         // `::name` is a crate, `<T>::name` a member of a type: neither is an item of this file.
         return None;
     }
-    let def = overlays.find_global_symbol_definition(file, &name, prefix.as_deref())?;
+    let def = overlays.find_global_symbol_definition(file, &doc.index_form(&written, offset), prefix.as_deref())?;
     let open = overlays.get(&def.file);
     if def.file != file && workspace.is_some() && !doc.is_dirty() && !open.is_some_and(|o| o.is_dirty()) {
         return None;

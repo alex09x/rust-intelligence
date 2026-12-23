@@ -12,8 +12,10 @@
 
 use super::super::error::{LspError, LspResult};
 use super::super::protocol::{lsp_completion_kind, uri_to_path, PositionConverter};
+use super::completion_spelling::starts_with;
 use crate::overlay::OverlayManager;
-use ridx_format::WorkspaceIndex;
+use ridx_format::{raw_names, WorkspaceIndex};
+use ridx_syntax::sema_fn::norm_ident;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -85,16 +87,10 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
     };
 
     // Determine prefix under/before cursor
-    let mut prefix = String::new();
-    for c in line_slice.chars().rev() {
-        if c.is_alphanumeric() || c == '_' {
-            prefix.insert(0, c);
-        } else {
-            break;
-        }
-    }
+    let (before_word, typed) = line_slice.split_at(raw_names::typed_start(&line_slice));
+    let prefix = norm_ident(typed).to_string();
 
-    let trimmed_before = line_slice[..line_slice.len() - prefix.len()].trim_end();
+    let trimmed_before = before_word.trim_end();
     let is_dot = trimmed_before.ends_with('.') && !trimmed_before.ends_with("..");
     let is_colon = trimmed_before.ends_with("::");
 
@@ -151,7 +147,7 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
     }
 
     // Where a type is typed, the language's own types come first; where only a type can follow, no value is offered.
-    let before_name = format!("{}{}", text_before_line(overlay_opt, &file, line_0based as usize), &line_slice[..line_slice.len() - prefix.len()]);
+    let before_name = format!("{}{before_word}", text_before_line(overlay_opt, &file, line_0based as usize));
     let type_ctx = super::completion_builtin::type_context(&crate::lsp::editing::action_parse::mask_comments_and_strings(&before_name));
     let type_position = type_ctx == super::completion_builtin::TypeContext::Certain;
     if type_ctx != super::completion_builtin::TypeContext::No {
@@ -189,7 +185,7 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
             if s.name.contains("{closure") || s.name.contains("{block}") {
                 continue;
             }
-            if !prefix.is_empty() && !s.name.starts_with(&prefix) {
+            if !starts_with(&s.name, &prefix) {
                 continue;
             }
             if type_position && super::completion_builtin::is_value_kind(s.kind) {
@@ -321,7 +317,7 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
     items.sort_by_key(import_rank);
     // The editor orders equal matches by `sortText`: the same name by several paths lists the standard library's first.
     for item in items.iter_mut().filter(|i| i.get("sortText").is_none()) {
-        let key = format!("{}{}", import_rank(item), item["label"].as_str().unwrap_or_default());
+        let key = format!("{}{}", import_rank(item), norm_ident(item["label"].as_str().unwrap_or_default()));
         item["sortText"] = json!(key);
     }
 

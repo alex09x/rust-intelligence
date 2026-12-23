@@ -12,6 +12,7 @@
 //! what parameter-name hints and the argument placeholders of a completed call are made of. Signatures the index
 //! and the compiler hand out carry parameter types only.
 
+use ridx_format::raw_names;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -29,13 +30,13 @@ pub(crate) struct Param {
 }
 
 impl Param {
-    /// The name the pattern binds, when it is a single binding (`mut x` → `x`).
+    /// The name the pattern binds, when it is a single binding (`mut x` → `x`), as the index holds names.
     pub fn binding(&self) -> Option<&str> {
         if self.is_self {
             return Some("self");
         }
         let pat = self.pat.trim_start_matches("ref ").trim_start_matches("mut ").trim();
-        (!pat.is_empty() && pat != "_" && pat.chars().all(|c| c.is_alphanumeric() || c == '_')).then_some(pat)
+        (pat != "_" && raw_names::token_at(pat, 0) == Some(0..pat.len())).then(|| raw_names::of_token(pat))
     }
 }
 
@@ -90,17 +91,19 @@ pub(crate) fn decl_line_near(text: &str, line: u32, name: &str) -> Option<u32> {
 
 /// Whether `line` declares `name`: an item (`fn name`, `struct name`, …) or a field or variant (`name: T`, `Name(..)`).
 fn declares_name(line: &str, name: &str) -> bool {
-    let bounded = |rest: &str| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_');
-    let t = line.trim_start();
-    let item = ["fn", "struct", "enum", "union", "trait", "type", "const", "static", "mod"].iter().any(|kw| {
-        let needle = format!("{kw} {name}");
-        t.match_indices(&needle).any(|(i, _)| (i == 0 || !t[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_')) && bounded(&t[i + needle.len()..]))
-    });
-    let member = t.strip_prefix("pub(crate) ").or_else(|| t.strip_prefix("pub ")).unwrap_or(t).strip_prefix(name).is_some_and(|rest| {
-        let rest = rest.trim_start();
-        bounded(rest) && (rest.starts_with(':') && !rest.starts_with("::") || rest.starts_with('(') || rest.starts_with('{') || rest.starts_with(',') || rest.is_empty())
-    });
-    item || member
+    let line = line.trim_start();
+    raw_names::places(line, name).any(|place| {
+        let (before, rest) = (&line[..place.start], line[place.end..].trim_start());
+        let ends_word = |text: &str| text.ends_with(|c: char| c.is_alphanumeric() || c == '_');
+        let is_item = ["fn ", "struct ", "enum ", "union ", "trait ", "type ", "const ", "static ", "mod "].iter().any(|kw| before.strip_suffix(kw).is_some_and(|b| !ends_word(b)));
+        let is_member = rest.is_empty() || rest.starts_with(['(', '{', ',']) || (rest.starts_with(':') && !rest.starts_with("::"));
+        is_item || (is_member && matches!(before, "" | "pub " | "pub(crate) "))
+    })
+}
+
+/// Where `text` declares the function `name`: its `fn`, and the end of the name, which can be written with `r#`.
+fn declared_fn(text: &str, name: &str) -> Option<(usize, usize)> {
+    raw_names::places(text, name).find_map(|place| Some((text[..place.start].strip_suffix("fn ")?.len(), place.end)))
 }
 
 /// The parameters of the function `name` declared from the 1-based `line` of `text`.
@@ -112,9 +115,8 @@ pub(crate) fn params_in(text: &str, line: u32, name: &str) -> Option<FnParams> {
         end -= 1;
     }
     let window = text.get(line_start..end)?;
-    let needle = format!("fn {name}");
-    let fn_at = window.match_indices(&needle).map(|(i, _)| i).find(|&i| !window[i + needle.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_'))?;
-    let mut after = window[fn_at + needle.len()..].trim_start();
+    let (_, name_end) = declared_fn(window, name)?;
+    let mut after = window[name_end..].trim_start();
     let mut generics = Vec::new();
     if after.starts_with('<') {
         let close = generics_end(after)?;
@@ -138,12 +140,11 @@ pub(crate) fn signature_in(text: &str, line: u32, name: &str) -> Option<String> 
         end -= 1;
     }
     let window = text.get(line_start..end)?;
-    let needle = format!("fn {name}");
-    let fn_at = window.match_indices(&needle).map(|(i, _)| i).find(|&i| !window[i + needle.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_'))?;
+    let (fn_at, name_end) = declared_fn(window, name)?;
     let decl = &window[fn_at..];
     let masked = crate::lsp::editing::action_parse::mask_comments_and_strings(decl);
     let mb = masked.as_bytes();
-    let mut i = needle.len();
+    let mut i = name_end - fn_at;
     while mb.get(i).is_some_and(u8::is_ascii_whitespace) {
         i += 1;
     }
@@ -260,15 +261,15 @@ fn generics_end(text: &str) -> Option<usize> {
     None
 }
 
-/// The type and const parameter names of a generics list (`'a, T: Clone, const N: usize` → `T`, `N`).
+/// The type and const parameter names of a generics list (`'a, T: Clone, const N: usize` → `T`, `N`), as the index holds
+/// names.
 fn generic_names(list: &str) -> Vec<String> {
     top_level_split(list, 0, list.len())
         .into_iter()
         .filter_map(|(s, e)| {
             let g = list[s..e].trim();
             let g = g.strip_prefix("const ").unwrap_or(g).trim_start();
-            let name: String = g.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-            (!name.is_empty() && !g.starts_with('\'')).then_some(name)
+            raw_names::token_at(g, 0).map(|name| raw_names::of_token(&g[name]).to_string())
         })
         .collect()
 }
@@ -337,6 +338,17 @@ mod tests {
         assert!(p.params[0].is_self && p.params[0].ty == "Pin<&mut Self>");
         let p = params_in("fn get<'a>(&'a self, k: &std::path::Path) {}", 1, "get").unwrap();
         assert!(p.params[0].is_self && p.params[1].ty == "&std::path::Path");
+    }
+
+    #[test]
+    fn test_names_that_are_written_raw() {
+        let src = "fn r#gen_all() {}\nfn r#gen<r#type>(mut r#fn: r#type, r#made: u8) {}\n";
+        assert_eq!(decl_line_near(src, 1, "gen"), Some(2));
+        let p = params_in(src, 1, "gen").unwrap();
+        let shown: Vec<(&str, Option<&str>)> = p.params.iter().map(|q| (q.pat.as_str(), q.binding())).collect();
+        assert_eq!(shown, [("mut r#fn", Some("r#fn")), ("r#made", Some("made"))]);
+        assert_eq!(p.generics, ["r#type"]);
+        assert_eq!(params_in("fn r#type<'a, const r#N: usize>(n: u8) {}", 1, "r#type").unwrap().generics, ["N"]);
     }
 
     #[test]

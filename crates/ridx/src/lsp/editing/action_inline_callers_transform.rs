@@ -16,7 +16,8 @@ use super::action_inline_callers_helpers::{
 };
 use super::action_inline_callers_params::substitute_words;
 use super::action_parse::{is_ident_byte, mask_comments_and_strings};
-use super::action_parse_items::{contains_word, skip_balanced};
+use super::action_parse_items::{contains_word, has_keyword, skip_balanced};
+use ridx_format::raw_names;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn process_call_site(
@@ -35,8 +36,8 @@ pub(crate) fn process_call_site(
     fn_generics: &[String],
 ) -> Option<(usize, usize, String)> {
     let mb = masked.as_bytes();
-    let name_end = ref_byte + name.len();
-    if name_end > src.len() || &src[ref_byte..name_end] != name {
+    let name_end = raw_names::typed_at(masked, ref_byte).end;
+    if !raw_names::is_token_of(&src[ref_byte..name_end], name) {
         return None;
     }
 
@@ -66,9 +67,11 @@ pub(crate) fn process_call_site(
     // The function's own generic parameters the body names take the call's turbofish (`write_to::<NE>(…)`), each a
     // plain path; without one the body's `E` would mean nothing here.
     let substituted;
+    let is_name = |s: &str| !s.is_empty() && s.bytes().all(is_ident_byte);
+    let is_path = |a: &String| a.split("::").all(|s| is_name(s.strip_prefix("r#").unwrap_or(s)));
     let body_src = match &turbofish {
         _ if body_src.trim().is_empty() => body_src,
-        Some(args) if args.len() == fn_generics.len() && args.iter().all(|a| a.split("::").all(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))) => {
+        Some(args) if args.len() == fn_generics.len() && args.iter().all(is_path) => {
             substituted = substitute_words(body_src, fn_generics, args);
             &substituted
         }
@@ -154,17 +157,17 @@ pub(crate) fn process_call_site(
     let plain: Vec<&FnParamInfo> = params.iter().filter(|p| !p.is_self).collect();
     let mut args_at_once = false;
     for (i, arg) in masked_args.iter().enumerate() {
-        args_at_once |= plain.iter().take(i).filter_map(|p| p.ident.as_deref()).map(|id| id.trim_start_matches("mut ")).any(|id| contains_word(arg, id));
+        let mut bound_before = plain.iter().take(i).filter_map(|p| p.ident.as_deref()).map(|id| raw_names::of_token(id.trim_start_matches("mut ")));
+        args_at_once |= bound_before.any(|id| raw_names::places(arg, id).next().is_some());
         if arg.contains('|') || (self_kind.is_some() && contains_word(arg, "this")) {
             return None;
         }
         // An `impl Trait` parameter takes only a variable or a reference to one: a literal bound by `let` has no type
         // to infer (`let idx = 1;` then `idx.into_resettable()`), and an expression's type is unknown here.
-        let impl_param = plain.get(i).is_some_and(|p| p.decl_ty.as_deref().or(p.ty.as_deref()).is_some_and(|t| contains_word(t, "impl")));
+        let impl_param = plain.get(i).is_some_and(|p| p.decl_ty.as_deref().or(p.ty.as_deref()).is_some_and(|t| has_keyword(t, "impl")));
         let a = arg.trim();
         let a = a.strip_prefix("&mut ").or_else(|| a.strip_prefix('&')).unwrap_or(a).trim();
-        let is_variable =
-            a.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && a.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') && !matches!(a, "true" | "false");
+        let is_variable = is_name(a.strip_prefix("r#").unwrap_or(a)) && !a.starts_with(|c: char| c.is_ascii_digit()) && !matches!(a, "true" | "false");
         if impl_param && !is_variable {
             return None;
         }
@@ -266,8 +269,9 @@ pub(crate) fn extract_type_generic_names(generics_src: &str) -> Vec<String> {
         if trimmed.starts_with('\'') {
             continue;
         }
-        let raw_name = trimmed.split(':').next().unwrap_or(trimmed).trim();
-        let name = raw_name.split('=').next().unwrap_or(raw_name).trim();
+        let declared = trimmed.split(':').next().unwrap_or(trimmed).trim();
+        let name = declared.split('=').next().unwrap_or(declared).trim();
+        let name = name.strip_prefix("r#").unwrap_or(name);
         if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             names.push(name.to_string());
         }
@@ -284,13 +288,7 @@ pub(crate) fn unwrap_tail_return(body_src: &str, masked_body: &str) -> Option<(S
         match mb[i] {
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => depth = depth.saturating_sub(1),
-            b'r' if depth == 0 && i + 6 <= mb.len() && &mb[i..i + 6] == b"return" => {
-                let prev_ok = i == 0 || (!is_ident_byte(mb[i - 1]) && mb[i - 1] != b'.');
-                let next_ok = i + 6 == mb.len() || !is_ident_byte(mb[i + 6]);
-                if prev_ok && next_ok {
-                    return_indices.push(i);
-                }
-            }
+            b'r' if depth == 0 && raw_names::is_keyword_at(masked_body, i, "return") => return_indices.push(i),
             _ => {}
         }
         i += 1;

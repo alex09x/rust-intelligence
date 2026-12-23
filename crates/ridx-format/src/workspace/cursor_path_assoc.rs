@@ -13,6 +13,7 @@
 use super::cursor_path::{is_ident_byte, strip_generics_and_refs};
 use super::WorkspaceIndex;
 use crate::format::DefKind;
+use crate::raw_names::plain;
 use crate::reader::ResolvedDefinition;
 
 fn collect_param_bounds_in_line(code: &str, pat: &str, bounds: &mut Vec<String>) {
@@ -26,7 +27,7 @@ fn collect_param_bounds_in_line(code: &str, pat: &str, bounds: &mut Vec<String>)
         }
         let stop = after.find(['>', ',', '{', '=', ';', ')']).unwrap_or(after.len());
         for part in after[..stop].split('+') {
-            let b = strip_generics_and_refs(part.trim().trim_start_matches('?'));
+            let b = &*plain(strip_generics_and_refs(part.trim().trim_start_matches('?')));
             if !b.is_empty() && !b.starts_with('\'') && !matches!(b, "Sized" | "Send" | "Sync" | "Unpin" | "Copy" | "Clone") && !bounds.iter().any(|x| x == b) {
                 bounds.push(b.to_string());
             }
@@ -171,7 +172,7 @@ pub(super) fn scan_enclosing_impl_or_trait_headers(lines: &[&str], line_idx: usi
         let header = r.split('{').next().unwrap_or(r).trim();
         let header = header.split(" where ").next().unwrap_or(header).trim();
         for part in header.split(" for ") {
-            let ty = strip_generics_and_refs(part.trim().trim_start_matches('!'));
+            let ty = &*plain(strip_generics_and_refs(part.trim().trim_start_matches('!')));
             if !ty.is_empty() && !out.iter().any(|x| x == ty) {
                 out.push(ty.to_string());
             }

@@ -16,12 +16,12 @@
 use super::action_inline_callers_macros::{macros_in_scope, STD_MACROS};
 use super::action_inline_callers_qualify::tokens;
 use super::action_inline_macro_text::{is_atomic, rejoin_punctuation, tidy_spacing, top_level_pieces};
-use super::action_parse::{is_ident_byte, line_starts_of, mask_comments_and_strings};
+use super::action_parse::{follows_keyword, is_ident_byte, line_starts_of, mask_comments_and_strings};
 use super::action_parse_enclosing::find_enclosing_fn_at_cursor;
-use super::action_parse_items::{contains_word, skip_balanced};
+use super::action_parse_items::{has_keyword, skip_balanced};
 use super::action_struct_conv_index::byte_to_line_col;
 use super::action_struct_conv_outside::enclosing_open;
-use ridx_format::{DefKind, WorkspaceIndex};
+use ridx_format::{raw_names, DefKind, WorkspaceIndex};
 use ridx_syntax::name_res::mbe_parse::MacroRulesDef;
 
 pub const KIND_INLINE_MACRO: &str = "refactor.inline.macro";
@@ -60,7 +60,7 @@ pub fn plan_inline_macro(doc: &str, file: &str, cursor: usize, ws: &WorkspaceInd
     let masked = mask_comments_and_strings(doc);
     let starts = line_starts_of(doc);
     let call = macro_call_at(&masked, cursor)?;
-    let name = &masked[call.name.0..call.name.1];
+    let name = raw_names::of_token(&masked[call.name.0..call.name.1]);
     if STD_MACROS.contains(&name) || name == "macro_rules" {
         return None;
     }
@@ -99,21 +99,16 @@ fn macro_call_at(masked: &str, at: usize) -> Option<MacroCall> {
             _ => return None,
         };
         let close = skip_balanced(b, open, b[open], close_ch)?;
-        let name_start = masked[..name_end].trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').len();
-        let path_start = masked[..name_start].trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == ':').len();
+        let name_start = raw_names::token_at(masked, name_end)?.start;
+        let path_start = name_end - raw_names::path_before(masked, name_end)?.len();
         // An attribute's or a `macro_rules!` definition's name is no call.
         let before = masked[..path_start].trim_end();
-        (name_start < name_end && !before.ends_with('#') && !before.ends_with("#!")).then_some(MacroCall { path_start, name: (name_start, name_end), open, close })
+        (!before.ends_with('#') && !before.ends_with("#!")).then_some(MacroCall { path_start, name: (name_start, name_end), open, close })
     };
     // The cursor on the name itself.
-    let mut e = at;
-    while e < b.len() && is_ident_byte(b[e]) {
-        e += 1;
-    }
-    if e > at || (at > 0 && is_ident_byte(b[at - 1])) {
-        if let Some(c) = call_after_name(e) {
-            return Some(c);
-        }
+    let on = raw_names::typed_at(masked, at);
+    if let Some(c) = (!on.is_empty()).then(|| call_after_name(on.end)).flatten() {
+        return Some(c);
     }
     // Inside the arguments: the enclosing delimiters, innermost first.
     let mut pos = at;
@@ -166,7 +161,8 @@ pub(super) fn macro_definition(doc: &str, starts: &[usize], file: &str, name_at:
     // The `macro_rules! name` nearest to the line the index gives (a file may define several macros close together).
     let named = |at: usize| {
         let rest = masked[at + 12..].trim_start();
-        rest.strip_prefix(name).filter(|r| !r.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+        let written = &rest[raw_names::typed_at(rest, 0)];
+        raw_names::is_token_of(written, name).then(|| &rest[written.len()..])
     };
     let at = masked.match_indices("macro_rules!").map(|(p, _)| p).filter(|&p| named(p).is_some()).min_by_key(|&p| p.abs_diff(line_lo))?;
     let after = named(at)?;
@@ -198,12 +194,7 @@ pub(super) fn crate_prefix(ws: &WorkspaceIndex, file: &str, masked_doc: &str, ca
             // from the crate linked under another name (`mod dep { pub use actual::m; }`: review of ced3cb20).
             let linked = ws.extern_crate_names_for_file(file).is_none_or(|l| l.contains(&def_crate));
             let module = ws.exact_local_symbols_by_name(def_crate).iter().any(|s| s.kind == DefKind::Mod)
-                || masked_doc.match_indices(def_crate).any(|(p, _)| {
-                    let before = masked_doc[..p].trim_end();
-                    let b = masked_doc.as_bytes();
-                    let word = (p == 0 || !is_ident_byte(b[p - 1])) && b.get(p + def_crate.len()).is_none_or(|&c| !is_ident_byte(c));
-                    word && (before.ends_with("mod") || before.ends_with("as"))
-                });
+                || raw_names::places(masked_doc, def_crate).any(|place| ["mod", "as"].iter().any(|keyword| follows_keyword(masked_doc, place.start, keyword)));
             return (linked && !module).then(|| format!("::{head}"));
         }
     }
@@ -216,15 +207,14 @@ pub(super) fn crate_prefix(ws: &WorkspaceIndex, file: &str, masked_doc: &str, ca
 fn keeps_meaning(def_text: &str, inner: &str, expansion: &str, doc: &str) -> bool {
     let inner_m = mask_comments_and_strings(inner);
     let exp_m = mask_comments_and_strings(expansion);
-    let arg_names: std::collections::HashSet<&str> = tokens(&inner_m).into_iter().map(|(s, e)| &inner_m[s..e]).collect();
+    let arg_names: std::collections::HashSet<&str> = tokens(&inner_m).into_iter().map(|(s, e)| raw_names::of_token(&inner_m[s..e])).collect();
     // Only the names the macro's own template binds are hygienic; those the arguments bind are the caller's.
     if binders(&mask_comments_and_strings(def_text)).iter().any(|n| arg_names.contains(n.as_str())) {
         return false;
     }
     let has_expr_frag = def_text.match_indices('$').any(|(p, _)| {
         let rest = &def_text[p + 1..];
-        let name_len = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
-        rest[name_len..].trim_start().strip_prefix(':').is_some_and(|f| f.trim_start().starts_with("expr"))
+        rest[raw_names::typed_at(rest, 0).end..].trim_start().strip_prefix(':').is_some_and(|f| f.trim_start().starts_with("expr"))
     });
     if has_expr_frag && top_level_pieces(&inner_m).iter().any(|p| !is_atomic(p)) {
         return false;
@@ -248,8 +238,8 @@ fn let_pattern_len(rest: &str) -> usize {
     b.len()
 }
 
-/// The names a macro template binds itself (not through a metavariable `$x`): `let x`, `let mut x`, `for x in`,
-/// closure parameters, labels.
+/// The names a macro template binds itself (not through a metavariable `$x`), as the index calls them: `let x`,
+/// `let mut x`, `for x in`, closure parameters, labels.
 fn binders(m: &str) -> Vec<String> {
     let toks: Vec<(usize, usize)> = tokens(m).into_iter().filter(|&(s, _)| !m[..s].ends_with('$')).collect();
     let word = |i: usize| toks.get(i).map(|&(s, e)| &m[s..e]);
@@ -264,11 +254,11 @@ fn binders(m: &str) -> Vec<String> {
                     let after = m[e..].trim_start();
                     let binds = name.starts_with(|c: char| c.is_lowercase() || c == '_') && !matches!(name, "mut" | "ref" | "_");
                     if binds && !m[..s].ends_with("::") && !after.starts_with(['(', '{', '!']) && !after.starts_with("::") && !m[toks[i].1..s].contains('$') {
-                        out.push(name.to_string());
+                        out.push(raw_names::of_token(name).to_string());
                     }
                 }
             }
-            Some("for") if word(i + 2) == Some("in") && !m[toks[i].1..toks[i + 1].0].contains('$') => out.push(word(i + 1).unwrap_or_default().to_string()),
+            Some("for") if word(i + 2) == Some("in") && !m[toks[i].1..toks[i + 1].0].contains('$') => out.extend(word(i + 1).map(|name| raw_names::of_token(name).to_string())),
             _ => {}
         }
     }
@@ -276,7 +266,7 @@ fn binders(m: &str) -> Vec<String> {
         if let Some(q) = m[p + 1..].find('|') {
             let params = &m[p + 1..p + 1 + q];
             if !params.contains(['(', '{', ';', '$']) && !params.trim().is_empty() {
-                out.extend(tokens(params).into_iter().map(|(s, e)| params[s..e].to_string()));
+                out.extend(tokens(params).into_iter().map(|(s, e)| raw_names::of_token(&params[s..e]).to_string()));
             }
         }
     }
@@ -293,9 +283,10 @@ fn binders(m: &str) -> Vec<String> {
 /// Whether every macro the expansion calls by a bare name is defined (`macro_rules!`) in the document.
 fn nested_macros_defined_in(exp_m: &str, doc_m: &str) -> bool {
     tokens(exp_m).into_iter().all(|(s, e)| {
-        let n = &exp_m[s..e];
+        let name = raw_names::of_token(&exp_m[s..e]);
         let bang = exp_m[e..].starts_with('!') && !exp_m[e..].starts_with("!=");
-        !bang || exp_m[..s].ends_with("::") || STD_MACROS.contains(&n) || doc_m.contains(&format!("macro_rules! {n}"))
+        let mut defined = raw_names::places(doc_m, name).filter(|place| doc_m[..place.start].trim_end().ends_with("macro_rules!"));
+        !bang || exp_m[..s].ends_with("::") || STD_MACROS.contains(&name) || defined.next().is_some()
     })
 }
 
@@ -317,13 +308,13 @@ fn place(doc: &str, masked: &str, starts: &[usize], call: &MacroCall, expansion:
             let semi = if next.starts_with(';') { masked.len() - next.len() + 1 } else { call.close };
             return Some((call.path_start, semi, expansion.to_string()));
         }
-        let declares_items = ["fn", "struct", "enum", "union", "impl", "trait", "mod", "use", "static", "const", "type", "macro_rules"].iter().any(|k| contains_word(&exp_m, k));
-        if contains_word(&exp_m, "let") {
+        let declares_items = ["fn", "struct", "enum", "union", "impl", "trait", "mod", "use", "static", "const", "type", "macro_rules"].iter().any(|k| has_keyword(&exp_m, k));
+        if has_keyword(&exp_m, "let") {
             return (!declares_items).then(|| (call.path_start, call.close, format!("{{ {expansion} }}")));
         }
         return Some((call.path_start, call.close, expansion.to_string()));
     }
-    let in_expression = prev.ends_with(['=', '(', ',', '[', '>']) || contains_word(prev.rsplit(|c: char| !c.is_alphanumeric()).next().unwrap_or(""), "return");
+    let in_expression = prev.ends_with(['=', '(', ',', '[', '>']) || has_keyword(prev.rsplit(|c: char| !c.is_alphanumeric()).next().unwrap_or(""), "return");
     (in_expression && in_fn).then(|| (call.path_start, call.close, format!("({{ {expansion} }})")))
 }
 

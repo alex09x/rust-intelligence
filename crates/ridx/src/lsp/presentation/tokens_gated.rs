@@ -14,11 +14,8 @@
 //! bindings are typed by their syntax.
 
 use super::tokens::{RawToken, TOKEN_TYPE_GENERIC, TOKEN_TYPE_UNRESOLVED, TOKEN_TYPE_VARIABLE};
+use ridx_format::raw_names;
 use std::collections::HashSet;
-
-fn is_id(c: u8) -> bool {
-    c.is_ascii_alphanumeric() || c == b'_'
-}
 
 /// Whether masked line `scan` starts a `use` item.
 pub(super) fn starts_use(scan: &str) -> bool {
@@ -32,7 +29,7 @@ fn own_names(text: &str, masked: &str) -> HashSet<String> {
     let mut out = HashSet::new();
     for s in crate::lsp::symbols::document_symbol_tree::document_symbols(text).as_array().into_iter().flatten() {
         if let Some(n) = s["name"].as_str() {
-            out.insert(n.to_string());
+            out.insert(raw_names::of_token(n).to_string());
         }
     }
     let mut in_use = false;
@@ -42,21 +39,12 @@ fn own_names(text: &str, masked: &str) -> HashSet<String> {
         }
         let body = if in_use { scan } else { scan.trim_start().split_once("use ").map_or(scan, |(_, b)| b) };
         in_use = !scan.contains(';');
-        let b = body.as_bytes();
-        let mut i = 0;
-        while i < b.len() {
-            if is_id(b[i]) && (i == 0 || !is_id(b[i - 1])) {
-                let s = i;
-                while i < b.len() && is_id(b[i]) {
-                    i += 1;
-                }
-                let next = body[i..].trim_start();
-                if !next.starts_with("::") && !next.starts_with("as ") && !matches!(&body[s..i], "self" | "super" | "crate" | "as") {
-                    out.insert(body[s..i].to_string());
-                }
-                continue;
+        for token in raw_names::tokens(body) {
+            let next = body[token.end..].trim_start();
+            let name = &body[token];
+            if !next.starts_with("::") && !next.starts_with("as ") && !matches!(name, "self" | "super" | "crate" | "as") {
+                out.insert(raw_names::of_token(name).to_string());
             }
-            i += 1;
         }
     }
     out
@@ -64,18 +52,9 @@ fn own_names(text: &str, masked: &str) -> HashSet<String> {
 
 /// The first segment of the path that ends right before byte `at` of `scan` (`a::b::` → `a`), if `at` follows `::`.
 fn path_root(scan: &str, at: usize) -> Option<&str> {
-    let mut end = at;
-    let mut root = None;
-    while scan[..end].ends_with("::") {
-        let seg_end = end - 2;
-        let seg_start = scan[..seg_end].bytes().rposition(|c| !is_id(c)).map_or(0, |p| p + 1);
-        if seg_start == seg_end {
-            break;
-        }
-        root = Some(&scan[seg_start..seg_end]);
-        end = seg_start;
-    }
-    root
+    let start = raw_names::path_start(scan, at);
+    let root = raw_names::token_at(scan, start).filter(|_| start < at)?;
+    Some(raw_names::of_token(&scan[root]))
 }
 
 /// Rewrites the scanner's `tokens` for a switched-off file: definition sites and bindings come from `defs`, and the
@@ -120,10 +99,10 @@ pub(super) fn retype_unresolved(text: &str, masked: &str, defs: &[RawToken], tok
             continue;
         }
         let (s, e) = (t.col as usize, (t.col + t.length) as usize);
-        if e > scan.len() || !scan[s..e].bytes().all(is_id) {
+        if e > scan.len() || raw_names::token_at(scan, s) != Some(s..e) {
             continue;
         }
-        let name = &scan[s..e];
+        let name = raw_names::of_token(&scan[s..e]);
         if use_lines[t.line as usize] {
             if scope.use_line_names.as_ref().is_some_and(|n| n.contains(name)) {
                 t.token_type = TOKEN_TYPE_UNRESOLVED;

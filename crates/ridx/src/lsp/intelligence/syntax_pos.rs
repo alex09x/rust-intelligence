@@ -14,7 +14,8 @@
 //! - Type positions (generics, return types, bounds, type annotations) -> types and associated types.
 //! - Expression/pattern positions -> functions, constants, variants (excluding bare associated types).
 
-use ridx_format::DefKind;
+use crate::lsp::editing::action_parse::ends_with_keyword;
+use ridx_format::{raw_names, DefKind};
 
 /// Syntactic position in Rust source where completion was requested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,8 +75,9 @@ pub fn classify_colon_position(trimmed_before: &str) -> SyntaxPosition {
     let qual = super::owner_completion::extract_colon_qualifier(trimmed_before);
     let colon_idx = trimmed_before.rfind("::").unwrap_or(trimmed_before.len());
     let before_colon = trimmed_before[..colon_idx].trim_end();
-    let prefix = if !qual.is_empty() && before_colon.ends_with(&qual) {
-        before_colon[..before_colon.len() - qual.len()].trim_end()
+    let path = raw_names::path_before(before_colon, before_colon.len()).unwrap_or_default();
+    let prefix = if !qual.is_empty() && raw_names::plain(path) == qual {
+        before_colon[..before_colon.len() - path.len()].trim_end()
     } else if before_colon.ends_with('>') {
         if let Some(ufcs_start) = super::owner_completion::find_ufcs_start(before_colon) {
             before_colon[..ufcs_start].trim_end()
@@ -114,7 +116,7 @@ pub fn classify_colon_position(trimmed_before: &str) -> SyntaxPosition {
                 true
             } else {
                 let before = prefix[..i].trim_end();
-                (before.ends_with(':') && !before.ends_with("::")) || before.ends_with("->") || before.ends_with("as") || before.ends_with("where")
+                (before.ends_with(':') && !before.ends_with("::")) || before.ends_with("->") || ends_with_keyword(before, "as") || ends_with_keyword(before, "where")
             };
 
             if is_generic {
@@ -169,8 +171,9 @@ pub fn classify_colon_position(trimmed_before: &str) -> SyntaxPosition {
         return SyntaxPosition::Type;
     }
 
-    // 6. Type alias definition: `type Foo = `
-    if prefix.contains("type ") && prefix.contains('=') {
+    // 6. Type alias definition: `type Foo = `, not `let content_type = ` or a use of an item called `r#type`.
+    let in_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '#');
+    if prefix.match_indices("type ").any(|(at, _)| !prefix[..at].ends_with(in_name)) && prefix.contains('=') {
         if let Some(eq_idx) = prefix.rfind('=') {
             let after_eq = &prefix[eq_idx + 1..];
             if !after_eq.contains(';') && !after_eq.contains('{') {
@@ -275,6 +278,7 @@ mod tests {
         assert_eq!(classify_colon_position("x as Self::"), SyntaxPosition::Type);
         assert_eq!(classify_colon_position("dyn Self::"), SyntaxPosition::Type);
         assert_eq!(classify_colon_position("fn foo(x: Self::"), SyntaxPosition::Type);
+        assert_eq!(["fn foo(x: old::r#gen::", "pub made: r#type::", "Vec<old::r#gen::"].map(classify_colon_position), [SyntaxPosition::Type; 3]);
         assert_eq!(classify_colon_position("let x: &Self::"), SyntaxPosition::Type);
         assert_eq!(classify_colon_position("let x: <T as Tr>::"), SyntaxPosition::Type);
         assert_eq!(classify_colon_position("type Target = <T as Tr>::"), SyntaxPosition::Type);
@@ -290,6 +294,8 @@ mod tests {
         assert_eq!(classify_colon_position("unsafe { UniqueEntityEquivalentSlice::"), SyntaxPosition::ExprOrPat);
         assert_eq!(classify_colon_position("match x { Some(v) => Foo::"), SyntaxPosition::ExprOrPat);
         assert_eq!(classify_colon_position("foo(1, 2, Bar::"), SyntaxPosition::ExprOrPat);
+        assert_eq!(["foo(old::r#gen::", "let x = r#type::", "old::r#gen::Made::"].map(classify_colon_position), [SyntaxPosition::ExprOrPat; 3]);
+        assert_eq!(["let content_type = Mime::", "let x = r#type + old::", "Kind::r#type => old::"].map(classify_colon_position), [SyntaxPosition::ExprOrPat; 3]);
         assert_eq!(classify_colon_position("Self::"), SyntaxPosition::ExprOrPat);
         assert_eq!(classify_colon_position("let query_1 = QueryState::<&A, Without<C>>::"), SyntaxPosition::ExprOrPat);
         assert_eq!(classify_colon_position("world.trigger(&mut EventTriggerState::<E>::"), SyntaxPosition::ExprOrPat);

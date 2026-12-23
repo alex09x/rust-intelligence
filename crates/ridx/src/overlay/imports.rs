@@ -10,6 +10,7 @@
 
 //! Import scanner and normalization for dirty buffer dependency tracking.
 
+use ridx_format::raw_names::is_keyword_at;
 use std::collections::HashSet;
 
 /// What `text` brings into scope by name: every `(name, path)` of its `use` items at any depth (a function's own
@@ -24,9 +25,8 @@ pub fn imported_names(text: &str) -> (HashSet<(String, String)>, HashSet<String>
     let b = masked.as_bytes();
     let (mut names, mut globs) = (HashSet::new(), HashSet::new());
     let mut blocks: Vec<String> = Vec::new();
-    let word_at = |p: usize, w: &str| {
-        masked[p..].starts_with(w) && (p == 0 || !(b[p - 1].is_ascii_alphanumeric() || b[p - 1] == b'_')) && b.get(p + w.len()).is_some_and(u8::is_ascii_whitespace)
-    };
+    // A name written `r#use` imports nothing.
+    let word_at = |p: usize, w: &str| is_keyword_at(&masked, p, w) && b.get(p + w.len()).is_some_and(u8::is_ascii_whitespace);
     let mut p = 0;
     while p < b.len() {
         match b[p] {
@@ -150,12 +150,13 @@ pub fn extract_normalized_imports(text: &str) -> Vec<String> {
         }
 
         let rem = &text[i..];
-        let is_import_start = rem.starts_with("use ")
+        let is_import_start = (rem.starts_with("use ")
             || rem.starts_with("pub use ")
             || (rem.starts_with("pub(") && rem.contains(") use "))
             || rem.starts_with("mod ")
             || rem.starts_with("pub mod ")
-            || rem.starts_with("extern crate ");
+            || rem.starts_with("extern crate "))
+            && is_keyword_at(text, i, rem.split([' ', '(']).next().unwrap_or_default());
 
         if is_import_start {
             let start = i;

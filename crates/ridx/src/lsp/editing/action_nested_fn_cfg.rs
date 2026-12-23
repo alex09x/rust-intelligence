@@ -12,7 +12,8 @@
 //! same-named twins under the other cfgs (`#[cfg(not(feature = "x"))] fn imp`) are not taken for its uses.
 
 use super::action_parse_decl::next_ident_token;
-use super::action_parse_items::{contains_word, skip_balanced};
+use super::action_parse_items::skip_balanced;
+use ridx_format::raw_names;
 
 /// Whether the attributes between `lo` and `hi` all stay valid on the `let` that replaces the fn: `#[cfg(..)]` and
 /// the lint levels. `#[inline]`, `#[must_use]`, `#[track_caller]` .. are rejected on a statement, and a `cfg_attr`
@@ -49,13 +50,12 @@ pub(crate) fn blank_cfg_twins(masked: &str, open: usize, close: usize, own: (usi
             i = own.1;
             continue;
         }
-        let word_start = b[i].is_ascii_alphabetic() && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'));
-        if !word_start || !masked[i..].starts_with("fn") {
+        if !b[i].is_ascii() || !raw_names::is_keyword_at(masked, i, "fn") {
             i += 1;
             continue;
         }
-        let Some((kw, after_kw)) = next_ident_token(masked, i) else { break };
-        if kw != "fn" || next_ident_token(masked, after_kw).map(|(n, _)| n) != Some(name) {
+        let after_kw = i + "fn".len();
+        if !next_ident_token(masked, after_kw).is_some_and(|(n, _)| raw_names::is_token_of(n, name)) {
             i = after_kw;
             continue;
         }
@@ -76,7 +76,8 @@ pub(crate) fn blank_cfg_twins(masked: &str, open: usize, close: usize, own: (usi
     }
     let text = String::from_utf8(out).ok()?;
     // Some use of NAME other than a twin's own text must remain for the conversion to mean anything.
-    contains_word(&text[own.1..close], name).then_some(text)
+    let used = raw_names::places(&text[own.1..close], name).next().is_some();
+    used.then_some(text)
 }
 
 #[cfg(test)]

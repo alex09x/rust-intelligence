@@ -44,9 +44,46 @@ pub fn to_root<'a>(path: &'a str, krate: &str) -> &'a str {
     path.strip_prefix(krate).and_then(|rest| rest.strip_prefix("::")).unwrap_or(path)
 }
 
+/// `text`, a type or a signature, with every path cut to its last name: `std::vec::Vec<shapes::r#type::Made>` is
+/// `Vec<Made>`. What follows a qualified type stays (`<Self as Serializer>::Ok`).
+pub fn short(text: &str) -> String {
+    let in_name = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(text.len());
+    let (mut name, mut rest) = (0, text);
+    while let Some(c) = rest.chars().next() {
+        if let Some(after) = rest.strip_prefix("::").filter(|after| out.len() > name && after.starts_with(|c: char| c.is_alphabetic() || c == '_')) {
+            out.truncate(name);
+            rest = after;
+            continue;
+        }
+        out.push(c);
+        // `r#type` is one name.
+        if !in_name(c) && &out[name..] != "r#" {
+            name = out.len();
+        }
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_type_is_shown_with_the_last_names_of_its_paths() {
+        for (text, shown) in [
+            ("std::vec::Vec<std::string::String>", "Vec<String>"),
+            ("std::option::Option<&'a std::string::String>", "Option<&'a String>"),
+            ("(u8, crate::a::B)", "(u8, B)"),
+            ("Vec<shapes::r#type::Kind, shapes::r#box>", "Vec<Kind, r#box>"),
+            ("<Self as ser::Serializer>::Ok", "<Self as Serializer>::Ok"),
+            ("std::vec::Vec::<u8>::new", "Vec::<u8>::new"),
+            ("a::Of<{ r#\"b\"# }>", "Of<{ r#\"b\"# }>"),
+        ] {
+            assert_eq!(short(text), shown);
+        }
+    }
 
     #[test]
     fn an_item_named_like_its_crate_is_written_in_full_everywhere() {

@@ -15,8 +15,9 @@ use super::action_generics_helpers::clean_param_ident;
 use super::action_generics_sub::{split_top_level_colon, split_top_level_commas};
 use super::action_parse::{byte_to_utf16_pos, is_ident_byte, mask_comments_and_strings};
 use super::action_parse_decl::{collapse_ws, extract_angle_generics, find_header_terminator, next_ident_token, split_top_level_where};
-use super::action_parse_items::{contains_word, skip_balanced};
+use super::action_parse_items::{contains_word, has_keyword, skip_balanced};
 use super::action_struct_conv_fields::{merge_continuations, split_leading_cfgs, split_leading_comments};
+use ridx_format::raw_names;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -58,8 +59,9 @@ pub(crate) fn is_isolated_leaf_module(mod_masked: &str, struct_name: &str) -> bo
     true
 }
 
-/// Named fields as `(visibility, name, type, leading comments)`. Commas and colons are found in the masked text, so
-/// comments between fields are kept (as the next field's leading comments) instead of being read as code.
+/// Named fields as `(visibility, name, type, leading comments)`, the name without a `r#`. Commas and colons are found in
+/// the masked text, so comments between fields are kept (as the next field's leading comments) instead of being read as
+/// code.
 pub(crate) fn parse_named_fields_clean(raw: &str) -> Option<Vec<(String, String, String, String)>> {
     let mf = mask_comments_and_strings(raw);
     if mf.contains('$') || mf.len() != raw.len() {
@@ -94,7 +96,8 @@ pub(crate) fn parse_named_fields_clean(raw: &str) -> Option<Vec<(String, String,
         let rest = strip_field_vis(t);
         let vis = collapse_ws(t[..t.len() - rest.len()].trim());
         let (fn_raw, Some(ft_raw)) = split_top_level_colon(rest) else { return None };
-        let fname = clean_param_ident(fn_raw.trim())?;
+        let written = clean_param_ident(fn_raw.trim())?;
+        let fname = written.strip_prefix("r#").unwrap_or(&written).to_string();
         let fty = collapse_ws(ft_raw);
         if fty.is_empty() {
             return None;
@@ -134,7 +137,7 @@ pub(crate) fn convert_brace_init_to_tuple(inner_src: &str, _inner_masked: &str, 
         }
         if let Some(base) = t.strip_prefix("..") {
             let base = base.trim();
-            let plain = base.split('.').all(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'));
+            let plain = base.split('.').map(|s| s.strip_prefix("r#").unwrap_or(s)).all(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'));
             if entries[n + 1..].iter().any(|e| !e.trim().is_empty()) || !(base.is_empty() || plain) {
                 return None;
             }
@@ -238,7 +241,7 @@ pub(crate) fn is_brace_struct_literal_or_pat(masked: &str, floor: usize, tok_sta
     if sub.ends_with("->") || (sub.ends_with(':') && !sub.ends_with("::")) {
         return false;
     }
-    !["fn", "impl", "where", "trait", "struct", "enum", "union", "mod", "match", "for", "as"].iter().any(|kw| contains_word(sub, kw))
+    !["fn", "impl", "where", "trait", "struct", "enum", "union", "mod", "match", "for", "as"].iter().any(|kw| has_keyword(sub, kw))
 }
 
 fn rfind_top_level_assign_or_arrow(slice: &str) -> Option<usize> {
@@ -309,11 +312,8 @@ pub(crate) fn collect_typed_locals(mod_masked: &str, struct_name: &str) -> HashS
         let t = line.trim();
         if let Some(rest) = t.strip_prefix("let ") {
             let r = rest.trim_start_matches("mut ").trim();
-            let v: String = r.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-            if v.is_empty() {
-                continue;
-            }
-            let after_v = r[v.len()..].trim_start();
+            let Some((v, v_end)) = next_ident_token(r, 0) else { continue };
+            let after_v = r[v_end..].trim_start();
             let rhs_or_ty = if let Some(after_c) = after_v.strip_prefix(':') {
                 after_c.split('=').next().unwrap_or(after_c)
             } else if let Some(after_eq) = after_v.strip_prefix('=') {
@@ -322,9 +322,8 @@ pub(crate) fn collect_typed_locals(mod_masked: &str, struct_name: &str) -> HashS
                 continue;
             };
             let head = rhs_or_ty.trim().trim_start_matches('&').trim().trim_start_matches("mut ").trim();
-            let head_ident: String = head.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-            if head_ident == struct_name {
-                out.insert(v);
+            if next_ident_token(head, 0).is_some_and(|(ident, _)| ident.strip_prefix("r#").unwrap_or(ident) == struct_name) {
+                out.insert(v.strip_prefix("r#").unwrap_or(v).to_string());
             }
         }
     }
@@ -333,10 +332,7 @@ pub(crate) fn collect_typed_locals(mod_masked: &str, struct_name: &str) -> HashS
 
 pub(crate) fn receiver_is_proven_owner(masked: &str, floor: usize, dot_byte: usize, in_impl: bool, known_locals: &HashSet<String>) -> bool {
     let before = masked[floor..dot_byte].trim_end();
-    let mut s = before.len();
-    while s > 0 && is_ident_byte(before.as_bytes()[s - 1]) {
-        s -= 1;
-    }
+    let s = raw_names::typed_start(before);
     let recv = before[s..].strip_prefix("r#").unwrap_or(&before[s..]);
     // `a.self`/`m::x` are not the receiver itself; a field label (`Self { f: self.f }`) is.
     let lead = before[..s].trim_end();

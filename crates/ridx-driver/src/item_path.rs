@@ -17,10 +17,15 @@
 //! is a function of either. Such an item, and all that is in it, is recorded the way other crates name it,
 //! `config::config::load` and `app::config::load`. A path that starts with the name of the crate then always starts at
 //! its root, one that starts with the name of another crate is that crate's, and any other is relative to the root.
+//!
+//! The compiler writes `r#gen` in a crate of an edition where `gen` is a keyword. The index holds the name plain, see
+//! `ridx_format::raw_names`.
 
+use ridx_format::raw_names;
 use rustc_hir::def::DefKind;
 use rustc_middle::ty::{print, TyCtxt};
 use rustc_span::def_id::{DefId, LocalDefId, CRATE_DEF_ID, LOCAL_CRATE};
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::fmt::Display;
@@ -31,9 +36,9 @@ pub(crate) fn item_path(tcx: TyCtxt<'_>, did: DefId) -> String {
     in_full(tcx, || compiler_path(tcx, did))
 }
 
-/// The path of an item as the compiler prints it, one of this crate always from the root.
+/// The path of an item as the compiler prints it for a crate of any edition, one of this crate always from the root.
 pub(crate) fn compiler_path(tcx: TyCtxt<'_>, did: DefId) -> String {
-    print::with_no_visible_paths!(print::with_no_trimmed_paths!(tcx.def_path_str(did)))
+    plain(print::with_no_visible_paths!(print::with_no_trimmed_paths!(tcx.def_path_str(did))))
 }
 
 /// The path of an import of this crate that is called `name` in the module `parent` (empty for the root).
@@ -48,7 +53,14 @@ pub(crate) fn child_path(tcx: TyCtxt<'_>, parent: &str, name: &str) -> String {
 
 /// The text of a type or a signature.
 pub(crate) fn text(tcx: TyCtxt<'_>, value: impl Display) -> String {
-    crate::sanitize::sanitize_type_name(&in_full(tcx, || value.to_string()))
+    crate::sanitize::sanitize_type_name(&in_full(tcx, || plain(value.to_string())))
+}
+
+fn plain(printed: String) -> String {
+    match raw_names::plain(&printed) {
+        Cow::Owned(plain) => plain,
+        Cow::Borrowed(_) => printed,
+    }
 }
 
 /// The names of items at the root of this crate that a crate has too: this one, or one it is compiled with. An

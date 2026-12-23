@@ -289,7 +289,20 @@ fn test_no_keyword_where_no_name_goes() {
         assert!(at(src).is_empty(), "{src}: {:?}", at(src));
     }
     assert_eq!(labels("use $$;\n"), PATHS);
+    assert_eq!(labels("use r#$$;\n"), PATHS);
+    // `r#use` is a name, and what follows it is no import's first segment.
+    assert!(labels("use old::r#use as $$;\n").is_empty() && labels("use old::r#use::$$;\n").is_empty());
     // In a nested use tree only `self` names a module.
     assert_eq!(labels("use std::{$$};\n"), ["self"]);
     assert_eq!(labels("use std::{io, $$};\n"), ["self"]);
+}
+
+#[test]
+fn test_a_name_that_is_written_raw() {
+    assert_eq!(labels("fn r#fn(r#type: $$) {}\n"), labels("fn go(kind: $$) {}\n"));
+    assert_eq!(labels("fn go() {\n    let r#let = r#$$;\n}\n"), labels("fn go() {\n    let kind = $$;\n}\n"));
+    assert_eq!(labels("fn go() {\n    let r#let = r#ty$$pe;\n}\n"), labels("fn go() {\n    let kind = ki$$nd;\n}\n"));
+    for name in ["fn r#$$() {}\n", "struct r#ty$$ {}\n", "fn go() {\n    r#ty$$::make();\n}\n"] {
+        assert!(labels(name).is_empty(), "{name}");
+    }
 }

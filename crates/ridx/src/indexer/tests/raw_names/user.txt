@@ -1,0 +1,207 @@
+//! Uses them, see [`old::¤::make`].
+use old::§ as more_engines;
+use old::§::Act as _;
+use old::§::{make, Kind, Made};
+use old::Rng;
+
+/// What is made here, see [`old::¤::Made`] and [`¤::local`].
+pub struct Own {
+    pub §: u8,
+    pub made: old::§::Made,
+}
+impl Own {
+    /// Its field.
+    pub fn §(&self) -> u8 {
+        self.§
+    }
+}
+impl Rng for Own {
+    fn §(&self) -> u8 {
+        2
+    }
+    fn must(&self, with: old::§::Made) -> old::§::Made {
+        with
+    }
+}
+/// A module of the same name.
+pub mod § {
+    /// Local.
+    pub fn local() -> u8 {
+        3
+    }
+}
+/// Runs.
+pub fn run(own: &Own, list: Vec<old::§::Made>) -> u8 {
+    let § = own.§();
+    let made = make();
+    let hold = old::Holder { §: made.clone(), kind: old::§::Kind::§ };
+    let of_kind = match hold.kind {
+        old::§::Kind::§ => 1,
+        Kind::Other(n) => n,
+    };
+    let field = old::§::make().§;
+    let called = 1u8.§();
+    let of_macro = old::§!();
+    let _ = (more_engines::LIMIT, list.len(), 1u8.act());
+    § + field + called + of_macro + crate::§::local() + old::§() + of_kind
+}
+/// Uses what is exported.
+pub mod uses {
+    use old::shown::{§, Has};
+    /// Uses it all.
+    pub fn all(§: u8) -> u8 {
+        let made: <u8 as Has>::§ = 1;
+        self::§() + § + made as u8 + <u8 as Has>::LEAST
+    }
+}
+/// What code actions change.
+pub mod acts {
+    use super::{Kind, Made, Own};
+    use old::§::Act;
+
+    fn §(§: u8, by: u8) -> u8 {
+        let mask = § | by;
+        mask + §
+    }
+    pub fn caller(own: &Own) -> u8 {
+        §(1, 2) + self::§(own.§, own.§())
+    }
+    pub fn nested(by: u8) -> u8 {
+        fn §(of: u8) -> u8 {
+            of + 1
+        }
+        fn ¦inner(§: u8) -> u8 {
+            § | 1
+        }
+        §(by) + inner(2)
+    }
+    macro_rules! twice {
+        ($§:expr) => {
+            $§ * 2
+        };
+    }
+    pub fn doubled(§: u8) -> u8 {
+        twice!(§) + twice!(§ + 1)
+    }
+    pub fn local(by: u8) -> u8 {
+        let § = by + 1;
+        let size = § * 2;
+        let mut kept = size;
+        kept += §;
+        kept
+    }
+    pub enum ¦Which {
+        §,
+        Second,
+    }
+    pub struct One {
+        pub §: u8,
+    }
+    pub fn one() -> u8 {
+        One { §: 1 }.§
+    }
+    struct ¦Pair {
+        §: u8,
+        kind: Kind,
+    }
+    pub fn pair(kind: Kind) -> u8 {
+        let pair = Pair { §: 1, kind };
+        let Pair { §, .. } = pair;
+        § + pair.§ + matches!(pair.kind, Kind::§) as u8
+    }
+    struct Wrap(old::§::Made);
+    pub fn wrap(made: Made) -> u8 {
+        Wrap(made).0.§
+    }
+    pub trait Does {
+        fn must(&self) -> u8;
+        fn §(&self, with: old::§::Made) -> old::§::Made {
+            with
+        }
+    }
+    impl Does for Own {
+        fn ¦must(&self) -> u8 {
+            self.§
+        }
+    }
+    impl Act for One {}
+    impl One {
+        pub fn every<§: Clone>(one: &§) -> § {
+            one.clone()
+        }
+    }
+    pub mod inner {
+        pub struct §;
+        impl § {
+            pub fn new() -> § {
+                §
+            }
+        }
+        pub fn made() -> § {
+            §::new()
+        }
+    }
+    pub mod named {
+        pub struct § {
+            pub text: &'static str,
+        }
+        pub fn made() -> § {
+            § { text: "¦one" }
+        }
+        pub struct Fresh {
+            §: u8,
+        }
+        impl Fresh {
+            pub fn ¦new() -> Self {
+                Fresh { §: 0 }
+            }
+        }
+    }
+    pub mod traits {
+        pub trait § {
+            fn must(&self) -> u8;
+            fn kept(&self) -> u8 {
+                1
+            }
+        }
+        impl § for u8 {
+            fn ¦must(&self) -> u8 {
+                *self
+            }
+        }
+        pub fn all<T: §>(by: &T, with: &dyn §) -> u8 {
+            by.must() + with.kept() + <u8 as §>::must(&1) + §::kept(&2u8)
+        }
+    }
+    type Alias = old::§::Made;
+    pub fn aliased(made: Alias) -> Alias {
+        made
+    }
+    pub fn flows(§: Option<u8>) -> Option<u8> {
+        let inner = §?;
+        let other = match § {
+            Some(§) => §,
+            None => return None,
+        };
+        Some(inner + other)
+    }
+}
+//--typed--
+/// Was typed later, too.
+pub struct Later {
+    pub §: u8,
+}
+pub fn later(later: Later) -> u8 {
+    later.§ + Later { §: 1 }.§
+}
+/// Was typed after the index was made.
+pub fn typed(own: &Own, item: old::§::Made, kind: old::§::Kind) -> old::§::Made {
+    let § = own.§();
+    let held = old::Holder { §: old::§::make(), kind };
+    let field = held.§.§ + old::§::Made::§(&item);
+    let _ = crate::§::local() + field + § + 2u8.§() + old::§();
+    match held.kind {
+        old::§::Kind::§ => old::§::make(),
+        _ => more_engines::make(),
+    }
+}

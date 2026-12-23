@@ -48,6 +48,7 @@ use ridx_format::{normalized_source_hash, DefKind};
 /// Representation of a symbol in the live document overlay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverlaySymbol {
+    /// As the index names it: `gen` for a `fn r#gen`. The columns are of the name as it is written.
     pub name: String,
     pub kind: DefKind,
     pub signature: Option<String>,

@@ -14,6 +14,7 @@
 //! editing of one no longer rewrites the other.
 
 use super::{is_rust_ident_continue, is_rust_ident_start, skip_string_or_char_literal, OverlayParser, OverlaySymbol, Scope};
+use ridx_format::raw_names::of_token;
 use ridx_format::DefKind;
 use std::cmp::Reverse;
 
@@ -245,7 +246,7 @@ impl<'a> OverlayParser<'a> {
         for (s, e) in names {
             let (start_line, start_col) = self.byte_to_char_line_col(s);
             let (end_line, end_col) = self.byte_to_char_line_col(e);
-            let name = self.text[s..e].to_string();
+            let name = of_token(&self.text[s..e]).to_string();
             self.symbols.push(OverlaySymbol {
                 name,
                 kind: DefKind::Local,

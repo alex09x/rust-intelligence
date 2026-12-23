@@ -19,7 +19,7 @@ use super::action_inline_callers_transform::{
 };
 use super::action_inline_local::line_deletion_span;
 use super::action_parse::{mask_comments_and_strings, ItemKindInfo, ParsedCursorItem};
-use super::action_parse_items::contains_word;
+use super::action_parse_items::{contains_word, has_keyword};
 use super::action_struct_conv_helpers::to_lsp_edits;
 use super::action_struct_conv_index::byte_to_line_col;
 use ridx_format::WorkspaceIndex;
@@ -100,7 +100,7 @@ pub fn build_inline_into_all_callers_workspace(
         super::action_parse::EnclosingContext::InherentImpl { self_ty, .. } | super::action_parse::EnclosingContext::TraitImpl { self_ty, .. } => {
             let base_raw = self_ty.split('<').next().unwrap_or(self_ty).trim().rsplit("::").next().unwrap_or("").trim();
             let base_name = base_raw.strip_prefix("r#").unwrap_or(base_raw);
-            (!base_name.is_empty() && base_name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then(|| base_name.to_string())
+            (!base_name.is_empty() && base_name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then(|| ridx_format::raw_names::of_token(base_raw).to_string())
         }
         _ => None,
     };
@@ -143,13 +143,13 @@ pub fn build_inline_into_all_callers_workspace(
 
     // A `const fn` body is const-evaluable wherever it is called; an `async fn` call becomes `async move { body }` after
     // its arguments are bound, as eager and as lazy as the call. A const generic parameter is not written at the call.
-    let is_async = contains_word(&masked_doc[item.decl_start_byte..*bo], "async");
-    if contains_word(generics_src, "const") {
+    let is_async = has_keyword(&masked_doc[item.decl_start_byte..*bo], "async");
+    if has_keyword(generics_src, "const") {
         return None;
     }
     let body_inner_m = &masked_doc[*bo + 1..*bc - 1];
     let raw_body_slice = &doc_text[*bo + 1..*bc - 1];
-    let (raw_body, raw_masked_body) = if contains_word(body_inner_m, "return") {
+    let (raw_body, raw_masked_body) = if has_keyword(body_inner_m, "return") {
         if let Some((ub, um)) = unwrap_tail_return(raw_body_slice, body_inner_m) {
             (ub, um)
         } else if let Some((ub, um)) = transform_early_returns(raw_body_slice, body_inner_m) {

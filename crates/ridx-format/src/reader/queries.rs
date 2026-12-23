@@ -99,6 +99,9 @@ impl<B: AsRef<[u8]>> IndexReader<B> {
         let target_file = self.get_str(r.target_file_offset());
         let target_unit = self.get_str(r.target_unit_offset());
         let target_name = target_path.rsplit("::").next().unwrap_or(target_path);
+        let (line, col) = (r.target_line(), r.target_col());
+        // A constructor has no definition of its own: it is where its struct is, whose name may be written `r#gen`.
+        let own = self.definitions_at_path(target_path).map(|(_, def)| def.span()).find(|span| (span.start_line(), span.end_line(), span.start_col()) == (line, line, col));
 
         ResolvedDefinition {
             name: target_name,
@@ -106,10 +109,10 @@ impl<B: AsRef<[u8]>> IndexReader<B> {
             kind: DefKind::from(r.kind),
             signature: None,
             file: if !target_file.is_empty() { target_file } else { "external" },
-            start_line: r.target_line(),
-            start_col: r.target_col(),
-            end_line: r.target_line(),
-            end_col: r.target_col() + (target_name.len() as u32),
+            start_line: line,
+            start_col: col,
+            end_line: line,
+            end_col: own.map_or(col + target_name.len() as u32, |span| span.end_col()),
             is_macro_expansion: r.is_macro_expansion(),
             is_reexport: false,
             source_root: None,

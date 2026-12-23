@@ -16,6 +16,7 @@
 
 use super::completion_edits::{is_ident, set_main_edit, EditSite, Word};
 use super::fn_params::{FnParams, Param};
+use ridx_format::raw_names;
 use serde_json::{json, Value};
 use std::cell::Cell;
 
@@ -71,7 +72,7 @@ pub(super) fn call_edit(it: &mut Value, site: &EditSite<'_>, word: &Word, method
     let detail = it["detail"].as_str().unwrap_or_default();
     let Some(args) = call_arg_count(detail, method_call) else { return };
     let name = it["insertText"].as_str().or_else(|| it["label"].as_str()).unwrap_or_default().to_string();
-    if name.is_empty() || !name.chars().all(|c| is_ident(c) || c == '.' || c == '(' || c == ')') {
+    if name.is_empty() || !name.chars().all(|c| is_ident(c) || matches!(c, '.' | '(' | ')' | '#')) {
         return;
     }
     let filled = if client.callable == Callable::FillArguments { params.and_then(|p| argument_snippet(p, method_call, args)) } else { None };
@@ -113,8 +114,9 @@ fn placeholder(p: &Param, generics: &[String]) -> String {
 /// The name of the ADT `ty` names (`std::collections::HashMap<K, V>` → `HashMap`): `None` for references, tuples,
 /// slices, `impl`/`dyn` types, primitives and the function's own type parameters.
 fn adt_name(ty: &str, generics: &[String]) -> Option<String> {
-    let head = ty.split('<').next().unwrap_or(ty).trim();
-    if head.is_empty() || !head.chars().all(|c| is_ident(c) || c == ':') || head.starts_with("impl") || head.starts_with("dyn") {
+    let ty = raw_names::plain(ty);
+    let head = ty.split('<').next().unwrap_or(&ty).trim();
+    if head.is_empty() || !head.chars().all(|c| is_ident(c) || matches!(c, ':' | '#')) || head.starts_with("impl") || head.starts_with("dyn") {
         return None;
     }
     let last = head.rsplit("::").next()?;

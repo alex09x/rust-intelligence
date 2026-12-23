@@ -58,8 +58,10 @@ impl<B: AsRef<[u8]>> IndexReader<B> {
     }
 
     /// Binary-searches a named `UseEntry` (`!is_glob && !is_underscore`) in `owner` by identifier `name` in `O(log N)`.
+    /// The table has the names without `r#`: `r#type` is found as `type`.
     #[inline]
     pub fn use_by_name(&self, owner: UseOwner, name: &str) -> Option<UseView<'_>> {
+        let name = name.strip_prefix("r#").unwrap_or(name);
         let owner_rows = self.raw_uses_for_owner(owner);
         let named_end = owner_rows.partition_point(|e| use_kind_bucket(e.flags) == 0);
         let arena = self.ty_arena();

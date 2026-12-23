@@ -24,7 +24,7 @@ use super::action_struct_conv_index::{byte_to_line_col, line_col_to_byte, lsp_ed
 use super::action_struct_conv_outside::{aliases, is_impl_header};
 use super::action_struct_conv_tuple_fields::{named_field_decl, parse_tuple_fields_clean};
 use super::action_struct_conv_value_use::{follows_type_prefix, is_value_use};
-use ridx_format::WorkspaceIndex;
+use ridx_format::{raw_names, WorkspaceIndex};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -149,13 +149,13 @@ pub fn build_convert_to_named_struct_indexed(
         let (path, b) = locate(&mut works, r.file, r.resolved_path(), r.span.start_line(), r.span.start_col())?;
         let w = works.get_mut(&path)?;
         let (src, m) = (&w.src, &w.masked);
-        if (path == doc_key && b == name_byte) || (r.is_macro_expansion && !src[b..].starts_with(item.name.as_str())) {
+        let name_end = raw_names::typed_at(m, b).end;
+        if (path == doc_key && b == name_byte) || (r.is_macro_expansion && !raw_names::is_token_of(&m[b..name_end], &item.name)) {
             continue;
         }
         if aliases(m, b) {
             return None;
         }
-        let name_end = b + m[b..].len() - m[b..].trim_start_matches(|c: char| c.is_alphanumeric() || c == '_').len();
         if is_impl_header(m, b) {
             let mb = m.as_bytes();
             let bo = find_header_terminator(mb, name_end).filter(|&p| mb.get(p) == Some(&b'{'))?;

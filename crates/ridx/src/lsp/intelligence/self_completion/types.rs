@@ -10,6 +10,8 @@
 
 //! Data types and path cleaning helpers for Self:: completion.
 
+use ridx_format::raw_names;
+
 /// Lexical scope context for `Self::` resolution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnclosingScope {
@@ -18,7 +20,8 @@ pub enum EnclosingScope {
     Other,
 }
 
-/// Strips generic parameters `<...>` from a type or trait path, handling nested brackets.
+/// Strips generic parameters `<...>` from a type or trait path, handling nested brackets. The names are as the index
+/// spells them.
 pub fn strip_generics(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut depth: usize = 0;
@@ -31,7 +34,7 @@ pub fn strip_generics(raw: &str) -> String {
             out.push(c);
         }
     }
-    out.trim().to_string()
+    raw_names::plain(out.trim()).into_owned()
 }
 
 /// Normalizes and cleans a trait name or path.
@@ -78,7 +81,7 @@ pub fn find_keyword(s: &str, kw: &str) -> Option<usize> {
         }
 
         if depth == 0 && &bytes[i..i + kw_bytes.len()] == kw_bytes {
-            let prev_ok = i == 0 || (!bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_');
+            let prev_ok = i == 0 || (!bytes[i - 1].is_ascii_alphanumeric() && !matches!(bytes[i - 1], b'_' | b'#'));
             let next_pos = i + kw_bytes.len();
             let next_ok = next_pos == bytes.len() || (!bytes[next_pos].is_ascii_alphanumeric() && bytes[next_pos] != b'_');
             if prev_ok && next_ok {

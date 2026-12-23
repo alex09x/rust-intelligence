@@ -12,7 +12,7 @@
 
 use super::action_parse::{is_ident_byte, ParsedCursorItem};
 use super::action_parse_decl::{extract_angle_generics, next_ident_token, split_top_level_where};
-use super::action_parse_items::{contains_word, skip_balanced};
+use super::action_parse_items::{contains_word, has_keyword, skip_balanced};
 use super::action_struct_conv_macro::macro_rules_bodies;
 use ridx_format::{item_path, DefKind, WorkspaceIndex};
 use std::collections::HashSet;
@@ -76,7 +76,7 @@ fn doc_defines_inherent_new_or_macro(doc_text: &str, masked_doc: &str, struct_na
                 let macro_name = &masked_doc[name_start..i];
                 let named_ctor =
                     (macro_name.contains("new") || macro_name.contains("impl")) && macro_rules_bodies(ws, macro_name).is_none_or(|bodies| bodies.iter().any(|b| names_new(b)));
-                let writes_ctor = names_new(args) || contains_word(args, "impl") || named_ctor;
+                let writes_ctor = names_new(args) || has_keyword(args, "impl") || named_ctor;
                 if contains_word(args, struct_name) && writes_ctor {
                     return true;
                 }

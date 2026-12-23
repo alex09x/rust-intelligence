@@ -15,6 +15,7 @@ use super::ref_span::span_covers_other_identifier;
 use crate::lsp::error::{LspError, LspResult};
 use crate::lsp::protocol::{path_to_uri, uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
+use ridx_format::raw_names::is_token_of;
 use ridx_format::{DefKind, WorkspaceIndex};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -157,10 +158,9 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                             mod_file_rename =
                                 super::rename_unindexed::detect_module_file_rename(decl_str, &decl_lines_ref, fl, target_name, new_name).map_err(LspError::request_failed)?;
                         }
-                        if dov.get_ident_at(fl, ic).as_deref() != Some(target_name) {
-                            return Err(LspError::request_failed(format!("Identifier at mapped location does not match '{target_name}'")));
-                        }
-                        let ec_char = ic + target_name.chars().count() as u32;
+                        let written = dov.get_ident_at(fl, ic).filter(|ident| is_token_of(ident, target_name));
+                        let written = written.ok_or_else(|| LspError::request_failed(format!("Identifier at mapped location does not match '{target_name}'")))?;
+                        let ec_char = ic + written.chars().count() as u32;
                         (fl, ic, (dov.char_col_to_utf16_col(fl, ic), dov.char_col_to_utf16_col(fl, ec_char)))
                     } else {
                         let entry = file_cache.entry(decl_str.to_string()).or_insert_with(|| {
@@ -175,7 +175,8 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                             mod_file_rename =
                                 super::rename_unindexed::detect_module_file_rename(decl_str, &decl_lines_ref, fl, target_name, new_name).map_err(LspError::request_failed)?;
                         }
-                        let ec_char = ic + target_name.chars().count() as u32;
+                        let written = get_cached_line(entry, fl).and_then(|line| extract_ident_at_col(line, ic)).unwrap_or(target_name);
+                        let ec_char = ic + written.chars().count() as u32;
                         let u16_pair = get_cached_line(entry, fl)
                             .map(|ls| utf16_cols_on_line(ls, ic, ec_char))
                             .unwrap_or_else(|| (to_utf16_col(None, conv, decl_str, fl, ic), to_utf16_col(None, conv, decl_str, fl, ec_char)));
@@ -235,7 +236,7 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                         cached_entry.as_deref().and_then(|e| get_cached_line(e, mapped_line)).and_then(|line| extract_ident_at_col(line, mapped_col).map(String::from))
                     };
 
-                    if occ_name.as_deref() != Some(target_name)
+                    if !occ_name.as_deref().is_some_and(|written| is_token_of(written, target_name))
                         && !r.is_macro_expansion
                         && r.span.start_line() > 0
                         && (r.span.end_line() > r.span.start_line() || r.span.end_col().saturating_sub(r.span.start_col()) as usize > target_name.chars().count())
@@ -249,10 +250,15 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                             Vec::new()
                         };
                         let max_line = (r.span.end_line().max(mapped_line) as usize).min(lines_ref.len());
-                        if let Some((dl, dc)) = find_declaration_ident_in_lines(&lines_ref[..max_line], mapped_line, target_name, r.kind) {
+                        // Past the span the name is another item's: the variable in `other!(name)`, a call of the macro
+                        // `name` imported as `other`.
+                        let lines_below = r.span.end_line() - r.span.start_line();
+                        let end_col = if lines_below == 0 { mapped_col + r.span.end_col() - r.span.start_col() } else { r.span.end_col() };
+                        let in_span = |at: &(u32, u32)| (mapped_line, mapped_col) <= *at && *at < (mapped_line + lines_below, end_col);
+                        if let Some((dl, dc)) = find_declaration_ident_in_lines(&lines_ref[..max_line], mapped_line, target_name, r.kind).filter(in_span) {
                             mapped_line = dl;
                             mapped_col = dc;
-                            occ_name = Some(target_name.to_string());
+                            occ_name = lines_ref.get(dl.saturating_sub(1) as usize).and_then(|line| extract_ident_at_col(line, dc)).map(String::from);
                         }
                     }
 
@@ -267,7 +273,7 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                             return Err(LspError::request_failed("Failed to locate identifier at reference position"));
                         }
                     };
-                    if occ_str != target_name {
+                    if !is_token_of(&occ_str, target_name) {
                         continue;
                     }
 
@@ -304,11 +310,11 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                         };
                         let is_decl = r_str == decl_str && Some(mapped_line) == decl_final_line;
                         if loc_refs.target_kind == DefKind::Field {
-                            super::rename_special::field_edit_new_text(&lines_ref, mapped_line, mapped_col, end_col, is_decl, target_name, new_name)
+                            super::rename_special::field_edit_new_text(&lines_ref, mapped_line, mapped_col, end_col, is_decl, &occ_str, new_name)
                         } else if is_decl {
                             new_name.to_string()
                         } else {
-                            super::rename_special::local_edit_new_text(&lines_ref, mapped_line, mapped_col, end_col, target_name, new_name)
+                            super::rename_special::local_edit_new_text(&lines_ref, mapped_line, mapped_col, end_col, &occ_str, new_name)
                         }
                     } else {
                         new_name.to_string()

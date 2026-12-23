@@ -16,6 +16,7 @@
 //! of its name.
 
 use super::unbuilt::{self, Item, Unbuilt};
+use ridx_format::raw_names;
 use ridx_syntax::TokenKind as T;
 use serde_json::json;
 use serde_json::Value;
@@ -110,7 +111,7 @@ fn pick(found: Vec<Found>, module: Option<&str>) -> Vec<Found> {
 
 /// The start of the identifier at byte `offset`: the path before it does not hold part of it (review of PR #32).
 fn ident_start(text: &str, offset: usize) -> usize {
-    text[..offset.min(text.len())].char_indices().rev().take_while(|&(_, c)| c.is_alphanumeric() || c == '_').last().map_or(offset, |(i, _)| i)
+    raw_names::token_at(text, offset.min(text.len())).map_or(offset, |name| name.start)
 }
 
 /// In a `use`, the path the name starting at byte `offset` is imported from, its groups opened (`server::metrics` of
@@ -125,7 +126,7 @@ fn use_prefix(text: &str, offset: usize) -> Option<Vec<String>> {
     let (mut groups, mut path): (Vec<Vec<String>>, Vec<String>) = (vec![Vec::new()], Vec::new());
     for t in &tokens[start + 1..] {
         match t.kind {
-            T::Ident | T::RawIdent => path.push(t.text(text).to_string()),
+            T::Ident | T::RawIdent => path.push(raw_names::of_token(t.text(text)).to_string()),
             T::LBrace => {
                 let mut prefix = groups.last().cloned().unwrap_or_default();
                 prefix.append(&mut path);
@@ -148,25 +149,11 @@ fn use_prefix(text: &str, offset: usize) -> Option<Vec<String>> {
 /// The identifier at 1-based character column `col` of `line`, and the path segments written right before it
 /// (`server::metrics` of `crate::server::metrics::frame_seen`), without `crate`, `self` and `super`.
 fn name_and_qualifier(line: &str, col: u32) -> Option<(String, Vec<String>)> {
-    let chars: Vec<char> = line.chars().collect();
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
-    let at = (col as usize).checked_sub(1)?.min(chars.len().checked_sub(1)?);
-    let at = if !ident(chars[at]) && at > 0 && ident(chars[at - 1]) { at - 1 } else { at };
-    if !ident(chars[at]) {
-        return None;
-    }
-    let start = (0..=at).rev().take_while(|&i| ident(chars[i])).last()?;
-    let end = (at..chars.len()).take_while(|&i| ident(chars[i])).last()? + 1;
-    let before: String = chars[..start].iter().collect();
-    let mut qualifier = Vec::new();
-    let mut rest = before.as_str();
-    while let Some(head) = rest.strip_suffix("::") {
-        let seg_start = head.rfind(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(0, |i| i + 1);
-        qualifier.insert(0, head[seg_start..].to_string());
-        rest = &head[..seg_start];
-    }
-    qualifier.retain(|s| !matches!(s.as_str(), "crate" | "self" | "super" | ""));
-    Some((chars[start..end].iter().collect(), qualifier))
+    let at = line.char_indices().nth((col as usize).checked_sub(1)?).map_or(line.len(), |(at, _)| at);
+    let name = raw_names::token_at(line, at)?;
+    let path = &line[raw_names::path_start(line, name.start)..name.start];
+    let qualifier = path.split("::").filter(|s| !matches!(*s, "crate" | "self" | "super" | "")).map(|s| raw_names::of_token(s).to_string());
+    Some((raw_names::of_token(&line[name]).to_string(), qualifier.collect()))
 }
 
 /// The byte offset of 0-based `line`, 1-based character column `col`.
@@ -191,7 +178,8 @@ fn items_of(files: &[PathBuf]) -> Vec<Item> {
         }
         outline.extend(cache[file].1.iter().cloned());
         let (name, parent) = module_names(file);
-        modules.push(Item { name, kind: MODULE, parent, file: file.clone(), range: json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } }) });
+        let range = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } });
+        modules.push(Item { name: raw_names::of_bare(&name), kind: MODULE, parent: raw_names::of_bare(&parent), file: file.clone(), range });
     }
     // A module that has its own file goes there, not to its `mod stream;` line in the module above; a crate root
     // (`main.rs`, `lib.rs` in `src`) declares the modules at the top (review of PR #32).
@@ -201,7 +189,9 @@ fn items_of(files: &[PathBuf]) -> Vec<Item> {
         let Some(dir) = i.file.parent() else { return false };
         let stem = i.file.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
         let dir = if matches!(stem, "main" | "lib" | "mod") { dir.to_path_buf() } else { dir.join(stem) };
-        files.iter().any(|f| *f == dir.join(format!("{}.rs", i.name)) || *f == dir.join(&i.name).join("mod.rs"))
+        // `mod r#type;` is in `type.rs`.
+        let name = i.name.strip_prefix("r#").unwrap_or(&i.name);
+        files.iter().any(|f| *f == dir.join(format!("{name}.rs")) || *f == dir.join(name).join("mod.rs"))
     };
     outline.retain(|i| i.kind != MODULE || !backed(i));
     outline.extend(modules);

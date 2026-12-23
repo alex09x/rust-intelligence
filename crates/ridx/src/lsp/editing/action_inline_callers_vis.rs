@@ -62,11 +62,7 @@ pub(crate) fn enclosed_by_cfg(masked: &str, at: usize, fn_name: &str) -> (bool, 
         let Some(open) = masked[lo..].find('{').map(|o| lo + o) else { return false };
         let close = super::action_parse_items::skip_balanced(mb, open, b'{', b'}').unwrap_or(masked.len());
         let body = &masked[open..close];
-        let needle = format!("fn {fn_name}");
-        body.match_indices(&needle).any(|(p, _)| {
-            let bb = body.as_bytes();
-            (p == 0 || !super::action_parse::is_ident_byte(bb[p - 1])) && bb.get(p + needle.len()).is_none_or(|c| !super::action_parse::is_ident_byte(*c))
-        })
+        ridx_format::raw_names::places(body, fn_name).any(|name| super::action_parse::follows_keyword(body, name.start, "fn"))
     };
     while let Some(open) = super::action_struct_conv_outside::enclosing_open(masked, b) {
         let header_lo = masked[..open].rfind([';', '{', '}']).map_or(0, |p| p + 1);
@@ -101,7 +97,7 @@ pub(crate) fn scope_of(prefix: &str, owner: &str) -> Option<String> {
             let target = inner.strip_prefix("in ")?.trim();
             match target.strip_prefix("crate") {
                 Some("") => Some(String::new()),
-                Some(rest) => rest.strip_prefix("::").map(str::to_string),
+                Some(rest) => rest.strip_prefix("::").map(|module| ridx_format::raw_names::plain(module).into_owned()),
                 None if target == "super" && !owner.is_empty() => Some(parent(owner)),
                 None if target == "self" => Some(owner.to_string()),
                 None => None,

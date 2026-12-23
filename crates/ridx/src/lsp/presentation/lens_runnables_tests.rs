@@ -71,6 +71,22 @@ fn library_tests_modules_and_doctests() {
 }
 
 #[test]
+fn tests_are_named_as_the_harness_lists_them() {
+    // `cargo test -- --list` has `r#` before the names that are keywords in the crate's edition and before no other.
+    let text = "#[test]\nfn r#fn() {}\nmod r#type {\n    #[test]\n    fn r#match() {}\n    #[test]\n    fn r#made() {}\n    #[test]\n    fn r#gen() {}\n}\n";
+    for (edition, last) in [("2021", "gen"), ("2024", "r#gen")] {
+        let dir = package(&[("src/lib.rs", "mod r#try;\n"), ("src/try.rs", text)]);
+        std::fs::write(dir.path().join("Cargo.toml"), format!("[package]\nname = \"demo-pkg\"\nversion = \"0.1.0\"\nedition = \"{edition}\"\n")).unwrap();
+        let got = lenses(&dir, "src/try.rs");
+        let labels: Vec<_> = got.iter().step_by(2).map(|l| summary(l).2.replace("r#try", "TRY")).collect();
+        assert_eq!(labels, ["test-mod TRY", "test TRY::r#fn", "test-mod TRY::r#type", "test TRY::r#type::r#match", "test TRY::r#type::made", &format!("test TRY::r#type::{last}")]);
+        let of_match = &got[6]["range"];
+        assert_eq!((of_match["start"]["character"].as_u64(), of_match["end"]["character"].as_u64()), (Some(7), Some(14)));
+        assert_eq!(summary(&lenses(&dir, "src/lib.rs")[0]).2, "test-mod r#try");
+    }
+}
+
+#[test]
 fn a_declared_test_module_runs_from_its_mod_item() {
     // `mod a;` whose file holds a test: the lens sits on the declaration's name; one such module makes the
     // declaring file no test module of its own.

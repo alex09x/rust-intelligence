@@ -14,6 +14,7 @@
 
 use super::WorkspaceIndex;
 use crate::format::{DefEntry, DefKind, RefEntry};
+use crate::raw_names::is_token_of;
 use crate::reader::{is_synthetic_def_name, span_strictly_inside, ResolvedDefinition};
 
 impl WorkspaceIndex {
@@ -152,8 +153,8 @@ impl WorkspaceIndex {
                 let ident_opt = cursor_ident_cache.get_or_insert_with(|| self.cursor_ident_at(file, line, col));
                 match ident_opt {
                     Some((ref cid, _, _)) => {
-                        let raw_cid = cid.strip_prefix("r#").unwrap_or(cid);
-                        if raw_cid != res.name && !res.path.ends_with(&format!("::{raw_cid}")) && raw_cid != "self" && raw_cid != "Self" {
+                        let last = res.path.rsplit_once("::").map_or("", |(_, last)| last);
+                        if !is_token_of(cid, res.name) && !is_token_of(cid, last) && cid != "self" && cid != "Self" {
                             // Not the name under the cursor: a path written in the source and a `use` item stay the
                             // answer when nothing else is.
                             if fallback_wide_ref.is_none() && !generated && !enclosing_elsewhere {
@@ -181,12 +182,13 @@ impl WorkspaceIndex {
     /// Finds a definition at a cursor location, seamlessly resolving cross-crate references.
     pub fn find_definition_at<'a>(&'a self, file: &str, line: u32, col: u32) -> Option<ResolvedDefinition<'a>> {
         let (exact, fallback_wide_ref, fallback_mod) = self.find_indexed_definition_candidates(file, line, col);
-        if let Some(resolved) = exact {
-            return Some(resolved);
-        }
-        if let Some(cursor_def) = self.resolve_cursor_path_at(file, line, col) {
-            return Some(cursor_def);
-        }
-        fallback_wide_ref.or(fallback_mod)
+        exact.or_else(|| self.written_definition_at(file, line, col, fallback_wide_ref.as_ref())).or(fallback_wide_ref).or(fallback_mod)
+    }
+
+    /// The item that the path written at the cursor names. A module, a function and a macro can have one path (`pub use
+    /// gen as other; other()`): which of them the name means is what the compiler recorded there, `recorded`.
+    pub(crate) fn written_definition_at<'a>(&'a self, file: &str, line: u32, col: u32, recorded: Option<&ResolvedDefinition<'a>>) -> Option<ResolvedDefinition<'a>> {
+        let written = self.resolve_cursor_path_at(file, line, col)?;
+        Some(recorded.filter(|def| self.full_path(def) == self.full_path(&written)).cloned().unwrap_or(written))
     }
 }

@@ -55,6 +55,10 @@ fn test_enum_elides_variant_fields_and_variant_shows_them() {
     assert_eq!(render_variant(src, item_at(src, 5)).unwrap(), "Pair(u8, u8)");
     assert_eq!(render_variant(src, item_at(src, 3)).unwrap(), "Round");
     assert_eq!(render_variant(src, item_at(src, 6)).unwrap(), "Code = 3");
+
+    let raw = "enum Kind {\n    r#type(u8),\n    r#match { of: u8 },\n    r#fn,\n}\n";
+    assert_eq!(render_adt(raw, 0, true).unwrap(), "enum Kind {\n    r#type(/* … */),\n    r#match { /* … */ },\n    r#fn,\n}");
+    assert_eq!([2, 3, 4].map(|line| render_variant(raw, item_at(raw, line)).unwrap()), ["r#type(u8)", "r#match { pub of: u8, }", "r#fn"]);
 }
 
 #[test]
@@ -78,13 +82,6 @@ fn test_generic_impl_header_only_for_generic_impls() {
     );
     assert_eq!(generic_impl_header(src, item_at(src, 9)), None);
     assert_eq!(generic_impl_header(src, item_at(src, 12)), None);
-}
-
-#[test]
-fn test_short_type_keeps_last_path_segments() {
-    assert_eq!(short_type("std::vec::Vec<shapes::Circle>"), "Vec<Circle>");
-    assert_eq!(short_type("std::option::Option<&std::string::String>"), "Option<&String>");
-    assert_eq!(short_type("(u8, crate::a::B)"), "(u8, B)");
 }
 
 #[test]

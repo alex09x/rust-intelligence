@@ -16,7 +16,9 @@ use super::lens_runnable_hints::RunnableHints;
 use super::lens_targets::{file_target, FileTarget, TargetKind};
 use super::lens_test_modules::{ident_after, is_test_attr, test_modules};
 use crate::lsp::editing::action_parse::mask_comments_and_strings;
+use crate::lsp::editing::cargo_meta::edition_year;
 use crate::lsp::protocol::path_to_uri;
+use ridx_format::raw_names;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -138,7 +140,7 @@ fn collect_runnables(text: &str, target: &FileTarget, hints: &RunnableHints) -> 
                 Some(RunKind::Test)
             } else if attrs.iter().any(|a| a.starts_with("#[bench")) {
                 Some(RunKind::Bench)
-            } else if name == "main" && depth == 0 && target.is_root && matches!(target.kind, TargetKind::Bin(_) | TargetKind::Example(_)) {
+            } else if raw_names::of_token(name) == "main" && depth == 0 && target.is_root && matches!(target.kind, TargetKind::Bin(_) | TargetKind::Example(_)) {
                 Some(RunKind::Main)
             } else if target.kind == TargetKind::Lib && doc_has_rust_block(&attrs) {
                 Some(RunKind::Doctest)
@@ -208,6 +210,12 @@ fn collect_runnables(text: &str, target: &FileTarget, hints: &RunnableHints) -> 
     }
     out.sort_by_key(|r| (r.line0, r.name_col16));
     out
+}
+
+/// `path` as the test harness and rustdoc list it in the crate of `file`: with `r#` before the names that are keywords
+/// in the crate's edition and before no other.
+fn listed(path: &str, file: &Path) -> String {
+    path.split("::").map(|name| raw_names::printed(name, || edition_year(file))).collect::<Vec<_>>().join("::")
 }
 
 fn runnable_arg(r: &Runnable, target: &FileTarget, uri: &str) -> Value {
@@ -332,6 +340,9 @@ fn runnables_of(file: &str, text: &str, hints: &RunnableHints) -> Option<(FileTa
         Runnable { kind: RunKind::TestMod, path, line0: 0, name_col16: 0, name_len16: 0, span: Some((0, 0, end_line, end_col)) }
     });
     runnables.splice(0..0, file_module);
+    for r in &mut runnables {
+        r.path = listed(&r.path, Path::new(file));
+    }
     let args = runnables.iter().map(|r| (r.kind, runnable_arg(r, &target, &uri))).collect();
     Some((target, args))
 }

@@ -94,6 +94,8 @@ fn test_snake_case_type_names() {
     assert_eq!(adt_name("T", &["T".into()]), None);
     assert_eq!(adt_name("u8", &[]), None);
     assert_eq!(adt_name("std::path::PathBuf", &[]).as_deref(), Some("PathBuf"));
+    assert_eq!(adt_name("old::r#type::r#Held<r#T>", &[]).as_deref(), Some("Held"));
+    assert_eq!(adt_name("r#T", &["T".into()]), None);
 }
 
 #[test]

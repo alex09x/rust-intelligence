@@ -23,7 +23,7 @@ use super::action_struct_conv_helpers::{
 use super::action_struct_conv_index::{byte_to_line_col, field_name_bytes, indexed_field_refs, struct_name_byte, struct_ref_sites, FieldRefs};
 use super::action_struct_conv_outside::{convert_outside, doc_outside_edits, StructAt};
 use super::action_struct_conv_tuple_fields::{named_field_decl, parse_tuple_fields_clean};
-use ridx_format::WorkspaceIndex;
+use ridx_format::{raw_names, WorkspaceIndex};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
@@ -55,9 +55,7 @@ pub fn build_convert_to_tuple_struct(
         None
     } else {
         let head = &masked_doc[item.decl_start_byte..*open_delim_byte];
-        let b = masked_doc.as_bytes();
-        let is_id = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-        let at = head.match_indices("where").map(|(p, _)| item.decl_start_byte + p).filter(|&p| (p == 0 || !is_id(b[p - 1])) && b.get(p + 5).is_none_or(|&c| !is_id(c))).last()?;
+        let at = item.decl_start_byte + ridx_format::raw_names::keywords(head, "where").last()?;
         Some((at, doc_text[at..*open_delim_byte].trim_end().trim_end_matches(',').to_string()))
     };
     let fields = parse_named_fields_clean(raw_fields)?;
@@ -314,12 +312,10 @@ pub fn build_convert_to_named_struct(doc_text: &str, masked_doc: &str, starts: &
 /// Whether `Type::Name` appears in the module: a variant (or associated item) shares the struct's name, and without
 /// the index its declaration and uses cannot be told from the struct's literals.
 fn names_a_variant_too(mod_masked: &str, name: &str) -> bool {
-    let b = mod_masked.as_bytes();
-    mod_masked.match_indices(name).any(|(p, _)| {
-        b.get(p + name.len()).is_none_or(|c| !is_ident_byte(*c))
-            && mod_masked[..p]
-                .strip_suffix("::")
-                .is_some_and(|q| q.rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().is_some_and(|s| s.starts_with(|c: char| c.is_ascii_uppercase())))
+    raw_names::places(mod_masked, name).any(|place| {
+        mod_masked[..place.start]
+            .strip_suffix("::")
+            .is_some_and(|q| q.rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().is_some_and(|s| s.starts_with(|c: char| c.is_ascii_uppercase())))
     })
 }
 

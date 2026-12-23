@@ -118,7 +118,7 @@ fn trait_from_index(
     overlay_mgr: &OverlayManager,
     impl_mod: (usize, usize),
 ) -> Option<ResolvedTraitSource> {
-    let header_start = masked_doc[..impl_body_open].rfind("impl")?;
+    let header_start = masked_doc[..impl_body_open].rmatch_indices("impl").map(|(at, _)| at).find(|&at| ridx_format::raw_names::is_keyword_at(masked_doc, at, "impl"))?;
     let b = masked_doc.as_bytes();
     let at = masked_doc[header_start..impl_body_open]
         .match_indices(simple)

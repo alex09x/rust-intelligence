@@ -12,6 +12,8 @@
 //! calling function. A binding that holds a `&mut` is reborrowed (`&mut *x`); a `mut` binding holding a value is
 //! borrowed (`&mut x`), as the method call's auto-ref does; a field of a `&mut self` is borrowed (`&mut self.f`).
 
+use ridx_format::raw_names;
+
 /// The receiver binding a `&mut self` call needs.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum MutRecv {
@@ -25,10 +27,17 @@ fn is_id(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_'
 }
 
-/// Occurrences of `word` in `text` as a whole identifier.
+/// Whether `name`, which may be written `r#name`, is an identifier.
+fn is_name(name: &str) -> bool {
+    let name = name.strip_prefix("r#").unwrap_or(name);
+    !name.is_empty() && name.bytes().all(is_id)
+}
+
+/// Occurrences of the keyword `word` in `text`.
 fn word_at(text: &str, word: &str) -> Vec<usize> {
     let b = text.as_bytes();
-    text.match_indices(word).map(|(p, _)| p).filter(|&p| (p == 0 || !is_id(b[p - 1])) && b.get(p + word.len()).is_none_or(|&c| !is_id(c))).collect()
+    let whole = |p: usize| (p == 0 || !(is_id(b[p - 1]) || raw_names::is_raw_at(text, p))) && b.get(p + word.len()).is_none_or(|&c| !is_id(c));
+    text.match_indices(word).map(|(p, _)| p).filter(|&p| whole(p)).collect()
 }
 
 /// The binding for receiver `recv` of a call at `call_start` in `masked` (the caller's document, comments and strings
@@ -40,15 +49,16 @@ pub(crate) fn mut_receiver_binding(masked: &str, call_start: usize, recv: &str) 
     if let Some(rest) = recv.strip_prefix("self.") {
         let params = &scope[scope.find('(')?..];
         let takes_mut_self = params.trim_start_matches('(').trim_start().starts_with("&mut self") || params.contains("&'_ mut self");
-        let fields = rest.split('.').all(|s| !s.is_empty() && s.bytes().all(is_id) && !s.as_bytes()[0].is_ascii_digit());
+        let fields = rest.split('.').all(|s| is_name(s) && !s.as_bytes()[0].is_ascii_digit());
         return (takes_mut_self && fields).then_some(MutRecv::Borrow);
     }
-    if recv.is_empty() || !recv.bytes().all(is_id) || recv == "self" {
+    if !is_name(recv) || recv == "self" {
         return None;
     }
-    let decl = word_at(scope, recv).into_iter().rev().find_map(|p| {
-        let before = scope[..p].trim_end();
-        let after = scope[p + recv.len()..].trim_start();
+    let names: Vec<_> = raw_names::places(scope, raw_names::of_token(recv)).collect();
+    let decl = names.into_iter().rev().find_map(|name| {
+        let before = scope[..name.start].trim_end();
+        let after = scope[name.end..].trim_start();
         let mut_kw = before.ends_with("mut") && !before[..before.len() - 3].ends_with(|c: char| is_id(c as u8));
         let lead = if mut_kw { before[..before.len() - 3].trim_end() } else { before };
         let is_let = lead.ends_with("let") && !lead[..lead.len() - 3].ends_with(|c: char| is_id(c as u8));

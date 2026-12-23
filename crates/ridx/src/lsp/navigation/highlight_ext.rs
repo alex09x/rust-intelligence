@@ -10,8 +10,9 @@
 
 //! In-file lexical augmentation for `textDocument/documentHighlight`.
 
-use crate::lsp::editing::is_rust_keyword;
+use crate::lsp::editing::ident::is_keyword_of_file;
 use crate::lsp::protocol::PositionConverter;
+use ridx_format::raw_names::{is_token_of, of_token};
 use ridx_format::DefKind;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -152,6 +153,10 @@ where
             if ch == '_' || ch.is_alphabetic() {
                 let start_c = i;
                 let start_b = byte_offsets[start_c];
+                // A raw identifier (`r#type`) is one token.
+                if ch == 'r' && next == Some('#') && chars.get(i + 2).is_some_and(|c| *c == '_' || c.is_alphabetic()) {
+                    i += 2;
+                }
                 while i < chars.len() && (chars[i] == '_' || chars[i].is_alphanumeric()) {
                     i += 1;
                 }
@@ -197,7 +202,7 @@ pub(crate) fn augment_resolved_highlights(
     }
     let resolved: HashSet<(u64, u64)> =
         highlights.iter().map(|h| (h["range"]["start"]["line"].as_u64().unwrap_or(0), h["range"]["start"]["character"].as_u64().unwrap_or(0))).collect();
-    let parent = target_path.rsplit("::").nth(1).unwrap_or(target_crate);
+    let parent = target_path.rsplit("::").nth(1).map_or(target_crate, |p| p.strip_prefix("r#").unwrap_or(p));
     // A crate has no parent: its name behind a qualifier is an item.
     let is_crate = target_kind == DefKind::Mod && target_path == target_crate;
     let qualifier_fits = |prefix: &str| {
@@ -222,6 +227,7 @@ pub(crate) fn augment_resolved_highlights(
     };
 
     scan_code_tokens(text, |line_1based, sc, ec, tok, prefix, suffix, brace| {
+        let named = is_token_of(tok, target_symbol);
         if matches!(brace, '<' | '>') {
             if impl_header_pending && header_const_braces == 0 {
                 header_angle = if brace == '<' { header_angle + 1 } else { (header_angle - 1).max(0) };
@@ -281,13 +287,13 @@ pub(crate) fn augment_resolved_highlights(
             }
             // A bound (`T: Foo`) is no header type; a path qualifier (`crate::Foo`, `io::Stderr`) is part of one.
             let p = prefix.trim_end();
-            if !impl_in_where && tok == target_symbol && (!p.ends_with(':') || p.ends_with("::")) {
+            if !impl_in_where && named && (!p.ends_with(':') || p.ends_with("::")) {
                 let at = (u64::from(line_1based.saturating_sub(1)), u64::from(conv.char_col_to_utf16_col(file, line_1based, sc)));
                 impl_target_matched = resolved.contains(&at);
             }
         }
 
-        if target_kind == DefKind::Mod && tok == target_symbol {
+        if target_kind == DefKind::Mod && named {
             let p_trim = prefix.trim_end();
             let s_trim = suffix.trim_start();
             let shaped =
@@ -297,11 +303,11 @@ pub(crate) fn augment_resolved_highlights(
             }
         } else if is_type_like {
             if (tok == "Self" && impl_brace_depth > 0 && nested_bodies.is_empty() && !nested_pending)
-                || (tok == target_symbol && suffix.trim_start().starts_with("::") && qualifier_fits(prefix) && !names_another(line_1based, sc))
+                || (named && suffix.trim_start().starts_with("::") && qualifier_fits(prefix) && !names_another(line_1based, sc))
             {
                 push_hl(file, line_1based, sc, ec, 1, conv, highlights);
             }
-        } else if target_kind == DefKind::AssocTy && tok == target_symbol {
+        } else if target_kind == DefKind::AssocTy && named {
             let p_trim = prefix.trim_end();
             if p_trim.ends_with("::") || p_trim.split_whitespace().last() == Some("type") {
                 push_hl(file, line_1based, sc, ec, 1, conv, highlights);
@@ -327,12 +333,12 @@ pub(crate) fn fallback_cursor_highlights(file: &str, text: &str, line_1based: u3
     let Some((ident, is_qual, is_upper)) = cursor_tok else {
         return;
     };
-    if is_rust_keyword(&ident) || (!is_qual && !is_upper) {
+    if is_keyword_of_file(&ident, file) || (!is_qual && !is_upper) {
         return;
     }
 
     scan_code_tokens(text, |ln, sc, ec, tok, prefix, suffix, _| {
-        if tok != ident {
+        if of_token(tok) != of_token(&ident) {
             return;
         }
         if is_upper {

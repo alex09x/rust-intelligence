@@ -17,7 +17,8 @@ use super::signature_decl::{opens_body, opens_declaration};
 use super::signature_fmt::{extract_callee_before_delim, extract_parameters_from_sig, format_resolved_def_sig};
 use crate::lsp::navigation::unsaved_name::UnsavedName;
 use crate::overlay::{DocumentOverlay, OverlayManager};
-use ridx_format::{item_path, DefKind, WorkspaceIndex};
+use ridx_format::{item_path, raw_names, DefKind, WorkspaceIndex};
+use ridx_syntax::sema_fn::norm_ident;
 use serde_json::{json, Value};
 
 fn safe_slice(text: &str, raw_start: usize, raw_end: usize) -> &str {
@@ -136,7 +137,7 @@ pub fn handle_signature_help(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
         return Ok(Value::Null);
     }
 
-    let callee_name: String = chars[name_start..name_end].iter().collect();
+    let callee_name = raw_names::of_token(&chars[name_start..name_end].iter().collect::<String>()).to_string();
     let mut qual_end = name_start;
     while qual_end > 0 && chars[qual_end - 1].is_whitespace() {
         qual_end -= 1;
@@ -210,16 +211,12 @@ pub fn handle_signature_help(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
         while qual_tok_end > 0 && chars[qual_tok_end - 1].is_whitespace() {
             qual_tok_end -= 1;
         }
-        let mut qual_tok_start = qual_tok_end;
-        while qual_tok_start > 0 && (chars[qual_tok_start - 1] == '_' || chars[qual_tok_start - 1].is_alphanumeric() || chars[qual_tok_start - 1] == ':') {
-            qual_tok_start -= 1;
-        }
-        if qual_tok_start < qual_tok_end {
-            let qualifier: String = chars[qual_tok_start..qual_tok_end].iter().collect();
+        let before: String = chars[..qual_tok_end].iter().collect();
+        if let Some(qualifier) = raw_names::path_before(&before, before.len()).map(raw_names::plain) {
             if let Some(ws) = workspace {
                 let owner = ws.resolve_qualifier(&file, &qualifier).or_else(|| ws.find_definition_by_path(&qualifier));
                 let krate = owner.as_ref().and_then(|d| ws.readers().get(d.reader_idx?)).map_or("", |r| r.crate_name());
-                let owner_path = owner.as_ref().map_or(qualifier.as_str().into(), |d| item_path::full(d.path, krate));
+                let owner_path = owner.as_ref().map_or(qualifier.as_ref().into(), |d| item_path::full(d.path, krate));
                 let method_path = format!("{owner_path}::{callee_name}");
                 if let Some(method_def) = ws.find_definition_by_path(&method_path) {
                     sig_opt = format_resolved_def_sig(&method_def, &callee_name, is_brace_literal, ws, overlay_mgr, conv);
@@ -243,8 +240,8 @@ pub fn handle_signature_help(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
             if let Some(off) = crate::lsp::navigation::byte_offset_from_conv_or_overlay(&file, end_line, end_col, overlay_mgr, conv) {
                 let db = crate::lsp::navigation::live_db_for(ws);
                 let mut db = db.lock().unwrap_or_else(|e| e.into_inner());
-                let found =
-                    db.dot_completion(ws, &file, off, Some(overlay_mgr)).cands.into_iter().find(|c| c.label == callee_name && matches!(c.kind, DefKind::Fn | DefKind::AssocFn));
+                let found = db.dot_completion(ws, &file, off, Some(overlay_mgr)).cands.into_iter();
+                let found = found.into_iter().find(|c| c.label == norm_ident(&callee_name) && matches!(c.kind, DefKind::Fn | DefKind::AssocFn));
                 if let Some(c) = found {
                     sig_opt = c.detail.as_deref().map(|d| format_signature(&callee_name, d));
                     live_decl = c.def_location;

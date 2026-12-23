@@ -15,7 +15,7 @@ use super::hover::format_signature;
 use super::hover_enrich::extract_source_decl_header;
 use super::signature_literal::declaration_of_literal;
 use crate::overlay::OverlayManager;
-use ridx_format::{DefKind, ResolvedDefinition, WorkspaceIndex};
+use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
 use serde_json::{json, Value};
 
 fn is_non_callee_keyword(w: &str) -> bool {
@@ -43,6 +43,7 @@ fn is_non_callee_keyword(w: &str) -> bool {
     )
 }
 
+/// The name before the delimiter at `delim_pos`, with the `r#` it may be written with, and whether it is a macro's.
 pub(crate) fn extract_callee_before_delim(chars: &[char], delim_pos: usize) -> Option<(usize, usize, bool)> {
     let mut name_end = delim_pos;
     while name_end > 0 && chars[name_end - 1].is_whitespace() {
@@ -78,8 +79,10 @@ pub(crate) fn extract_callee_before_delim(chars: &[char], delim_pos: usize) -> O
     if name_start == name_end {
         return None;
     }
-    let ident: String = chars[name_start..name_end].iter().collect();
-    if is_non_callee_keyword(&ident) {
+    let ident: String = chars[name_start.saturating_sub(3)..name_end].iter().collect();
+    if raw_names::is_raw_at(&ident, ident.len() - chars[name_start..name_end].iter().map(|c| c.len_utf8()).sum::<usize>()) {
+        name_start -= 2;
+    } else if is_non_callee_keyword(&chars[name_start..name_end].iter().collect::<String>()) {
         return None;
     }
     Some((name_start, name_end, is_macro))

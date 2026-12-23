@@ -14,7 +14,8 @@
 //! `'inl: { ... break 'inl val; ... }` with `return;` -> `break 'inl;`.
 
 use super::action_parse::is_ident_byte;
-use super::action_parse_items::contains_word;
+use super::action_parse_items::has_keyword;
+use ridx_format::raw_names;
 
 /// `masked` with the `impl` and `fn` items it declares (at the start of a statement) blanked out, header to closing
 /// brace: their `self`, `return` and `fn` are their own.
@@ -47,24 +48,12 @@ pub(crate) fn transform_early_returns(body_src: &str, masked_body: &str) -> Opti
     }
     // The body's own code, without the items it declares (`impl Drop for G { fn drop(..) { .. } }`).
     let own = without_nested_items(masked_body);
-    if contains_word(&own, "async") || contains_word(&own, "fn") {
+    if has_keyword(&own, "async") || has_keyword(&own, "fn") {
         return None;
     }
 
     let mb = own.as_bytes();
-    let mut return_indices = Vec::new();
-    let mut i = 0usize;
-    while i < mb.len() {
-        if mb[i] == b'r' && i + 6 <= mb.len() && &mb[i..i + 6] == b"return" {
-            let prev_ok = i == 0 || (!is_ident_byte(mb[i - 1]) && mb[i - 1] != b'.');
-            let next_ok = i + 6 == mb.len() || !is_ident_byte(mb[i + 6]);
-            if prev_ok && next_ok {
-                return_indices.push(i);
-            }
-        }
-        i += 1;
-    }
-
+    let return_indices: Vec<usize> = raw_names::keywords(&own, "return").collect();
     if return_indices.is_empty() {
         return None;
     }

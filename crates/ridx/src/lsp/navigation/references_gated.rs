@@ -13,8 +13,9 @@
 //! another crate (`#[tokio::test]`, `tokio::spawn(…)`), and so do these references, through the index's definitions
 //! and re-exports. Bare names stay unresolved, as the file's own items and imports are not built.
 
-use ridx_format::{LocationReferences, WorkspaceIndex};
+use ridx_format::{raw_names, LocationReferences, WorkspaceIndex};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -41,10 +42,6 @@ pub(crate) fn clear_gated_cache() {
     if let Some(mut c) = GATED.get().and_then(|m| m.lock().ok()) {
         c.clear();
     }
-}
-
-fn is_id(c: u8) -> bool {
-    c.is_ascii_alphanumeric() || c == b'_'
 }
 
 /// Whether `text` switches itself off with an inner `#![cfg(…)]` before its first item.
@@ -106,29 +103,16 @@ fn gated_files(ws: &WorkspaceIndex) -> GatedFiles {
     v
 }
 
-/// The paths of `scan` that start at a crate and end in `name`: `(path, byte start of name)`.
-pub(super) fn crate_paths_ending_in<'a>(scan: &'a str, name: &str) -> Vec<(&'a str, usize)> {
-    let b = scan.as_bytes();
+/// The paths of `scan` that start at a crate and end in the name `name` of the index: each as it is written, and the
+/// bytes its last name takes.
+pub(super) fn crate_paths_ending_in<'a>(scan: &'a str, name: &str) -> Vec<(&'a str, Range<usize>)> {
     let mut out = Vec::new();
-    for (at, _) in scan.match_indices(name) {
-        let end = at + name.len();
-        if (at > 0 && is_id(b[at - 1])) || (end < b.len() && is_id(b[end])) || !scan[..at].ends_with("::") {
-            continue;
-        }
-        let mut start = at;
-        while scan[..start].ends_with("::") {
-            let seg_end = start - 2;
-            let seg_start = scan[..seg_end].bytes().rposition(|c| !is_id(c)).map_or(0, |p| p + 1);
-            if seg_start == seg_end {
-                break;
-            }
-            start = seg_start;
-        }
-        let path = &scan[start..end];
-        let root = path.split("::").next().unwrap_or("");
+    for place in raw_names::places(scan, name) {
+        let start = raw_names::path_start(scan, place.start);
+        let path = &scan[start..place.end];
         let preceded = scan[..start].trim_end().ends_with("::");
-        if !preceded && !matches!(root, "self" | "super" | "crate" | "Self") && !root.is_empty() {
-            out.push((path, at));
+        if start < place.start && !preceded && !matches!(path.split("::").next(), Some("self" | "super" | "crate" | "Self")) {
+            out.push((path, place));
         }
     }
     out
@@ -151,11 +135,11 @@ pub(super) fn gated_file_refs(ws: &WorkspaceIndex, refs: &LocationReferences<'_>
             continue;
         }
         for (line_idx, scan) in masked.lines().enumerate() {
-            for (p, at) in crate_paths_ending_in(scan, name) {
-                let hit = *resolved.entry(p).or_insert_with(|| ws.find_definition_by_path(p).is_some_and(|d| (d.resolved_path(), d.start_line) == target));
-                if hit {
-                    let col = scan[..at].encode_utf16().count() as u32;
-                    out.push((path.clone(), line_idx as u32, col, col + name.encode_utf16().count() as u32));
+            for (p, place) in crate_paths_ending_in(scan, name) {
+                let defined = || ws.find_definition_by_path(&raw_names::plain(p)).is_some_and(|d| (d.resolved_path(), d.start_line) == target);
+                if *resolved.entry(p).or_insert_with(defined) {
+                    let col = scan[..place.start].encode_utf16().count() as u32;
+                    out.push((path.clone(), line_idx as u32, col, col + scan[place].encode_utf16().count() as u32));
                 }
             }
         }
@@ -189,8 +173,10 @@ mod tests {
 
     #[test]
     fn finds_crate_rooted_paths_to_a_name() {
-        assert_eq!(crate_paths_ending_in("#[tokio::test(flavor = \"x\")]", "test"), vec![("tokio::test", 9)]);
-        assert_eq!(crate_paths_ending_in("    let h = tokio::task::spawn(f);", "spawn"), vec![("tokio::task::spawn", 25)]);
+        assert_eq!(crate_paths_ending_in("#[tokio::test(flavor = \"x\")]", "test"), vec![("tokio::test", 9..13)]);
+        assert_eq!(crate_paths_ending_in("    let h = tokio::task::spawn(f);", "spawn"), vec![("tokio::task::spawn", 25..30)]);
+        assert_eq!(crate_paths_ending_in("old::r#gen::r#type(gen::f())", "r#type"), vec![("old::r#gen::r#type", 12..18)]);
+        assert_eq!(crate_paths_ending_in("old::r#gen::r#type(gen::f())", "gen"), vec![("old::r#gen", 5..10)]);
         assert!(crate_paths_ending_in("spawn(f); self::spawn(g); crate::a::spawn(h)", "spawn").is_empty());
         assert!(crate_paths_ending_in("tokio::spawner(f)", "spawn").is_empty());
     }

@@ -12,6 +12,7 @@
 
 use ridx_format::{DefKind, LangItemKind, UseOwner, USE_FLAG_GLOB, USE_FLAG_PRELUDE, USE_FLAG_REEXPORT, USE_FLAG_UNDERSCORE};
 use ridx_syntax::name_res::{CrateId, Edition, FileId, GlobalDefId, ImplTargetKey, IndexedDef, IndexedImpl, IndexedUse, ItemDb, ItemKind, VisKind};
+use ridx_syntax::sema_fn::norm_ident;
 
 use super::v5_db::{RidxV5ItemDb, CRATE_ROOT_DEF_IDX, IMPL_SYNTH_BIT, PROC_MACRO_SYNTH_BIT};
 use super::v5_shard::{def_has_value_ctor, map_ridx_kind, map_use_prim, map_vis};
@@ -32,7 +33,8 @@ impl<'w> RidxV5ItemDb<'w> {
         let Some(kind) = map_ridx_kind(DefKind::from(d.kind)) else {
             return;
         };
-        let name = reader.get_str(d.name_offset());
+        // The name resolution has every name without `r#`; the index has `r#type`.
+        let name = norm_ident(reader.get_str(d.name_offset()));
         if name.is_empty() {
             return;
         }

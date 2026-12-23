@@ -13,9 +13,10 @@
 use super::qualified_path::extract_root_crate;
 use super::trait_impl_refs::strip_generics;
 use super::*;
-use crate::workspace::cursor_path::is_ident_byte;
+use crate::raw_names::{path_start, plain};
 use crate::workspace::rename_cache::RenameWorkspaceCache;
 use crate::workspace::rename_parse::parse_file_imports;
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 fn read_mod_source(ws: &WorkspaceIndex, crate_name: &str, mod_path: &str) -> Option<String> {
@@ -148,28 +149,16 @@ pub(super) fn collect_enum_valid_mod_paths(ws: &WorkspaceIndex, cache: &RenameWo
     mod_paths
 }
 
-fn extract_path_prefix_before_colons(before: &str) -> Option<(bool, &str)> {
+/// The path before the `::` that `before` ends with, as the index has its names, and whether it starts with a variable of
+/// `quote!` (`#krate::kinds::`), which is left out.
+fn extract_path_prefix_before_colons(before: &str) -> Option<(bool, Cow<'_, str>)> {
     let stem = before.strip_suffix("::")?;
-    let bytes = stem.as_bytes();
-    let mut pos = bytes.len();
-    while pos > 0 {
-        if is_ident_byte(bytes[pos - 1]) {
-            pos -= 1;
-        } else if pos >= 2 && bytes[pos - 1] == b':' && bytes[pos - 2] == b':' {
-            pos -= 2;
-        } else {
-            break;
-        }
+    let start = path_start(before, before.len());
+    let path = stem.get(start..).filter(|path| !path.is_empty())?;
+    if before[..start].ends_with('#') {
+        return Some((true, plain(path.split_once("::")?.1)));
     }
-    let raw = stem[pos..].trim_start_matches("::");
-    if raw.is_empty() {
-        return None;
-    }
-    if pos > 0 && bytes[pos - 1] == b'#' {
-        let (_, rest) = raw.split_once("::")?;
-        return (!rest.is_empty()).then_some((true, rest));
-    }
-    Some((false, raw))
+    Some((false, plain(path)))
 }
 
 /// Returns `true` when `before` ends with `<mod_prefix>::` and `<mod_prefix>` resolves to a module
@@ -182,15 +171,15 @@ pub(super) fn pm_enum_prefix_resolves(before: &str, pm_crate: &str, pm_content: 
         return false;
     };
     if has_quote_crate_var {
-        return valid_mod_paths.iter().any(|m| m.split_once("::").is_some_and(|(cr, rest)| rest == prefix && cache.cargo_targets.crate_can_reexport(cr, def_crate)));
+        return valid_mod_paths.iter().any(|m| m.split_once("::").is_some_and(|(cr, rest)| *rest == *prefix && cache.cargo_targets.crate_can_reexport(cr, def_crate)));
     }
-    if valid_mod_paths.contains(prefix) {
+    if valid_mod_paths.contains(&*prefix) {
         return true;
     }
     let (pm_imports, pm_globs) = parse_file_imports(pm_content, pm_crate, false);
     let (first_seg, tail) = match prefix.split_once("::") {
         Some((f, t)) => (f, Some(t)),
-        None => (prefix, None),
+        None => (&*prefix, None),
     };
     if let Some(imps) = pm_imports.get(first_seg) {
         if imps.iter().any(|imp| {

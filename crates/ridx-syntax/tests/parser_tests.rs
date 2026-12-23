@@ -104,6 +104,13 @@ fn test_block_like_statement_ends_at_the_brace() {
 }
 
 #[test]
+fn test_a_macro_with_a_raw_name_makes_items() {
+    let t = clean("r#type!();\nr#gen::r#make! { struct A; }\npub struct r#fn;");
+    let kinds: Vec<K> = t.children(t.root()).map(|n| t.kind(n)).collect();
+    assert_eq!(kinds, vec![K::MacroCall, K::MacroCall, K::Struct]);
+}
+
+#[test]
 fn test_items() {
     let t = clean("#![allow(x)]\nuse a::{b, c};\nimpl<T> Display for dyn Tr<T> + '_ { fn fmt(&self) {} }\ntrait A: B { type X<'a>: C where Self: 'a; const N: usize = 1; }\nmacro_rules! m { () => {} }\nstruct S<T>(T) where T: Copy;\nenum E { A, B(u8) }\n");
     let kinds: Vec<K> = t.children(t.root()).map(|n| t.kind(n)).collect();

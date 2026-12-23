@@ -16,6 +16,7 @@ use crate::lsp::error::{LspError, LspResult};
 use crate::lsp::protocol::{path_to_uri, PositionConverter};
 use crate::overlay::mapping::is_byte_in_string_or_comment;
 use crate::overlay::OverlayManager;
+use ridx_format::raw_names::{columns, token_at};
 use ridx_format::{DefKind, WorkspaceIndex};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -112,25 +113,14 @@ pub(super) fn find_enclosing_item_range(lines: &[&str], cursor_idx: usize, needl
     candidates.first().copied().unwrap_or((0, lines.len().saturating_sub(1)))
 }
 
+/// The identifier the 1-based character column `col_1based` is in and the column it starts at, a raw one with its `r#`.
 pub(super) fn extract_full_ident_around_col(line: &str, col_1based: u32) -> Option<(u32, &str)> {
-    let b_pos = char_col_to_byte(line, col_1based);
-    if b_pos >= line.len() || is_byte_in_string_or_comment(line, b_pos) {
+    let at = char_col_to_byte(line, col_1based);
+    if at >= line.len() || is_byte_in_string_or_comment(line, at) {
         return None;
     }
-    let bytes = line.as_bytes();
-    if !is_ident_continue(bytes[b_pos] as char) {
-        return None;
-    }
-    let mut s = b_pos;
-    while s > 0 && is_ident_continue(bytes[s - 1] as char) {
-        s -= 1;
-    }
-    let mut e = b_pos;
-    while e < bytes.len() && is_ident_continue(bytes[e] as char) {
-        e += 1;
-    }
-    let start_col = line[..s].chars().count() as u32 + 1;
-    Some((start_col, &line[s..e]))
+    let token = token_at(line, at).filter(|token| at < token.end)?;
+    Some((columns(line, &token).0, &line[token]))
 }
 
 fn load_source_text<'a>(file: &str, overlay_mgr: &'a OverlayManager, preloaded: Option<&'a str>, scratch: &'a mut Option<String>) -> Option<&'a str> {
@@ -171,7 +161,7 @@ pub fn check_cursor_not_keyword(file: &str, line_1based: u32, col_1based: u32, o
         return Ok(());
     }
     let tok = &line[s..e];
-    if tok != "Self" && super::ident::is_rust_keyword(tok) {
+    if tok != "Self" && super::ident::is_keyword_of_file(tok, file) {
         return Err(LspError::request_failed(err_msg));
     }
     Ok(())

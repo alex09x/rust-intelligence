@@ -12,8 +12,9 @@
 
 use super::super::error::LspResult;
 use super::super::protocol::{uri_to_path, PositionConverter};
-use crate::overlay::OverlayManager;
-use ridx_format::{DefKind, WorkspaceIndex};
+use crate::lsp::editing::ident::is_keyword_of_file;
+use crate::overlay::{DocumentOverlay, OverlayManager};
+use ridx_format::{raw_names, DefKind, WorkspaceIndex};
 use serde_json::{json, Value};
 
 pub fn handle_hover(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> LspResult<Value> {
@@ -28,13 +29,12 @@ pub fn handle_hover(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr
         conv.utf16_col_to_char_col(&file, line_1based, utf16_col_0based)
     };
 
+    let line_text = overlay_opt.and_then(|o| o.text.lines().nth(line_0based as usize)).or_else(|| conv.get_line(&file, line_1based)).unwrap_or_default().to_string();
+
     // A keyword names nothing the index keeps: under `let` it found the enclosing block's `()`, under `mut` the
-    // binding's type labelled `let mut: Cart`.
-    let word = overlay_opt.and_then(|o| o.get_ident_at(line_1based, col_1based)).or_else(|| {
-        let line = conv.get_line(&file, line_1based)?.to_string();
-        word_at(&line, col_1based)
-    });
-    if word.as_deref().is_some_and(is_keyword) {
+    // binding's type labelled `let mut: Cart`. (In a doc comment's link it is an item: see `in_comment`.)
+    let word = overlay_opt.and_then(|o| o.get_ident_at(line_1based, col_1based)).or_else(|| word_at(&line_text, col_1based).map(str::to_string));
+    if word.is_some_and(|word| is_keyword(&word) && is_keyword_of_file(&word, &file)) && !in_comment(overlay_opt, &line_text, line_1based, col_1based) {
         return Ok(Value::Null);
     }
 
@@ -52,11 +52,9 @@ pub fn handle_hover(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr
         };
         if let Some((il, ic)) = index_pos {
             if let Some(hover) = ws.hover_at(&file, il, ic) {
-                let line_text =
-                    overlay_opt.and_then(|o| o.text.lines().nth(line_0based as usize)).map(str::to_string).or_else(|| conv.get_line(&file, line_1based).map(str::to_string));
                 // A literal names nothing: inside a macro's arguments the index's widest reference there is the call
                 // the macro expands to (`println!(.., f(2))` → `std::io::_print`), which is not what the cursor is on.
-                if hover.definition.is_some() && line_text.as_deref().is_some_and(|l| is_literal_at(l, col_1based)) {
+                if hover.definition.is_some() && is_literal_at(&line_text, col_1based) {
                     return Ok(hover.inferred_type.map_or(Value::Null, |ty| json!({ "contents": { "kind": "markdown", "value": format!("```rust\n{ty}\n```") } })));
                 }
                 if let (None, Some(ty)) = (&hover.definition, hover.inferred_type) {
@@ -90,17 +88,25 @@ pub fn handle_hover(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr
         // 3. A name the index keeps nothing for: code typed since it compiled, or a path it records no reference at
         // (a `use` item): resolved as completion resolves it.
         let edited = overlay_opt.is_some_and(|o| o.is_dirty());
-        let line_text = overlay_opt.and_then(|o| o.text.lines().nth(line_0based as usize)).map(str::to_string).or_else(|| conv.get_line(&file, line_1based).map(str::to_string));
-        if let Some(text) = line_text {
-            if let Some(v) = super::hover_unindexed::hover_unindexed(ws, &file, &text, overlay_opt, edited, line_1based, col_1based, overlay_mgr, conv) {
-                return Ok(v);
-            }
+        if let Some(v) = super::hover_unindexed::hover_unindexed(ws, &file, &line_text, overlay_opt, edited, line_1based, col_1based, overlay_mgr, conv) {
+            return Ok(v);
         }
     }
 
     // 4. A primitive type (`usize`): its docs in `core`, as in rust-analyzer.
-    let line_text = overlay_opt.and_then(|o| o.text.lines().nth(line_0based as usize)).map(str::to_string).or_else(|| conv.get_line(&file, line_1based).map(str::to_string));
-    Ok(line_text.and_then(|l| crate::lsp::navigation::primitive::hover(&l, col_1based)).unwrap_or(Value::Null))
+    Ok(crate::lsp::navigation::primitive::hover(&line_text, col_1based).unwrap_or(Value::Null))
+}
+
+/// Whether the place on the line `line_text` is in a comment. Of what stands there only the links of a doc comment are
+/// asked about (see `off_token`), and such a link names an item without its `r#`: `` [`crate::type::make`] ``.
+pub(super) fn in_comment(overlay: Option<&DocumentOverlay>, line_text: &str, line: u32, col: u32) -> bool {
+    match overlay {
+        Some(o) => {
+            let at = o.line_char_col_to_byte(line, col);
+            o.opaque.iter().any(|&(start, end)| (start..end).contains(&at) && o.text[start..].starts_with('/'))
+        }
+        None => line_text.trim_start().starts_with("//"),
+    }
 }
 
 /// Keywords whose hover is no name of the program (`self`, `Self`, `crate`, `super` name something and are not here).
@@ -112,24 +118,12 @@ fn is_keyword(word: &str) -> bool {
     KEYWORDS.contains(&word)
 }
 
-/// The identifier at the 1-based character column `col` of `line`.
-fn word_at(line: &str, col: u32) -> Option<String> {
-    let chars: Vec<char> = line.chars().collect();
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    let at = (col.saturating_sub(1) as usize).min(chars.len().checked_sub(1)?);
-    if !is_word(chars[at]) {
-        return None;
-    }
-    let (mut s, mut e) = (at, at);
-    while s > 0 && is_word(chars[s - 1]) {
-        s -= 1;
-    }
-    while e + 1 < chars.len() && is_word(chars[e + 1]) {
-        e += 1;
-    }
-    // A raw identifier (`r#type`) is a name, not the keyword after its `r#`.
-    let s = if s >= 2 && chars[s - 2] == 'r' && chars[s - 1] == '#' && (s == 2 || !is_word(chars[s - 3])) { s - 2 } else { s };
-    Some(chars[s..=e].iter().collect())
+/// The identifier at the 1-based character column `col` of `line`, a raw one with its `r#`: `r#type` is a name, not the
+/// keyword.
+fn word_at(line: &str, col: u32) -> Option<&str> {
+    let last = line.char_indices().next_back()?.0;
+    let at = line.char_indices().nth(col.saturating_sub(1) as usize).map_or(last, |(at, _)| at);
+    raw_names::token_at(line, at).filter(|name| at < name.end).map(|name| &line[name])
 }
 
 /// Whether the 1-based character column `col` of `line` is on a literal: a number, or inside a string or char literal.
@@ -168,13 +162,12 @@ mod literal_tests {
     #[test]
     fn test_keywords_and_raw_identifiers_under_the_cursor() {
         let line = "    let r#type = r#match + mut_count;";
-        assert_eq!(super::word_at(line, 6).as_deref(), Some("let"));
+        assert_eq!(super::word_at(line, 6), Some("let"));
         assert!(super::is_keyword("let"));
-        let raw = super::word_at(line, 12).unwrap();
-        assert_eq!(raw, "r#type", "a raw identifier keeps its `r#`");
-        assert!(!super::is_keyword(&raw));
-        assert!(!super::is_keyword(&super::word_at(line, 22).unwrap()), "`r#match`");
-        assert!(!super::is_keyword(&super::word_at(line, 30).unwrap()), "`mut_count` is no `mut`");
+        // A raw identifier keeps its `r#`, from every place in it.
+        assert_eq!([9, 10, 11, 12, 14].map(|col| super::word_at(line, col)), [Some("r#type"); 5]);
+        assert_eq!([super::word_at(line, 15), super::word_at(line, 19), super::word_at(line, 22)], [None, Some("r#match"), Some("r#match")]);
+        assert!(!super::is_keyword("r#type") && !super::is_keyword(super::word_at(line, 30).unwrap()), "`mut_count` is no `mut`");
     }
 
     #[test]
@@ -212,12 +205,8 @@ fn word_start_col(conv: &mut PositionConverter, overlay: Option<&crate::overlay:
         None => conv.get_line(file, line).map(str::to_string),
     };
     let Some(text) = text else { return col };
-    let chars: Vec<char> = text.chars().collect();
-    let mut at = (col.saturating_sub(1) as usize).min(chars.len());
-    while at > 0 && chars.get(at - 1).is_some_and(|c| c.is_alphanumeric() || *c == '_') {
-        at -= 1;
-    }
-    at as u32 + 1
+    let at = text.char_indices().nth(col.saturating_sub(1) as usize).map_or(text.len(), |(at, _)| at);
+    raw_names::token_at(&text, at).map_or(col, |name| raw_names::columns(&text, &name).0)
 }
 
 pub(crate) fn format_hover_full(

@@ -18,10 +18,11 @@ use rustc_hir::def::DefKind;
 use rustc_middle::ty::TyCtxt;
 use rustc_span::def_id::{CrateNum, DefId};
 
-use super::audit_impls::{audit_primitive_impls, audit_trait_impls, canon_path, count_subtree_defs, family_key, subfamily_key};
+use super::audit_impls::{audit_primitive_impls, audit_trait_impls, count_subtree_defs, family_key, subfamily_key};
 pub use super::audit_types::{print_sysroot_completeness, CrateCompleteness, FamilyCompleteness, SysrootCompletenessReport};
 use super::extract_sysroot_crate;
 use super::util::{is_publicly_visible, is_stable_api};
+use crate::item_path::compiler_path;
 
 #[repr(C, align(8))]
 struct AlignedBuf {
@@ -85,7 +86,7 @@ pub fn audit_sysroot_completeness<'tcx>(tcx: TyCtxt<'tcx>) -> SysrootCompletenes
                 if k == DefKind::Mod && is_publicly_visible(tcx, did) && sm.insert(did) {
                     q.push_back(did);
                 } else if k == DefKind::Trait && is_publicly_visible(tcx, did) && seen_tr.insert(did) {
-                    let cp = canon_path(tcx, did);
+                    let cp = compiler_path(tcx, did);
                     let dropped = !is_stable_api(tcx, did)
                         || tcx.lang_items().sized_trait() == Some(did)
                         || tcx.trait_is_auto(did)
@@ -139,7 +140,7 @@ fn walk_crate<'tcx>(
     let mut foreign_set = BTreeMap::<String, usize>::new();
 
     while let Some(m_did) = q.pop_front() {
-        let m_path = canon_path(tcx, m_did);
+        let m_path = compiler_path(tcx, m_did);
         for ch in tcx.module_children(m_did) {
             if !ch.vis.is_public() {
                 continue;
@@ -162,7 +163,7 @@ fn walk_crate<'tcx>(
                     cc.skipped_foreign_krate_reexports += 1;
                     *foreign_set.entry(dep_c.clone()).or_insert(0) += 1;
                     if cc.foreign_reexport_samples.len() < 12 {
-                        cc.foreign_reexport_samples.push(format!("{m_path}::{ident}->{dep_c}::{}", canon_path(tcx, did)));
+                        cc.foreign_reexport_samples.push(format!("{m_path}::{ident}->{dep_c}::{}", compiler_path(tcx, did)));
                     }
                     let fk = family_key(cname, &m_path);
                     families.entry(fk.clone()).or_insert_with(|| FamilyCompleteness { family: fk, ..Default::default() }).foreign_reexp += 1;
@@ -180,7 +181,7 @@ fn walk_crate<'tcx>(
             if !seen_did.insert(did) {
                 continue;
             }
-            let cpath = canon_path(tcx, did);
+            let cpath = compiler_path(tcx, did);
             let fk = family_key(cname, &cpath);
             let sfk = subfamily_key(cname, &cpath, &m_path);
             let fam = families.entry(fk.clone()).or_insert_with(|| FamilyCompleteness { family: fk, ..Default::default() });
@@ -249,7 +250,7 @@ fn audit_item(
     if matches!(kind, DefKind::Struct | DefKind::Enum | DefKind::Union) {
         for v in tcx.adt_def(did).variants() {
             if kind == DefKind::Enum && seen_did.insert(v.def_id) {
-                rec(&canon_path(tcx, v.def_id), DefKind::Variant, cc, fam, &mut sfam);
+                rec(&compiler_path(tcx, v.def_id), DefKind::Variant, cc, fam, &mut sfam);
             }
             for f in &v.fields {
                 if f.vis.is_public() && is_stable_api(tcx, f.did) && !tcx.is_doc_hidden(f.did) {
@@ -269,7 +270,7 @@ fn audit_item(
             for &a_did in tcx.associated_item_def_ids(imp) {
                 if is_publicly_visible(tcx, a_did) && is_stable_api(tcx, a_did) && tcx.opt_item_name(a_did).is_some_and(|s| !s.as_str().starts_with("__")) && seen_did.insert(a_did)
                 {
-                    rec(&canon_path(tcx, a_did), tcx.def_kind(a_did), cc, fam, &mut sfam);
+                    rec(&compiler_path(tcx, a_did), tcx.def_kind(a_did), cc, fam, &mut sfam);
                 }
             }
         }
@@ -287,7 +288,7 @@ fn audit_item(
             if !is_publicly_visible(tcx, a_did) || tcx.opt_item_name(a_did).is_none_or(|s| s.as_str().starts_with("__")) {
                 continue;
             }
-            let ap = canon_path(tcx, a_did);
+            let ap = compiler_path(tcx, a_did);
             if !is_stable_api(tcx, a_did) {
                 cc.skipped_unstable_pub_defs += 1;
                 fam.pub_unstable += 1;

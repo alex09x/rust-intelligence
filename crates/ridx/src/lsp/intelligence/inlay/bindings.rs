@@ -12,18 +12,20 @@
 //! `while let`), `for` patterns, `match` arms and untyped closure parameters.
 
 use super::{Hint, SourceMap, TypeSpan};
+use crate::lsp::editing::action_parse::ends_with_keyword;
+use ridx_format::raw_names;
 
 /// Type hints for the bindings in `masked` (comments and strings blanked) on lines `lines` (0-based, inclusive);
 /// `live_type` names the type of a binding (its byte range) the index has none for.
 pub fn binding_hints(src: &SourceMap<'_>, types: &[TypeSpan<'_>], lines: (u32, u32), live_type: &dyn Fn(usize, usize) -> Option<String>) -> Vec<Hint> {
     let mut regions: Vec<(usize, usize)> = Vec::new();
     let m = src.masked.as_bytes();
-    for at in keyword_positions(src.masked, "let") {
+    for at in raw_names::keywords(src.masked, "let") {
         if let Some(end) = scan_to(m, at + 3, b"=", true) {
             regions.push((at + 3, end));
         }
     }
-    for at in keyword_positions(src.masked, "for") {
+    for at in raw_names::keywords(src.masked, "for") {
         let rest = src.masked[at + 3..].trim_start();
         if rest.starts_with('<') {
             continue;
@@ -73,17 +75,6 @@ pub(super) fn binding_type<'a>(types: &[TypeSpan<'a>], line: u32, start: u32, en
         .filter(|t| t.start.0 == line && t.end.0 == line && (t.end.1 == end || t.end.1 + 1 == end) && t.start.1 <= start && start - t.start.1 <= 8)
         .max_by_key(|t| t.start.1)
         .map(|t| t.ty)
-}
-
-/// Byte offsets of `kw` as a whole word in `text`.
-pub(super) fn keyword_positions<'a>(text: &'a str, kw: &'a str) -> impl Iterator<Item = usize> + 'a {
-    let b = text.as_bytes();
-    text.match_indices(kw).map(|(i, _)| i).filter(move |&i| {
-        let before_ok = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b'\'');
-        let after = i + kw.len();
-        let after_ok = after >= b.len() || !(b[after].is_ascii_alphanumeric() || b[after] == b'_');
-        before_ok && after_ok
-    })
 }
 
 /// The offset of the first `stop` byte at bracket depth 0 from `from` (`=` not part of `==`, `=>`, `<=`, ...);
@@ -167,7 +158,7 @@ fn match_arm_patterns(text: &str) -> Vec<(usize, usize)> {
         if pat.contains('$') {
             continue;
         }
-        if let Some(g) = keyword_positions(pat, "if").next() {
+        if let Some(g) = raw_names::keywords(pat, "if").next() {
             end = start + g;
         }
         out.push((start, end));
@@ -183,7 +174,11 @@ fn closure_params(text: &str) -> Vec<(usize, usize)> {
     while i < b.len() {
         if b[i] == b'|' && b.get(i + 1) != Some(&b'|') && (i == 0 || b[i - 1] != b'|') {
             let prev = text[..i].trim_end();
-            let opens = prev.is_empty() || prev.ends_with(['(', ',', '=', '{', ';', '[', ':']) || prev.ends_with("move") || prev.ends_with("return") || prev.ends_with("=>");
+            let opens = prev.is_empty()
+                || prev.ends_with(['(', ',', '=', '{', ';', '[', ':'])
+                || ends_with_keyword(prev, "move")
+                || ends_with_keyword(prev, "return")
+                || prev.ends_with("=>");
             if opens {
                 if let Some(close) = text[i + 1..].find('|').map(|c| i + 1 + c) {
                     let mut seg_start = i + 1;
@@ -224,6 +219,9 @@ fn binding_idents(text: &str, s: usize, e: usize) -> Vec<(usize, usize)> {
         let c = b[i];
         if c.is_ascii_alphabetic() || c == b'_' {
             let start = i;
+            if text[i..e].starts_with("r#") && raw_names::is_raw_at(text, i + 2) {
+                i += 2;
+            }
             while i < e && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
                 i += 1;
             }
@@ -254,11 +252,14 @@ mod tests {
     fn test_pattern_regions_and_bindings() {
         let t = "let (a, mut b) = f(); if let Some(x) = o {} for (i, item) in v {} match m { Foo { k, v: w } => 1, Bar(y) if y > 0 => 2, _ => 3 } let z: u8 = 1; c(|p, q: u8| p);";
         let names = |regions: Vec<(usize, usize)>| -> Vec<String> { regions.iter().flat_map(|&(s, e)| binding_idents(t, s, e)).map(|(s, e)| t[s..e].to_string()).collect() };
-        let lets: Vec<(usize, usize)> = keyword_positions(t, "let").filter_map(|at| scan_to(t.as_bytes(), at + 3, b"=", true).map(|e| (at + 3, e))).collect();
+        let lets: Vec<(usize, usize)> = raw_names::keywords(t, "let").filter_map(|at| scan_to(t.as_bytes(), at + 3, b"=", true).map(|e| (at + 3, e))).collect();
         assert_eq!(names(lets), ["a", "b", "x"]);
-        let fors: Vec<(usize, usize)> = keyword_positions(t, "for").filter_map(|at| find_in_keyword(t, at + 3).map(|e| (at + 3, e))).collect();
+        let fors: Vec<(usize, usize)> = raw_names::keywords(t, "for").filter_map(|at| find_in_keyword(t, at + 3).map(|e| (at + 3, e))).collect();
         assert_eq!(names(fors), ["i", "item"]);
         assert_eq!(names(match_arm_patterns(t)), ["k", "w", "y"]);
         assert_eq!(names(closure_params(t)), ["p"]);
+        let t = "let r#type = f(); c(|r#match, r| r);";
+        assert_eq!(binding_idents(t, 0, 12).iter().map(|&(s, e)| &t[s..e]).collect::<Vec<_>>(), ["r#type"]);
+        assert_eq!(closure_params(t).iter().flat_map(|&(s, e)| binding_idents(t, s, e)).map(|(s, e)| &t[s..e]).collect::<Vec<_>>(), ["r#match", "r"]);
     }
 }

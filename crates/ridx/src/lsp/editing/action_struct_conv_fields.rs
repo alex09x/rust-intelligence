@@ -13,6 +13,7 @@
 use super::action_parse_decl::next_ident_token;
 use super::action_struct_conv_deref::tuple_index_start;
 use super::action_struct_conv_helpers::receiver_is_proven_owner;
+use ridx_format::raw_names;
 use std::collections::{HashMap, HashSet};
 
 /// A document-addressed replacement of `[lo, hi)`.
@@ -99,12 +100,8 @@ pub(crate) fn macro_bodies_name_fields<'a>(masked: &str, names: impl Iterator<It
         let Some(open) = masked[p..].find('{').map(|o| p + o) else { return false };
         let close = super::action_parse_items::skip_balanced(b, open, b'{', b'}').unwrap_or(b.len());
         let body = &masked[open..close];
-        names.clone().any(|n| {
-            body.match_indices(n).any(|(i, _)| {
-                let after = body.as_bytes().get(i + n.len());
-                body[..i].trim_end().ends_with('.') && !body[..i].trim_end().ends_with("..") && after.is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
-            })
-        })
+        let is_read = |name: std::ops::Range<usize>| body[..name.start].trim_end().ends_with('.') && !body[..name.start].trim_end().ends_with("..");
+        names.clone().any(|n| raw_names::places(body, n).any(is_read))
     })
 }
 
@@ -226,6 +223,8 @@ mod tests {
         assert!(macro_bodies_name_fields(doc, ["tokens"].into_iter()));
         assert!(!macro_bodies_name_fields(doc, ["glob"].into_iter()));
         assert!(!macro_bodies_name_fields("fn f(g: G) { g.tokens }", ["tokens"].into_iter()));
+        let raw = "macro_rules! read { ($g:expr) => { $g.r#type + $g . r#gen }; }";
+        assert_eq!(["type", "gen", "ge"].map(|name| macro_bodies_name_fields(raw, [name].into_iter())), [true, true, false]);
     }
 
     #[test]

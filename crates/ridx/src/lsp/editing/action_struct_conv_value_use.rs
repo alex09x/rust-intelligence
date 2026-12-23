@@ -11,6 +11,9 @@
 //! Whether a reference to a tuple struct names its type or uses its constructor as a value (`.map(Name)`), which a
 //! conversion to named fields cannot rewrite.
 
+use super::action_parse::ends_with_keyword;
+use ridx_format::raw_names;
+
 /// Whether the reference at `b` (its name ending at `after`) uses the constructor as a value (`.map(Name)`,
 /// `let f = Name;`) rather than naming the type: only a type position is accepted.
 pub(super) fn is_value_use(masked: &str, b: usize, after: usize) -> bool {
@@ -61,7 +64,7 @@ pub(super) fn is_value_use(masked: &str, b: usize, after: usize) -> bool {
             // body, `struct W(Name)`), and a tuple type (`Option<(Name, &T)>`, `-> (Name, T)`, `x: (Name, T)`).
             b'(' => {
                 !(["Fn", "FnMut", "FnOnce"].iter().any(|f| before.ends_with(f))
-                    || ends_with_word(before, "fn")
+                    || ends_with_keyword(before, "fn")
                     || in_enum_body(masked, o)
                     || in_tuple_struct_decl(before)
                     || tuple_type_at(masked, o))
@@ -125,11 +128,6 @@ fn without_trailing_vis(prev: &str) -> &str {
     }
 }
 
-/// Whether `text` ends with the word `w`.
-fn ends_with_word(text: &str, w: &str) -> bool {
-    text.strip_suffix(w).is_some_and(|r| !r.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
-}
-
 /// Whether the parenthesis after `before` opens a tuple struct's fields (`struct Name(`, `struct Name<T>(`).
 fn in_tuple_struct_decl(before: &str) -> bool {
     let mut head = before;
@@ -144,8 +142,8 @@ fn in_tuple_struct_decl(before: &str) -> bool {
         };
         head = head[..open].trim_end();
     }
-    let name_start = head.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').len();
-    name_start < head.len() && ends_with_word(head[..name_start].trim_end(), "struct")
+    let name_start = raw_names::typed_start(head);
+    name_start < head.len() && ends_with_keyword(head[..name_start].trim_end(), "struct")
 }
 
 /// `prev` without the outer attributes (`#[…]`) it ends with.

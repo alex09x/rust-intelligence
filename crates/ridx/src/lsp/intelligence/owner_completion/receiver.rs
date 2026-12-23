@@ -15,7 +15,7 @@ use super::{
     base_trait_path, base_type_path, extract_nth_non_lifetime_type_arg, extract_parent_type, extract_smart_pointer_inner_type, is_array_type, is_in_prelude,
     is_indexed_generic_deref_wrapper, is_pointer_type, is_slice_type, is_smart_pointer, peel_type_modifiers, trait_short_name, OwnerCompletionContext,
 };
-use ridx_format::{DefKind, WorkspaceIndex};
+use ridx_format::{raw_names, DefKind, WorkspaceIndex};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -81,8 +81,7 @@ pub fn resolve_dot_receiver(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_
 
 fn resolve_receiver_on_line(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_>, line_1based: u32, line_slice: &str, before_dot: &str) -> Option<(String, String)> {
     let file = ctx.file;
-    let rname: String = before_dot.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<Vec<_>>().into_iter().rev().collect();
-    let rstart = before_dot.len().saturating_sub(rname.len());
+    let rstart = raw_names::typed_start(before_dot);
     let rcol = line_slice.get(..rstart).map(|s| s.chars().count() as u32 + 1).unwrap_or(1);
     let rend_col = line_slice.get(..before_dot.len()).map(|s| s.chars().count() as u32).unwrap_or(1);
 
@@ -195,7 +194,7 @@ fn resolve_call_receiver(ws: &WorkspaceIndex, file: &str, line_1based: u32, line
         }
     }
     let before_paren = strip_trailing_turbofish(&before_dot[..open_paren?]);
-    let cname: String = before_paren.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':').collect::<Vec<_>>().into_iter().rev().collect();
+    let cname = super::qualifier::path_at_end(before_paren);
     if cname.is_empty() {
         return None;
     }

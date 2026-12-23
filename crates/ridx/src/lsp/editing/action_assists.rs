@@ -229,7 +229,7 @@ where
                 if let Some((ins_line, ins_col, text)) = build_generate_impl(doc_text, &starts, &item) {
                     out.push(make_assist_action(
                         uri,
-                        &format!("Generate impl for `{}`", item.name),
+                        &format!("Generate impl for `{}`", item.raw_name),
                         "refactor.rewrite",
                         KIND_GENERATE_IMPL,
                         line0,
@@ -243,7 +243,7 @@ where
                 if let Some((ins_line, ins_col, text)) = build_generate_trait_impl(doc_text, &starts, &item) {
                     out.push(make_assist_action(
                         uri,
-                        &format!("Generate trait impl for `{}`", item.name),
+                        &format!("Generate trait impl for `{}`", item.raw_name),
                         "refactor.rewrite",
                         KIND_GENERATE_TRAIT_IMPL,
                         line0,

@@ -55,6 +55,8 @@ impl MacroArgs {
             }
             if c.is_ascii_alphabetic() || c == b'_' {
                 let s = i;
+                // `r#type` is one name.
+                i += if line[i..].starts_with("r#") && ridx_format::raw_names::is_raw_at(line, i + 2) { 2 } else { 0 };
                 while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
                     i += 1;
                 }

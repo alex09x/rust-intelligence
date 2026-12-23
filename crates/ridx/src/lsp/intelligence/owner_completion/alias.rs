@@ -11,7 +11,7 @@
 //! `#[doc(alias = …)]` names of a definition, which rust-analyzer shows in a completion label:
 //! `take(alias limit) (as Iterator)`.
 
-use ridx_format::ResolvedDefinition;
+use ridx_format::{raw_names, ResolvedDefinition};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -45,7 +45,10 @@ pub fn is_crate_private(d: &ResolvedDefinition<'_>) -> bool {
     let Some(lines) = source_lines(d) else { return false };
     let Some(line) = (d.start_line as usize).checked_sub(1).and_then(|i| lines.get(i)) else { return false };
     let t = line.trim_start();
-    let declares = t.contains(&format!("fn {}", d.name)) || t.split(':').next().is_some_and(|head| head.split_whitespace().last() == Some(d.name));
+    let declares = raw_names::places(t, d.name).any(|name| {
+        let before = &t[..name.start];
+        before.ends_with("fn ") || (t[name.end..].trim_start().starts_with(':') && !before.contains(':'))
+    });
     declares && !(t.starts_with("pub ") || t.starts_with("pub\t"))
 }
 

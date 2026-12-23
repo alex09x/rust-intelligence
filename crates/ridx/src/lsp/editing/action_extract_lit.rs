@@ -12,8 +12,8 @@
 
 use super::action_extract_lit_name::suggest_literal_var_name;
 use super::action_generics_helpers::unique_ident;
-use super::action_parse::byte_to_utf16_pos;
-use super::action_parse_items::{contains_word, skip_balanced};
+use super::action_parse::{byte_to_utf16_pos, ends_with_keyword};
+use super::action_parse_items::{has_keyword, skip_balanced};
 use super::action_raw_string::{build_multi_edits_workspace_edit, find_string_lit_at_cursor, is_inside_attr_or_extern_abi, ScannedStringLit};
 use crate::lsp::protocol::uri_to_path;
 use ridx_format::WorkspaceIndex;
@@ -198,28 +198,22 @@ fn active_delims_at(mb: &[u8], target: usize) -> Option<Vec<(u8, usize)>> {
 }
 
 fn brace_belongs_to_fn(masked_doc: &str, open_brace: usize) -> bool {
-    contains_word(stmt_header_before_brace(masked_doc, open_brace), "fn")
+    has_keyword(stmt_header_before_brace(masked_doc, open_brace), "fn")
 }
 
 fn is_stmt_block_brace(masked_doc: &str, open_brace: usize) -> bool {
     let hdr = stmt_header_before_brace(masked_doc, open_brace).trim();
-    if hdr.is_empty() || contains_word(hdr, "fn") {
+    if hdr.is_empty() || has_keyword(hdr, "fn") {
         return true;
     }
-    if contains_word(hdr, "match") {
+    if has_keyword(hdr, "match") {
         return false;
     }
     let last_ch = hdr.as_bytes().last().copied().unwrap_or(0);
     if matches!(last_ch, b';' | b'{' | b'=' | b'>' | b'(' | b'[' | b',' | b'|') {
         return !hdr.ends_with("::") && !(last_ch == b'>' && !hdr.ends_with("=>"));
     }
-    hdr.starts_with("if ")
-        || hdr.starts_with("while ")
-        || hdr.starts_with("for ")
-        || hdr.ends_with("else")
-        || hdr.ends_with("loop")
-        || hdr.ends_with("unsafe")
-        || hdr.ends_with("async")
+    ["if ", "while ", "for "].iter().any(|keyword| hdr.starts_with(keyword)) || ["else", "loop", "unsafe", "async"].iter().any(|keyword| ends_with_keyword(hdr, keyword))
 }
 
 fn stmt_header_before_brace(masked_doc: &str, open_brace: usize) -> &str {

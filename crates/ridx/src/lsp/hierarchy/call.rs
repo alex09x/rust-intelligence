@@ -10,12 +10,12 @@
 
 //! LSP call hierarchy navigation handlers.
 
-use crate::lsp::editing::is_rust_keyword;
+use crate::lsp::editing::ident::is_keyword_of_file;
 use crate::lsp::error::LspResult;
 use crate::lsp::params::text_document_opt_position;
 use crate::lsp::protocol::{lsp_symbol_kind, path_to_uri, uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
-use ridx_format::{canonicalize_cached, DefKind, WorkspaceIndex};
+use ridx_format::{canonicalize_cached, raw_names, DefKind, WorkspaceIndex};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -266,74 +266,49 @@ pub fn handle_call_hierarchy_outgoing_calls(msg: &Value, workspace: Option<&Work
         let line_num = line_idx + 1;
         let line_str = lines[line_idx as usize];
 
-        let char_indices: Vec<(usize, char)> = line_str.char_indices().collect();
-        let mut i = 0;
-        while i < char_indices.len() {
-            let (_, ch) = char_indices[i];
-            if ch == '_' || ch.is_alphabetic() {
-                let start_c = i;
-                let start_byte = char_indices[start_c].0;
-                while i < char_indices.len() && (char_indices[i].1 == '_' || char_indices[i].1.is_alphanumeric()) {
-                    i += 1;
-                }
-                let end_byte = if i < char_indices.len() { char_indices[i].0 } else { line_str.len() };
-                let ident = &line_str[start_byte..end_byte];
+        for token in raw_names::tokens(line_str) {
+            let is_decl = line_str[..token.start].split_whitespace().last() == Some("fn");
 
-                let line_prefix = &line_str[..start_byte];
-                let is_decl = line_prefix.split_whitespace().last() == Some("fn");
-
-                let rest = &line_str[end_byte..];
-                let mut full_rest = rest.to_string();
-                if full_rest.trim().is_empty() {
-                    for next_l in lines.iter().skip(line_idx as usize + 1).take(3) {
-                        full_rest.push('\n');
-                        full_rest.push_str(next_l);
-                        if !next_l.trim().is_empty() {
-                            break;
-                        }
+            let mut full_rest = line_str[token.end..].to_string();
+            if full_rest.trim().is_empty() {
+                for next_l in lines.iter().skip(line_idx as usize + 1).take(3) {
+                    full_rest.push('\n');
+                    full_rest.push_str(next_l);
+                    if !next_l.trim().is_empty() {
+                        break;
                     }
                 }
-                let trimmed = full_rest.trim_start();
-                let is_call = trimmed.starts_with('(') || (trimmed.starts_with("::<") && trimmed.contains('('));
-
-                // A word in a string literal or a comment is no call, even when `(` follows it (`"download ({})"` in a
-                // `format!`, where the index finds the macro expansion's `must_use`).
-                let in_text = crate::overlay::mapping::is_byte_in_string_or_comment(line_str, start_byte);
-                if is_call && !is_decl && !in_text && !is_rust_keyword(ident) {
-                    let col_1based = (start_c + 1) as u32;
-                    let end_col_1based = (i + 1) as u32;
-
-                    if let Some(def) = ws.find_definition_at(&file, line_num, col_1based) {
-                        if matches!(def.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Variant | DefKind::VariantCtor) {
-                            let same_file = || def.file == file || canonicalize_cached(&def.resolved_path()) == canonicalize_cached(Path::new(&file));
-                            if def.start_line == start_line && line_num == start_line && same_file() {
-                                continue;
-                            }
-                            let target_path = def.resolved_path();
-                            let target_str = target_path.to_str().unwrap_or(def.file);
-                            let target_uri = path_to_uri(target_str);
-
-                            let t_sc = conv.char_col_to_utf16_col(target_str, def.start_line, def.start_col);
-                            let t_ec = conv.char_col_to_utf16_col(target_str, def.end_line, def.end_col);
-                            let c_sc = conv.char_col_to_utf16_col(&file, line_num, col_1based);
-                            let c_ec = conv.char_col_to_utf16_col(&file, line_num, end_col_1based);
-                            let call_range = json!({
-                                "start": { "line": line_idx, "character": c_sc },
-                                "end": { "line": line_idx, "character": c_ec }
-                            });
-
-                            let target_item = make_call_item(def.name, def.kind, def.signature, &target_uri, (def.start_line, t_sc, def.end_line, t_ec));
-
-                            outgoing.push(json!({
-                                "to": target_item,
-                                "fromRanges": [call_range]
-                            }));
-                        }
-                    }
-                }
-            } else {
-                i += 1;
             }
+            let trimmed = full_rest.trim_start();
+            let is_call = trimmed.starts_with('(') || (trimmed.starts_with("::<") && trimmed.contains('('));
+
+            // A word in a string literal or a comment is no call, even when `(` follows it (`"download ({})"` in a
+            // `format!`, where the index finds the macro expansion's `must_use`).
+            let in_text = crate::overlay::mapping::is_byte_in_string_or_comment(line_str, token.start);
+            if !is_call || is_decl || in_text || is_keyword_of_file(&line_str[token.clone()], &file) {
+                continue;
+            }
+            let (start_col, end_col) = raw_names::columns(line_str, &token);
+            let Some(def) = ws.find_definition_at(&file, line_num, start_col) else { continue };
+            if !matches!(def.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Variant | DefKind::VariantCtor) {
+                continue;
+            }
+            let same_file = || def.file == file || canonicalize_cached(&def.resolved_path()) == canonicalize_cached(Path::new(&file));
+            if def.start_line == start_line && line_num == start_line && same_file() {
+                continue;
+            }
+            let target_path = def.resolved_path();
+            let target_str = target_path.to_str().unwrap_or(def.file);
+            let target_uri = path_to_uri(target_str);
+
+            let t_sc = conv.char_col_to_utf16_col(target_str, def.start_line, def.start_col);
+            let t_ec = conv.char_col_to_utf16_col(target_str, def.end_line, def.end_col);
+            let call_range = json!({
+                "start": { "line": line_idx, "character": conv.char_col_to_utf16_col(&file, line_num, start_col) },
+                "end": { "line": line_idx, "character": conv.char_col_to_utf16_col(&file, line_num, end_col) }
+            });
+            let target_item = make_call_item(def.name, def.kind, def.signature, &target_uri, (def.start_line, t_sc, def.end_line, t_ec));
+            outgoing.push(json!({ "to": target_item, "fromRanges": [call_range] }));
         }
     }
 

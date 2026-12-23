@@ -13,8 +13,10 @@
 
 use super::action_generics_helpers::clean_param_ident;
 use super::action_generics_sub::{split_top_level_colon, split_top_level_commas};
+use super::action_parse::ends_with_keyword;
 use super::action_parse_decl::collapse_ws;
-use super::action_parse_items::{contains_word, skip_balanced};
+use super::action_parse_items::{contains_word, has_keyword, skip_balanced};
+use ridx_format::raw_names;
 
 #[derive(Clone)]
 pub(crate) struct FnParamInfo {
@@ -123,18 +125,14 @@ pub(crate) fn generic_param_receives_call(params_src: &str, type_generics: &[Str
     split_top_level_commas(params_src).iter().any(|p| {
         let (lhs, Some(ty)) = split_top_level_colon(p) else { return false };
         let id = lhs.trim().trim_start_matches("mut ").trim();
-        let generic = contains_word(ty, "impl") || type_generics.iter().any(|g| contains_word(ty, g));
+        let generic = has_keyword(ty, "impl") || type_generics.iter().any(|g| contains_word(ty, g));
         generic
-            && !id.is_empty()
-            && body_masked.match_indices(id).any(|(i, _)| {
-                let b = body_masked.as_bytes();
-                let before_ok = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b'.');
-                let after = &body_masked[i + id.len()..];
-                let ends = !after.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+            && raw_names::places(body_masked, raw_names::of_token(id)).any(|place| {
                 // Only a conversion trait's method has an output the bound alone fixed; others are found on the
                 // argument's own type as before.
-                let method = after.trim_start().strip_prefix('.').map(|m| m.trim_start().split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or(""));
-                before_ok && ends && method.is_some_and(|m| matches!(m, "as_ref" | "as_mut" | "into" | "try_into" | "borrow" | "borrow_mut"))
+                let after = body_masked[place.end..].trim_start();
+                let method = after.strip_prefix('.').map(|m| m.trim_start().split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or(""));
+                !body_masked[..place.start].ends_with('.') && method.is_some_and(|m| matches!(m, "as_ref" | "as_mut" | "into" | "try_into" | "borrow" | "borrow_mut"))
             })
     })
 }
@@ -195,7 +193,8 @@ pub(crate) fn has_own_question_mark(masked: &str) -> bool {
             }
         }
         // A closure: `|params|` (or `||`) where an expression starts, then its body.
-        let opens_expr = prev.is_empty() || matches!(prev.last(), Some(b'(' | b',' | b'=' | b'{' | b';' | b':')) || prev.ends_with(b"move") || prev.ends_with(b"return");
+        let after = |keyword: &str| masked.get(..q).is_some_and(|before| ends_with_keyword(before, keyword));
+        let opens_expr = prev.is_empty() || matches!(prev.last(), Some(b'(' | b',' | b'=' | b'{' | b';' | b':')) || after("move") || after("return");
         if c == b'|' && opens_expr {
             let params_end = if b.get(i + 1) == Some(&b'|') { i + 1 } else { find_from(i + 1, b'|') };
             let mut j = skip_ws(params_end + 1);
@@ -206,8 +205,8 @@ pub(crate) fn has_own_question_mark(masked: &str) -> bool {
             continue;
         }
         // An `async` block or a nested `fn` item: its own `?`.
-        let nested_fn = b[i..].starts_with(b"fn ") && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'));
-        if (c == b'{' && prev.ends_with(b"async")) || (c == b'{' && prev.ends_with(b"move") && prev[..prev.len() - 4].trim_ascii_end().ends_with(b"async")) || nested_fn {
+        let nested_fn = b[i..].starts_with(b"fn ") && raw_names::is_keyword_at(masked, i, "fn");
+        if c == b'{' && (after("async") || after("move")) || nested_fn {
             let open = if c == b'{' { i } else { find_from(i, b'{') };
             i = if open < b.len() { close_of(open) } else { b.len() };
             continue;
@@ -254,16 +253,13 @@ pub(crate) fn mask_macro_tokens(masked: &str) -> String {
 /// matching `to` (`E::write_u32` -> `NE::write_u32`).
 pub(crate) fn substitute_words(src: &str, from: &[String], to: &[String]) -> String {
     let masked = super::action_parse::mask_comments_and_strings(src);
-    let b = masked.as_bytes();
     let mut out = src.to_string();
     let mut hits: Vec<(usize, usize, &str)> = Vec::new();
     for (f, t) in from.iter().zip(to) {
-        for (i, _) in masked.match_indices(f.as_str()) {
-            let e = i + f.len();
-            let word = (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_')) && b.get(e).is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == b'_'));
-            let before = masked[..i].trim_end();
-            if word && !before.ends_with('.') && !before.ends_with("::") && !before.ends_with('\'') {
-                hits.push((i, e, t.as_str()));
+        for place in raw_names::places(&masked, f) {
+            let before = masked[..place.start].trim_end();
+            if !before.ends_with('.') && !before.ends_with("::") {
+                hits.push((place.start, place.end, t.as_str()));
             }
         }
     }
@@ -328,9 +324,8 @@ pub(crate) fn call_takes_only_places(call: &str) -> bool {
     let is_place = |e: &str| {
         let e = e.trim();
         let e = e.strip_prefix("&mut ").or_else(|| e.strip_prefix('&')).unwrap_or(e).trim();
-        !e.is_empty()
-            && e.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-            && e.split('.').all(|seg| !seg.is_empty() && seg.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
+        let is_name = |seg: &str| !seg.is_empty() && seg.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');
+        e.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && e.split('.').all(|seg| is_name(seg.strip_prefix("r#").unwrap_or(seg)))
     };
     let head = &call[..open];
     // A receiver is what precedes the method name's dot; a path call has none.
@@ -371,6 +366,11 @@ mod tests {
         assert!(!has_own_question_mark("let é = 1; f(|"));
         assert!(!has_own_question_mark("let s = \"ä\"; g(|x|"));
         assert!(!has_own_question_mark("f(|| ->"));
+        // `return |x|` begins a closure; a name such as `remove` or `r#return` before the `|` is an operand.
+        assert!(!has_own_question_mark("return |x| x?") && !has_own_question_mark("async { x? }") && !has_own_question_mark("fn inner() { x? }"));
+        for own in ["r#return | x?", "remove | x?", "match r#async { y => x? }", "r#fn (x?)"] {
+            assert!(has_own_question_mark(own), "{own}");
+        }
     }
 
     #[test]

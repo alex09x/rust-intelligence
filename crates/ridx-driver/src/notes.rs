@@ -13,7 +13,7 @@
 //! (`size = 24 (0x18), align = 0x8, needs Drop`).
 
 use super::*;
-use ridx_format::{RawNote, NOTE_CALL_ARGS, NOTE_LAYOUT};
+use ridx_format::{raw_names, RawNote, NOTE_CALL_ARGS, NOTE_LAYOUT};
 use rustc_middle::ty::{GenericArgsRef, Ty, TypingEnv};
 
 /// `ty` printed with its paths cut to their last segment, as rust-analyzer prints types; closures as `{closure}`.
@@ -21,29 +21,7 @@ pub(crate) fn short_ty<'tcx>(ty: Ty<'tcx>) -> String {
     if ty.is_closure() {
         return "{closure}".to_string();
     }
-    short_path_text(&ty.to_string())
-}
-
-/// `text` with every `a::b::` path prefix removed: `std::vec::Vec<std::string::String>` → `Vec<String>`.
-pub(crate) fn short_path_text(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut word_start = 0;
-    let chars: Vec<char> = text.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == ':' && chars.get(i + 1) == Some(&':') && out.len() > word_start && chars.get(i + 2).is_some_and(|n| n.is_alphabetic() || *n == '_') {
-            out.truncate(word_start);
-            i += 2;
-            continue;
-        }
-        out.push(c);
-        if !(c.is_alphanumeric() || c == '_') {
-            word_start = out.len();
-        }
-        i += 1;
-    }
-    out
+    ridx_format::item_path::short(&raw_names::plain(&ty.to_string()))
 }
 
 /// `` `T` = `String`, `A` = `Global` `` for a call of `def_id` with `args`; `None` when it has no type or const
@@ -173,12 +151,10 @@ pub(crate) fn record_adt_layouts(tcx: TyCtxt<'_>, visitor: &mut HirVisitor<'_>) 
 
 #[cfg(test)]
 mod tests {
-    use super::{short_path_text, size_text};
+    use super::size_text;
 
     #[test]
-    fn test_short_paths_and_sizes_read_like_rust_analyzer() {
-        assert_eq!(short_path_text("std::vec::Vec<std::string::String>"), "Vec<String>");
-        assert_eq!(short_path_text("&'a alloc::string::String"), "&'a String");
+    fn test_sizes_read_like_rust_analyzer() {
         assert_eq!(size_text(8), "8");
         assert_eq!(size_text(24), "24 (0x18)");
     }

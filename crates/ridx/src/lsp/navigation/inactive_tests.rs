@@ -31,6 +31,11 @@ fn test_names_of_compiled_code_in_inactive_code_go_to_their_definitions() {
     assert_eq!(name_and_qualifier("use crate::server::metrics::frame_seen;", 34), Some(("frame_seen".into(), vec!["server".into(), "metrics".into()])));
     assert_eq!(name_and_qualifier("    let x: AppResult<()> = f();", 13), Some(("AppResult".into(), vec![])));
     assert_eq!(name_and_qualifier("use super::{a, buffers};", 18), Some(("buffers".into(), vec![])));
+    for col in [19, 20, 21, 23, 25] {
+        assert_eq!(name_and_qualifier("use crate::r#gen::r#type;", col), Some(("r#type".into(), vec!["gen".into()])), "names written with `r#`, column {col}");
+    }
+    let import = "use crate::r#gen::{r#type::r#made};\n";
+    assert_eq!(use_prefix(import, import.find("r#made").unwrap()), Some(vec!["gen".into(), "r#type".into()]));
     let import = "use crate::server::{\n    metrics::{\n        frame_seen, records_seen,\n    },\n    pool::get,\n};\nfn f() { use_it(); }\n";
     let path = |needle: &str| use_prefix(import, import.find(needle).unwrap());
     assert_eq!(path("records_seen"), Some(vec!["server".into(), "metrics".into()]), "the groups around it, opened");
@@ -95,16 +100,18 @@ fn test_names_in_inactive_code_go_to_the_files_no_unit_compiles() {
     let node = root.join("src/api/node");
     fs::create_dir_all(&node).unwrap();
     let (node_mod, stream) = (node.join("mod.rs"), node.join("stream.rs"));
-    fs::write(&node_mod, "pub mod stream;\n").unwrap();
+    fs::write(&node_mod, "pub mod stream;\npub mod r#type;\n").unwrap();
+    let raw = node.join("type.rs");
+    fs::write(&raw, "pub fn r#gen() {}\n").unwrap();
     fs::write(&stream, "pub struct Client;\n\nimpl Client {\n    pub async fn new() -> Self {\n        Client\n    }\n\n    pub async fn run(&mut self) {}\n}\n").unwrap();
     let variant = root.join("target/ridx/variants/dev-1");
     fs::create_dir_all(&variant).unwrap();
-    fs::write(variant.join(crate::indexer::direct::untracked::KNOWN), format!("{}\n{}\n", node_mod.display(), stream.display())).unwrap();
+    fs::write(variant.join(crate::indexer::direct::untracked::KNOWN), format!("{}\n{}\n{}\n", node_mod.display(), stream.display(), raw.display())).unwrap();
 
     let other = other_os();
     let main = root.join("src/main.rs");
     let text =
-        format!("mod api;\n\n#[cfg(target_os = \"{other}\")]\nasync fn main() {{\n    let mut client = api::node::stream::Client::new().await;\n    client.run().await;\n}}\n");
+        format!("mod api;\n\n#[cfg(target_os = \"{other}\")]\nasync fn main() {{\n    let mut client = api::node::stream::Client::new().await;\n    client.run().await;\n    api::node::r#type::r#gen();\n}}\n");
     let go = |line: usize, word: &str| {
         let l = text.lines().nth(line).unwrap();
         let col = l[..l.find(word).unwrap()].chars().count() as u32 + 2;
@@ -117,6 +124,7 @@ fn test_names_in_inactive_code_go_to_the_files_no_unit_compiles() {
     assert_eq!(go(5, "run"), Some((uri(&stream), 7)), "a method after `.`, of a type the file names");
     assert_eq!(go(4, "node"), Some((uri(&node_mod), 0)), "a module only this code declares: its file");
     assert_eq!(go(4, "stream"), Some((uri(&stream), 0)));
+    assert_eq!([go(6, "r#type"), go(6, "r#gen"), go(6, "gen")], [Some((uri(&raw), 0)), Some((uri(&raw), 0)), Some((uri(&raw), 0))], "names written with `r#`");
 
     let active = text.replace(&format!("target_os = \"{other}\""), &format!("target_os = \"{}\"", std::env::consts::OS));
     let l = active.lines().nth(4).unwrap();

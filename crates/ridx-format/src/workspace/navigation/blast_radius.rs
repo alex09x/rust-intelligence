@@ -14,7 +14,7 @@
 //! and `test` shards is counted once) and deduplicates crates by Cargo package root (so integration
 //! test targets and build scripts in the same package do not inflate crate counts).
 
-use super::reference_record::{is_raw_ident_keyword, matches_reference_target, ReferenceTarget};
+use super::reference_record::{matches_reference_target, ReferenceTarget};
 use super::*;
 use crate::format::{fnv1a_64, Span};
 use std::collections::{HashMap, HashSet};
@@ -143,13 +143,9 @@ impl BlastRadiusIndex {
                 }
                 let name = raw_target.rsplit("::").next().unwrap_or(raw_target);
                 if r_kind != DefKind::Macro {
-                    let width = s.end_col().saturating_sub(s.start_col());
-                    let clean_name = name.strip_prefix("r#").unwrap_or(name);
-                    let name_chars = clean_name.chars().count() as u32;
-                    if r.is_macro_expansion() && width != name_chars && width != name.chars().count() as u32 {
-                        continue;
-                    }
-                    if !r.is_macro_expansion() && width == name_chars + 2 && !is_raw_ident_keyword(clean_name) {
+                    let width = s.end_col().saturating_sub(s.start_col()) as usize;
+                    let looks_raw = width == name.strip_prefix("r#").unwrap_or(name).chars().count() + 2;
+                    if (r.is_macro_expansion() || looks_raw) && !crate::raw_names::is_width_of(width, name) {
                         continue;
                     }
                 }

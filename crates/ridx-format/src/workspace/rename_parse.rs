@@ -11,16 +11,20 @@
 //! Syntax and token scanners for `macro_rules!` bodies, `proc-macro` crates, and unindexed Cargo targets.
 
 use crate::format::DefKind;
+use crate::raw_names::{columns, of_token, plain, token_at, tokens};
 use crate::workspace::cursor_path::is_ident_byte;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// A non-`self.` dot method call site (`.foo(` or `.foo::<`) inside a `macro_rules!` definition.
 #[derive(Debug, Clone)]
 pub struct MacroDotCall {
+    /// The method's name in the index.
     pub method: String,
     pub line_1based: u32,
-    pub col_1based: u32,
+    /// Where the name starts and ends as it is written.
+    pub columns_1based: (u32, u32),
     pub is_turbofish: bool,
 }
 
@@ -60,6 +64,13 @@ pub struct ParsedUnindexedTarget {
     pub explicit_imports: HashMap<String, Vec<String>>,
     pub anon_trait_imports: Vec<String>,
     pub glob_imports: Vec<String>,
+}
+
+impl ParsedUnindexedTarget {
+    /// The text with every name as the index has it, for searches; its places are not those of `content`.
+    pub fn plain_content(&self) -> Cow<'_, str> {
+        plain(&self.content)
+    }
 }
 
 pub fn has_self_receiver(sig: &str) -> bool {
@@ -115,11 +126,9 @@ fn collect_code_idents_and_strings(content: &str, out_idents: &mut HashSet<Strin
                 }
                 i += 1;
             } else if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
-                let start = i;
-                while i < bytes.len() && is_ident_byte(bytes[i]) {
-                    i += 1;
-                }
-                out_idents.insert(line[start..i].to_string());
+                let end = i + tokens(&line[i..]).next().map_or(1, |name| name.end);
+                out_idents.insert(of_token(&line[i..end]).to_string());
+                i = end;
             } else {
                 i += 1;
             }
@@ -140,8 +149,7 @@ pub fn extract_macro_rules_blocks(file_id: u32, file_path: &str, content: &str) 
             continue;
         };
         let after = code[pos + "macro_rules!".len()..].trim_start();
-        let m_len = after.bytes().take_while(|&b| is_ident_byte(b)).count();
-        let macro_name = if m_len > 0 { after[..m_len].to_string() } else { String::from("macro_rules") };
+        let macro_name = token_at(after, 0).map_or("macro_rules", |token| of_token(&after[token])).to_string();
 
         let (mut depth, mut entered, mut end_idx) = (0i32, false, idx);
         while end_idx < lines.len() {
@@ -184,14 +192,17 @@ pub fn extract_macro_rules_blocks(file_id: u32, file_path: &str, content: &str) 
                 if b[k] == b'.' && (k == 0 || b[k - 1] != b'.') && b.get(k + 1).is_some_and(|ch| ch.is_ascii_alphabetic() || *ch == b'_') {
                     let before_dot = c_ln[..k].trim_end();
                     let is_self_dot = before_dot.ends_with("self") && (before_dot.len() == 4 || !is_ident_byte(before_dot.as_bytes()[before_dot.len() - 5]));
-                    let m_start = k + 1;
-                    let m_end = m_start + c_ln[m_start..].bytes().take_while(|&ch| is_ident_byte(ch)).count();
-                    let after_m = c_ln[m_end..].trim_start();
+                    let Some(name) = token_at(c_ln, k + 1) else { break };
+                    k = name.end;
+                    let after_m = c_ln[k..].trim_start();
                     if !is_self_dot && (after_m.starts_with('(') || after_m.starts_with("::<")) {
-                        let col_1 = raw_ln[..m_start].chars().count() as u32 + 1;
-                        dot_calls.push(MacroDotCall { method: c_ln[m_start..m_end].to_string(), line_1based: ln_1, col_1based: col_1, is_turbofish: after_m.starts_with("::<") });
+                        dot_calls.push(MacroDotCall {
+                            method: of_token(&c_ln[name.clone()]).to_string(),
+                            line_1based: ln_1,
+                            columns_1based: columns(raw_ln, &name),
+                            is_turbofish: after_m.starts_with("::<"),
+                        });
                     }
-                    k = m_end;
                 } else {
                     k += 1;
                 }
@@ -252,6 +263,13 @@ pub fn scan_proc_macro_dir(pm_crate: &str, src_dir: &Path, coupled: &mut HashMap
         for lit in str_lits {
             coupled.entry(lit).or_insert_with(|| pm_crate.to_string());
         }
+    }
+}
+
+/// Collects what the statement `stmt` (`pub use a::{b, c as d};`) imports, every name as the index has it.
+fn expand_use_statement(stmt: &str, pkg_crate: &str, explicit: &mut HashMap<String, Vec<String>>, anon_traits: &mut Vec<String>, globs: &mut Vec<String>) {
+    if let Some((_, tree)) = plain(stmt).split_once("use ") {
+        expand_use_tree("", tree.split(';').next().unwrap_or(tree).trim(), pkg_crate, explicit, anon_traits, globs);
     }
 }
 
@@ -320,9 +338,7 @@ pub(crate) fn parse_file_imports(content: &str, pkg_crate: &str, pub_only: bool)
                 stmt.push(' ');
                 stmt.push_str(lines[idx].trim());
             }
-            if let Some((_, after_use)) = stmt.split_once("use ") {
-                expand_use_tree("", after_use.split(';').next().unwrap_or(after_use).trim(), pkg_crate, &mut explicit, &mut anon, &mut globs);
-            }
+            expand_use_statement(&stmt, pkg_crate, &mut explicit, &mut anon, &mut globs);
         }
         idx += 1;
     }
@@ -346,9 +362,7 @@ pub fn parse_unindexed_rust_file(path: PathBuf, pkg_crate: String, dep_crates: H
                 stmt.push(' ');
                 stmt.push_str(lines[idx].trim());
             }
-            if let Some((_, after_use)) = stmt.split_once("use ") {
-                expand_use_tree("", after_use.split(';').next().unwrap_or(after_use).trim(), &pkg_crate, &mut explicit_imports, &mut anon_trait_imports, &mut glob_imports);
-            }
+            expand_use_statement(&stmt, &pkg_crate, &mut explicit_imports, &mut anon_trait_imports, &mut glob_imports);
             idx += 1;
             continue;
         }
@@ -365,9 +379,8 @@ pub fn parse_unindexed_rust_file(path: PathBuf, pkg_crate: String, dep_crates: H
             if !(kind == DefKind::TyAlias && impl_brace_depth > 0) {
                 if let Some(pos) = trimmed.find(kw).filter(|&p| p == 0 || !is_ident_byte(trimmed.as_bytes()[p - 1])) {
                     let rest = trimmed[pos + kw.len()..].trim_start();
-                    let n_len = rest.bytes().take_while(|&b| is_ident_byte(b)).count();
-                    if n_len > 0 && (impl_brace_depth == 0 || kind != DefKind::Fn) {
-                        local_defs.insert((kind, rest[..n_len].to_string()));
+                    if let Some(name) = token_at(rest, 0).filter(|_| impl_brace_depth == 0 || kind != DefKind::Fn) {
+                        local_defs.insert((kind, of_token(&rest[name]).to_string()));
                     }
                 }
             }

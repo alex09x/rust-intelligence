@@ -139,7 +139,7 @@ pub(crate) fn item(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             }
             K::MacroRules
         }
-        Some(T::Ident | T::SelfKw | T::Super | T::Crate) if macro_call_ahead(p) => macro_call_item(p),
+        Some(T::Ident | T::RawIdent | T::SelfKw | T::Super | T::Crate) if macro_call_ahead(p) => macro_call_item(p),
         _ => {
             // Nothing, or only attributes (a file of inner `#![..]`): they stay with the enclosing node.
             if p.mark_pos() == start || p.mark_pos() == after_attrs {

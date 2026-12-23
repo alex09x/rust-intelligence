@@ -10,7 +10,7 @@
 
 //! SCIP symbol strings of what the index names by a compiler path. `a::Shape::area` of crate `app` becomes
 //! `rust-intelligence cargo app 0.1.0 app/a/Shape#area().`, a method of a trait's implementation
-//! `app/impl#[Shape][Area]area().`. A raw identifier keeps its `r#`: readers compare the name with the source text.
+//! `app/impl#[Shape][Area]area().`. A keyword keeps its `r#`: readers compare the name with the source text.
 
 use ridx_format::{item_path, DefKind};
 use scip::types::symbol_information::Kind;

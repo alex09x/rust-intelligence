@@ -16,8 +16,8 @@ use ridx_format::{IndexWriter, RawDefinition};
 use rustc_hir::def::DefKind;
 use rustc_middle::ty::TyCtxt;
 
+use crate::item_path::{compiler_path, text};
 use crate::map_def_kind;
-use crate::sanitize::sanitize_type_name;
 
 pub(crate) mod alone;
 pub mod audit;
@@ -156,7 +156,7 @@ pub fn extract_sysroot_crate<'tcx>(tcx: TyCtxt<'tcx>, target_crate: &str, sysroo
     collector.register_primary(root_did, DefKind::Mod, root_idx);
 
     while let Some(mod_did) = queue.pop_front() {
-        let mod_path = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(mod_did)));
+        let mod_path = compiler_path(tcx, mod_did);
         let mut mod_seen = HashSet::new();
 
         for child in tcx.module_children(mod_did) {
@@ -200,7 +200,7 @@ pub fn extract_sysroot_crate<'tcx>(tcx: TyCtxt<'tcx>, target_crate: &str, sysroo
             }
 
             // Intra-crate item
-            let canonical_path = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(did)));
+            let canonical_path = compiler_path(tcx, did);
             let alias_path = format!("{mod_path}::{name_str}");
 
             let kind = tcx.def_kind(did);
@@ -227,7 +227,7 @@ pub fn extract_sysroot_crate<'tcx>(tcx: TyCtxt<'tcx>, target_crate: &str, sysroo
             let (file, s_line, s_col, e_line, e_col) = items::extract_def_span(tcx, did, sysroot_src);
 
             let signature = match kind {
-                DefKind::Fn => Some(sanitize_type_name(&tcx.fn_sig(did).skip_binder().to_string())),
+                DefKind::Fn => Some(text(tcx, tcx.fn_sig(did).skip_binder())),
                 DefKind::AssocFn => Some(util::format_assoc_fn_sig(tcx, did)),
                 _ => None,
             };
@@ -249,7 +249,7 @@ pub fn extract_sysroot_crate<'tcx>(tcx: TyCtxt<'tcx>, target_crate: &str, sysroo
 
             let mut owners = vec![mod_path.clone()];
             if !did.is_crate_root() && tcx.def_kind(tcx.parent(did)) == DefKind::Mod {
-                let parent_path = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(tcx.parent(did))));
+                let parent_path = compiler_path(tcx, tcx.parent(did));
                 if parent_path != mod_path {
                     owners.push(parent_path);
                 }

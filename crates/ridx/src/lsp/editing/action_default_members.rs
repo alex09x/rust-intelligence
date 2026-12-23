@@ -207,7 +207,7 @@ pub fn build_implement_default_members(
         // A standard library body's `unsafe` leans on the library's internals, and `[const]`/`~const` bounds are unstable
         // syntax: neither is copied.
         let unstable = alpha_masked.contains("[const]") || alpha_masked.contains("~const");
-        if unstable || (std_trait && super::action_parse_items::contains_word(&alpha_masked, "unsafe")) {
+        if unstable || (std_trait && super::action_parse_items::has_keyword(&alpha_masked, "unsafe")) {
             if std_trait {
                 continue;
             }

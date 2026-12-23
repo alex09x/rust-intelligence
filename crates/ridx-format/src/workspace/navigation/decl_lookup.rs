@@ -324,7 +324,7 @@ pub(crate) fn is_synthesized_assoc_fn_ref(ws: &WorkspaceIndex, r_crate: &str, r_
     let chars: Vec<char> = ln.chars().collect();
     let (sc, ec) = ((sp.start_col() as usize - 1).min(chars.len()), if sp.end_line() == sp.start_line() { (sp.end_col() as usize - 1).min(chars.len()) } else { 0 });
     let span_text: String = if sc <= ec { chars[sc..ec].iter().collect() } else { String::new() };
-    if span_text != target_name && span_text.strip_prefix("r#") != Some(target_name) {
+    if !crate::raw_names::is_token_of(&span_text, target_name) {
         return true;
     }
     let pfx: String = chars[..sc].iter().collect();

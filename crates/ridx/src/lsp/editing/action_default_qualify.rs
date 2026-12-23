@@ -216,21 +216,20 @@ pub(crate) fn qualify_member_paths(
         let tok = &masked[i..end];
         // Defined in the trait's own module (the file declares it): the bare name there means that item, before what
         // the index guessed for a position it holds no reference at (a sysroot shard's `Ordering` is `cmp`'s).
-        let bare = tok.strip_prefix("r#").unwrap_or(tok);
-        let local = trait_module.map(|m| format!("{m}::{bare}")).and_then(|path| ws.find_definition_by_path(&path).filter(|d| ws.full_path(d) == path));
+        let name = ridx_format::raw_names::of_token(tok);
+        let local = trait_module.map(|m| format!("{m}::{name}")).and_then(|path| ws.find_definition_by_path(&path).filter(|d| ws.full_path(d) == path));
         let def = local.or(def);
         let Some(def) = def else {
             // Unresolved (a sysroot name the trait's file imports): the standard library path its `use` names.
             let sysroot = origin.trait_path.and_then(|p| p.split("::").next()).filter(|r| matches!(*r, "core" | "alloc" | "std"));
-            if let Some(p) = std_use_path(origin.trait_src, bare, sysroot).and_then(|p| path_from(dest_crate, "", &p).or_else(|| public_std_path(ws, &p, dest_std))) {
+            if let Some(p) = std_use_path(origin.trait_src, name, sysroot).and_then(|p| path_from(dest_crate, "", &p).or_else(|| public_std_path(ws, &p, dest_std))) {
                 roots.insert(p.split("::").next().unwrap_or_default().to_string());
                 edits.push((i, end, p));
             }
             continue;
         };
         let kind_ok = !matches!(def.kind, DefKind::Local | DefKind::TyParam | DefKind::Field | DefKind::Use | DefKind::Macro);
-        let named = def.path.rsplit("::").next() == Some(tok.strip_prefix("r#").unwrap_or(tok));
-        if !(kind_ok && named) {
+        if !kind_ok || def.path.rsplit("::").next() != Some(name) {
             continue;
         }
         if let Some(p) = path_for(ws, &def, dest_crate, dest_std) {

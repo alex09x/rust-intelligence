@@ -1,0 +1,92 @@
+//! Items of one name, see [`¤::make`].
+#![allow(non_camel_case_types)]
+/// What makes things, see [`¤::Made`].
+pub mod § {
+    /// What was made.
+    #[derive(Debug, Clone, Default)]
+    pub struct Made {
+        /// The field.
+        pub §: u8,
+    }
+    impl Made {
+        /// Gives the field.
+        pub fn §(&self) -> u8 {
+            self.§
+        }
+    }
+    /// Makes one.
+    pub fn make() -> Made {
+        Made { §: 0 }
+    }
+    /// What acts.
+    pub trait Act {
+        /// Acts.
+        fn act(&self) -> u8 {
+            1
+        }
+    }
+    impl Act for u8 {}
+    /// The kinds.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub enum Kind {
+        /// The first.
+        §,
+        /// Another.
+        Other(u8),
+    }
+    /// The limit.
+    pub const LIMIT: u8 = 3;
+}
+/// Generates.
+pub trait Rng {
+    /// Generates one.
+    fn §(&self) -> u8 {
+        1
+    }
+    /// Has to be there.
+    fn must(&self, with: §::Made) -> §::Made;
+}
+impl Rng for u8 {
+    fn must(&self, with: §::Made) -> §::Made {
+        with
+    }
+}
+/// The function.
+pub fn §() -> u8 {
+    5
+}
+/// The macro.
+#[macro_export]
+macro_rules! § {
+    () => {
+        7u8
+    };
+}
+/// What holds.
+pub struct Holder {
+    /// The made one.
+    pub §: §::Made,
+    /// Its kind.
+    pub kind: §::Kind,
+}
+/// What others show.
+pub mod shown {
+    mod hidden {
+        /// A hidden function.
+        pub fn §() -> u8 {
+            2
+        }
+    }
+    pub use hidden::§;
+    /// Has a type.
+    pub trait Has {
+        /// The type.
+        type §;
+        /// The constant.
+        const LEAST: u8;
+    }
+    impl Has for u8 {
+        type § = u16;
+        const LEAST: u8 = 1;
+    }
+}

@@ -14,6 +14,7 @@
 use super::root_items::Namespace;
 use super::WorkspaceIndex;
 use crate::format::{DefKind, ItemVis, UseOwner};
+use crate::raw_names;
 use crate::reader::IndexReader;
 use std::collections::{HashMap, VecDeque};
 
@@ -58,6 +59,7 @@ impl Exports {
                 next.push_back((UseOwner::Def(number), path, format!("{exported}::{}", name_of(path))));
             }
             for import in reader.uses_for_owner(owner).filter(|import| is_for_others(import.name, import.vis) && !import.is_glob() && !import.is_underscore()) {
+                let name = raw_names::of_bare(import.name);
                 for (space, target) in [(Namespace::Types, import.type_def), (Namespace::Values, import.value_def), (Namespace::Macros, import.macro_def)] {
                     let Some(number) = target.and_then(|target| reader.ty_arena().def(target)?.local_def_idx) else { continue };
                     let Some(def) = defs.get(number as usize) else { continue };
@@ -66,11 +68,11 @@ impl Exports {
                     if Namespace::of(kind) != space {
                         continue;
                     }
-                    let at = format!("{exported}::{}", import.name);
+                    let at = format!("{exported}::{name}");
                     if matches!(kind, DefKind::Mod | DefKind::Enum) {
                         next.push_back((UseOwner::Def(number), path, at.clone()));
                     }
-                    if import.name == name_of(path) {
+                    if name == name_of(path) {
                         exports.items.entry(number).or_insert(at);
                     }
                 }
@@ -230,6 +232,22 @@ mod tests {
             ("api::deep", Mod, Some("app::api::deep")),
             ("api::Kind", Enum, Some("app::Kind")),
         ];
+        assert_paths(&shard("app", &items, &imports), &expected);
+    }
+
+    /// The compiler lists an import by its bare name: `pub use hidden::r#type;` brings in `type`.
+    #[test]
+    fn an_item_with_a_raw_name_is_exported_under_it() {
+        let items = [
+            ("", Mod, Public),
+            ("hidden", Mod, Private),
+            ("hidden::r#type", Fn, Public),
+            ("hidden::gen", Fn, Public),
+            ("hidden::r#match", Mod, Public),
+            ("hidden::r#match::Arm", Struct, Public),
+        ];
+        let imports = [Import("", "type", "hidden::r#type"), Import("", "gen", "hidden::gen"), Import("", "match", "hidden::r#match")];
+        let expected = [("hidden::r#type", Fn, Some("app::r#type")), ("hidden::gen", Fn, Some("app::gen")), ("hidden::r#match::Arm", Struct, Some("app::r#match::Arm"))];
         assert_paths(&shard("app", &items, &imports), &expected);
     }
 

@@ -13,6 +13,8 @@
 //! the modifiers of an item; `return`'s text on whether the function it leaves returns `()`. The tree is parsed with a
 //! placeholder name at the cursor, as rust-analyzer does, so that a name not typed yet has a node too.
 
+use crate::lsp::editing::action_parse::follows_keyword;
+use ridx_format::raw_names;
 use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree, TokenKind};
 use serde_json::{json, Value};
 
@@ -78,7 +80,12 @@ pub(super) fn keywords(text: &str, cursor: usize, type_certain: bool, is_crate_r
     if cursor > text.len() || !text.is_char_boundary(cursor) {
         return Vec::new();
     }
-    let src = format!("{}{PLACEHOLDER}{}", &text[..cursor], &text[cursor..]);
+    // Next to the `r#` of a name the placeholder would break the name in two.
+    let name = raw_names::typed_at(text, cursor);
+    let word = if text[name.clone()].starts_with("r#") { name.start + "r#".len() } else { name.start };
+    let (typed, rest) = (&text[word..cursor.max(word)], &text[cursor.max(word)..]);
+    let src = format!("{}{typed}{PLACEHOLDER}{rest}", &text[..name.start]);
+    let cursor = name.start + typed.len();
     let tree = ridx_syntax::parse(&src);
     let leaf = tree.covering(cursor);
     let word_start = src[..cursor].trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').len();
@@ -143,7 +150,7 @@ pub(super) fn keywords(text: &str, cursor: usize, type_certain: bool, is_crate_r
             _ => {}
         },
         // `use x`: the first segment of the path.
-        K::Use if src[tree.range(leaf).start..word_start].trim_end().ends_with("use") => paths(&mut out),
+        K::Use if follows_keyword(&src, word_start, "use") => paths(&mut out),
         _ => {}
     }
     out

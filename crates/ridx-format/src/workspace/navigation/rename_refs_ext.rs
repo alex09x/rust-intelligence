@@ -12,7 +12,8 @@
 
 use super::rename_check::detect_enclosing_fn_bounds;
 use super::*;
-use crate::workspace::cursor_path::{is_ident_byte, is_in_string_or_comment};
+use crate::raw_names::{columns, is_token_of, places, token_at};
+use crate::workspace::cursor_path::is_in_string_or_comment;
 use crate::workspace::rename_parse::has_self_receiver;
 use crate::TargetKind;
 use std::collections::HashSet;
@@ -69,7 +70,6 @@ impl WorkspaceIndex {
         }
 
         let cache = self.rename_cache();
-        let name_chars = def.name.chars().count() as u32;
         let is_non_lib =
             def.reader_idx.and_then(|ri| self.target_kind_at(ri)).is_some_and(|tk| matches!(tk, TargetKind::Bin | TargetKind::Example | TargetKind::Test | TargetKind::Bench));
         if !is_fn_local_dup && !is_non_lib && matches!(def.kind, DefKind::Enum | DefKind::AssocFn) && !def.name.is_empty() {
@@ -90,12 +90,8 @@ impl WorkspaceIndex {
                 let uk = self.unit_keys.get(pm_ri).and_then(|u| u.as_deref());
                 for (l_idx, ln) in pmf.content.lines().enumerate() {
                     let (code, ln_1) = (ln.split("//").next().unwrap_or(ln), (l_idx + 1) as u32);
-                    for (b_pos, _) in code.match_indices(def.name) {
-                        let end_b = b_pos + def.name.len();
-                        if (b_pos > 0 && is_ident_byte(code.as_bytes()[b_pos - 1])) || (end_b < code.len() && is_ident_byte(code.as_bytes()[end_b])) {
-                            continue;
-                        }
-                        let (before, after) = (code[..b_pos].trim_end(), code[end_b..].trim_start());
+                    for place in places(code, def.name) {
+                        let (before, after) = (code[..place.start].trim_end(), code[place.end..].trim_start());
                         let pm_ok = if def.kind == DefKind::Enum {
                             if after.starts_with("::") {
                                 let mods = enum_mod_paths.get_or_insert_with(|| super::rename_pm_enum::collect_enum_valid_mod_paths(self, &cache, def));
@@ -107,9 +103,9 @@ impl WorkspaceIndex {
                             (!has_self && !owner_short.is_empty() && before.ends_with(&format!("::{owner_short}::")) && after.starts_with('('))
                                 || (has_self && after.starts_with("::<") && (before.ends_with('.') || before.ends_with("=>")))
                         };
-                        let col_1 = ln[..b_pos].chars().count() as u32 + 1;
-                        if pm_ok && seen_locs.insert((pm_file.to_string(), ln_1, col_1)) {
-                            let sp = crate::format::Span::new(pm_fid, ln_1, col_1, ln_1, col_1 + name_chars);
+                        let (from, to) = columns(ln, &place);
+                        if pm_ok && seen_locs.insert((pm_file.to_string(), ln_1, from)) {
+                            let sp = crate::format::Span::new(pm_fid, ln_1, from, ln_1, to);
                             out_refs.push(make_ref(pm_reader.crate_name(), pm_file, sp, def.kind, false, sr, uk));
                         }
                     }
@@ -143,24 +139,11 @@ impl WorkspaceIndex {
                     if let (Some(fid), Some(fc)) = (reader.find_file_id(def.file), self.read_source_file(def.file)) {
                         let fls: Vec<_> = fc.lines().collect();
                         for (li, &ln) in fls.iter().enumerate() {
-                            for (bp, _) in ln.match_indices(def.name) {
-                                let eb = bp + def.name.len();
-                                if (bp == 0 || !is_ident_byte(ln.as_bytes()[bp - 1]))
-                                    && (eb >= ln.len() || !is_ident_byte(ln.as_bytes()[eb]))
-                                    && !is_in_string_or_comment(&fls, li, bp)
-                                {
-                                    let (l1, c1) = ((li + 1) as u32, ln[..bp].chars().count() as u32 + 1);
-                                    if seen_locs.insert((def.file.to_string(), l1, c1)) {
-                                        out_refs.push(make_ref(
-                                            reader.crate_name(),
-                                            def.file,
-                                            crate::format::Span::new(fid, l1, c1, l1, c1 + name_chars),
-                                            def.kind,
-                                            false,
-                                            source_root,
-                                            unit_key,
-                                        ));
-                                    }
+                            for place in places(ln, def.name).filter(|place| !is_in_string_or_comment(&fls, li, place.start)) {
+                                let (l1, (from, to)) = ((li + 1) as u32, columns(ln, &place));
+                                if seen_locs.insert((def.file.to_string(), l1, from)) {
+                                    let span = crate::format::Span::new(fid, l1, from, l1, to);
+                                    out_refs.push(make_ref(reader.crate_name(), def.file, span, def.kind, false, source_root, unit_key));
                                 }
                             }
                         }
@@ -173,16 +156,10 @@ impl WorkspaceIndex {
                         if b_ri == r_idx && blk.idents.contains(owner_short) {
                             let m_file = reader.get_file(blk.file_id);
                             for dc in blk.dot_calls.iter().filter(|dc| dc.is_turbofish && dc.method == def.name) {
-                                if seen_locs.insert((m_file.to_string(), dc.line_1based, dc.col_1based)) {
-                                    out_refs.push(make_ref(
-                                        reader.crate_name(),
-                                        m_file,
-                                        crate::format::Span::new(blk.file_id, dc.line_1based, dc.col_1based, dc.line_1based, dc.col_1based + name_chars),
-                                        def.kind,
-                                        false,
-                                        source_root,
-                                        unit_key,
-                                    ));
+                                let (from, to) = dc.columns_1based;
+                                if seen_locs.insert((m_file.to_string(), dc.line_1based, from)) {
+                                    let span = crate::format::Span::new(blk.file_id, dc.line_1based, from, dc.line_1based, to);
+                                    out_refs.push(make_ref(reader.crate_name(), m_file, span, def.kind, false, source_root, unit_key));
                                 }
                             }
                         }
@@ -213,8 +190,9 @@ impl WorkspaceIndex {
     ) {
         let def_crate = def.reader_idx.map(|ri| self.readers[ri].crate_name()).unwrap_or_else(|| super::qualified_path::extract_root_crate(def.path));
         let owner_global = self.complete_path(def.reader_idx, owner_raw);
-        let (owner_ty_pat, owner_mod_pat, dot_pat, name_chars) =
-            (format!("::{owner_short}<"), format!("::{owner_short}::"), format!(".{}(", def.name), def.name.chars().count() as u32);
+        let (owner_ty_pat, owner_mod_pat) = (format!("::{owner_short}<"), format!("::{owner_short}::"));
+        // The calls `.name(` of a text: where the name is.
+        let calls = |text: &str| places(text, def.name).filter(|place| text[..place.start].ends_with('.') && text[place.end..].starts_with('(')).collect::<Vec<_>>();
         let source_readers: Vec<usize> = def.reader_idx.map_or_else(|| self.readers_for_crate_fast(def_crate).into_owned(), |ri| vec![ri]);
 
         for (i, other_r) in self.readers.iter().enumerate() {
@@ -229,21 +207,21 @@ impl WorkspaceIndex {
             m_fids.dedup();
             for m_fid in m_fids {
                 let m_file = other_r.get_file(m_fid);
-                let Some(mc) = self.read_source_file(m_file).filter(|c| c.contains(&owner_ty_pat) && c.contains(&dot_pat)) else { continue };
+                let Some(mc) = self.read_source_file(m_file).filter(|c| c.contains(&owner_ty_pat) && !calls(c).is_empty()) else { continue };
                 let mc_lines: Vec<&str> = mc.lines().collect();
                 for (f_idx, &fln) in mc_lines.iter().enumerate().filter(|(_, l)| l.contains(&owner_ty_pat) && l.contains(':')) {
                     let fld = fln.split(':').next().unwrap_or("").trim();
                     if !fld.is_empty() && fld.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                        let call_pat = format!("self.{fld}.{}(", def.name);
-                        for (l_idx, &ln) in mc_lines.iter().enumerate().take((f_idx + 20).min(mc_lines.len())).skip(f_idx + 1).filter(|(_, l)| l.contains(&call_pat)) {
+                        let receiver = format!("self.{fld}.");
+                        for (l_idx, &ln) in mc_lines.iter().enumerate().take((f_idx + 20).min(mc_lines.len())).skip(f_idx + 1).filter(|(_, l)| l.contains(&receiver)) {
                             let ln_1 = (l_idx + 1) as u32;
-                            for (b_pos, _) in ln.match_indices(&call_pat) {
-                                let col_1 = ln[..b_pos + 6 + fld.len()].chars().count() as u32 + 1;
-                                if seen_locs.insert((m_file.to_string(), ln_1, col_1)) {
+                            for place in calls(ln).into_iter().filter(|place| ln[..place.start].ends_with(&receiver)) {
+                                let (from, to) = columns(ln, &place);
+                                if seen_locs.insert((m_file.to_string(), ln_1, from)) {
                                     out_refs.push(WorkspaceReference {
                                         crate_name: other_r.crate_name(),
                                         file: m_file,
-                                        span: crate::format::Span::new(m_fid, ln_1, col_1, ln_1, col_1 + name_chars),
+                                        span: crate::format::Span::new(m_fid, ln_1, from, ln_1, to),
                                         kind: def.kind,
                                         is_write: false,
                                         is_macro_expansion: false,
@@ -258,20 +236,21 @@ impl WorkspaceIndex {
             }
             if let Some(blocks) = cache.macro_blocks_by_crate.get(other_r.crate_name()) {
                 for &(b_ri, ref blk) in blocks {
-                    if b_ri != i || blk.file_path == def.file || !blk.body.contains(&owner_mod_pat) || !blk.body.contains(&dot_pat) {
+                    if b_ri != i || blk.file_path == def.file || !blk.body.contains(&owner_mod_pat) || calls(&blk.body).is_empty() {
                         continue;
                     }
                     let m_file = other_r.get_file(blk.file_id);
                     let mc_lines: Vec<&str> = blk.body.lines().collect();
                     for (k, &ln) in mc_lines.iter().enumerate() {
-                        if k > 0 && ln.trim_start().starts_with(&dot_pat) && mc_lines[k - 1].contains(&owner_mod_pat) && mc_lines[k - 1].trim_end().ends_with(')') {
-                            let ln_1 = blk.start_line_1based + k as u32;
-                            let col_1 = ln.find(&dot_pat).map(|b| ln[..b + 1].chars().count() as u32 + 1).unwrap_or(0);
-                            if col_1 > 0 && seen_locs.insert((m_file.to_string(), ln_1, col_1)) {
+                        let after_owner = k > 0 && mc_lines[k - 1].contains(&owner_mod_pat) && mc_lines[k - 1].trim_end().ends_with(')');
+                        let leading_call = after_owner.then(|| calls(ln)).and_then(|calls| calls.into_iter().find(|place| ln[..place.start].trim_start() == "."));
+                        if let Some(place) = leading_call {
+                            let (ln_1, (from, to)) = (blk.start_line_1based + k as u32, columns(ln, &place));
+                            if seen_locs.insert((m_file.to_string(), ln_1, from)) {
                                 out_refs.push(WorkspaceReference {
                                     crate_name: other_r.crate_name(),
                                     file: m_file,
-                                    span: crate::format::Span::new(blk.file_id, ln_1, col_1, ln_1, col_1 + name_chars),
+                                    span: crate::format::Span::new(blk.file_id, ln_1, from, ln_1, to),
                                     kind: def.kind,
                                     is_write: false,
                                     is_macro_expansion: false,
@@ -336,9 +315,10 @@ impl WorkspaceIndex {
                 let (lines, l_idx) = (content.lines().collect::<Vec<&str>>(), sp.start_line().saturating_sub(1) as usize);
                 let Some(&line) = lines.get(l_idx) else { continue };
                 let sb: usize = line.chars().take(sp.start_col().saturating_sub(1) as usize).map(char::len_utf8).sum();
-                let eb = sb + def.name.len();
-                let (before, after) = (line.get(..sb).unwrap_or("").trim_end(), line.get(eb..).unwrap_or("").trim_start());
-                if line.get(sb..eb) != Some(def.name)
+                let Some(written) = token_at(line, sb) else { continue };
+                let (before, after) = (line[..sb].trim_end(), line[written.end..].trim_start());
+                if written.start != sb
+                    || !is_token_of(&line[written], def.name)
                     || !(before.ends_with('{') || before.ends_with(','))
                     || !(after.starts_with('}') || after.starts_with(',') || after.is_empty())
                     || after.starts_with(':')

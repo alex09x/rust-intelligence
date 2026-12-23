@@ -11,6 +11,18 @@
 use crate::overlay::DocumentOverlay;
 
 #[test]
+fn test_comments_and_strings_name_an_item_without_its_prefix() {
+    let code = "/// Like [`old::type::make`].\nfn go(r#type: u8) {\n    println!(\"{type}\");\n    old::r#type::make(r#type, r#made);\n}\n";
+    let overlay = DocumentOverlay::new("file:///test.rs", "/test.rs", 1, code.to_string());
+    let form = |written: &str| overlay.index_form(written, code.find(written).unwrap());
+    assert_eq!(form("old::type::make"), "old::r#type::make");
+    assert_eq!(overlay.index_form("type", code.find("{type}").unwrap() + 1), "r#type");
+    assert_eq!(form("old::r#type::make"), "old::r#type::make");
+    assert_eq!(form("r#made"), "made");
+    assert!(overlay.is_opaque(0) && !overlay.is_opaque(code.find("fn go").unwrap()));
+}
+
+#[test]
 fn test_overlay_query_edge_cases() {
     let code = "fn compute() {\n    let val = 42;\n    val + 1\n}\n";
     let overlay = DocumentOverlay::new("file:///test.rs", "/test.rs", 1, code.to_string());

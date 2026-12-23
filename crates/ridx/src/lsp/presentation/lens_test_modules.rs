@@ -13,6 +13,7 @@
 //! whose only tests sit in one `mod tests` gets the lens on that module, not on the file.
 
 use crate::lsp::editing::action_parse::mask_comments_and_strings;
+use ridx_format::raw_names;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -40,19 +41,18 @@ pub(super) fn is_test_attr(attr: &str) -> bool {
     path == "test" || path.ends_with("::test")
 }
 
-/// The name of an item `keyword name` on a masked line, with its byte offset.
+/// The name of an item `keyword name` on a masked line as it is written there (`r#type`), with its byte offset.
 pub(super) fn ident_after<'a>(masked_line: &'a str, keyword: &str) -> Option<(usize, &'a str)> {
     let mut search = 0;
     while let Some(found) = masked_line[search..].find(keyword) {
         let at = search + found;
-        let before_ok = at == 0 || !masked_line.as_bytes()[at - 1].is_ascii_alphanumeric() && masked_line.as_bytes()[at - 1] != b'_';
+        let before_ok = at == 0 || !masked_line.as_bytes()[at - 1].is_ascii_alphanumeric() && !matches!(masked_line.as_bytes()[at - 1], b'_' | b'#');
         let rest = &masked_line[at + keyword.len()..];
         if before_ok && rest.starts_with(|c: char| c.is_whitespace()) {
             let trimmed = rest.trim_start();
             let start = masked_line.len() - trimmed.len();
-            let len = trimmed.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(trimmed.len());
-            if len > 0 {
-                return Some((start, &masked_line[start..start + len]));
+            if let Some(name) = raw_names::token_at(trimmed, 0) {
+                return Some((start, &trimmed[name]));
             }
         }
         search = at + keyword.len();
@@ -60,7 +60,7 @@ pub(super) fn ident_after<'a>(masked_line: &'a str, keyword: &str) -> Option<(us
     None
 }
 
-/// `mod name;` (any visibility) on a trimmed masked line.
+/// `mod name;` (any visibility) on a trimmed masked line, the name as it is written there.
 fn declared_file_module(t: &str) -> Option<&str> {
     let t = match t.strip_prefix("pub") {
         Some(rest) if rest.starts_with('(') => rest[rest.find(')')? + 1..].trim_start(),
@@ -68,7 +68,12 @@ fn declared_file_module(t: &str) -> Option<&str> {
         _ => t,
     };
     let name = t.strip_prefix("mod ")?.strip_suffix(';')?.trim();
-    (!name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')).then_some(name)
+    (raw_names::token_at(name, 0) == Some(0..name.len())).then_some(name)
+}
+
+/// The name of the file or directory that holds the module `name`: `mod r#type;` is in `type.rs`.
+fn file_name(name: &str) -> &str {
+    name.strip_prefix("r#").unwrap_or(name)
 }
 
 /// The directory a file's `mod name;` children live in: beside a `mod.rs`/`lib.rs`/`main.rs`, else in a directory
@@ -84,6 +89,7 @@ fn module_dir(file: &Path) -> PathBuf {
 }
 
 fn child_file_qualifies(dir: &Path, name: &str, budget: u32) -> bool {
+    let name = file_name(name);
     for cand in [dir.join(format!("{name}.rs")), dir.join(name).join("mod.rs")] {
         if let Ok(text) = std::fs::read_to_string(&cand) {
             return test_modules(&cand, &text, &HashSet::new(), budget, true).file;
@@ -117,7 +123,7 @@ pub(super) fn test_modules(file: &Path, text: &str, extra_tests: &HashSet<u32>, 
             }
         }
         if let Some(name) = declared_file_module(t).filter(|_| bodies.is_empty() && budget > 0) {
-            let dir = frames.iter().fold(base.clone(), |d, f| d.join(&f.name));
+            let dir = frames.iter().fold(base.clone(), |d, f| d.join(file_name(&f.name)));
             if child_file_qualifies(&dir, name, budget - 1) {
                 match frames.last_mut() {
                     Some(f) => f.children += 1,
@@ -186,8 +192,23 @@ mod tests {
         assert!(!m.file && m.inline.contains(&1) && !m.inline.contains(&0), "outer holds a single test submodule");
         let in_impl = "struct S;\nimpl S {\n    #[test]\n    fn t() {}\n}\n";
         assert!(!scan(in_impl, &none).file, "a method is no module declaration");
+        let raw = "mod r#type {\n    #[test]\n    fn r#match() {}\n}\nfn f() { for r#fn in r#mod {} }\n";
+        let m = scan(raw, &none);
+        assert!(!m.file && m.inline == HashSet::from([0]), "names written with `r#`");
         let generated = "macro_rules! case { ($n:ident) => {}; }\ncase!(empty);\n";
         assert!(scan(generated, &HashSet::from([1])).file, "a test the index knows a macro generated");
         assert!(!test_modules(at, direct, &none, 0, false).file, "outside Cargo's layout the text's attributes do not count");
+    }
+
+    #[test]
+    fn a_module_with_a_raw_name_is_in_the_file_of_the_plain_one() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("gen")).unwrap();
+        for file in ["type.rs", "gen/try.rs"] {
+            std::fs::write(dir.path().join(file), "#[test]\nfn t() {}\n").unwrap();
+        }
+        let text = "pub mod r#type;\nmod r#gen {\n    mod r#try;\n}\nmod missing;\n";
+        let outline = test_modules(&dir.path().join("lib.rs"), text, &HashSet::new(), 1, true).outline;
+        assert_eq!(outline, [(0, 8, "r#type".to_string()), (2, 8, "r#gen::r#try".to_string())]);
     }
 }

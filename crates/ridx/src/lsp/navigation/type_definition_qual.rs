@@ -15,7 +15,7 @@ use super::type_definition_lookup::collect_type_refs_in_range;
 use super::type_definition_parse::{is_fn_type, strip_leading_for_binder};
 use super::type_definition_walk::{collect_following_generic_args, collect_type_components, finalize_locations, resolve_path_with_alias_expansion};
 use crate::lsp::protocol::PositionConverter;
-use ridx_format::{DefKind, DefKind::*, IndexReader, RefEntry, WorkspaceIndex};
+use ridx_format::{raw_names, DefKind, DefKind::*, IndexReader, RefEntry, WorkspaceIndex};
 use serde_json::Value;
 
 pub(super) use super::type_definition_self::{resolve_self_into_locs, resolve_self_only_in_impl};
@@ -72,7 +72,7 @@ pub(super) fn is_enclosing_macro_or_raw_string(ctx: &[FileReaderCtx<'_>], line_s
     false
 }
 
-/// Checks whether `r` covers a single identifier token (either matching `target_name.len()` or the
+/// Checks whether `r` covers a single identifier token (either as wide as the target's name or the
 /// `Self` keyword when `target_path` was resolved to the concrete implementing type).
 pub(super) fn is_single_token_ref<B: AsRef<[u8]>>(reader: &IndexReader<B>, r: &RefEntry, line_str: &str) -> bool {
     let span = r.span();
@@ -82,7 +82,7 @@ pub(super) fn is_single_token_ref<B: AsRef<[u8]>>(reader: &IndexReader<B>, r: &R
     let target_path = reader.get_str(r.target_path_offset());
     let target_name = target_path.rsplit("::").next().unwrap_or(target_path);
     let width = span.end_col().saturating_sub(span.start_col()) as usize;
-    width == target_name.len() || token_slice(line_str, span.start_col(), span.end_col()) == Some("Self")
+    raw_names::is_width_of(width, target_name) || token_slice(line_str, span.start_col(), span.end_col()) == Some("Self")
 }
 
 fn token_slice(line_str: &str, start_col_1based: u32, end_col_1based: u32) -> Option<&str> {
@@ -147,7 +147,7 @@ pub(super) fn resolve_qualified_path_fallback(
     if !qual_path.contains("::") {
         return None;
     }
-    let last_seg = qual_path.rsplit("::").next().unwrap_or("");
+    let last_seg = raw_names::of_token(qual_path.rsplit("::").next().unwrap_or(""));
     if !last_seg.starts_with(|c: char| c.is_ascii_uppercase()) {
         return None;
     }
@@ -168,7 +168,7 @@ pub(super) fn resolve_qualified_path_fallback(
             }
             let target_path = c.reader.get_str(r.target_path_offset());
             let target_name = target_path.rsplit("::").next().unwrap_or(target_path);
-            if (span.end_col().saturating_sub(span.start_col()) as usize) != target_name.len() {
+            if !raw_names::is_width_of(span.end_col().saturating_sub(span.start_col()) as usize, target_name) {
                 continue;
             }
             let kind = DefKind::from(r.kind);
@@ -207,7 +207,7 @@ pub(super) fn resolve_qualified_path_fallback(
             return finalize_locations(locs);
         }
     }
-    resolve_typaram_assoc_projection(ws, file_readers, ctx, (file, (line, col), qual_path), conv)
+    resolve_typaram_assoc_projection(ws, file_readers, ctx, (file, (line, col), &raw_names::plain(qual_path)), conv)
 }
 
 fn resolve_typaram_assoc_projection(
@@ -262,19 +262,19 @@ fn resolve_typaram_assoc_projection(
 pub(super) fn extract_qualifier_ident(line_str: &str, col_1based: u32) -> Option<&str> {
     let (qual_path, _, _) = extract_qualified_path(line_str, col_1based)?;
     let (head, _) = qual_path.rsplit_once("::")?;
-    Some(head.rsplit("::").next().unwrap_or(head))
+    Some(raw_names::of_token(head.rsplit("::").next().unwrap_or(head)))
 }
 
 fn extract_qualified_path(line_str: &str, col_1based: u32) -> Option<(&str, u32, u32)> {
     let chars: Vec<(usize, char)> = line_str.char_indices().collect();
     let idx = (col_1based as usize).checked_sub(1).filter(|&i| i < chars.len())?;
-    let is_id = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    if !is_id(chars[idx].1) && chars[idx].1 != ':' {
+    let is_id = |i: usize| raw_names::in_token(line_str, chars[i].0);
+    if !is_id(idx) && chars[idx].1 != ':' {
         return None;
     }
     let mut start = idx;
     while start > 0 {
-        if is_id(chars[start - 1].1) {
+        if is_id(start - 1) {
             start -= 1;
         } else if start >= 2 && chars[start - 1].1 == ':' && chars[start - 2].1 == ':' {
             start -= 2;
@@ -284,7 +284,7 @@ fn extract_qualified_path(line_str: &str, col_1based: u32) -> Option<(&str, u32,
     }
     let mut end = idx + 1;
     while end < chars.len() {
-        if is_id(chars[end].1) {
+        if is_id(end) {
             end += 1;
         } else if end + 1 < chars.len() && chars[end].1 == ':' && chars[end + 1].1 == ':' {
             end += 2;

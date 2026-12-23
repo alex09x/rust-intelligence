@@ -12,6 +12,7 @@
 //! tagged `rust` with their hidden `# ` lines removed, and intra-doc links (`[`Circle`]`, `[text][crate::m]`,
 //! `[x]: path`) pointed at the documentation page of the item they name.
 
+use ridx_format::raw_names;
 use std::collections::HashSet;
 
 /// Code-block attributes rustdoc treats as Rust (`edition2021`, `no_run`, …).
@@ -256,7 +257,8 @@ pub(crate) fn link_path(target: &str) -> Option<String> {
     link_target(target).map(|t| t.path)
 }
 
-/// What an intra-doc link names: the item path and the kind its disambiguator or decoration asks for.
+/// What an intra-doc link names: the item path, as the index holds it, and the kind its disambiguator or decoration asks
+/// for.
 pub(crate) struct LinkTarget {
     pub path: String,
     /// `macro@x` or `x!`.
@@ -287,8 +289,9 @@ pub(crate) fn link_target(target: &str) -> Option<LinkTarget> {
             _ => {}
         }
     }
-    let ok = !out.is_empty() && out.chars().all(|c| c.is_alphanumeric() || c == '_' || c == ':') && !out.starts_with(':');
-    ok.then_some(LinkTarget { path: out, wants_macro, wants_primitive })
+    let path = raw_names::of_bare(&out);
+    let ok = path.split("::").all(|name| raw_names::token_at(name, 0).is_some_and(|token| token.len() == name.len()));
+    ok.then_some(LinkTarget { path, wants_macro, wants_primitive })
 }
 
 /// Primitive types whose documentation page an unqualified link reaches (`[`char`]`, `[`usize`]`).

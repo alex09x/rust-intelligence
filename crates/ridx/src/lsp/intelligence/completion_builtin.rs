@@ -41,8 +41,7 @@ pub(super) fn type_context(before: &str) -> TypeContext {
     let mut t = statement.trim_end();
     // `&`, `&mut`, `&'a`, `*const`, `*mut`, `dyn`, `impl` lead into a type and are part of it.
     loop {
-        let stripped =
-            ["&", "mut", "*const", "*mut", "dyn", "impl"].iter().find_map(|p| t.strip_suffix(p).filter(|rest| p.starts_with(['&', '*']) || !rest.ends_with(is_ident_char)));
+        let stripped = ["&", "mut", "*const", "*mut", "dyn", "impl"].iter().find_map(|p| t.strip_suffix(p).filter(|rest| p.starts_with(['&', '*']) || !rest.ends_with(in_name)));
         match stripped.or_else(|| lifetime_suffix(t)) {
             Some(rest) if rest.len() < t.len() => t = rest.trim_end(),
             _ => break,
@@ -119,7 +118,7 @@ fn innermost_open(t: &str) -> Option<usize> {
 /// Whether the `:` after `rest` (the statement up to it) annotates a binding or an item, so that a type follows:
 /// `let x:`, `|a, b:`, a function's parameter, `const N:`, `static S:`. Not a field of a struct or of its literal.
 fn annotates_a_binding(rest: &str) -> bool {
-    let words: Vec<&str> = rest.split(|c: char| !is_ident_char(c)).filter(|w| !w.is_empty()).collect();
+    let words: Vec<&str> = rest.split(|c: char| !in_name(c)).filter(|w| !w.is_empty()).collect();
     if words.len() >= 2 && matches!(words[words.len() - 2], "const" | "static") {
         return true;
     }
@@ -129,7 +128,7 @@ fn annotates_a_binding(rest: &str) -> bool {
         }
     }
     if let Some(bar) = rest.rfind('|') {
-        if rest[bar + 1..].chars().all(|c| is_ident_char(c) || c.is_whitespace() || matches!(c, ',' | '&')) {
+        if rest[bar + 1..].chars().all(|c| in_name(c) || c.is_whitespace() || matches!(c, ',' | '&')) {
             return true;
         }
     }
@@ -139,11 +138,7 @@ fn annotates_a_binding(rest: &str) -> bool {
 
 /// The offset of the last `word` in `text` standing as a whole word.
 fn last_word(text: &str, word: &str) -> Option<usize> {
-    text.rmatch_indices(word).map(|(i, _)| i).find(|&i| {
-        let before_ok = text[..i].chars().next_back().is_none_or(|c| !is_ident_char(c));
-        let after_ok = text[i + word.len()..].chars().next().is_none_or(|c| !is_ident_char(c));
-        before_ok && after_ok
-    })
+    text.rmatch_indices(word).map(|(i, _)| i).find(|&i| ridx_format::raw_names::is_keyword_at(text, i, word))
 }
 
 /// The offset of the last `(` of `text` not closed in it.
@@ -168,6 +163,11 @@ fn lifetime_suffix(t: &str) -> Option<&str> {
 
 fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
+}
+
+/// Whether `c` is part of a name or of the `r#` it is written with.
+fn in_name(c: char) -> bool {
+    is_ident_char(c) || c == '#'
 }
 
 /// Whether a name of `kind` is a value, never a type: left out where only a type can follow.
@@ -214,7 +214,9 @@ mod tests {
             ("fn f() -> ", Certain),
             ("    let n = x as ", Certain),
             ("    xs.iter().map(|a, b: ", Certain),
+            ("    xs.iter().map(|&r#type, r#gen: ", Certain),
             ("const MAX: ", Certain),
+            ("const r#type: ", Certain),
             ("fn f(s: &", Certain),
             ("fn f(s: &mut ", Certain),
             ("fn f(s: &'a ", Certain),

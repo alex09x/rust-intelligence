@@ -11,6 +11,7 @@
 //! Fast owner-index and autoderef-based completion handler.
 
 use super::super::protocol::lsp_completion_kind;
+use super::completion_spelling::starts_with;
 use super::scope_cache::{get_or_collect_file_referenced_traits, is_profile_completion_enabled};
 use ridx_format::{DefKind, ResolvedDefinition, WorkspaceIndex};
 use serde_json::Value;
@@ -160,7 +161,7 @@ pub fn try_owner_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_
                     }
                     continue;
                 }
-                if !ctx.prefix.is_empty() && !def.name.starts_with(ctx.prefix) {
+                if !starts_with(def.name, ctx.prefix) {
                     if let Some(t) = t_c0 {
                         t_cat += t.elapsed();
                     }
@@ -318,7 +319,7 @@ pub fn try_owner_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_
                 if !super::syntax_pos::is_def_allowed_in_position(def.kind, syntax_pos) {
                     continue;
                 }
-                if !ctx.prefix.is_empty() && !def.name.starts_with(ctx.prefix) {
+                if !starts_with(def.name, ctx.prefix) {
                     continue;
                 }
 

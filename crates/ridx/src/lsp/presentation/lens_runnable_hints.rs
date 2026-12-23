@@ -12,7 +12,7 @@
 //! them, and it marks every test, whatever wrote it: rustc's test harness adds a `const` descriptor with the test
 //! function's own path next to each `#[test]`, so a function sharing its path with a `const` in the file is a test.
 
-use ridx_format::{DefKind, WorkspaceIndex};
+use ridx_format::{raw_names, DefKind, WorkspaceIndex};
 use std::collections::{HashMap, HashSet};
 
 /// A function name in the file: 0-based line, UTF-16 column and length.
@@ -55,18 +55,20 @@ pub fn runnable_hints(ws: &WorkspaceIndex, file: &str, text: &str) -> RunnableHi
                 continue;
             };
             let col16 = utf16_col(line, d.span.start_col);
-            let spelled: String = line.chars().skip(d.span.start_col.saturating_sub(1) as usize).take(name.chars().count()).collect();
-            if name == "main" && spelled != name && d.span.end_line == d.span.start_line {
+            let at = line.char_indices().nth(d.span.start_col.saturating_sub(1) as usize).map_or(line.len(), |(at, _)| at);
+            let spelled = raw_names::token_at(line, at).filter(|token| token.start == at).map_or("", |token| &line[token]);
+            let named = raw_names::is_token_of(spelled, name);
+            if name == "main" && !named && d.span.end_line == d.span.start_line {
                 // A generated `main` (`criterion_main!(benches);`) carries the span of its invocation; the lens covers it.
                 let len16 = utf16_col(line, d.span.end_col).saturating_sub(col16);
                 hints.mains.insert(line0, FnSite { col16, len16, name: name.to_string() });
                 continue;
             }
             // Otherwise the span must spell the name, as for lenses: a macro may reuse the span of its whole invocation.
-            if spelled != name {
+            if !named {
                 continue;
             }
-            let site = FnSite { col16, len16: name.encode_utf16().count() as u32, name: name.to_string() };
+            let site = FnSite { col16, len16: spelled.encode_utf16().count() as u32, name: name.to_string() };
             if name == "main" {
                 hints.mains.insert(line0, site);
             } else if const_paths.contains(r.get_str(d.path_offset())) {

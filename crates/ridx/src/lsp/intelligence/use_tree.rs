@@ -13,9 +13,11 @@
 //! or the body of an inline module (`mod tests { … }`), where its own `use`s count and the file's do not.
 
 use crate::lsp::editing::action_parse::mask_comments_and_strings;
+use ridx_format::raw_names;
 
-/// One path a use tree imports: the name it is known by (`None` for a glob or `as _`), and its full path. A path written
-/// from `::` on keeps it: `::config::load` starts at the crate `config`, whatever else has this name in the file.
+/// One path a use tree imports: the name it is known by (`None` for a glob or `as _`), and its full path, both as the
+/// index spells names (see [`raw_names`]). A path written from `::` on keeps it: `::config::load` starts at the crate
+/// `config`, whatever else has this name in the file.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Leaf {
     pub(crate) path: String,
@@ -36,7 +38,7 @@ fn tokens(tree: &str) -> Vec<String> {
                 end = j + d.len_utf8();
                 chars.next();
             }
-            out.push(tree[i..end].trim_start_matches("r#").to_string());
+            out.push(raw_names::of_token(&tree[i..end]).to_string());
         } else if c == ':' && chars.peek().is_some_and(|&(_, d)| d == ':') {
             chars.next();
             out.push("::".to_string());
@@ -112,6 +114,12 @@ pub(crate) fn use_leaves(tree: &str) -> Vec<Leaf> {
     out
 }
 
+/// [`use_leaves`] with every name without its `r#`, as the live layer has names.
+pub(crate) fn bare_leaves(tree: &str) -> Vec<Leaf> {
+    let bare = |text: String| if text.contains("r#") { text.replace("r#", "") } else { text };
+    use_leaves(tree).into_iter().map(|leaf| Leaf { path: bare(leaf.path), name: leaf.name.map(bare), glob: leaf.glob }).collect()
+}
+
 /// The byte range of the module level at `cursor` in `doc`: the body of the innermost inline module around it, else
 /// the whole file.
 pub(crate) fn level_at(doc: &str, cursor: usize) -> (usize, usize) {
@@ -133,7 +141,7 @@ pub(crate) fn level_uses(doc: &str, (start, end): (usize, usize)) -> Vec<(usize,
         match b[p] {
             b'{' => depth += 1,
             b'}' => depth -= 1,
-            b'u' if depth == 0 && starts_a_use(b, p) => {
+            b'u' if depth == 0 && starts_a_use(&masked, p) => {
                 let Some(semi) = masked[p..end].find(';') else { break };
                 // The masked text: a comment inside a multi-line `use { … }` names nothing.
                 out.push((p + semi + 1, masked[p + 3..p + semi].to_string()));
@@ -147,9 +155,9 @@ pub(crate) fn level_uses(doc: &str, (start, end): (usize, usize)) -> Vec<(usize,
     out
 }
 
-/// Whether the keyword `use` starts at byte `p` of the masked text `b`.
-fn starts_a_use(b: &[u8], p: usize) -> bool {
-    b[p..].starts_with(b"use") && (p == 0 || !(b[p - 1].is_ascii_alphanumeric() || b[p - 1] == b'_')) && b.get(p + 3).is_some_and(u8::is_ascii_whitespace)
+/// Whether the keyword `use` starts at byte `p` of the masked text.
+fn starts_a_use(masked: &str, p: usize) -> bool {
+    raw_names::is_keyword_at(masked, p, "use") && masked[p + 3..].starts_with(|c: char| c.is_ascii_whitespace())
 }
 
 /// The paths by which a `use` inside braces (a function's body, an inline module) brings in `name`, each with the bytes
@@ -165,7 +173,7 @@ pub(crate) fn imports_in_braces(masked: &str, name: &str) -> Vec<(String, std::o
                     out.extend(paths.into_iter().map(|path| (path, start..p)));
                 }
             }
-            b'u' if starts_a_use(b, p) => {
+            b'u' if starts_a_use(masked, p) => {
                 let Some(semi) = masked[p..].find(';') else { break };
                 if let Some((_, paths)) = open.last_mut() {
                     paths.extend(use_leaves(&masked[p + 3..p + semi]).into_iter().filter(|leaf| leaf.name.as_deref() == Some(name)).map(|leaf| leaf.path));
@@ -215,6 +223,9 @@ mod tests {
         assert_eq!(paths(" ::std::fmt::Write"), [pair("::std::fmt::Write", "Write")]);
         assert_eq!(paths(" ::{config::{self, load as read}, std::fs}"), [pair("::config", "config"), pair("::config::load", "read"), pair("::std::fs", "fs")]);
         assert_eq!(paths(" {::config::load, config::Kind}"), [pair("::config::load", "load"), pair("config::Kind", "Kind")]);
+        let raw = " old::{r#gen::{self as r#made}, r#type}";
+        assert_eq!(paths(raw), [pair("old::gen", "made"), pair("old::r#type", "r#type")]);
+        assert_eq!(bare_leaves(raw)[1], Leaf { path: "old::type".into(), name: Some("type".into()), glob: false });
     }
 
     #[test]

@@ -16,11 +16,11 @@
 
 use super::action_parse::mask_comments_and_strings;
 use super::action_parse_decl::find_header_terminator;
-use super::action_parse_items::{contains_word, skip_balanced};
+use super::action_parse_items::{contains_word, has_keyword, skip_balanced};
 use super::action_struct_conv_fields::{splice, RawEdit};
 use super::action_struct_conv_helpers::{convert_brace_init_to_tuple, is_brace_struct_literal_or_pat, skip_optional_turbofish};
 use super::action_struct_conv_index::{line_col_to_byte, lsp_edits, receiver_ends_in_tuple_index, skip_generic_args, Canon, OtherFile};
-use ridx_format::LocationReferences;
+use ridx_format::{raw_names, LocationReferences};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -158,17 +158,17 @@ pub(crate) fn doc_outside_edits(
 ) -> Option<Vec<RawEdit>> {
     let mut accesses: Vec<RawEdit> = Vec::new();
     for &s in sites.iter().filter(|&&s| !(lo..hi).contains(&s)) {
-        let name_len = doc[s..].find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(doc.len() - s);
-        let name = &doc[s..s + name_len];
+        let end = raw_names::typed_at(doc, s).end;
+        let name = &doc[s..end];
         let before = masked[..s].trim_end();
         if !(before.ends_with('.') && !before.ends_with("..")) {
             continue;
         }
         let idx = *field_index.get(name.strip_prefix("r#").unwrap_or(name))?;
-        if masked[s + name_len..].trim_start().starts_with('(') || receiver_ends_in_tuple_index(&before[..before.len() - 1]) {
+        if masked[end..].trim_start().starts_with('(') || receiver_ends_in_tuple_index(&before[..before.len() - 1]) {
             return None;
         }
-        accesses.push((s, s + name_len, idx.to_string()));
+        accesses.push((s, end, idx.to_string()));
     }
     rewrite_literals(doc, masked, lits, accesses, n_fields, field_index)
 }
@@ -183,7 +183,7 @@ pub(crate) fn aliases(masked: &str, b: usize) -> bool {
 
 /// Whether the reference at `b` is a bare path handed to a macro (`from_id![(Id, crate::Name)]`).
 pub(crate) fn macro_arg(masked: &str, b: usize) -> bool {
-    let name_end = b + masked[b..].len() - masked[b..].trim_start_matches(|c: char| c.is_alphanumeric() || c == '_').len();
+    let name_end = raw_names::typed_at(masked, b).end;
     let after = skip_generic_args(&masked[name_end..]).trim_start();
     // A slice type or a cast's target (`&[x, y] as &[Name]`) names the type inside an expression.
     let lo = (b.saturating_sub(24)..b).find(|&i| masked.is_char_boundary(i)).unwrap_or(b);
@@ -199,10 +199,10 @@ fn alias_name(masked: &str, b: usize) -> Option<&str> {
     let head = &masked[..b];
     let stmt_lo = head.rfind([';', '{', '}']).map_or(0, |p| p + 1);
     let stmt = &masked[stmt_lo..b];
-    let at = stmt.match_indices("type").map(|(p, _)| p).find(|&p| contains_word(&stmt[p..p + 4], "type") && stmt[p + 4..].starts_with(char::is_whitespace))?;
+    let at = raw_names::keywords(stmt, "type").next()?;
     let rest = stmt[at + 4..].trim_start();
-    let name = &rest[..rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len())];
-    (!name.is_empty()).then_some(name)
+    let name = &rest[raw_names::typed_at(rest, 0)];
+    (!name.is_empty()).then(|| name.strip_prefix("r#").unwrap_or(name))
 }
 
 /// Whether an alias or macro use of a struct with private fields, in another file, may be passed over: only the
@@ -212,7 +212,7 @@ fn alias_name(masked: &str, b: usize) -> Option<&str> {
 fn harmless_alias(at: &StructAt, doc_masked: &str, masked: &str, b: usize) -> bool {
     let out_of_line_child = doc_masked.match_indices("mod ").any(|(p, _)| {
         let rest = doc_masked[p + 4..].trim_start();
-        let name_end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
+        let name_end = raw_names::typed_at(rest, 0).end;
         name_end > 0 && rest[name_end..].trim_start().starts_with(';') && (p == 0 || !doc_masked.as_bytes()[p - 1].is_ascii_alphanumeric())
     });
     at.private_fields && !out_of_line_child && (!type_alias(masked, b) || alias_name(masked, b).is_some_and(|n| !contains_word(doc_masked, n)))
@@ -220,18 +220,18 @@ fn harmless_alias(at: &StructAt, doc_masked: &str, masked: &str, b: usize) -> bo
 
 /// Whether the reference at `b` is the target of a free type alias (`type A<T> = Name<T>;`).
 fn type_alias(masked: &str, b: usize) -> bool {
-    let before = masked[..b].trim_end();
-    let before = before.strip_suffix("::").map_or(before, |p| p.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == ':'));
+    let before = &masked[..raw_names::path_start(masked, b)];
+    let before = before.strip_suffix("::").unwrap_or(before);
     let Some(head) = before.trim_end().strip_suffix('=') else { return false };
     let stmt_lo = head.rfind([';', '{', '}']).map_or(0, |p| p + 1);
-    if !contains_word(&head[stmt_lo..], "type") {
+    if !has_keyword(&head[stmt_lo..], "type") {
         return false;
     }
     // The block the alias sits in: an impl or trait body makes it an associated type.
     match enclosing_open(masked, stmt_lo) {
         Some(open) => {
             let header = &masked[masked[..open].rfind([';', '{', '}']).map_or(0, |p| p + 1)..open];
-            !(contains_word(header, "impl") || contains_word(header, "trait"))
+            !(has_keyword(header, "impl") || has_keyword(header, "trait"))
         }
         None => true,
     }
@@ -271,17 +271,17 @@ pub(crate) fn is_impl_header(masked: &str, b: usize) -> bool {
     let stmt_lo = masked[..b].rfind([';', '{', '}']).map_or(0, |p| p + 1);
     let head = &masked[stmt_lo..b];
     // The self type is the last type of the header: `{` or `where` follows it (not `>` of `impl From<Name> for X`).
-    let name_end = b + masked[b..].len() - masked[b..].trim_start_matches(|c: char| c.is_alphanumeric() || c == '_').len();
+    let name_end = raw_names::typed_at(masked, b).end;
     let rest = skip_generic_args(&masked[name_end..]).trim_start();
     let ends_header = rest.starts_with('{') || (rest.starts_with("where") && !rest[5..].starts_with(|c: char| c.is_alphanumeric() || c == '_'));
-    ends_header && contains_word(head, "impl") && !head.contains("->") && !contains_word(head, "fn")
+    ends_header && has_keyword(head, "impl") && !head.contains("->") && !has_keyword(head, "fn")
 }
 
 /// The literals or patterns to rewrite for the reference at `b`: itself when it builds or destructures the struct,
 /// or each `Self { .. }` in the impl it heads, as `(edit start, opening brace)`.
 fn shape_sites(src: &str, masked: &str, b: usize) -> Vec<(usize, usize)> {
     let mb = masked.as_bytes();
-    let name_end = b + masked[b..].len() - masked[b..].trim_start_matches(|c: char| c.is_alphanumeric() || c == '_').len();
+    let name_end = raw_names::typed_at(masked, b).end;
     if is_impl_header(masked, b) {
         let Some(bo) = find_header_terminator(mb, name_end).filter(|&p| mb.get(p) == Some(&b'{')) else { return Vec::new() };
         let Some(bc) = skip_balanced(mb, bo, b'{', b'}') else { return Vec::new() };
@@ -340,6 +340,10 @@ mod tests {
         let s = "type A<T> = crate::m::Name<T>; let x: Name = y;";
         assert!(aliases(s, s.find("Name").unwrap()));
         assert!(!aliases(s, s.rfind("Name").unwrap()));
+        let s = "type r#gen = ::old::r#gen::Name; pub type Of = r#Name; f(r#gen::Name::new());";
+        let at = |n: usize| s.match_indices("Name").nth(n).unwrap().0;
+        assert!(aliases(s, at(0)) && aliases(s, at(1) - 2) && !aliases(s, at(2)), "a name written with `r#`");
+        assert_eq!([at(0), at(1) - 2].map(|b| alias_name(s, b)), [Some("gen"), Some("Of")]);
         let s = "impl<E> Ser for Name<E> { type Map = Name<E>; }";
         assert!(!aliases(s, s.rfind("Name").unwrap()), "an associated type is not an alias");
         let s = "from_id![(hir_def::UnionId, crate::Name), (A, B)]; f(Name::new(), x);";
