@@ -276,9 +276,15 @@ pub fn try_direct_crate_indexing(
         // Compared with its time after the compile, not with the clock: Linux stamps a file with a coarser clock.
         let written = || fs::metadata(sidecar).and_then(|m| m.modified()).ok();
         let (started, before) = (Instant::now(), written());
-        let ok = messages::run(&mut cmd, &direct_dir.join(format!("{target_id}.stderr")), &printed);
+        let ran = messages::run(&mut cmd, &direct_dir.join(format!("{target_id}.stderr")), &printed);
         eprintln!("[ridx-direct] compiled {target_id} in {:.1} s", started.elapsed().as_secs_f64());
-        let outcome = if ok {
+        if let Some(why) = ran.not_found {
+            // Its index is written, without what that library gives.
+            compiled.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            eprintln!("[ridx-direct] fallback to Cargo: '{crate_name}': {why}");
+            return UnitOutcome::Failed;
+        }
+        let outcome = if ran.ok {
             UnitOutcome::Built
         } else if written().is_some_and(|t| Some(t) != before) {
             // The driver indexes a workspace crate the compiler stops on (`broken_crate`) and rewrites its sidecar

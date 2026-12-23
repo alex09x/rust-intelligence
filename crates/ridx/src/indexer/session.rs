@@ -169,6 +169,10 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
             }
         }
     }
+    if let Some(why) = libraries::not_found(&report.messages) {
+        libraries::ask_for_cargo(&base, why);
+        return Err(LIBRARIES_GONE.into());
+    }
     report.unheld = sources.difference(&held).cloned().collect();
     report.unresolved = unresolved.into_iter().collect();
     Ok(SessionOutput { dir: session_dir.to_path_buf(), report })

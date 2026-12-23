@@ -11,6 +11,8 @@
 //! What a compile without Cargo prints. The arguments recorded for a unit ask the compiler for the messages Cargo reads,
 //! and `ridx index` showed them as they came: lines of JSON in place of the errors.
 
+use super::libraries::not_found;
+use crate::indexer::session_report::diagnostics_of;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::fs;
@@ -19,18 +21,29 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Mutex;
 
+/// How a compile ended.
+pub(super) struct Ran {
+    pub ok: bool,
+    /// What rustc says of a library it did not find (`libraries::not_found`).
+    pub not_found: Option<String>,
+}
+
 /// Runs `cmd` to its end and prints what it wrote to its standard error, the diagnostics as Cargo shows them, each once
 /// among the units that share `printed` (a library and its test harness have the same errors). The output waits in the
 /// file `log`: a process the compile leaves behind can hold a pipe open.
-pub(super) fn run(cmd: &mut Command, log: &Path, printed: &Mutex<HashSet<String>>) -> bool {
-    let Ok(file) = fs::File::create(log) else { return cmd.status().is_ok_and(|s| s.success()) };
+pub(super) fn run(cmd: &mut Command, log: &Path, printed: &Mutex<HashSet<String>>) -> Ran {
+    let Ok(file) = fs::File::create(log) else { return Ran { ok: cmd.status().is_ok_and(|s| s.success()), not_found: None } };
     let ok = cmd.stderr(file).status().is_ok_and(|s| s.success());
-    let terminal = std::io::stderr();
-    let colors = terminal.is_terminal() && std::env::var_os("NO_COLOR").is_none();
-    let text = readable(&fs::read(log).unwrap_or_default(), colors, &mut printed.lock().unwrap());
-    let _ = terminal.lock().write_all(text.as_bytes());
+    let stderr = fs::read(log).unwrap_or_default();
     let _ = fs::remove_file(log);
-    ok
+    let not_found = (!ok).then(|| diagnostics_of(&stderr)).and_then(|messages| not_found(&messages).map(str::to_string));
+    if not_found.is_none() {
+        let terminal = std::io::stderr();
+        let colors = terminal.is_terminal() && std::env::var_os("NO_COLOR").is_none();
+        let text = readable(&stderr, colors, &mut printed.lock().unwrap());
+        let _ = terminal.lock().write_all(text.as_bytes());
+    }
+    Ran { ok, not_found }
 }
 
 /// The lines of `stderr` to show: of the compiler's messages (`$message_type`) the diagnostics as it rendered them,
@@ -84,7 +97,7 @@ mod tests {
         let log = dir.path().join("w-1.stderr");
         let started = std::time::Instant::now();
         for (script, ok) in [("(sleep 20 >&2 &); exit 0", true), ("exit 1", false)] {
-            assert_eq!(run(Command::new("sh").args(["-c", script]), &log, &Mutex::default()), ok, "{script}");
+            assert_eq!(run(Command::new("sh").args(["-c", script]), &log, &Mutex::default()).ok, ok, "{script}");
             assert!(!log.exists(), "{script}");
         }
         assert!(started.elapsed().as_secs() < 10, "waited for a process left behind: {:?}", started.elapsed());

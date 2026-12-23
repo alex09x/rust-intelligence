@@ -17,6 +17,7 @@ use super::*;
 use crate::indexer::driver::find_driver_binary;
 use crate::indexer::orchestrate::try_run_indexing;
 use crate::indexer::session::{build_session_index, LIBRARIES_GONE};
+use std::path::Path;
 
 #[test]
 fn test_libraries_that_are_gone_are_built_again() {
@@ -46,27 +47,41 @@ fn test_libraries_that_are_gone_are_built_again() {
     };
     let pull = |text: String| build_session_index(&ws, &ws.join("target/ridx/sessions/1-1"), &[(top.clone(), text)]);
     let libraries = ws.join("target/ridx_cargo");
+    let of_base = || files(&libraries, "libbase");
     assert!(users().contains(&"top".to_string()));
 
     // `top` names the library of `mid` that Cargo built, then the one built without it: that one stays, and what it was
-    // compiled against goes.
-    for without_cargo in [false, true] {
-        if without_cargo {
+    // compiled against goes. The third time a file goes and its directory stays.
+    for (round, lost) in ["all, `mid` built by Cargo", "all, `mid` built without it", "the files of `base`"].into_iter().enumerate() {
+        let lose = || {
+            if round < 2 {
+                return fs::remove_dir_all(&libraries).unwrap();
+            }
+            assert!(!of_base().is_empty());
+            of_base().iter().for_each(|file| fs::remove_file(file).unwrap());
+        };
+        if round == 1 {
             fs::write(&mid, format!("{mid_text}pub fn since() {{}}\n")).unwrap();
             assert!(users().contains(&"top".to_string()));
-            let mut built = fs::read_dir(ws.join("target/ridx-direct/deps")).unwrap().flatten();
-            assert!(built.any(|file| file.file_name().to_string_lossy().starts_with("libmid")));
+            assert!(!files(&ws.join("target/ridx-direct/deps"), "libmid").is_empty());
         }
-        fs::remove_dir_all(&libraries).unwrap();
+        lose();
         let refused = pull(format!("{top_text}pub fn typed() {{}}\n"));
-        assert_eq!(refused.map(|session| session.report.messages).unwrap_err(), LIBRARIES_GONE);
-        assert!(users().contains(&"top".to_string()) && libraries.is_dir(), "the run after the pull builds them");
+        assert_eq!(refused.map(|session| session.report.messages).unwrap_err(), LIBRARIES_GONE, "{lost}");
+        assert!(users().contains(&"top".to_string()) && !of_base().is_empty(), "the run after the pull builds them: {lost}");
         let session = pull(format!("{top_text}pub fn typed() {{}}\n")).expect("session");
-        assert!(session.report.messages.is_empty(), "{:?}", session.report.messages);
+        assert!(session.report.messages.is_empty(), "{lost}: {:?}", session.report.messages);
 
-        fs::remove_dir_all(&libraries).unwrap();
-        fs::write(&top, format!("{top_text}pub fn saved() -> bool {{\n    {without_cargo}\n}}\n")).unwrap();
-        assert!(users().contains(&"top".to_string()), "a save loses the references of the crate");
-        assert!(libraries.is_dir());
+        lose();
+        fs::write(&top, format!("{top_text}pub fn saved() -> u32 {{\n    {round}\n}}\n")).unwrap();
+        assert!(users().contains(&"top".to_string()), "a save loses the references of the crate: {lost}");
+        assert!(!of_base().is_empty(), "{lost}");
     }
+}
+
+/// The files in `dir` and below whose names start with `prefix`.
+fn files(dir: &Path, prefix: &str) -> Vec<PathBuf> {
+    let (dirs, files_here): (Vec<_>, Vec<_>) = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).partition(|p| p.is_dir());
+    let named = files_here.into_iter().filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(prefix)));
+    named.chain(dirs.iter().flat_map(|d| files(d, prefix))).collect()
 }

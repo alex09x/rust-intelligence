@@ -18,9 +18,9 @@ impl SessionIndexer {
         let mut roots = self.roots.lock().unwrap_or_else(|e| e.into_inner());
         for (root, st) in roots.iter_mut().filter(|(_, st)| st.lost) {
             st.lost = false;
-            if !run(root, std::mem::replace(&mut st.restoring, true)) {
-                st.failure = Some(LIBRARIES_GONE.into());
-            }
+            let runs = run(root, st.restoring);
+            st.restoring |= runs;
+            st.failure = (!runs).then(|| LIBRARIES_GONE.into());
         }
     }
 
