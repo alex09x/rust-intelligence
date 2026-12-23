@@ -49,7 +49,10 @@ fn published(root: &Path, units: &[UnitSpec], variant_dir: &str) {
             // `binding=crate.so`: bound to a dylib, as a proc macro is.
             let (binding, krate) = e.split_once('=').unwrap_or((e, e));
             let file = if krate.contains('.') { format!("lib{krate}") } else { format!("lib{krate}.rmeta") };
-            args.extend(["--extern".to_string(), format!("{binding}={}", root.join("target/ridx_cargo").join(file).display())]);
+            let library = root.join("target/ridx_cargo").join(file);
+            fs::create_dir_all(library.parent().unwrap()).unwrap();
+            fs::write(&library, "").unwrap();
+            args.extend(["--extern".to_string(), format!("{binding}={}", library.display())]);
         }
         let mut env = serde_json::json!({ "CARGO_CRATE_NAME": u.name, "CARGO_PKG_NAME": u.package, "CARGO_MANIFEST_DIR": root.join(u.package).display().to_string() });
         for (k, v) in u.extra_env {

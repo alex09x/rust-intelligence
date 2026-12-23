@@ -9,8 +9,21 @@
  */
 
 use super::*;
+use crate::indexer::session::{BUSY, LIBRARIES_GONE};
 
 impl SessionIndexer {
+    /// Asks `run` for a run of `ridx index` on each root whose last build found libraries of the index gone, with whether
+    /// one was asked for since a session was last built. Without a run the build failed for good.
+    pub(crate) fn restore_libraries(&self, run: impl Fn(&Path, bool) -> bool) {
+        let mut roots = self.roots.lock().unwrap_or_else(|e| e.into_inner());
+        for (root, st) in roots.iter_mut().filter(|(_, st)| st.lost) {
+            st.lost = false;
+            let runs = run(root, st.restoring);
+            st.restoring |= runs;
+            st.failure = (!runs).then(|| LIBRARIES_GONE.into());
+        }
+    }
+
     pub(crate) fn activity(&self, root: &Path) -> (bool, Option<String>) {
         let roots = self.roots.lock().unwrap_or_else(|e| e.into_inner());
         let Some(st) = roots.get(root) else { return (false, None) };
@@ -79,6 +92,7 @@ impl SessionIndexer {
                 crate::lsp::logger::log_info(&msg);
                 // Keep the job busy until its result is queued. Opening a large index
                 // can outlast several turns of the server loop.
+                let built_one = result.is_ok();
                 let failure = match result {
                     Ok(out) => {
                         let opened = ridx_format::WorkspaceIndex::open(&out.dir);
@@ -94,14 +108,59 @@ impl SessionIndexer {
                 };
                 if let Some(st) = roots.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&root).filter(|st| st.id == id) {
                     st.building = false;
-                    if st.epoch == epoch && failure.as_deref() == Some(crate::indexer::session::BUSY) {
+                    st.restoring &= !built_one;
+                    if st.epoch == epoch && failure.as_deref() == Some(BUSY) {
                         st.changed_at.get_or_insert_with(Instant::now);
                     } else if st.epoch == epoch && st.changed_at.is_none() {
-                        st.failure = failure;
+                        st.lost = failure.as_deref() == Some(LIBRARIES_GONE);
+                        st.failure = failure.filter(|_| !st.lost);
                     }
                 }
             });
         }
         retire
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A session of a crate compiled against a library that is gone asks for a run, once: when that one leaves it missing,
+    /// the session has failed.
+    #[test]
+    fn test_one_run_is_asked_for_when_a_library_is_gone() {
+        if crate::indexer::driver::find_driver_binary().is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (source, base) = (root.join("lib.rs"), root.join("target/ridx"));
+        std::fs::create_dir_all(base.join("variants/dev-1/.deps")).unwrap();
+        std::fs::write(&source, "").unwrap();
+        std::fs::write(base.join("ridx_manifest.json"), r#"{"variant_dir":"variants/dev-1"}"#).unwrap();
+        let unit = serde_json::json!({ "compiler_args": ["rustc", "lib.rs", "--extern", "b=libb.rmeta"], "own_sources": [source] });
+        std::fs::write(base.join("variants/dev-1/.deps/a-1.json"), unit.to_string()).unwrap();
+
+        let sessions = SessionIndexer::default();
+        // What a request for the diagnostics of the buffer asks of `run`, and the failure it leaves.
+        let request = |run: bool| {
+            sessions.want(&source, &root);
+            let started = Instant::now();
+            while sessions.state_of(&root).0 {
+                assert!(started.elapsed() < Duration::from_secs(60));
+                sessions.start_due(|_| vec![Snapshot { key: "lib.rs".into(), path: source.clone(), text: "fn a() {}".into(), instance: 1 }]);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let asked = std::cell::RefCell::new(Vec::new());
+            sessions.restore_libraries(|root, before| {
+                asked.borrow_mut().push((root.to_path_buf(), before));
+                run
+            });
+            (asked.into_inner(), sessions.activity(&root).1)
+        };
+        assert_eq!(request(true), (vec![(root.clone(), false)], None));
+        assert!(crate::indexer::direct::libraries::asked_for_cargo(&base).is_some_and(|why| why.contains("libb.rmeta")), "the run goes to Cargo");
+        assert_eq!(request(false), (vec![(root.clone(), true)], Some(LIBRARIES_GONE.to_string())));
     }
 }

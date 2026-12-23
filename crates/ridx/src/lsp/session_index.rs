@@ -46,6 +46,10 @@ struct RootState {
     changed_at: Option<Instant>,
     building: bool,
     failure: Option<String>,
+    /// The last build found libraries of the index gone (`session::LIBRARIES_GONE`), and no run was asked for yet.
+    lost: bool,
+    /// A run was asked for to build them again; no session was built since.
+    restoring: bool,
     /// Counts the changes of base: a session built before one is dropped.
     epoch: u64,
     /// The session directory answering, and the published index it was built on.
@@ -59,7 +63,7 @@ impl Default for RootState {
     fn default() -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self { id, changed_at: None, building: false, failure: None, epoch: 0, current: None, swept: false, discard: false }
+        Self { id, changed_at: None, building: false, failure: None, lost: false, restoring: false, epoch: 0, current: None, swept: false, discard: false }
     }
 }
 

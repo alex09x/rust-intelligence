@@ -36,11 +36,21 @@ impl Reindexer {
         }
     }
 
+    /// Runs `ridx index` on `root` though none of its files changed, after the run going if there is one: a session found
+    /// the libraries of its index gone. Whether the server runs any.
+    pub(crate) fn run_again(&self, root: &Path) -> bool {
+        let Some(exe) = ridx_exe().filter(|_| keeps_index(root) && !self.is_chosen_elsewhere(root)) else { return false };
+        if let Some(registration) = self.record_mode(root, None, false) {
+            self.spawn(root, exe, registration);
+        }
+        true
+    }
+
     /// Records the first run of `root`: the registration to start it under, or `None` when one was started this session
     /// or an index chosen elsewhere answers for it.
     pub(super) fn record_start(&self, root: &Path) -> Option<u64> {
         let indexed = root.join(MANIFEST).is_file();
-        if self.chosen_elsewhere.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(root) {
+        if self.is_chosen_elsewhere(root) {
             return None;
         }
         let mut roots = self.roots.lock().unwrap_or_else(|e| e.into_inner());
@@ -61,6 +71,10 @@ impl Reindexer {
         let chosen = index_path.map(ridx_format::canonicalize_best_effort);
         let elsewhere = root.filter(|root| chosen.is_some_and(|p| p != *root && p != root.join("target/ridx")));
         *self.chosen_elsewhere.lock().unwrap_or_else(|e| e.into_inner()) = elsewhere.map(Path::to_path_buf);
+    }
+
+    fn is_chosen_elsewhere(&self, root: &Path) -> bool {
+        self.chosen_elsewhere.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(root)
     }
 
     /// The manifest the start check of `root` compares its index under; `None` for any other run.
