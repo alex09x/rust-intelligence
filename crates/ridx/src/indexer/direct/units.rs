@@ -49,8 +49,10 @@ pub(super) fn read_units(deps_dir: &Path, work_dir: &Path) -> Option<(Vec<ridx_f
         let file_hashes: HashMap<String, u64> =
             val.get("file_hashes").and_then(|v| v.as_object()).map(|obj| obj.iter().filter_map(|(k, v)| v.as_u64().map(|h| (k.clone(), h))).collect()).unwrap_or_default();
         let file_hashes = own_file_hashes(file_hashes, val.get("own_sources"), work_dir);
-        let env_vars: HashMap<String, String> =
+        let mut env_vars: HashMap<String, String> =
             val.get("env").and_then(|v| v.as_object()).map(|obj| obj.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string()))).collect()).unwrap_or_default();
+        // Compiled again here, the unit still has the name that run of Mitts gave it, and its new sidecar says so.
+        env_vars.extend(crate::indexer::last_good::run_of(&val).map(|run| (ridx_format::KEEP_RUN_ENV.to_string(), run.to_string())));
         let object = val.get("object_path").and_then(|v| v.as_str()).map(str::to_string);
         let target_id = path.file_stem().and_then(|s| s.to_str()).unwrap_or(&crate_name).to_string();
         sidecars.push(((target_id, crate_name, args, env_vars, file_hashes, path), object));
@@ -129,12 +131,11 @@ pub(super) fn recorded_own_hashes(sidecar: &Path, work_dir: &Path) -> Option<Has
 
 /// The recorded hashes of the unit's own sources (`own_sources`, canonical paths): `file_hashes` also holds the files
 /// of the workspace crates it imports, as they were when it was compiled, and a unit left out behind a dependency with
-/// errors keeps those of the text before. A file that no longer exists stays, as a change. A sidecar without
-/// `own_sources` (older drivers) keeps all.
+/// errors keeps those of the text before. A sidecar without `own_sources` (older drivers) keeps all.
 ///
-/// An own source without a hash is a change too ([`UNRECORDED`]): drivers up to 0.3.22 hashed only the files under the
-/// package's directory, and on BTCR, whose `bot-core` includes all of `src/` by `#[path]`, the index of those files
-/// stayed as it was through every edit.
+/// An own source without a hash is a change ([`UNRECORDED`]): one that no longer exists, or one the driver did not hash.
+/// Drivers up to 0.3.22 hashed only the files under the package's directory, and the index of a file a crate includes from
+/// elsewhere by `#[path]` stayed as it was through every edit.
 pub(super) fn own_file_hashes(file_hashes: HashMap<String, u64>, own_sources: Option<&serde_json::Value>, work_dir: &Path) -> HashMap<String, u64> {
     let own: HashSet<&str> = own_sources.and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str()).collect();
     if own.is_empty() {
@@ -150,11 +151,49 @@ pub(super) fn own_file_hashes(file_hashes: HashMap<String, u64>, own_sources: Op
                 hashed.insert(canon);
                 is_own
             }
-            Err(_) => true,
+            // A source rustc is given by its full path is hashed under the path from its package too (`src/lib.rs` of a
+            // package beside the workspace), which leads nowhere from the root: each run had such a package for changed.
+            Err(_) => false,
         })
         .collect();
     for file in own.into_iter().filter(|f| !hashed.contains(*f)) {
         kept.insert(file.to_string(), UNRECORDED);
     }
     kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each save in a workspace with a dependency beside it went to Cargo.
+    #[test]
+    fn test_a_package_beside_the_workspace_is_unchanged_until_a_source_of_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let (root, lib) = (dir.join("ws"), dir.join("beside/src/lib.rs"));
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(lib.parent().unwrap()).unwrap();
+        fs::write(&lib, "pub fn a() {}\n").unwrap();
+        let lib = lib.display().to_string();
+        let own = serde_json::json!([lib]);
+        let hashes = || own_file_hashes(HashMap::from([(lib.clone(), 7), ("src/lib.rs".to_string(), 7)]), Some(&own), &root);
+        assert_eq!(hashes(), HashMap::from([(lib.clone(), 7)]));
+        fs::remove_file(&lib).unwrap();
+        assert_eq!(hashes(), HashMap::from([(lib.clone(), UNRECORDED)]), "a source that is gone is a change");
+    }
+
+    /// The next run of the builder tells the records of the last by their run, whoever compiled the unit since.
+    #[test]
+    fn test_a_unit_compiled_again_is_still_of_the_run_that_named_it() {
+        let dir = tempfile::tempdir().unwrap();
+        for (krate, run) in [("of_mitts", Some("1-2")), ("of_cargo", None)] {
+            let record = serde_json::json!({ "name": krate, "compiler_args": ["rustc"], "own_sources": [], "run": run });
+            fs::write(dir.path().join(format!("{krate}.json")), record.to_string()).unwrap();
+        }
+        let (_, units, _) = read_units(dir.path(), dir.path()).unwrap();
+        let mut runs: Vec<_> = units.iter().map(|unit| (unit.1.as_str(), unit.3.get(ridx_format::KEEP_RUN_ENV).map(String::as_str))).collect();
+        runs.sort();
+        assert_eq!(runs, [("of_cargo", None), ("of_mitts", Some("1-2"))]);
+    }
 }

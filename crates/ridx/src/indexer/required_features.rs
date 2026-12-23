@@ -18,7 +18,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// Lets Mitts cache units compiled through a rustc wrapper (off by default: it cannot know the wrapper is deterministic).
-const MITTS_WRAPPER_CACHE_ENV: &str = "MITTS_RUSTC_WRAPPER_CACHE";
+pub(super) const MITTS_WRAPPER_CACHE_ENV: &str = "MITTS_RUSTC_WRAPPER_CACHE";
 /// Namespaces Mitts's wrapper cache.
 const MITTS_WRAPPER_SALT_ENV: &str = "MITTS_RUSTC_WRAPPER_SALT";
 
@@ -128,7 +128,9 @@ pub fn index_skipped_targets(
     let Some(scratch) = variant_out_dir.parent().map(|p| p.join(format!(".required_features-{}", variant_out_dir.file_name().unwrap_or_default().to_string_lossy()))) else {
         return;
     };
-    let _ = fs::create_dir_all(&scratch);
+    // The driver knows the crates of a unit by their records, and what the main check compiled is not compiled again.
+    let _ = fs::create_dir_all(scratch.join(".deps"));
+    let _ = super::session::link_files(&variant_out_dir.join(".deps"), &scratch.join(".deps"));
     // The cache is scoped to this run: units cached by an earlier run (the variant was removed, the cache kept)
     // would be served without running the driver and leave the targets without shards, and the uncached retry
     // below would find them fresh and not compile them either.
@@ -145,6 +147,7 @@ pub fn index_skipped_targets(
             cmd.env(MITTS_WRAPPER_CACHE_ENV, "1");
             cmd.env(MITTS_WRAPPER_SALT_ENV, &salt);
         }
+        super::kept_files::tell_given(&mut cmd);
         match cmd.output() {
             Ok(o) if o.status.success() || cached => {}
             Ok(o) => eprintln!("  warning: check of required-feature targets failed ({}): {}", o.status, args.join(" ")),

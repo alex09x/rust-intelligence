@@ -278,18 +278,6 @@ pub fn compute<T: Greeter>(p: &Point, g: &T) -> i32 {
 }
 
 #[test]
-fn test_is_immutable_package() {
-    assert!(is_immutable_package_with_home(Path::new("/home/user/.cargo/registry/src/github.com-1ecc6299db9ec823/foo-0.1.0"), None));
-    assert!(is_immutable_package_with_home(Path::new("/home/user/.cargo/git/checkouts/bar-12345/abc"), None));
-    assert!(!is_immutable_package_with_home(Path::new("/home/user/project/my_crate"), None));
-
-    let custom_cargo = Path::new("/custom/cargo");
-    assert!(is_immutable_package_with_home(Path::new("/custom/cargo/registry/foo"), Some(custom_cargo)));
-    assert!(is_immutable_package_with_home(Path::new("/custom/cargo/git/foo"), Some(custom_cargo)));
-    assert!(!is_immutable_package_with_home(Path::new("/custom/cargo/other/foo"), Some(custom_cargo)));
-}
-
-#[test]
 fn test_a_capped_non_primary_compilation_is_a_dependency_wherever_its_sources_live() {
     use crate::metadata::built_as_non_local_package;
     let args = |extra: &[&str]| ["--crate-name", "zstd", "src/lib.rs"].iter().chain(extra).map(|s| s.to_string()).collect::<Vec<_>>();

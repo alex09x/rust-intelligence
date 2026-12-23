@@ -9,15 +9,44 @@
  */
 
 //! What a variant keeps after a check: the units it rebuilt replace their earlier shards and sidecars, and, when the
-//! check failed, a unit it did not rebuild keeps its last good ones (set aside in `.stale` by the invalidation, or
+//! check failed, a unit it did not rebuild keeps its last good ones (set aside in `.stale` before or after it, or
 //! those of the variant active before). A unit is a sidecar's crate name, target kind and source root, so a
 //! package's lib and bin, or two versions of one dependency, never stand in for each other.
 
+use super::replace_file::is_sidecar;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+
+/// The subdirectory of a variant holding, during a run, the sidecars of the units that run rebuilds.
+pub(crate) const STALE_DIR: &str = ".stale";
+
+/// The run of `ridx index` that named the unit of a sidecar. Mitts names a unit after what it is compiled against, and can
+/// name it otherwise in the next run; a unit of Cargo has one name, and its sidecar says no run.
+pub(super) fn run_of(sidecar: &Value) -> Option<&str> {
+    sidecar["run"].as_str()
+}
+
+/// The paths of the sidecars in the variant `dir` that `picks` takes.
+pub(super) fn pick_sidecars(dir: &Path, mut picks: impl FnMut(&Value) -> bool) -> Vec<PathBuf> {
+    let paths = fs::read_dir(dir.join(".deps")).into_iter().flatten().flatten().map(|e| e.path());
+    paths.filter(|p| is_sidecar(p) && fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()).is_some_and(|j| picks(&j))).collect()
+}
+
+/// Moves `sidecars` of the variant `dir` aside to [`STALE_DIR`], not away: a crate that did not build takes them back
+/// ([`settle_after_check`]) instead of dropping out of the index. Their shards stay in place until a rebuilt unit
+/// supersedes them, so the manifest a running server reads keeps naming files that exist.
+pub(super) fn set_aside(dir: &Path, sidecars: &[PathBuf]) {
+    let stale = dir.join(STALE_DIR).join(".deps");
+    let _ = fs::create_dir_all(&stale);
+    for sidecar in sidecars {
+        if fs::rename(sidecar, stale.join(sidecar.file_name().unwrap_or_default())).is_err() {
+            let _ = fs::remove_file(sidecar);
+        }
+    }
+}
 
 type Unit = (String, String, String);
 
@@ -49,7 +78,7 @@ fn sidecars(deps: &Path, started: SystemTime) -> Vec<(PathBuf, Value, bool)> {
 }
 
 /// Settles `dir` after a check that started at `started`: superseded units go, and when it failed (`!ok`) the units
-/// it did not rebuild come back from `stale` (the sidecars the invalidation set aside), else from `previous`.
+/// it did not rebuild come back from `stale` (the sidecars set aside), else from `previous`.
 pub(super) fn settle_after_check(dir: &Path, started: SystemTime, ok: bool, stale: &Path, previous: Option<&Path>) {
     let deps = dir.join(".deps");
     let current = sidecars(&deps, started);

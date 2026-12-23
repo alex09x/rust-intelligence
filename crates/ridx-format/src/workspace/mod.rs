@@ -367,18 +367,10 @@ impl WorkspaceIndex {
 }
 
 /// Checks whether a path points to an external dependency cache or toolchain
-/// (e.g. Cargo registry, Cargo git checkouts, Rustup toolchains, standard library).
+/// (Cargo's or Mitts' unpacked packages, Rustup toolchains, standard library).
 pub fn is_external_dependency_path(path: &Path) -> bool {
-    if let Ok(cargo_home) = std::env::var("CARGO_HOME") {
-        let ch = Path::new(&cargo_home);
-        if path.starts_with(ch.join("registry")) || path.starts_with(ch.join("git")) {
-            return true;
-        }
-    }
-
-    // One separator: a Windows path can mix them (`<temp>\.cargo/registry\...`).
     let path_str = path.to_string_lossy().replace('\\', "/");
-    ["/.cargo/registry/", "/.cargo/git/", "/.rustup/toolchains/", "/lib/rustlib/", "/target/ridx/dependencies/"].iter().any(|c| path_str.contains(c))
+    ["/.rustup/toolchains/", "/lib/rustlib/", "/target/ridx/dependencies/"].iter().any(|c| path_str.contains(c)) || crate::in_source_cache(path)
 }
 
 #[cfg(test)]

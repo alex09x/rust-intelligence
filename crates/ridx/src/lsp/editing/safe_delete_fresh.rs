@@ -21,14 +21,13 @@ use std::path::{Path, PathBuf};
 /// More Rust files than this under the workspace are not read on a request: the answer is then `staleIndex`.
 const MAX_FILES: usize = 50_000;
 
-/// The directories of sources no build changes: Cargo's registry and git checkouts, rustup's toolchains and the
+/// The directories of sources no build changes: the packages Cargo and Mitts unpacked, rustup's toolchains and the
 /// sysroot, where they are on this machine (a workspace's own `.rustup/caller.rs` is no toolchain's: review of
 /// 4009c2c4).
 fn cache_dirs() -> &'static [PathBuf] {
     static DIRS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
     DIRS.get_or_init(|| {
         let home = std::env::var_os("HOME").map(PathBuf::from);
-        let cargo = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| home.as_ref().map(|h| h.join(".cargo")));
         let rustup = std::env::var_os("RUSTUP_HOME").map(PathBuf::from).or_else(|| home.as_ref().map(|h| h.join(".rustup")));
         let sysroot = std::process::Command::new("rustc")
             .args(["--print", "sysroot"])
@@ -37,8 +36,7 @@ fn cache_dirs() -> &'static [PathBuf] {
             .ok()
             .filter(|o| o.status.success())
             .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
-        let mut dirs: Vec<PathBuf> = Vec::new();
-        dirs.extend(cargo.iter().flat_map(|c| [c.join("registry"), c.join("git")]));
+        let mut dirs = ridx_format::source_caches().to_vec();
         dirs.extend(rustup.map(|r| r.join("toolchains")));
         dirs.extend(sysroot.filter(|s| !s.as_os_str().is_empty()));
         dirs.into_iter().map(|d| ridx_format::canonicalize_best_effort(&d)).collect()

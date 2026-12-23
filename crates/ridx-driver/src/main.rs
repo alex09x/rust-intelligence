@@ -46,6 +46,7 @@ mod crate_items;
 pub(crate) mod expr_ty_dump;
 mod hir_visitor;
 mod item_path;
+mod keep;
 pub(crate) mod macro_extract;
 mod metadata;
 mod no_build;
@@ -84,6 +85,8 @@ pub struct DriverEnv {
     pub driver_hash: u64,
     /// The list of unsaved buffers to compile instead of their files (`RIDX_BUFFERS`, see `buffers`).
     pub buffers: Option<PathBuf>,
+    /// Where to keep the files the builder deletes; `None` when it deletes none, as Cargo.
+    pub keep: Option<keep::Keep>,
 }
 
 impl DriverEnv {
@@ -96,6 +99,7 @@ impl DriverEnv {
             pkg_version: std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".to_string()),
             driver_hash: ridx_format::get_driver_hash(),
             buffers: std::env::var_os(buffers::ENV).map(PathBuf::from),
+            keep: keep::Keep::from_process_env(),
         }
     }
 
@@ -109,6 +113,7 @@ impl DriverEnv {
             pkg_version: "0.1.0".to_string(),
             driver_hash: ridx_format::get_driver_hash(),
             buffers: None,
+            keep: None,
         }
     }
 }
@@ -159,7 +164,7 @@ pub fn run_driver(args: Vec<String>) -> Result<(), ()> {
 }
 
 #[allow(clippy::result_unit_err)]
-pub fn run_driver_with_env(mut args: Vec<String>, env: DriverEnv) -> Result<(), ()> {
+pub fn run_driver_with_env(mut args: Vec<String>, mut env: DriverEnv) -> Result<(), ()> {
     let is_direct_version = args.len() == 2 && (args[1] == "--version" || args[1] == "-V");
     if is_direct_version || args.iter().any(|a| a == "--ridx-version") {
         println!("ridx-driver {} (commit: {}, dirty: {})", env!("CARGO_PKG_VERSION"), env!("RIDX_BUILD_COMMIT"), env!("RIDX_BUILD_DIRTY"),);
@@ -282,11 +287,16 @@ pub fn run_driver_with_env(mut args: Vec<String>, env: DriverEnv) -> Result<(), 
 
     let manifest_dir = env.manifest_dir.clone();
     metadata_backend(&mut args);
-    let mut callbacks = IndexCallbacks { env, disambiguator, compiler_args: args.clone(), crate_cfg: Vec::new() };
+    let keep = env.keep.clone();
+    let compiler_args = match &keep {
+        Some(keep) => keep.unit(&mut args, &mut env),
+        None => args.clone(),
+    };
+    let mut callbacks = IndexCallbacks { env, disambiguator, compiler_args, crate_cfg: Vec::new() };
     let res = run_with_callbacks(&args, &mut callbacks);
     if res.is_err() {
         // A dependency that does not compile must not keep cargo from building (and indexing) its dependents.
-        if let Some(stand_in) = stand_in::compile(&args, manifest_dir.as_deref()) {
+        if let Some(stand_in) = stand_in::compile(&args, manifest_dir.as_deref(), keep.as_ref()) {
             return stand_in;
         }
     }

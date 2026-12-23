@@ -353,3 +353,15 @@ fn test_a_new_integration_test_is_compiled_as_its_target() {
     assert!(line.contains(&new.display().to_string()) && line.contains("--test") && line.contains("--extern"), "{calls}");
     assert!(out.report.checked.contains(&new) && !out.report.unheld.contains(&new), "{:?}", out.report);
 }
+
+/// A run of Mitts brings the index new libraries and deletes the ones before. A session that started with those is asked
+/// again, and has no crate built for it.
+#[test]
+fn test_libraries_that_went_with_the_index_before_are_not_built_again() {
+    let base = tempfile::tempdir().unwrap();
+    let gone = |manifest: &[u8]| super::libraries_gone(base.path(), manifest, "why");
+    let built_next = || crate::indexer::direct::libraries::asked_for_cargo(base.path()).is_some();
+    fs::write(base.path().join("ridx_manifest.json"), "now").unwrap();
+    assert_eq!((gone(b"before").as_str(), built_next()), (super::BUSY, false));
+    assert_eq!((gone(b"now").as_str(), built_next()), (super::LIBRARIES_GONE, true));
+}

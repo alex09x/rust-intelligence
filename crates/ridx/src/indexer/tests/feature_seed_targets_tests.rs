@@ -13,7 +13,8 @@
 //! of reading before `cargo check` started on the second index of a workspace without a committed `Cargo.lock`.
 
 use super::*;
-use crate::indexer::feature_graph::{seed_unaffected_and_prune_invalidated, ResolvedFeatureGraph, ResolvedPackageNode};
+use crate::indexer::feature_graph::{ResolvedFeatureGraph, ResolvedPackageNode};
+use crate::indexer::seeding::{seed_unaffected_and_prune_invalidated, SeedSummary};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -91,7 +92,7 @@ fn many_targets(name: &str, stale: bool) -> (TestDir, PathBuf, PathBuf, PathBuf,
     (test_dir, base_out, prev, cur, graph)
 }
 
-fn seed(base_out: &Path, prev: &Path, cur: &Path, graph: &ResolvedFeatureGraph) -> crate::indexer::feature_graph::SeedSummary {
+fn seed(base_out: &Path, prev: &Path, cur: &Path, graph: &ResolvedFeatureGraph) -> SeedSummary {
     seed_unaffected_and_prune_invalidated(graph, base_out, cur, Some(prev), &base_out.join("cargo_tgt"), "dev", None)
 }
 

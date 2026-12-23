@@ -19,17 +19,21 @@ pub mod audit;
 pub mod driver_hash;
 pub mod format;
 pub mod item_path;
+pub mod kept;
 pub mod large_unit;
 pub(crate) mod paths;
 pub mod reader;
 pub mod relocate;
+pub mod source_caches;
 pub mod ty_arena;
 pub mod workspace;
 pub mod writer;
 
 pub use format::*;
+pub use kept::{added_env, describe_env, env_name, GIVEN_ENV, KEEP_DIR_ENV, KEEP_DIR_NAME, KEEP_RUN_ENV};
 pub use paths::{canonicalize_best_effort, canonicalize_cached, normalize_path};
 pub use reader::{IndexReader, MacroDefView, ResolvedDefinition};
+pub use source_caches::{in_source_cache, source_caches};
 pub use ty_arena::{
     AssocBindingIter, AssocBindingView, AssocTyIter, AssocTyView, DefTyView, FieldIter, FieldView, FnSigView, GenericArgIter, GenericArgView, GenericParamIter, GenericParamView,
     ImplIter, ImplView, LangItemIter, LangItemView, RawAssocTy, RawDefTy, RawField, RawFnSig, RawGenericArg, RawGenericParam, RawImpl, RawLangItem, RawTy, RawTyBound, RawTyDef,

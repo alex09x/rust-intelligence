@@ -11,6 +11,7 @@
 //! Execution and orchestration of Cargo indexing with compiler driver wrapping.
 
 use super::builder::{build_check_command, IndexBuilder};
+use super::check::{Check, Ended};
 use super::direct::try_direct_crate_indexing;
 use super::driver::find_driver_binary;
 use super::last_good::settle_after_check;
@@ -21,7 +22,6 @@ use colored::*;
 use ridx_format::WorkspaceIndex;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Instant;
 
 pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> {
@@ -206,20 +206,23 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
     } else {
         (variant_id, variant_rel_dir, variant_out_dir, previous_variant)
     };
-    if let Some(ref fg) = feature_graph {
-        let seeded = super::feature_graph::seed_unaffected_and_prune_invalidated(
-            fg,
-            &base_out_dir,
-            &variant_out_dir,
-            previous_variant.as_deref(),
-            &cargo_target_dir,
-            profile_name,
-            initial_lock_hash.as_deref(),
-        );
-        super::feature_seed::report_seeding(&seeded);
-    } else if !variant_has_shards(&variant_out_dir) {
-        let _ = fs::remove_dir_all(&cargo_target_dir);
-        let _ = fs::create_dir_all(&cargo_target_dir);
+    // Mitts compiles every unit again, and takes nothing over.
+    if builder == IndexBuilder::Cargo {
+        if let Some(ref fg) = feature_graph {
+            let seeded = super::seeding::seed_unaffected_and_prune_invalidated(
+                fg,
+                &base_out_dir,
+                &variant_out_dir,
+                previous_variant.as_deref(),
+                &cargo_target_dir,
+                profile_name,
+                initial_lock_hash.as_deref(),
+            );
+            super::feature_seed::report_seeding(&seeded);
+        } else if !variant_has_shards(&variant_out_dir) {
+            let _ = fs::remove_dir_all(&cargo_target_dir);
+            let _ = fs::create_dir_all(&cargo_target_dir);
+        }
     }
 
     eprintln!("  Action         : {} check with RUSTC_WRAPPER...", builder.as_str());
@@ -236,46 +239,15 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
         build_check_command(&opts, builder, &manifest_path, &work_dir, &driver_bin, &variant_out_dir, &cache_dir, &cargo_target_dir, &target_kinds_file, ld_path.as_deref());
     envs.extend(turn.envs());
     envs.push((ridx_format::UNIT_ENV.to_string(), super::cargo::config_env_names(&work_dir).join(",")));
+    let kept_files = super::kept_files::KeptFiles::new(builder, &cargo_target_dir, &base_out_dir, &work_dir);
+    envs.extend(kept_files.envs());
 
-    let run_check = |args: &[String]| -> Result<(bool, String, String, Option<i32>), String> {
-        let mut cmd = Command::new(&program);
-        cmd.current_dir(&work_dir);
-        cmd.args(args);
-        for (k, v) in &envs {
-            cmd.env(k, v);
-        }
-        if let Some(ref lh) = initial_lock_hash {
-            cmd.env("RIDX_CARGO_LOCK_HASH", lh);
-        }
-        let failed = |e: std::io::Error| format!("failed to execute {} check: {e}", builder.as_str());
-        if opts.capture_child_output {
-            let output = cmd.output().map_err(failed)?;
-            let stderr_str = String::from_utf8_lossy(&output.stderr);
-            let tail: Vec<&str> = stderr_str.lines().rev().take(20).collect();
-            Ok((output.status.success(), exit_text(&output.status), tail.into_iter().rev().collect::<Vec<_>>().join("\n"), output.status.code()))
-        } else {
-            let status = cmd.status().map_err(failed)?;
-            Ok((status.success(), exit_text(&status), String::new(), status.code()))
-        }
-    };
-
-    let (mut ok, mut status, mut stderr_tail, code) = run_check(&args)?;
-    // Exit status 2 is a rejected command line: a Mitts release without `--keep-going`. It stops at the first
-    // failed unit, so after a failure the libraries and binaries that unit kept from building are indexed alone.
-    if !ok && builder == IndexBuilder::Mitts && code == Some(2) {
-        (ok, status, stderr_tail, _) = run_check(&super::builder::without_keep_going(&args))?;
-        if !ok {
-            eprintln!("  warning: mitts check exited with {status}; indexing libraries and binaries without the other targets");
-            let (lib_ok, lib_status, _, _) = run_check(&super::builder::lib_and_bin_fallback_args(&args))?;
-            if !lib_ok {
-                eprintln!("  warning: mitts check of libraries and binaries exited with {lib_status}");
-            }
-        }
-    }
-    // Units rebuilt replace their earlier shards; a unit that did not build keeps the sidecars this run set aside
-    // before rebuilding it, else those of the variant active before. The crates that built are indexed even when
-    // another failed: publish them.
-    let stale = variant_out_dir.join(super::feature_seed::STALE_DIR);
+    let check = Check { builder, envs: &envs, work_dir: &work_dir, cargo_lock_hash: initial_lock_hash.as_deref(), capture: opts.capture_child_output };
+    let Ended { ok, status, stderr_tail, .. } = check.run(&args)?;
+    // Units rebuilt replace their earlier shards; a unit that did not build keeps the sidecars this run set aside, else
+    // those of the variant active before. The crates that built are indexed even when another failed: publish them.
+    kept_files.set_older_aside(&variant_out_dir);
+    let stale = variant_out_dir.join(super::last_good::STALE_DIR);
     settle_after_check(&variant_out_dir, check_started, ok, &stale, previous_variant.as_deref());
     let _ = fs::remove_dir_all(&stale);
     let stand_ins = super::stand_ins::active(&cargo_target_dir);
@@ -297,6 +269,8 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
     if !all_features {
         let feats: Vec<String> = features.as_deref().unwrap_or_default().split([',', ' ']).filter(|f| !f.is_empty()).map(str::to_string).collect();
         super::required_features::index_skipped_targets(&program, &envs, &work_dir, &manifest_path, &variant_out_dir, &feats, no_default_features);
+        // Such a target got its earlier index back when the check failed, and may be here under another name now.
+        settle_after_check(&variant_out_dir, check_started, true, &stale, None);
     }
     drop(turn);
 
@@ -353,6 +327,7 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
     if ok {
         super::direct::cutoff::record_after_cargo(&variant_out_dir, &work_dir);
     }
+    kept_files.sweep(&variant_out_dir);
 
     eprintln!("\n{} Indexed workspace in {:.2} s (active variant: {})", "Success:".green().bold(), elapsed.as_secs_f64(), variant_id.cyan().bold());
 
@@ -386,12 +361,6 @@ pub(crate) fn lock_index_dir(base_out_dir: &Path) -> Result<fs::File, String> {
         Err(fs::TryLockError::Error(e)) => return Err(format!("failed to lock {path:?}: {e}")),
     }
     Ok(file)
-}
-
-/// How a check ended, for "cargo check exited with ...": `status 101`, or the signal that stopped it. `ExitStatus`'s own
-/// text says "exit status: 101", which made "exited with status exit status: 101" (prod-code, m=24266).
-fn exit_text(status: &std::process::ExitStatus) -> String {
-    status.code().map_or_else(|| status.to_string(), |code| format!("status {code}"))
 }
 
 /// Whether the variant directory holds any shard.

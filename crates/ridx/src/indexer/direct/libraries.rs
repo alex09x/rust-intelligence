@@ -9,9 +9,9 @@
  */
 
 //! The libraries a unit was compiled against, which its recorded arguments name. They may be gone: `target/ridx_cargo`
-//! takes gigabytes and is deleted to free the disk, and a build of Mitts deletes those of the build before. rustc then
-//! reports a library missing and resolves nothing the unit takes from it, and a save published that index, with the
-//! references gone, as a success. Such a unit is Cargo's to compile, which builds its libraries first.
+//! takes gigabytes and is deleted to free the disk. rustc then reports a library missing and resolves nothing the unit
+//! takes from it, and a save published that index, with the references gone, as a success. Such a unit is Cargo's to
+//! compile, which builds its libraries first.
 
 use serde_json::Value;
 use std::collections::HashMap;
@@ -47,10 +47,10 @@ fn missing(args: &[String], root: &Path) -> Option<PathBuf> {
 }
 
 /// What rustc says of a library it looked for in vain, of the `messages` of a compile: the file of one behind those the
-/// unit names went from a directory that stayed (`missing` does not know its name), or one went since. An `extern crate`
-/// of a crate the unit was never given is an error of the text.
+/// unit names went from a directory that stayed (`missing` does not know its name), one went since, or the one there is
+/// of another build than those that use it. An `extern crate` of a crate the unit was never given is an error of the text.
 pub(crate) fn not_found(messages: &[Value]) -> Option<&str> {
-    let behind = |text: &str| text.starts_with("can't find crate for ") && text.contains("` which `");
+    let behind = |text: &str| (text.starts_with("can't find crate for ") || text.starts_with("found possibly newer version of crate ")) && text.contains("` which `");
     messages.iter().filter_map(|m| m["message"].as_str()).find(|text| behind(text) || text.starts_with("extern location for "))
 }
 
@@ -112,6 +112,7 @@ mod tests {
     fn test_rustc_tells_a_library_it_did_not_find() {
         let told = |text: &str| not_found(&[serde_json::json!({ "message": "mismatched types" }), serde_json::json!({ "message": text })]).is_some();
         assert!(told("can't find crate for `base` which `mid` depends on"));
+        assert!(told("found possibly newer version of crate `base` which `mid` depends on"));
         assert!(told("extern location for mid does not exist: /w/out/libmid.rmeta"));
         assert!(!told("can't find crate for `typo`") && !told("cannot find function `base` in crate `mid`"));
     }

@@ -12,10 +12,12 @@
 
 pub mod builder;
 pub mod cargo;
+mod check;
 pub mod direct;
 pub mod driver;
 pub mod feature_graph;
 mod feature_seed;
+mod kept_files;
 mod last_good;
 pub mod low_memory;
 pub mod manifest;
@@ -23,6 +25,7 @@ pub mod no_build;
 pub mod orchestrate;
 pub(crate) mod replace_file;
 pub mod required_features;
+pub mod seeding;
 pub mod session;
 pub mod session_report;
 mod session_units;
@@ -42,6 +45,7 @@ pub use driver::*;
 pub use feature_graph::*;
 pub use manifest::*;
 pub use orchestrate::*;
+pub use seeding::*;
 pub use shards::*;
 pub use types::*;
 pub use variant::*;
