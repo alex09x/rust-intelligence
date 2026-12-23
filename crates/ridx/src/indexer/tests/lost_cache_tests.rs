@@ -15,7 +15,7 @@ use super::failed_build_tests::{index_opts, write};
 use super::*;
 use crate::indexer::driver::find_driver_binary;
 use crate::indexer::orchestrate::try_run_indexing;
-use crate::indexer::shared_cache::restore_library;
+use crate::indexer::shared_cache::{make_library, restore_library};
 use crate::indexer::unused::USED;
 use crate::indexer::IndexBuilder;
 use serde_json::Value;
@@ -72,10 +72,13 @@ fn a_deleted_cache_is_made_again(builder: IndexBuilder) {
     assert!(whole[0].as_ref().is_some_and(|dep| dep.contains("lib.rs")) && whole[1].as_ref().is_some_and(|some| some.contains("option.rs")), "{whole:?}");
     assert_eq!(made.len(), 4, "the dependency and three libraries: {:?}", files(&cas));
 
-    for lost in ["objects", "sysroot", ""] {
+    // One file of the library alone, too.
+    let std = made.iter().find_map(|(_, file)| file.ends_with("std.ridx").then(|| file.strip_prefix(&cas).unwrap().to_str().unwrap())).unwrap();
+    for lost in ["objects", "sysroot", "", std] {
         let before = generation();
-        fs::remove_dir_all(cas.join(lost)).unwrap();
-        if lost == "sysroot" {
+        let path = cas.join(lost);
+        if path.is_file() { fs::remove_file(path) } else { fs::remove_dir_all(path) }.unwrap();
+        if lost.starts_with("sysroot") {
             // A driver that cannot make it leaves the index as it is, and the next run tries again.
             let left = published();
             restore_library(&ws.join("target/ridx"), Path::new("no-such-driver"), &cas);
@@ -137,8 +140,25 @@ fn test_the_index_of_the_library_is_the_same_from_every_workspace() {
         files(&cas.join("sysroot")).iter().map(|f| (f.file_name().unwrap().to_os_string(), fs::read(f).unwrap())).collect::<Vec<_>>()
     };
     let from_a_test = made_by("old", "2015", "tests/one.rs");
-    assert_eq!(from_a_test.len(), 3);
+    assert_eq!(from_a_test.len(), 4, "three libraries, and the list of them");
     assert!(from_a_test == made_by("new", "2021", "src/lib.rs"));
+}
+
+/// The index of the library cannot be written: the driver fails then, and a run asks for no more than the driver.
+#[test]
+fn test_the_driver_fails_when_it_cannot_write_the_index_of_the_library() {
+    let _lock = lock_indexer_test();
+    let Some(driver) = find_driver_binary() else { return };
+    let dir = new_test_dir("ridx_library_unwritable");
+    let file = dir.0.join("a-file");
+    fs::write(&file, "").unwrap();
+    assert!(!make_library("00000000000000aa", &driver, None, &file));
+    let mut cmd = std::process::Command::new(&driver);
+    cmd.arg("--index-sysroot").env("RIDX_CACHE_DIR", &file).env("RUSTC_BOOTSTRAP", "1");
+    let path = crate::indexer::cargo::compute_sysroot_ld_path().unwrap_or_default();
+    let out = cmd.envs(crate::indexer::cargo::library_path_vars().iter().map(|var| (var, &path))).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!out.status.success() && said.contains("cannot write the index of the library"), "{said}");
 }
 
 /// A record whose file no build makes would send every later run to the builder.

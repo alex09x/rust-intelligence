@@ -45,9 +45,9 @@ pub(super) fn library_dir(key: &str, cache_dir: &Path) -> PathBuf {
     cache_dir.join("sysroot").join(key)
 }
 
-/// Whether the index of the standard library `key` names is there: the driver writes `core` last.
+/// Whether the index of the standard library `key` names is there.
 fn has_library(key: &str, cache_dir: &Path) -> bool {
-    library_dir(key, cache_dir).join("core.ridx").is_file()
+    ridx_format::sysroot::is_whole(&library_dir(key, cache_dir))
 }
 
 /// Has the driver make the index of the standard library `key` names when it is not there; whether it is then. For a target

@@ -11,7 +11,9 @@
 //! Taking over from earlier variants what a new one shares with them, and having Cargo check the rest again.
 
 use super::feature_graph::{ResolvedFeatureGraph, ResolvedPackageNode};
-use super::feature_seed::{copy_seeded_group, propagate_invalidation, prune_invalidated_artifacts, sidecar_matches_node, variant_node_feature_state, SourceHashes};
+use super::feature_seed::{
+    copy_seeded_group, is_of_this_build, propagate_invalidation, prune_invalidated_artifacts, sidecar_matches_node, variant_node_feature_state, SourceHashes,
+};
 use super::last_good::{pick_sidecars, run_of, set_aside};
 use super::orchestrate::variant_has_shards;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -154,6 +156,7 @@ pub fn seed_unaffected_and_prune_invalidated(
         };
         let mut chosen_vdir: Option<PathBuf> = None;
         let mut any_feats_matched = false;
+        let mut is_gone = false;
         // Each variant's group once: `cands` holds one entry per sidecar, and a variant whose group did not match was
         // checked again for every sidecar it has (Bevy's root package: 1,391 times, hours of reading).
         let mut tried: HashSet<&PathBuf> = HashSet::new();
@@ -175,6 +178,11 @@ pub fn seed_unaffected_and_prune_invalidated(
                 chosen_vdir = Some(vdir.clone());
                 break;
             }
+            // One that would do if its file were there.
+            is_gone |= group.iter().any(|(_, _, val)| {
+                let file = val["object_path"].as_str().filter(|_| val["is_dependency"] == true && is_of_this_build(val, node, &graph.effective_target, feats_matched));
+                file.is_some_and(|file| !Path::new(file).is_file())
+            });
         }
         if let Some(vdir) = chosen_vdir {
             let group: Vec<(PathBuf, PathBuf, serde_json::Value)> = cands.iter().filter(|(vd, _, _)| vd == &vdir).cloned().collect();
@@ -184,9 +192,8 @@ pub fn seed_unaffected_and_prune_invalidated(
             if !any_feats_matched {
                 feat_dirty.insert(pkg_id.clone());
             }
-            let is_gone = |record: &serde_json::Value| record["is_dependency"] == true && record["object_path"].as_str().is_some_and(|file| !Path::new(file).is_file());
             let why = match any_feats_matched {
-                _ if cands.iter().any(|(_, _, record)| is_gone(record)) => "its index is gone from the shared cache",
+                _ if is_gone => "its index is gone from the shared cache",
                 true => "its sources or build differ from every earlier index",
                 false => "its features differ from every earlier index",
             };

@@ -30,13 +30,22 @@ pub(crate) fn run(args: &[String]) -> Option<Result<(), ()>> {
             println!("{}", super::compute_sysroot_cas_key_str(None, target));
             Ok(())
         }
-        "--index-sysroot" => {
-            let make = || Box::new(|tcx: TyCtxt<'_>| drop(super::ensure_sysroot_indexed(tcx, super::discover_rust_src_path(tcx).as_deref())));
-            // A target without an operating system has no `std`.
-            with_library(target, "", make()).or_else(|()| with_library(target, "#![no_std]", make()))
-        }
+        "--index-sysroot" => index(target),
         _ => with_library(target, "", Box::new(|tcx| super::audit::print_sysroot_completeness(&super::audit::audit_sysroot_completeness(tcx)))),
     })
+}
+
+/// Makes the index of the library of `target` when it is not in the shared cache.
+fn index(target: &str) -> Result<(), ()> {
+    let make = || Box::new(|tcx: TyCtxt<'_>| drop(super::ensure_sysroot_indexed(tcx, super::discover_rust_src_path(tcx).as_deref())));
+    // A target without an operating system has no `std`.
+    with_library(target, "", make()).or_else(|()| with_library(target, "#![no_std]", make()))?;
+    let dir = super::sysroot_dir(&super::compute_sysroot_cas_key_str(None, target));
+    if ridx_format::sysroot::is_whole(&dir) {
+        return Ok(());
+    }
+    eprintln!("error: cannot write the index of the library of {target} to {}", dir.display());
+    Err(())
 }
 
 /// Runs `job` with the library of `target` loaded, by a compile of a crate that has `attributes` and no code.

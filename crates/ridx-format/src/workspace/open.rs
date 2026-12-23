@@ -252,7 +252,7 @@ impl WorkspaceIndex {
                             }
                         }
                         let gen = if !reader_gen.is_empty() { Some(reader_gen.to_string()) } else { dep.generation.clone() };
-                        let mtime = fs::metadata(&dep_file).and_then(|m| m.modified()).ok();
+                        let mtime = crate::format::modified_of_opened(&dep_file);
                         let new_idx = paths.len();
                         canon_path_to_idx.entry(canon_cand).or_insert(new_idx);
                         unit_key_to_idx.entry(dep.unit_key.clone()).or_insert(new_idx);

@@ -127,6 +127,16 @@ pub fn note_cache_use(file: &std::path::Path) {
     let _ = open.open(file).and_then(|file| file.set_times(now));
 }
 
+/// When `file` of the shared cache, opened now, was written. That it is used is noted once a day, if the system did not.
+pub(crate) fn modified_of_opened(file: &std::path::Path) -> Option<std::time::SystemTime> {
+    const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+    let of_file = std::fs::metadata(file).ok()?;
+    if of_file.accessed().is_ok_and(|read| read.elapsed().is_ok_and(|since| since > DAY)) {
+        note_cache_use(file);
+    }
+    of_file.modified().ok()
+}
+
 /// Joins a base root directory with a relative path, resolving any overlapping path prefix.
 ///
 /// For instance, if `root` is `/workspace/crates/app` and `rel` is `crates/app/src/lib.rs`,

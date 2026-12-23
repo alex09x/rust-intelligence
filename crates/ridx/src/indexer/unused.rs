@@ -14,7 +14,7 @@
 //! `RIDX_CLEAN=0` keeps all of it.
 //!
 //! An index and a build directory have the time of their last use in the file [`USED`]. A file of the shared cache has it as
-//! the time it was last read: a run sets it, since not every system keeps that time.
+//! the time it was last read: a run sets it, and so does opening the index: not every system keeps that time.
 
 use super::replace_file::write_replacing;
 use super::shared_cache::{file_of, library_dir};
@@ -197,8 +197,6 @@ fn clean_cache(dir: &Path, first: SystemTime, deleted: &mut Deleted) {
         let parts: Vec<PathBuf> = files(&library).collect();
         // One that has none yet is being made.
         if !parts.is_empty() && parts.iter().all(|part| is_unused(part, first)) {
-            // Where `core` is, the others count as there.
-            deleted.delete_cached(&library.join("core.ridx"));
             clean_below(&library, first, deleted);
         }
     }

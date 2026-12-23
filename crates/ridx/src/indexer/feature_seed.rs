@@ -68,26 +68,29 @@ pub(super) fn variant_node_feature_state(vm: Option<&ridx_format::VariantManifes
     }
 }
 
-pub(super) fn sidecar_matches_node(val: &serde_json::Value, node: &ResolvedPackageNode, effective_target: &str, variant_feats_matched: bool, hashes: &mut SourceHashes) -> bool {
+/// Whether the record `val` is of the version of `node` built now, for the target and with the features it is built with.
+pub(super) fn is_of_this_build(val: &serde_json::Value, node: &ResolvedPackageNode, effective_target: &str, variant_feats_matched: bool) -> bool {
     if val.get("version").and_then(|v| v.as_str()).unwrap_or("") != node.version {
         return false;
     }
-    if !variant_feats_matched {
-        let Some(tgt) = val.get("target").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
-            return false;
-        };
-        if tgt != effective_target {
-            return false;
-        }
-        let Some(feat_arr) = val.get("enabled_features").and_then(|v| v.as_array()) else {
-            return false;
-        };
-        let mut recorded_feats: Vec<String> = feat_arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
-        recorded_feats.sort();
-        recorded_feats.dedup();
-        if recorded_feats != node.enabled_features {
-            return false;
-        }
+    if variant_feats_matched {
+        return true;
+    }
+    if val.get("target").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) != Some(effective_target) {
+        return false;
+    }
+    let Some(feat_arr) = val.get("enabled_features").and_then(|v| v.as_array()) else {
+        return false;
+    };
+    let mut recorded_feats: Vec<String> = feat_arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
+    recorded_feats.sort();
+    recorded_feats.dedup();
+    recorded_feats == node.enabled_features
+}
+
+pub(super) fn sidecar_matches_node(val: &serde_json::Value, node: &ResolvedPackageNode, effective_target: &str, variant_feats_matched: bool, hashes: &mut SourceHashes) -> bool {
+    if !is_of_this_build(val, node, effective_target, variant_feats_matched) {
+        return false;
     }
 
     let Some(obj_str) = val.get("object_path").and_then(|v| v.as_str()) else {
