@@ -48,37 +48,30 @@ pub fn build_workspace_dependency_graphs(workspace_crates: &[WorkspaceCrateEntry
 
 /// Computes a topological ordering of `crates` such that dependencies run before dependents.
 pub fn topo_sort_crates(crates: &HashSet<String>, dependencies_of: &HashMap<String, HashSet<String>>) -> Option<Vec<String>> {
-    let mut in_degree: HashMap<String, usize> = HashMap::new();
-    for c in crates {
-        let deps = dependencies_of.get(c);
-        let count = deps.map(|ds| ds.iter().filter(|d| crates.contains(*d)).count()).unwrap_or(0);
-        in_degree.insert(c.clone(), count);
+    let mut waits_for: HashMap<&str, usize> = HashMap::new();
+    let mut dependents: HashMap<&str, Vec<&str>> = HashMap::new();
+    for krate in crates {
+        let dependencies: Vec<&String> = dependencies_of.get(krate).into_iter().flatten().filter(|d| crates.contains(*d)).collect();
+        waits_for.insert(krate, dependencies.len());
+        for dependency in dependencies {
+            dependents.entry(dependency).or_default().push(krate);
+        }
     }
-
-    let mut queue: VecDeque<String> = in_degree.iter().filter(|(_, &deg)| deg == 0).map(|(c, _)| c.clone()).collect();
-
-    let mut result = Vec::new();
-    while let Some(c) = queue.pop_front() {
-        result.push(c.clone());
-        for other in crates {
-            if let Some(deps) = dependencies_of.get(other) {
-                if deps.contains(&c) {
-                    if let Some(deg) = in_degree.get_mut(other) {
-                        *deg = deg.saturating_sub(1);
-                        if *deg == 0 {
-                            queue.push_back(other.clone());
-                        }
-                    }
+    let mut ready: VecDeque<&str> = waits_for.iter().filter(|(_, &left)| left == 0).map(|(krate, _)| *krate).collect();
+    let mut sorted = Vec::with_capacity(crates.len());
+    while let Some(krate) = ready.pop_front() {
+        sorted.push(krate.to_string());
+        for dependent in dependents.get(krate).into_iter().flatten() {
+            if let Some(left) = waits_for.get_mut(dependent) {
+                *left -= 1;
+                if *left == 0 {
+                    ready.push_back(dependent);
                 }
             }
         }
     }
-
-    if result.len() == crates.len() {
-        Some(result)
-    } else {
-        None
-    }
+    // The crates of a cycle are never ready.
+    (sorted.len() == crates.len()).then_some(sorted)
 }
 
 #[cfg(test)]
@@ -140,6 +133,10 @@ mod tests {
 
         assert!(pos_a < pos_b);
         assert!(pos_b < pos_c);
+        // A dependency that is not among them is not waited for, and a cycle has no order.
+        assert_eq!(topo_sort_crates(&HashSet::from(["c".to_string()]), &deps), Some(vec!["c".to_string()]));
+        deps.insert("a".to_string(), HashSet::from(["c".to_string()]));
+        assert_eq!(topo_sort_crates(&crates, &deps), None);
     }
 }
 
@@ -147,11 +144,14 @@ mod tests {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum UnitOutcome {
     Built,
-    /// The compiler stopped on the unit's errors after the driver indexed what resolved: the unit has its index, but
-    /// no metadata for its dependents to compile against.
+    /// The compiler stopped on the unit's errors after the driver indexed what resolved: the unit has its index, and its
+    /// dependents have the library of the text before.
     BuiltWithErrors,
-    /// Not compiled: nothing it depends on changed what it sees (see `cutoff`). Its dependents go on.
+    /// Not compiled: nothing it depends on changed what it sees (see `cutoff`).
     Skipped,
+    /// It keeps its last index though that is of another text, or its dependencies changed: it cannot be compiled now, and
+    /// Cargo could not do it either.
+    LeftOut,
     /// Not compiled, and not indexed: the run goes to Cargo.
     Failed,
 }
@@ -160,23 +160,14 @@ pub(crate) enum UnitOutcome {
 /// each of its dependencies in `order` has finished, as Cargo schedules units. One at a time, a comment edit in ridx's
 /// own lib took 28 s for its 7 units (lib, lib tests, test binaries), against 9 s under Cargo (prod-code, issue #7).
 ///
-/// A target whose dependency built with errors, or was left out itself, is left out: it keeps its last index. Returns
-/// the targets left out, or `None` after a failure (none starts after it).
-pub(crate) fn run_in_parallel(
-    order: &[String],
-    dependencies_of: &HashMap<String, HashSet<String>>,
-    jobs: usize,
-    run: impl Fn(&str) -> UnitOutcome + Sync,
-) -> Option<HashSet<String>> {
+/// Whether all had their turn: none starts after a failure.
+pub(crate) fn run_in_parallel(order: &[String], dependencies_of: &HashMap<String, HashSet<String>>, jobs: usize, run: impl Fn(&str) -> UnitOutcome + Sync) -> bool {
     let in_order: HashSet<&str> = order.iter().map(String::as_str).collect();
-    // `held`: built with errors or left out, so its dependents are left out.
-    let (mut started, mut done, mut held) = (HashSet::new(), HashSet::new(), HashSet::new());
-    let mut left_out = HashSet::new();
+    let (mut started, mut done) = (HashSet::new(), HashSet::new());
     let (mut running, mut failed) = (0usize, false);
     let (tx, rx) = std::sync::mpsc::channel::<(&str, UnitOutcome)>();
     let run = &run;
     std::thread::scope(|s| loop {
-        // `order` puts a dependency first, so one pass leaves out a chain of dependents.
         for t in order.iter().map(String::as_str) {
             if failed || running >= jobs.max(1) {
                 break;
@@ -184,12 +175,8 @@ pub(crate) fn run_in_parallel(
             if started.contains(t) {
                 continue;
             }
-            let deps: Vec<&str> = dependencies_of.get(t).into_iter().flatten().map(String::as_str).filter(|d| in_order.contains(d)).collect();
-            if deps.iter().any(|d| held.contains(d)) {
-                started.insert(t);
-                held.insert(t);
-                left_out.insert(t.to_string());
-            } else if deps.iter().all(|d| done.contains(d)) {
+            let mut deps = dependencies_of.get(t).into_iter().flatten().map(String::as_str).filter(|d| in_order.contains(d));
+            if deps.all(|d| done.contains(d)) {
                 started.insert(t);
                 running += 1;
                 let tx = tx.clone();
@@ -203,18 +190,10 @@ pub(crate) fn run_in_parallel(
         }
         let Ok((t, outcome)) = rx.recv() else { break };
         running -= 1;
-        match outcome {
-            UnitOutcome::Built | UnitOutcome::Skipped => {
-                done.insert(t);
-            }
-            UnitOutcome::BuiltWithErrors => {
-                done.insert(t);
-                held.insert(t);
-            }
-            UnitOutcome::Failed => failed = true,
-        }
+        failed |= outcome == UnitOutcome::Failed;
+        done.insert(t);
     });
-    (!failed && started.len() == in_order.len()).then_some(left_out)
+    !failed && started.len() == in_order.len()
 }
 
 /// How many units compile at once: the machine's cores, as Cargo runs them, at most 8 (a driver takes 1.5–3 GB on a
@@ -233,7 +212,7 @@ mod schedule_tests {
         let order: Vec<String> = ["lib", "lib_test", "e2e", "bin"].map(String::from).to_vec();
         let deps: HashMap<String, HashSet<String>> = ["lib_test", "e2e", "bin"].iter().map(|t| (t.to_string(), HashSet::from(["lib".to_string()]))).collect();
         let (log, live, peak) = (Mutex::new(Vec::new()), Mutex::new(0usize), Mutex::new(0usize));
-        let left_out = run_in_parallel(&order, &deps, 4, |t| {
+        let ran = run_in_parallel(&order, &deps, 4, |t| {
             let n = {
                 let mut l = live.lock().unwrap();
                 *l += 1;
@@ -247,7 +226,7 @@ mod schedule_tests {
             log.lock().unwrap().push(t.to_string());
             UnitOutcome::Built
         });
-        assert_eq!(left_out, Some(HashSet::new()));
+        assert!(ran);
         let log = log.into_inner().unwrap();
         assert_eq!(log[0], "lib", "the dependency first: {log:?}");
         assert_eq!(log.len(), 4);
@@ -267,30 +246,8 @@ mod schedule_tests {
                 UnitOutcome::Built
             }
         });
-        assert_eq!(outcome, None);
+        assert!(!outcome);
         assert_eq!(ran.into_inner().unwrap(), ["lib"]);
-        assert_eq!(run_in_parallel(&[], &deps, 4, |_| UnitOutcome::Failed), Some(HashSet::new()), "nothing to run");
-    }
-
-    /// prod-code, issue #7: an edit that broke the build fell back to Cargo after the direct compile failed, 36 to 40 s
-    /// on their workspace, and the edit fixing it went to Cargo again.
-    #[test]
-    fn test_dependents_of_a_unit_with_errors_keep_their_index() {
-        let order: Vec<String> = ["lib", "lib_test", "e2e", "e2e_helper_user", "other"].map(String::from).to_vec();
-        let deps =
-            HashMap::from([("e2e".to_string(), HashSet::from(["lib".to_string()])), ("e2e_helper_user".to_string(), HashSet::from(["e2e".to_string(), "other".to_string()]))]);
-        let ran = Mutex::new(Vec::new());
-        let left_out = run_in_parallel(&order, &deps, 1, |t| {
-            ran.lock().unwrap().push(t.to_string());
-            if t == "lib" || t == "lib_test" {
-                UnitOutcome::BuiltWithErrors
-            } else {
-                UnitOutcome::Built
-            }
-        });
-        assert_eq!(left_out, Some(HashSet::from(["e2e".to_string(), "e2e_helper_user".to_string()])), "the dependents, and theirs");
-        let mut ran = ran.into_inner().unwrap();
-        ran.sort();
-        assert_eq!(ran, ["lib", "lib_test", "other"], "the units with errors are indexed, the independent one built");
+        assert!(run_in_parallel(&[], &deps, 4, |_| UnitOutcome::Failed), "nothing to run");
     }
 }

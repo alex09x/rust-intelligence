@@ -15,7 +15,7 @@
 
 use super::config::rs_files_of;
 use super::coverage::canonical;
-use super::units::{read_record, UNRECORDED};
+use super::units::{has_errors, read_record, UNRECORDED};
 use crate::indexer::last_good::kept_from_elsewhere;
 use crate::indexer::required_features::SkippedTarget;
 use serde::{Deserialize, Serialize};
@@ -109,9 +109,9 @@ impl Waiting {
     }
 }
 
-/// Whether `record` is of a library that was indexed with its errors, as the driver says in it.
+/// Whether `record` is of a library that was indexed with its errors.
 fn is_library_with_errors(record: &Value) -> bool {
-    record["target_kind"] == "lib" && record["generation"].as_str().is_some_and(|generation| generation.ends_with("-errors"))
+    record["target_kind"] == "lib" && has_errors(record)
 }
 
 fn hash_of(file: &Path) -> Option<u64> {

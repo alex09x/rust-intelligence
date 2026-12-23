@@ -169,7 +169,7 @@ fn delete_unnamed(dir: &Path, objects: Vec<PathBuf>) {
 }
 
 /// Says in the sidecar `j` that its unit keeps the index the variant `from` has: the fast path does not compile it.
-fn keep(j: &mut Value, from: &Path) {
+pub(super) fn keep(j: &mut Value, from: &Path) {
     j["kept_from"] = serde_json::json!(from.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
 }
 

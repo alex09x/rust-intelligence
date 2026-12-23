@@ -171,12 +171,18 @@ fn test_a_program_behind_a_feature_keeps_its_index_and_its_library() {
         tool.index("a new test", ("tests/more.rs", ""), &both, &["program bin"]);
         tool.index("a save of what is broken", ("src/cli.rs", &format!("{broken}pub fn last() {{}}\n")), &both, &["program bin", "tool lib"]);
         tool.index("mended", ("src/cli.rs", CLI), &both, &[]);
-        tool.index("a save after that", ("src/lib.rs", &format!("{LIB}pub fn again() {{}}\n")), &both, &[&all[..], &["more test"]].concat());
+        let all = [&all[..], &["more test"]].concat();
+        tool.index("a save after that", ("src/lib.rs", &format!("{LIB}pub fn again() {{}}\n")), &both, &all);
         // Two files of the library with the feature are other ones than in the index it keeps.
         write(&tool.ws, "src/lib.rs", LIB);
-        tool.index("a bracket is open", ("src/cli.rs", &format!("{CLI}{UNCLOSED}")), &both, &["program bin", "tool lib"]);
-        tool.index("a save elsewhere", ("tests/it.rs", &format!("// Moved.\n{IT}")), &both, &["it test", "program bin", "tool lib"]);
-        tool.index("the bracket is closed", ("src/cli.rs", CLI), &both, &[]);
+        tool.index("a bracket is open", ("src/cli.rs", &format!("{CLI}{UNCLOSED}")), &both, &all);
+        tool.index("the bracket is closed", ("src/cli.rs", CLI), &both, &all);
+        // The same with the builder, which leaves the library as it is.
+        write(&tool.ws, "tests/third.rs", "");
+        let three = ["it test", "more test", "third test"];
+        tool.index("a bracket is open, and a new test", ("src/cli.rs", &format!("{CLI}{UNCLOSED}")), &three, &["program bin", "tool lib"]);
+        tool.index("a save elsewhere", ("tests/it.rs", &format!("// Moved.\n{IT}")), &three, &["it test", "program bin", "tool lib"]);
+        tool.index("the bracket is closed again", ("src/cli.rs", CLI), &three, &[]);
     }
 }
 

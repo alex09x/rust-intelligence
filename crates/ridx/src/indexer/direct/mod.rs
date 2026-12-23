@@ -10,15 +10,18 @@
 
 //! Fast-path direct crate invocation bypassing Cargo orchestration on incremental edits.
 
+pub(crate) mod after_cargo;
 pub mod args;
+mod compile;
 pub mod config;
 pub(crate) mod coverage;
 pub(crate) mod cutoff;
 pub mod graph;
 pub(crate) mod interface;
-mod kept;
 pub(crate) mod libraries;
 mod messages;
+pub(crate) mod states;
+pub(crate) mod unit_interface;
 pub(crate) mod unit_plan;
 pub(crate) mod units;
 pub(crate) mod untracked;
@@ -27,16 +30,13 @@ pub(crate) mod waiting;
 
 use super::manifest::{publish_manifest, ManifestParams};
 use super::types::{IndexOptions, PublishedVariant};
-use args::{incremental_dir, sanitize_compiler_args_for_direct};
 use colored::*;
 use config::verify_build_config_unchanged;
 use graph::{build_workspace_dependency_graphs, topo_sort_crates, UnitOutcome};
-use libraries::{file_stem, is_lib};
 use ridx_format::WorkspaceIndex;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Instant;
 
 pub type WorkspaceCrateEntry = (String, String, Vec<String>, HashMap<String, String>, HashMap<String, u64>, PathBuf);
@@ -105,7 +105,7 @@ pub fn try_direct_crate_indexing(
     let mut all_checked_files = HashSet::new();
     let mut current: HashMap<String, Option<(u64, u64)>> = HashMap::new();
     for (target_id, _, _, _, file_hashes, sidecar) in &workspace_crates {
-        let kept = !waiting.is_empty() && kept::is_kept(sidecar);
+        let kept = !waiting.is_empty() && units::is_kept(sidecar);
         for (file_str, &recorded_hash) in file_hashes {
             all_checked_files.insert(file_str.clone());
             // Cargo could not compile the unit with this text.
@@ -141,11 +141,17 @@ pub fn try_direct_crate_indexing(
     if known_before.as_ref() != Some(&known_now) {
         untracked::write_known(variant_out_dir, &known_now);
     }
+    // A text the compiler could not read was no change of its unit's index. Taken back, it is none now, and what the unit
+    // depends on may have changed meanwhile.
+    let direct_dir = work_dir.join("target/ridx-direct");
+    let records = views::Records::new(&direct_dir);
+    let unread = records.unread();
+    let taken_back: HashSet<String> = workspace_crates.iter().map(|unit| &unit.0).filter(|unit| unread.contains(*unit) && !changed_units.contains(*unit)).cloned().collect();
 
     // Nothing to do when no source, no build configuration and no option changed since the published index: Zed reports
-    // the whole tree changed after a rescan, and on BTCR each such report cost a full `cargo check` (~70 s, rustc and
-    // ridx-driver at 1.5–3 GB) that rebuilt the same index.
-    if modified_files.is_empty() && active_variant == variant_rel_dir {
+    // the whole tree changed after a rescan, and each such report cost a full `cargo check` (~70 s, rustc and ridx-driver
+    // at 1.5–3 GB) that rebuilt the same index.
+    if modified_files.is_empty() && taken_back.is_empty() && active_variant == variant_rel_dir {
         super::shared_cache::restore_library(base_out_dir, driver_bin, cache_dir);
         eprintln!("  {} index is up to date in {:.1} ms: no source or build configuration changed", "RIDX Success:".green().bold(), start.elapsed().as_secs_f64() * 1000.0);
         return Some(PublishedVariant { base_out_dir: base_out_dir.to_path_buf(), variant_out_dir: variant_out_dir.to_path_buf(), variant_id: variant_id.to_string() });
@@ -158,15 +164,13 @@ pub fn try_direct_crate_indexing(
     let crate_map: HashMap<String, _> =
         workspace_crates.into_iter().map(|(tid, name, args, env_vars, file_hashes, path)| (tid, (name, args, env_vars, file_hashes, path))).collect();
 
-    let initial_changed = changed_units;
-    if initial_changed.is_empty() {
+    // Expand with reverse dependencies
+    let mut affected_target_ids: HashSet<String> = changed_units.union(&taken_back).cloned().collect();
+    if affected_target_ids.is_empty() {
         eprintln!("[ridx-direct] fallback to Cargo: no workspace crate files modified");
         return None;
     }
-
-    // Expand with reverse dependencies
-    let mut affected_target_ids = initial_changed.clone();
-    let mut queue: VecDeque<String> = initial_changed.iter().cloned().collect();
+    let mut queue: VecDeque<String> = affected_target_ids.iter().cloned().collect();
     while let Some(tid) = queue.pop_front() {
         if let Some(rdeps) = rdeps_of.get(&tid) {
             for rdep in rdeps {
@@ -185,12 +189,9 @@ pub fn try_direct_crate_indexing(
     // Direct indexing compiles with --emit=metadata which only produces .rmeta, causing downstream
     // compilation to fail if a proc-macro was modified or recompiled.
     for tid in &affected_target_ids {
-        if let Some((crate_name, args, ..)) = crate_map.get(tid) {
-            let is_proc_macro = args.windows(2).any(|w| w[0] == "--crate-type" && w[1] == "proc-macro") || args.iter().any(|a| a == "--crate-type=proc-macro");
-            if is_proc_macro {
-                eprintln!("[ridx-direct] fallback to Cargo: affected crate '{crate_name}' is a proc-macro");
-                return None;
-            }
+        if let Some((crate_name, ..)) = crate_map.get(tid).filter(|unit| libraries::is_proc_macro(&unit.1)) {
+            eprintln!("[ridx-direct] fallback to Cargo: affected crate '{crate_name}' is a proc-macro");
+            return None;
         }
     }
 
@@ -209,123 +210,48 @@ pub fn try_direct_crate_indexing(
         }
     };
 
-    // Prepare the private directory for direct build artifacts, and an incremental cache for a unit that has none of its
-    // own under `target`
-    let direct_dir = work_dir.join("target/ridx-direct");
-    let direct_deps = direct_dir.join("deps");
-    let direct_incr = direct_dir.join("incremental");
     // Kept from run to run: a unit rebuilt here before is named by the sidecars of its dependents (`--extern` into
-    // this directory), and a run after one that rebuilt a dependency failed on its missing `.rmeta` and fell back to
-    // Cargo (prod-code, issue #7). A unit rebuilt now overwrites its own.
-    fs::create_dir_all(&direct_deps).ok()?;
-    fs::create_dir_all(&direct_incr).ok()?;
-
-    // The libraries whose metadata is here, compiled by an earlier run (their sidecar records this `--out-dir`) or by
-    // this one: a unit compiled now takes them from here. A dependent left uncompiled still names Cargo's (cutoff).
-    let direct_libs: std::sync::Mutex<HashSet<String>> = std::sync::Mutex::new(
-        crate_map
-            .values()
-            .filter(|(_, args, ..)| is_lib(args) && args::recorded_out_dir(args) == Some(direct_deps.as_path()))
-            .map(|(name, args, ..)| file_stem(name, args))
-            .collect(),
-    );
-    let compiled = std::sync::atomic::AtomicUsize::new(0);
-    let printed = std::sync::Mutex::default();
-
-    let direct_lock_hash = super::feature_graph::compute_cargo_lock_hash(work_dir);
-    let target_kinds_file = variant_out_dir.join("target_kinds.json");
+    // `deps`), and a run after one that rebuilt a dependency failed on its missing `.rmeta` and fell back to Cargo
+    // (prod-code, issue #7). A unit rebuilt now overwrites its own.
+    for dir in ["deps", "incremental"] {
+        fs::create_dir_all(direct_dir.join(dir)).ok()?;
+    }
+    let lock_hash = super::feature_graph::compute_cargo_lock_hash(work_dir);
     let turn = super::low_memory::Turn::wait();
-    // Execute direct indexing on changed targets, each once its dependencies are built, several at once.
-    let compile = |target_id: &str| -> UnitOutcome {
-        let Some((crate_name, args, env_vars, _, sidecar)) = crate_map.get(target_id) else { return UnitOutcome::Failed };
-        if let Some(outcome) = kept::outcome(target_id, &crate_map, &initial_changed, &not_built_here) {
-            return outcome;
-        }
-        // Starting from an empty cache of the direct path's own, the first edit after a Cargo index recompiled every unit
-        // from nothing (prod-code, issue #7). A Cargo run after this one finds the cache updated.
-        let incr = incremental_dir(args, work_dir, &direct_incr);
-        let recompiled = direct_libs.lock().unwrap().clone();
-        let sanitized_args = messages::in_json(sanitize_compiler_args_for_direct(args, &direct_deps, incr, &recompiled));
-        if let Some(why) = libraries::gone(crate_name, &sanitized_args, work_dir).or_else(|| libraries::outdated(crate_name, args, &recompiled, deps_dir)) {
-            eprintln!("[ridx-direct] fallback to Cargo: {why}");
-            return UnitOutcome::Failed;
-        }
-        let mut cmd = Command::new(driver_bin);
-        cmd.args(&sanitized_args);
-        cmd.envs(crate::indexer::no_build::envs());
-        cmd.envs(turn.envs());
-        cmd.current_dir(work_dir);
-        cmd.env("RIDX_OUT_DIR", variant_out_dir);
-        cmd.env("RIDX_CACHE_DIR", cache_dir);
-        cmd.env("RIDX_WORKSPACE_ROOT", work_dir);
-        if let Some(ref lh) = direct_lock_hash {
-            cmd.env("RIDX_CARGO_LOCK_HASH", lh);
-        }
-        cmd.env("RUSTC_BOOTSTRAP", "1");
-        if target_kinds_file.is_file() {
-            cmd.env("RIDX_TARGET_KINDS_FILE", &target_kinds_file);
-        }
-        for (k, v) in env_vars {
-            cmd.env(k, v);
-        }
-        // What Cargo set for the unit, which the driver records again.
-        cmd.env(ridx_format::UNIT_ENV, env_vars.keys().map(String::as_str).collect::<Vec<_>>().join(","));
-        if let Some(ld) = ld_path {
-            for var in crate::indexer::cargo::library_path_vars() {
-                cmd.env(var, ld);
-            }
-        }
-        // Compared with its time after the compile, not with the clock: Linux stamps a file with a coarser clock.
-        let written = || fs::metadata(sidecar).and_then(|m| m.modified()).ok();
-        let is_waited_for = waiting.are_for(env_vars.get("CARGO_MANIFEST_DIR"), sidecar);
-        let (started, before) = (Instant::now(), written());
-        let ran = messages::run(&mut cmd, &direct_dir.join(format!("{target_id}.stderr")), &printed);
-        eprintln!("[ridx-direct] compiled {target_id} in {:.1} s", started.elapsed().as_secs_f64());
-        let why = ran.not_found.or_else(|| (ran.ok && is_waited_for).then(|| "it compiles now, and a target behind features waits for it".into()));
-        if let Some(why) = why {
-            // Its index is written, in the first case without what that library gives.
-            compiled.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            eprintln!("[ridx-direct] fallback to Cargo: '{crate_name}': {why}");
-            return UnitOutcome::Failed;
-        }
-        let outcome = if ran.ok {
-            UnitOutcome::Built
-        } else if written().is_some_and(|t| Some(t) != before) {
-            // The driver indexes a workspace crate the compiler stops on (`broken_crate`) and rewrites its sidecar
-            // with the hashes of the text it read: the edit fixing it is seen as a change and compiled here too.
-            // Cargo would stop on the same errors, after 36 to 40 s on prod-code's workspace (issue #7).
-            eprintln!("[ridx-direct] {target_id} has errors: indexed as it is, its dependents keep their last index");
-            UnitOutcome::BuiltWithErrors
-        } else {
-            eprintln!("[ridx-direct] fallback to Cargo: direct rustc execution failed for '{crate_name}'");
-            return UnitOutcome::Failed;
-        };
-        units::refresh_aliases(sidecar, aliases.get(target_id).map_or(&[], Vec::as_slice));
-        compiled.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        if outcome == UnitOutcome::Built && is_lib(args) {
-            direct_libs.lock().unwrap().insert(file_stem(crate_name, args));
-        }
-        outcome
+    let compiler = compile::Compiler {
+        units: &crate_map,
+        aliases: &aliases,
+        driver: driver_bin,
+        ld_path,
+        work_dir,
+        direct_dir: &direct_dir,
+        variant_out_dir,
+        cache_dir,
+        lock_hash: lock_hash.as_deref(),
+        waiting: &waiting,
+        turn: &turn,
+        compiled: Default::default(),
+        printed: Default::default(),
     };
-    let cutoff = cutoff::Cutoff::new(&crate_map, &initial_changed, &dependencies_of, &rdeps_of, views::Records::new(&direct_dir), work_dir);
+    let run =
+        cutoff::Run { units: &crate_map, changed: &changed_units, dependencies_of: &dependencies_of, records, work_dir, variant: variant_id, not_built_here: &not_built_here };
+    let cutoff = cutoff::Cutoff::new(run);
+    // Each affected target once its dependencies are done, several at once.
+    let ran = graph::run_in_parallel(&sorted_target_ids, &dependencies_of, graph::direct_jobs(), |unit| cutoff.visit(unit, &|unit, here| compiler.compile(unit, here)));
+    let compiled = compiler.compiled.into_inner();
+    drop(turn);
     // Units compiled before a fallback have their new hashes: a run stopped before Cargo is done would find them up to
     // date and never come back to the unit refused here (review of PR #24). The next run goes to Cargo.
     let fall_back = || {
-        if compiled.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+        if compiled > 0 {
             mark_incomplete(base_out_dir);
         }
     };
-    let ran = graph::run_in_parallel(&sorted_target_ids, &dependencies_of, graph::direct_jobs(), |t| cutoff.visit(t, &compile));
-    drop(turn);
-    let Some(left_out) = ran else {
+    if !ran {
         fall_back();
         return None;
-    };
-    if !left_out.is_empty() {
-        let mut left_out: Vec<String> = left_out.into_iter().collect();
-        left_out.sort();
-        eprintln!("[ridx-direct] not compiled, a dependency has errors: {}", left_out.join(", "));
     }
+    cutoff.finish();
 
     let Ok(stats) = WorkspaceIndex::stats_at(variant_out_dir) else {
         fall_back();
@@ -360,7 +286,7 @@ pub fn try_direct_crate_indexing(
         stats: &stats,
         dep_shards: &dep_shards,
         sysroot_cas_key: sysroot_cas_key.as_deref(),
-        cargo_lock_hash: direct_lock_hash.as_deref(),
+        cargo_lock_hash: lock_hash.as_deref(),
         crate_features: &prev_crate_features,
         // Reached only from a complete index, and every unit still has its sidecar: rebuilt, or the last one of a unit
         // with errors or left out behind one, whose next change is compiled here too.
@@ -373,7 +299,6 @@ pub fn try_direct_crate_indexing(
     }
 
     let dur = start.elapsed().as_secs_f64() * 1000.0;
-    let compiled = compiled.into_inner();
     eprintln!("  {} Direct fast-path indexing finished in {:.1} ms ({compiled} of {} affected units compiled)", "RIDX Success:".green().bold(), dur, sorted_target_ids.len());
 
     Some(PublishedVariant { base_out_dir: base_out_dir.to_path_buf(), variant_out_dir: variant_out_dir.to_path_buf(), variant_id: variant_id.to_string() })
@@ -397,5 +322,7 @@ pub(crate) fn published_variant(base_out_dir: &Path) -> Option<(String, bool)> {
     Some((m["variant_dir"].as_str().unwrap_or_default().to_string(), m["complete"].as_bool() == Some(true)))
 }
 
+#[cfg(test)]
+mod broken_tests;
 #[cfg(test)]
 mod tests;

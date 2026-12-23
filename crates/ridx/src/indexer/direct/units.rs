@@ -122,6 +122,17 @@ pub(super) fn hash_matches(now: (u64, u64), recorded: u64) -> bool {
     recorded != UNRECORDED && (now.0 == recorded || now.1 == recorded)
 }
 
+/// Whether the last compile of the unit stopped on errors, as the driver says in its sidecar `record`.
+pub(super) fn has_errors(record: &serde_json::Value) -> bool {
+    record["generation"].as_str().is_some_and(|generation| generation.ends_with("-errors"))
+}
+
+/// Whether the sidecar at `sidecar` says that its unit keeps the index of another configuration, or of a text before (see
+/// `last_good`).
+pub(super) fn is_kept(sidecar: &Path) -> bool {
+    read_record(sidecar).is_some_and(|record| crate::indexer::last_good::kept_from_elsewhere(&record))
+}
+
 /// The sidecar at `sidecar` as it is now.
 pub(super) fn read_record(sidecar: &Path) -> Option<serde_json::Value> {
     serde_json::from_slice(&fs::read(sidecar).ok()?).ok()

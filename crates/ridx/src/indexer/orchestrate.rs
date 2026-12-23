@@ -342,10 +342,8 @@ fn run(opts: IndexOptions, cache_dir: &Path) -> Result<PublishedVariant, String>
     if complete {
         super::direct::untracked::record_after_cargo(&variant_out_dir, &base_out_dir, &work_dir, &sources_before);
     }
-    // What the next edit's dependents are compared with on the fast path (prod-code, issue #7), once every crate was compiled against them.
-    if ok {
-        super::direct::cutoff::record_after_cargo(&variant_out_dir, &work_dir);
-    }
+    // What the next edit's dependents are compared with on the fast path (prod-code, issue #7).
+    super::direct::after_cargo::record(&variant_out_dir, &work_dir, check_started, ok);
     kept_files.sweep(&variant_out_dir);
 
     eprintln!("\n{} Indexed workspace in {:.2} s (active variant: {})", "Success:".green().bold(), elapsed.as_secs_f64(), variant_id.cyan().bold());

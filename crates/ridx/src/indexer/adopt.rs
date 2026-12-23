@@ -11,7 +11,7 @@
 //! How the units that a check of their own compiled beside a variant (`required_features`) join it: their shards move into
 //! it, and their records name its libraries.
 
-use super::last_good::object_of;
+use super::last_good::{keep, kept_from_elsewhere, object_of};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -136,7 +136,8 @@ fn variant_unit_externs(deps_dir: &Path) -> BTreeMap<String, BTreeMap<String, St
 }
 
 /// Moves the units of `records` into `variant_out_dir`, in place of what it has of them: the shards, and the records, which
-/// name the variant's libraries then.
+/// name the variant's libraries then. One that keeps an older index, of another variant perhaps, has it from this one: the
+/// check with its features was made here, and failed.
 pub(super) fn adopt(records: &[PathBuf], variant_out_dir: &Path) {
     if records.is_empty() {
         return;
@@ -155,6 +156,9 @@ pub(super) fn adopt(records: &[PathBuf], variant_out_dir: &Path) {
         repoint_units(&mut j, &libraries);
         link_transitive(&mut j, &unit_externs, &libraries);
         j["object_path"] = json!(shard.display().to_string());
+        if kept_from_elsewhere(&j) {
+            keep(&mut j, variant_out_dir);
+        }
         if let Ok(bytes) = serde_json::to_vec(&j) {
             let _ = super::replace_file::write_replacing(&to.join(path.file_name().unwrap_or_default()), &bytes);
         }

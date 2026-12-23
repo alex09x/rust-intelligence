@@ -59,6 +59,11 @@ pub(super) fn is_lib(args: &[String]) -> bool {
     !args.iter().any(|a| a == "--test")
 }
 
+/// Whether the unit compiled with `args` is a macro crate: its dependents need the library built, which only the builder does.
+pub(super) fn is_proc_macro(args: &[String]) -> bool {
+    args.windows(2).any(|pair| pair[0] == "--crate-type" && pair[1] == "proc-macro") || args.iter().any(|arg| arg == "--crate-type=proc-macro")
+}
+
 /// The crates the unit compiled with `args` uses (`--extern`): the name it has for each, and the file of the library. A crate
 /// of the sysroot has no file.
 pub(super) fn externs(args: &[String]) -> Vec<(&str, Option<&Path>)> {
