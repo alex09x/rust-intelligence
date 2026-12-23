@@ -214,7 +214,36 @@ pub(crate) fn receiver_before(before: &str, prefix_chars: usize) -> Option<Recei
             break;
         }
     }
+    // A struct literal's braces take the path in front of them (`One` in `One { x: 1 }`), not only the braces.
+    let start = if head[start..].starts_with('{') { struct_path_start(&head[..start]).unwrap_or(start) } else { start };
     (start < dot_byte).then_some(Receiver { start_byte: start, dot_byte })
+}
+
+/// Where the path of a struct literal starts, given the text up to the literal's `{`: `One` in `One { x: 1 }`, `tools::One`
+/// in `tools::One { x: 1 }`. Keywords that take a block (`if`, `unsafe`, …) are no path.
+fn struct_path_start(before: &str) -> Option<usize> {
+    const NOT_PATHS: [&str; 22] = [
+        "as", "async", "box", "break", "const", "continue", "do", "dyn", "else", "for", "if", "impl", "in", "let", "loop", "match", "move", "mut", "ref", "return", "static",
+        "unsafe",
+    ];
+    let head = before.trim_end();
+    let mut start = head.len();
+    loop {
+        let segment: usize = head[..start].chars().rev().take_while(|c| is_ident(*c)).map(char::len_utf8).sum();
+        if segment == 0 {
+            break;
+        }
+        start -= segment;
+        if !head[..start].ends_with("::") {
+            break;
+        }
+        start -= 2;
+    }
+    let path = &head[start..];
+    if !path.starts_with(|c: char| c.is_alphabetic() || c == '_') || (!path.contains("::") && NOT_PATHS.contains(&path)) {
+        return None;
+    }
+    Some(start)
 }
 
 /// The index of the bracket or quote opening the one closing at `close`.

@@ -190,3 +190,20 @@ fn test_receiver_scan() {
     assert_eq!(receiver_before("    .", 0), None);
     assert_eq!(receiver_before("    \"абв\".", 0), Some(Receiver { start_byte: 4, dot_byte: 12 }));
 }
+
+#[test]
+fn test_receiver_takes_a_struct_literal_with_its_path() {
+    with_snippets(true);
+    let line = "    let one = One { x: 1 }.unsafe|";
+    let items = run(line, json!([{ "label": "unsafe", "kind": 15, "detail": "unsafe {expr}" }]), None);
+    // The snippet escapes the receiver's `}`.
+    assert_eq!(accept(line, &items[0]), "    let one = unsafe { One { x: 1 \\} }");
+    let line = "    let one = tools::One { x: 1 }.dbg|";
+    let items = run(line, json!([{ "label": "dbg", "kind": 15, "detail": "dbg!(expr)" }]), None);
+    assert_eq!(accept(line, &items[0]), "    let one = dbg!(tools::One { x: 1 \\})");
+    // A parenthesized literal is its own receiver, and a keyword's block is no path.
+    let line = "    let one = (One { x: 1 }).dbg|";
+    let items = run(line, json!([{ "label": "dbg", "kind": 15, "detail": "dbg!(expr)" }]), None);
+    assert_eq!(accept(line, &items[0]), "    let one = dbg!((One { x: 1 \\}))");
+    assert_eq!(receiver_before("    unsafe { 1 }.", 0), Some(Receiver { start_byte: 11, dot_byte: 16 }));
+}
