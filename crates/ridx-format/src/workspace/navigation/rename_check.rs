@@ -232,7 +232,6 @@ impl WorkspaceIndex {
     fn scan_macro_expansion_ref_hazards(&self, def: &ResolvedDefinition<'_>, target_name: &str, def_crate: &str, check_m2: bool, check_pm_attr: bool) -> (bool, bool) {
         let global_path = self.complete_path(def.reader_idx, def.path);
         let def_canon = def.reader_idx.map_or_else(|| strip_generics(def.path).to_string(), |idx| canonicalize_symbol_path(&self.readers[idx], def.path));
-        let name_chars = target_name.chars().count() as u32;
         let source_readers: Vec<usize> = match def.reader_idx {
             Some(ri) => vec![ri],
             None => self.readers_for_crate_fast(def_crate).into_owned(),
@@ -266,7 +265,8 @@ impl WorkspaceIndex {
                     if !check_m2 || matches!(DefKind::from(r.kind), DefKind::Macro | DefKind::Use) {
                         continue;
                     }
-                    if sp.start_line() == 0 || sp.start_line() != sp.end_line() || sp.end_col().saturating_sub(sp.start_col()) != name_chars {
+                    let width = sp.end_col().saturating_sub(sp.start_col()) as usize;
+                    if sp.start_line() == 0 || sp.start_line() != sp.end_line() || !crate::raw_names::is_width_of(width, target_name) {
                         continue;
                     }
                     for r2 in reader.references_at_start(sp.file_id(), sp.start_line(), sp.start_col()) {

@@ -20,7 +20,7 @@ use super::std_import::StdImports;
 use crate::live::ModuleLevel;
 use crate::lsp::editing::public_path::{crate_path, public_path};
 use crate::lsp::navigation::type_definition_parse::on_disk;
-use ridx_format::{is_type_or_module, item_path, DefKind, Exports, LinkedCrates, WorkspaceIndex, WorkspaceSymbol};
+use ridx_format::{is_type_or_module, item_path, raw_names, DefKind, Exports, LinkedCrates, WorkspaceIndex, WorkspaceSymbol};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -30,7 +30,7 @@ pub(super) fn is_importable(ws: &WorkspaceIndex, s: &WorkspaceSymbol<'_>) -> boo
         s.kind,
         DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::TyAlias | DefKind::Fn | DefKind::Const | DefKind::Static | DefKind::Macro | DefKind::Mod
     );
-    let is_name = || !s.name.is_empty() && s.name.chars().all(|c| c.is_alphanumeric() || c == '_') && !s.name.starts_with(|c: char| c.is_ascii_digit());
+    let is_name = || raw_names::tokens(s.name).next().is_some_and(|name| name == (0..s.name.len()));
     let owner = || ws.find_definition_by_path(&item_path::full(s.path.rsplit_once("::")?.0, s.crate_name));
     let in_function =
         || s.path.contains("{closure}") || s.path.contains("{block}") || owner().is_some_and(|owner| matches!(owner.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Closure));
@@ -265,7 +265,7 @@ pub(crate) fn inline_mod_ranges(text: &str) -> Vec<(usize, usize)> {
             continue;
         }
         let rest = &text[p + 4..];
-        let name_len = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
+        let name_len = raw_names::tokens(rest).next().filter(|name| name.start == 0).map_or(0, |name| name.end);
         let after = &rest[name_len..];
         if name_len == 0 || !after.trim_start().starts_with('{') {
             continue;
@@ -295,7 +295,7 @@ mod tests {
 
     #[test]
     fn test_inline_module_ranges() {
-        let text = "use a::B;\nfn f() {}\n#[cfg(test)]\nmod tests {\n    use crate::x::Flat;\n    mod inner { fn g() {} }\n}\n// mod commented {\nmod file_mod;\n";
+        let text = "use a::B;\nfn f() {}\n#[cfg(test)]\nmod tests {\n    use crate::x::Flat;\n    mod r#inner { fn g() {} }\n}\n// mod commented {\nmod file_mod;\n";
         let ranges = inline_mod_ranges(text);
         assert_eq!(ranges.len(), 2, "{ranges:?}");
         let flat = text.find("Flat").unwrap();

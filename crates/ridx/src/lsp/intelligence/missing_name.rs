@@ -12,14 +12,15 @@
 
 use super::completion_import::{import_path, is_importable, ImportCache, PRELUDE};
 use crate::overlay::OverlayManager;
-use ridx_format::{is_type_or_module, DefKind, WorkspaceIndex};
+use ridx_format::{is_type_or_module, raw_names, DefKind, WorkspaceIndex};
 
-/// What rustc did not find, in its words (`type`, `function, tuple struct or tuple variant`), and the name of it. `None`
-/// when it looked in a module or a crate (``cannot find function `zero` in module `inner` ``), where no import helps.
+/// What rustc did not find, in its words (`type`, `function, tuple struct or tuple variant`), and the name of it as the
+/// index spells it. `None` when it looked in a module or a crate (``cannot find function `zero` in module `inner` ``),
+/// where no import helps.
 fn wanted(message: &str) -> Option<(&str, &str)> {
     let (what, rest) = message.split_once("cannot find ")?.1.split_once(" `")?;
     let (name, place) = rest.split_once('`')?;
-    place.starts_with(" in this scope").then_some((what, name))
+    place.starts_with(" in this scope").then_some((what, raw_names::of_token(name)))
 }
 
 /// Whether an item of `kind` can be what rustc looked for.
@@ -70,6 +71,10 @@ mod tests {
         assert_eq!(wanted("cannot find type `HashMap` in this scope"), Some(("type", "HashMap")));
         assert_eq!(wanted("cannot find type `HashMap` in this scope\nnot found in this scope"), Some(("type", "HashMap")));
         assert_eq!(wanted("cannot find function, tuple struct or tuple variant `Pair` in this scope"), Some(("function, tuple struct or tuple variant", "Pair")));
+        assert_eq!(
+            ["r#gen", "r#type"].map(|name| wanted(&format!("cannot find macro `{name}` in this scope")).map(|(_, name)| name.to_string())),
+            [Some("gen".into()), Some("r#type".into())]
+        );
         for elsewhere in ["cannot find function `zero` in module `inner`", "cannot find `Zero` in `inner`", "cannot find function `zero` in crate `base`", "unused variable: `a`"] {
             assert_eq!(wanted(elsewhere), None, "{elsewhere}");
         }

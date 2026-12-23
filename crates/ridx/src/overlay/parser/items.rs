@@ -11,6 +11,7 @@
 //! Item parsing methods for OverlayParser: functions, parameters, let-bindings, and named items.
 
 use super::{is_ident, skip_string_or_char_literal, OverlayParser, OverlaySymbol, Scope};
+use ridx_format::raw_names::of_token;
 use ridx_format::DefKind;
 
 impl<'a> OverlayParser<'a> {
@@ -46,7 +47,7 @@ impl<'a> OverlayParser<'a> {
 
         // Add function symbol to enclosing outer scope
         self.symbols.push(OverlaySymbol {
-            name: name.to_string(),
+            name: of_token(name).to_string(),
             kind: DefKind::Fn,
             signature,
             start_line: s_line,
@@ -100,7 +101,7 @@ impl<'a> OverlayParser<'a> {
                     let (s_line, s_col) = self.byte_to_char_line_col(abs_offset);
                     let (e_line, e_col) = self.byte_to_char_line_col(abs_offset + p_name.len());
                     self.symbols.push(OverlaySymbol {
-                        name: p_name.to_string(),
+                        name: of_token(p_name).to_string(),
                         kind: DefKind::Local,
                         signature: Some(trimmed.to_string()),
                         start_line: s_line,
@@ -125,7 +126,7 @@ impl<'a> OverlayParser<'a> {
         let (e_line, e_col) = self.byte_to_char_line_col(end);
 
         self.symbols.push(OverlaySymbol {
-            name: name.to_string(),
+            name: of_token(name).to_string(),
             kind,
             signature: None,
             start_line: s_line,
@@ -165,7 +166,7 @@ impl<'a> OverlayParser<'a> {
         let scope_start = self.let_statement_end(*pos);
 
         self.symbols.push(OverlaySymbol {
-            name: name.to_string(),
+            name: of_token(name).to_string(),
             kind: DefKind::Local,
             signature: None,
             start_line: s_line,

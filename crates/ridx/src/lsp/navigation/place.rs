@@ -95,8 +95,7 @@ fn is_ident_on_line(text: &str, line_starts: &[usize], line_1based: u32, name: &
     let Some(&start) = line_starts.get(line_idx) else { return false };
     let end = line_starts.get(line_idx + 1).map_or(text.len(), |&e| e.min(text.len()));
     let Some(line) = text.get(start..end) else { return false };
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    line.match_indices(name).any(|(i, _)| !line[..i].ends_with(is_word) && !line[i + name.len()..].starts_with(is_word))
+    ridx_format::raw_names::places(line, name).next().is_some()
 }
 
 /// Whether `name` is still on the lines a definition was mapped to.

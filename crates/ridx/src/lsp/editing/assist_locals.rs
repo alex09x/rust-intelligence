@@ -231,12 +231,8 @@ pub(crate) fn macro_may_declare(tree: &SyntaxTree<'_>, within: NodeId, at: usize
             matches!(parent, Some(K::BlockExpr | K::ExprStmt)) && tree.ancestors(mc).find(|&a| tree.kind(a) == K::BlockExpr).is_none_or(|b| tree.range(b).contains(&at));
         item_place || (statement_place && name(mc).is_none_or(|(n, bare)| !bare || !STD_STATEMENT_MACROS.contains(&n) || named_by_file(tree, n, mc) || !std_only(n)))
     });
-    // A raw name's call the parser may not make a node of (`r#declare!();`): any counts, a comparison (`r#type != 0`)
-    // being none.
-    let toks: Vec<_> = tree.tokens_of(within).iter().filter(|t| !t.is_trivia()).collect();
-    let raw_call = toks.windows(3).any(|w| w[0].kind == T::RawIdent && w[1].kind == T::Bang && matches!(w[2].kind, T::LParen | T::LBracket | T::LBrace));
     // An attribute macro's or a derive's expansion may declare anything too (review of f60136bc: an alias of `u8`).
-    by_node || raw_call || macro_attribute(tree, std_only)
+    by_node || macro_attribute(tree, std_only)
 }
 
 /// Whether the file of `tree` defines or imports a macro by the name `n`, or imports by a glob (`use types::println;`):

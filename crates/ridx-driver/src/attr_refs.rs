@@ -13,6 +13,7 @@
 //! argument alone, `$e * 2` an operator and a literal. The compiler's table of expansions names every call.
 
 use super::*;
+use ridx_format::raw_names;
 use rustc_span::hygiene::{ExpnData, ExpnKind, LocalExpnId, MacroKind};
 use rustc_span::BytePos;
 
@@ -43,7 +44,7 @@ impl HirVisitor<'_> {
         let Some((start, len)) = (if bang { bang_macro_name_in(&text) } else { macro_name_in(&text) }) else { return };
         // The name of a function-like call may be an alias (`use m as n; n!()`), as a path's is. An attribute's or a
         // derive's span may lie elsewhere, so only the macro's own name is taken there.
-        if !bang && self.tcx.opt_item_name(did).is_none_or(|n| n.as_str() != &text[start..start + len]) {
+        if !bang && self.tcx.opt_item_name(did).is_none_or(|n| !raw_names::is_token_of(&text[start..start + len], n.as_str())) {
             return;
         }
         let lo = site.lo() + BytePos(start as u32);
@@ -54,11 +55,7 @@ impl HirVisitor<'_> {
 /// Byte offset and length of the macro's name in the text of a function-like macro call
 /// (`tracing::info_span!("x")` → `info_span`, `pin! (fut)` → `pin`).
 pub(crate) fn bang_macro_name_in(text: &str) -> Option<(usize, usize)> {
-    let path = text[..text.find('!')?].trim_end();
-    let name_start = path.rfind("::").map_or(0, |p| p + 2);
-    let name = path[name_start..].strip_prefix("r#").unwrap_or(&path[name_start..]);
-    let name_start = path.len() - name.len();
-    (!name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')).then_some((name_start, name.len()))
+    last_name_of(text[..text.find('!')?].trim_end())
 }
 
 /// Byte offset and length of the macro's name in the text of an attribute or derive path
@@ -67,10 +64,14 @@ pub(crate) fn macro_name_in(text: &str) -> Option<(usize, usize)> {
     let body_start = if text.starts_with("#[") { 2 } else { 0 };
     let body = &text[body_start..];
     let end = body.find(|c: char| c == '(' || c == ']' || c == '=' || c.is_whitespace()).unwrap_or(body.len());
-    let path = &body[..end];
-    let name_start = path.rfind("::").map_or(0, |p| p + 2);
-    let name = &path[name_start..];
-    (!name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')).then_some((body_start + name_start, name.len()))
+    last_name_of(&body[..end]).map(|(start, len)| (body_start + start, len))
+}
+
+/// Byte offset and length of the last name of a path, with the `r#` it is written with, as the compiler's own places of
+/// names have it.
+fn last_name_of(path: &str) -> Option<(usize, usize)> {
+    let name = raw_names::token_at(path, path.len())?;
+    (name.start == 0 || path[..name.start].ends_with("::")).then_some((name.start, name.len()))
 }
 
 #[cfg(test)]
@@ -82,7 +83,9 @@ mod tests {
         assert_eq!(bang_macro_name_in("tracing::info_span!(\"x\")"), Some((9, 9)));
         assert_eq!(bang_macro_name_in("pin! (fut)"), Some((0, 3)));
         assert_eq!(bang_macro_name_in("snapbox::file![\"a.rs\"]"), Some((9, 4)));
-        assert_eq!(bang_macro_name_in("no_bang(x)"), None);
+        assert_eq!(bang_macro_name_in("old::r#gen!()"), Some((5, 5)));
+        assert_eq!(bang_macro_name_in("r#type!()"), Some((0, 6)));
+        assert_eq!([bang_macro_name_in("no_bang(x)"), bang_macro_name_in("a b!()"), bang_macro_name_in("$name!()")], [None; 3]);
     }
 
     #[test]
@@ -91,5 +94,6 @@ mod tests {
         assert_eq!(macro_name_in("#[tokio::test(flavor = \"multi_thread\")]"), Some((9, 4)));
         assert_eq!(macro_name_in("Deserialize"), Some((0, 11)));
         assert_eq!(macro_name_in("serde::Serialize"), Some((7, 9)));
+        assert_eq!([macro_name_in("#[old::r#gen(1)]"), macro_name_in("r#type")], [Some((7, 5)), Some((0, 6))]);
     }
 }

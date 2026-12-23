@@ -13,9 +13,9 @@
 pub use super::rename_alias_mod::{build_workspace_edit_json, detect_module_file_rename, expand_generic_param_edits, try_prepare_rename_use_as_alias, try_rename_use_as_alias};
 use super::rename_alias_mod::{extract_impl_header_owners, has_call_syntax, has_qual_in_code};
 
-use super::ident::is_ident_continue;
+use super::ident::ident_places;
 use crate::lsp::protocol::{path_to_uri, PositionConverter};
-use crate::overlay::mapping::is_byte_in_string_or_comment;
+use ridx_format::raw_names::{columns, of_token, token_at};
 use ridx_format::rename_cache::RenameWorkspaceCache;
 use ridx_format::rename_parse::{has_self_receiver, ParsedUnindexedTarget};
 use ridx_format::{is_prelude_trait, DefKind, LocationReferences, RenameRefusal, ResolvedDefinition, TargetKind, WorkspaceIndex};
@@ -26,6 +26,7 @@ fn imported_factory_returns_owner(ws: &WorkspaceIndex, cache: &RenameWorkspaceCa
     let Some(cands) = cache.factory_fns_by_return_short.get(owner_short) else {
         return false;
     };
+    let text = ut.plain_content();
     for cand in cands {
         let rc = cand.reader_crate.as_str();
         let fn_name = cand.fn_name.as_str();
@@ -38,13 +39,13 @@ fn imported_factory_returns_owner(ws: &WorkspaceIndex, cache: &RenameWorkspaceCa
         match cand.parent_short.as_deref() {
             None => {
                 let qual = has_qual_in_code(cache, ut, rc, &format!("::{fn_name}(")) || has_qual_in_code(cache, ut, rc, &format!("::{fn_name}::<"));
-                if (has_call_syntax(&ut.content, "", fn_name) && is_symbol_imported(ws, cache, ut, fn_name, rc)) || qual {
+                if (has_call_syntax(&text, "", fn_name) && is_symbol_imported(ws, cache, ut, fn_name, rc)) || qual {
                     return true;
                 }
             }
             Some(fty_short) => {
-                let assoc_call = !fty_short.is_empty() && has_call_syntax(&ut.content, &format!("{fty_short}::"), fn_name);
-                let dot_call = cand.dot_eligible && has_call_syntax(&ut.content, ".", fn_name);
+                let assoc_call = !fty_short.is_empty() && has_call_syntax(&text, &format!("{fty_short}::"), fn_name);
+                let dot_call = cand.dot_eligible && has_call_syntax(&text, ".", fn_name);
                 if !fty_short.is_empty()
                     && fty_short != owner_short
                     && ut.idents.contains(fty_short)
@@ -138,12 +139,10 @@ fn is_owner_explicit_in_ut(ws: &WorkspaceIndex, cache: &RenameWorkspaceCache, ut
 }
 
 fn has_local_competing_self_method(lines: &[&str], impl_owners: &[Option<(String, bool)>], method: &str, allow_trait_short: Option<&str>) -> bool {
-    let pat = format!("fn {method}");
     for (idx, &ln) in lines.iter().enumerate() {
         let code = ln.split("//").next().unwrap_or(ln);
-        let Some(pos) = code.find(&pat) else { continue };
-        let after = &code[pos + pat.len()..];
-        if after.starts_with(|c: char| is_ident_continue(c)) || !has_self_receiver(&code[pos..]) {
+        let Some(declared) = ident_places(code, method).find(|place| code[..place.start].ends_with("fn ")) else { continue };
+        if !has_self_receiver(&code[declared.start..]) {
             continue;
         }
         if let Some((ref own, is_tr)) = impl_owners[idx] {
@@ -157,15 +156,9 @@ fn has_local_competing_self_method(lines: &[&str], impl_owners: &[Option<(String
 
 fn has_dot_call_in_lines(lines: &[&str], target_name: &str) -> bool {
     lines.iter().any(|&ln| {
-        ln.match_indices(target_name).any(|(b, _)| {
-            let e = b + target_name.len();
-            let prev_ok = b == 0 || !is_ident_continue(ln[..b].chars().next_back().unwrap_or(' '));
-            let next_ok = e >= ln.len() || !is_ident_continue(ln[e..].chars().next().unwrap_or(' '));
-            prev_ok
-                && next_ok
-                && !is_byte_in_string_or_comment(ln, b)
-                && ln[..b].trim_end().ends_with('.')
-                && (ln[e..].trim_start().starts_with('(') || ln[e..].trim_start().starts_with("::<"))
+        ident_places(ln, target_name).any(|place| {
+            let after = ln[place.end..].trim_start();
+            ln[..place.start].trim_end().ends_with('.') && (after.starts_with('(') || after.starts_with("::<"))
         })
     })
 }
@@ -240,7 +233,6 @@ pub fn expand_unindexed_cargo_target_edits(
     if !is_ext_vis {
         return Ok(());
     }
-    let name_chars = target_name.chars().count() as u32;
     let qual_suffix = format!("::{target_name}");
 
     for &u_idx in u_indices {
@@ -260,7 +252,7 @@ pub fn expand_unindexed_cargo_target_edits(
             && ut.idents.contains(&owner_short)
             && (is_symbol_imported(ws, &cache, ut, &owner_short, &def_crate) || (def_is_trait && is_trait_in_scope(ws, &cache, ut, &owner_short, &def_crate)));
         let may_dot_call = loc_refs.target_kind == DefKind::AssocFn && def_has_self && ut.content.contains('.');
-        let may_qual_path = ut.content.contains(&qual_suffix);
+        let may_qual_path = ut.plain_content().contains(&qual_suffix);
         if !type_imported && !value_imported && !owner_in_scope && !may_dot_call && !may_qual_path && !matches!(loc_refs.target_kind, DefKind::Variant | DefKind::Macro) {
             continue;
         }
@@ -297,18 +289,12 @@ pub fn expand_unindexed_cargo_target_edits(
         for (idx, &ln_str) in lines.iter().enumerate() {
             let ln_1 = (idx + 1) as u32;
             let in_owner_impl = impl_owners[idx].as_ref().is_some_and(|(o, tr)| o == &owner_short && *tr == def_is_trait);
-            for (b_pos, _) in ln_str.match_indices(target_name) {
-                let end_b = b_pos + target_name.len();
-                let prev_ok = b_pos == 0 || !is_ident_continue(ln_str[..b_pos].chars().next_back().unwrap_or(' '));
-                let next_ok = end_b >= ln_str.len() || !is_ident_continue(ln_str[end_b..].chars().next().unwrap_or(' '));
-                if !prev_ok || !next_ok || is_byte_in_string_or_comment(ln_str, b_pos) {
-                    continue;
-                }
-                let (before, after) = (ln_str[..b_pos].trim_end(), ln_str[end_b..].trim_start());
+            for place in ident_places(ln_str, target_name) {
+                let (before, after) = (ln_str[..place.start].trim_end(), ln_str[place.end..].trim_start());
                 if loc_refs.target_kind != DefKind::Macro && after.starts_with('!') {
                     continue;
                 }
-                let prev_seg = before.strip_suffix("::").map(|p| p.rsplit(|c: char| !is_ident_continue(c)).next().unwrap_or(""));
+                let prev_seg = before.strip_suffix("::").map(|path| token_at(path, path.len()).map_or("", |token| of_token(&path[token])));
                 let matched = match loc_refs.target_kind {
                     DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::TyAlias => {
                         if let Some(seg) = prev_seg {
@@ -354,9 +340,9 @@ pub fn expand_unindexed_cargo_target_edits(
                     _ => false,
                 };
                 if matched {
-                    let col_1 = ln_str[..b_pos].chars().count() as u32 + 1;
-                    let sc = conv.char_col_to_utf16_col(ut_str, ln_1, col_1);
-                    let ec = conv.char_col_to_utf16_col(ut_str, ln_1, col_1 + name_chars);
+                    let (from, to) = columns(ln_str, &place);
+                    let sc = conv.char_col_to_utf16_col(ut_str, ln_1, from);
+                    let ec = conv.char_col_to_utf16_col(ut_str, ln_1, to);
                     let edit = json!({
                         "range": { "start": { "line": ln_1 - 1, "character": sc }, "end": { "line": ln_1 - 1, "character": ec } },
                         "newText": new_name

@@ -21,8 +21,8 @@ use rustc_middle::ty::TyCtxt;
 use rustc_span::def_id::{CrateNum, DefId};
 
 use super::{items, SysrootCollector};
+use crate::item_path::{compiler_path, text};
 use crate::map_def_kind;
-use crate::sanitize::sanitize_type_name;
 
 fn emit_missing_sysroot_def<'tcx>(
     tcx: TyCtxt<'tcx>,
@@ -37,11 +37,11 @@ fn emit_missing_sysroot_def<'tcx>(
     }
     visited.insert(did);
     let kind = tcx.def_kind(did);
-    let path = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(did)));
+    let path = compiler_path(tcx, did);
     let name = tcx.opt_item_name(did).map(|s| s.to_string()).unwrap_or_else(|| path.rsplit("::").next().unwrap_or(&path).to_string());
     let signature = match kind {
-        DefKind::Fn | DefKind::AssocFn => Some(sanitize_type_name(&tcx.fn_sig(did).skip_binder().to_string())),
-        DefKind::Field => Some(sanitize_type_name(&tcx.type_of(did).skip_binder().to_string())),
+        DefKind::Fn | DefKind::AssocFn => Some(text(tcx, tcx.fn_sig(did).skip_binder())),
+        DefKind::Field => Some(text(tcx, tcx.type_of(did).skip_binder())),
         _ => None,
     };
     let (file, start_line, start_col, end_line, end_col) = items::extract_def_span(tcx, did, sysroot_src);
@@ -119,7 +119,7 @@ pub fn is_materialized_unstable_type(tcx: TyCtxt<'_>, did: DefId) -> bool {
     if !matches!(sym.as_str(), "Global" | "Allocator") {
         return false;
     }
-    let path = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(did)));
+    let path = compiler_path(tcx, did);
     matches!(path.as_str(), "alloc::alloc::Global" | "core::alloc::Allocator" | "alloc::alloc::Allocator")
 }
 

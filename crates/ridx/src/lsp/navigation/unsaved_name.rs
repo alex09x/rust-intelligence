@@ -34,7 +34,7 @@ impl<'a> UnsavedName<'a> {
             return None;
         }
         let offset = byte_offset_from_conv_or_overlay(file, line, col, overlays, conv)?;
-        if overlays.get(file).is_some_and(|o| o.opaque.iter().any(|&(a, b)| a <= offset as usize && (offset as usize) < b)) {
+        if overlays.get(file).is_some_and(|o| o.is_opaque(offset as usize)) {
             return None;
         }
         let target = live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).name_target(ws, file, offset, Some(overlays))?;

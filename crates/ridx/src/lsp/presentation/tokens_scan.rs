@@ -15,10 +15,10 @@ use super::tokens::{
     TOKEN_TYPE_NAMESPACE, TOKEN_TYPE_STRUCT, TOKEN_TYPE_TYPE, TOKEN_TYPE_TYPE_PARAMETER, TOKEN_TYPE_VARIABLE,
 };
 use crate::overlay::DocumentOverlay;
-use ridx_format::{DefKind, IndexReader};
+use ridx_format::{raw_names, DefKind, IndexReader};
 
 pub fn resolve_use_token<D: AsRef<[u8]>>(name: &str, span_len: u32, reader: &IndexReader<D>) -> Option<(u32, u32)> {
-    if name.is_empty() || span_len != name.len() as u32 {
+    if name.is_empty() || !raw_names::is_width_of(span_len as usize, name) {
         return None;
     }
     for d in reader.definitions() {
@@ -283,12 +283,15 @@ pub(super) fn scan_code_line(line: &str, scan: &str, from: usize, line_idx: u32,
         }
         if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
             let start = i;
-            i += 1;
+            // `r#type` is one name.
+            let raw = scan[i..].starts_with("r#") && bytes.get(i + 2).is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_');
+            i += if raw { 3 } else { 1 };
             while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
             }
-            let ident = &scan[start..i];
-            if !is_rust_kw_or_prim(ident) {
+            let token = &scan[start..i];
+            let ident = if raw { &token[2..] } else { token };
+            if raw || !is_rust_kw_or_prim(ident) {
                 let after = scan[i..].trim_start();
                 // `Self::Output`, `S::Error`: a capitalized name under `Self` or a type parameter is an associated type.
                 let qualifier = scan[..start].strip_suffix("::").map(|p| p.rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next().unwrap_or(""));
@@ -303,7 +306,7 @@ pub(super) fn scan_code_line(line: &str, scan: &str, from: usize, line_idx: u32,
                     }
                 }
             }
-            prev_word = ident;
+            prev_word = token;
             prev_dot = false;
             continue;
         }
@@ -347,7 +350,7 @@ pub fn scan_source_tokens(text: &str, use_detached_symbols: bool, has_compiled_t
         // `use clap::{arg, command};` imports macros the file invokes as `arg!(…)`: type them as macros there too.
         if in_use && line.is_ascii() {
             for tok in &mut tokens[first_new..] {
-                if macro_names.contains(&line[tok.col as usize..(tok.col + tok.length) as usize]) {
+                if macro_names.contains(raw_names::of_token(&line[tok.col as usize..(tok.col + tok.length) as usize])) {
                     tok.token_type = TOKEN_TYPE_MACRO;
                     tok.token_modifiers = 0;
                 }
@@ -368,9 +371,8 @@ fn invoked_macro_names(masked: &str) -> std::collections::HashSet<&str> {
         if !(after.starts_with('(') || after.starts_with('[') || after.starts_with('{')) {
             continue;
         }
-        let start = masked[..p].trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_').len();
-        if start < p && (start == 0 || b[start - 1] != b'.') {
-            out.insert(&masked[start..p]);
+        if let Some(name) = raw_names::token_at(masked, p).filter(|name| name.start == 0 || b[name.start - 1] != b'.') {
+            out.insert(raw_names::of_token(&masked[name]));
         }
     }
     out

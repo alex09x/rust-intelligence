@@ -13,6 +13,8 @@
 //! auto-import writes.
 
 use super::action_parse::{is_ident_byte, mask_comments_and_strings};
+use ridx_format::raw_names;
+use ridx_syntax::sema_fn::norm_ident;
 use std::path::Path;
 
 /// Whether byte `p` of a module's masked text is at that module's own level: inside no braces but a macro call's
@@ -33,16 +35,23 @@ fn at_module_level(masked: &str, p: usize) -> bool {
     true
 }
 
+/// Where the masked text `masked` declares a module `m`, named as in the index: the byte of its `mod` and the one behind
+/// the name, which the source can write `r#m`.
+fn declarations<'a>(masked: &'a str, m: &'a str) -> impl Iterator<Item = (usize, usize)> + 'a {
+    raw_names::places(masked, m).filter_map(|name| {
+        let before = masked[..name.start].strip_suffix("mod ")?;
+        (!before.ends_with(|c: char| c.is_alphanumeric() || c == '_')).then_some((before.len(), name.end))
+    })
+}
+
 /// The body of the module `m` declared inline at the level of `text` (`pub mod m { … }`), between its braces.
 fn inline_module_body(text: &str, m: &str) -> Option<String> {
     let masked = mask_comments_and_strings(text);
-    let decl = format!("pub mod {m}");
-    let b = masked.as_bytes();
-    let at = masked.match_indices(&decl).map(|(p, _)| p).find(|&p| {
-        let after = &masked[p + decl.len()..];
-        (p == 0 || !is_ident_byte(b[p - 1])) && at_module_level(&masked, p) && after.trim_start().starts_with('{')
+    let (_, name_end) = declarations(&masked, m).find(|&(p, name_end)| {
+        let is_pub = masked[..p].strip_suffix("pub ").is_some_and(|before| !before.ends_with(|c: char| c.is_alphanumeric() || c == '_'));
+        is_pub && at_module_level(&masked, p) && masked[name_end..].trim_start().starts_with('{')
     })?;
-    let open = at + decl.len() + masked[at + decl.len()..].find('{')?;
+    let open = name_end + masked[name_end..].find('{')?;
     let mut depth = 0usize;
     for (i, c) in masked[open..].char_indices() {
         match c {
@@ -93,10 +102,8 @@ fn reexports_all_of(masked: &str, m: &str) -> bool {
 /// Whether `masked` declares module `m` at its own level: `pub mod m`, or, `in_crate`, also `pub(crate) mod m` and
 /// friends, and a private `mod m` when `private_ok` (a module of the crate root is seen by the whole crate).
 fn declares_mod(masked: &str, m: &str, in_crate: bool, private_ok: bool) -> bool {
-    let b = masked.as_bytes();
-    masked.match_indices("mod ").any(|(p, _)| {
-        let rest = &masked[p + 4..];
-        if (p > 0 && is_ident_byte(b[p - 1])) || !rest.starts_with(m) || rest[m.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_') || !at_module_level(masked, p) {
+    declarations(masked, m).any(|(p, _)| {
+        if !at_module_level(masked, p) {
             return false;
         }
         let line_start = masked[..p].rfind('\n').map_or(0, |i| i + 1);
@@ -131,10 +138,12 @@ fn reachable_path(root_file: &Path, full: &str, in_crate: bool) -> Option<String
             // name): the item is reached there.
             return (reexports_all_of(&masked, m) || reexports(&masked, item)).then(|| format!("{}::{item}", segs[..=k].join("::")));
         }
-        // The module's text: its body when declared inline (`pub mod shown { … }`), else its file.
+        // The module's text: its body when declared inline (`pub mod shown { … }`), else its file, which has no `r#` in
+        // its name: `mod r#type;` is in `type.rs`.
+        let file_name = norm_ident(m);
         if let Some(body) = inline_module_body(&text, m) {
             text = body;
-            dir = dir.join(m);
+            dir = dir.join(file_name);
             file_dir = dir.clone();
             continue;
         }
@@ -144,7 +153,10 @@ fn reachable_path(root_file: &Path, full: &str, in_crate: bool) -> Option<String
             let beside = f.parent().map(Path::to_path_buf).unwrap_or_default();
             (f, beside)
         });
-        let (file, sub) = named.or_else(|| [(dir.join(format!("{m}.rs")), dir.join(m)), (dir.join(m).join("mod.rs"), dir.join(m))].into_iter().find(|(f, _)| f.is_file()))?;
+        let (file, sub) = named.or_else(|| {
+            let sub = dir.join(file_name);
+            [dir.join(format!("{file_name}.rs")), sub.join("mod.rs")].into_iter().find(|file| file.is_file()).map(|file| (file, sub))
+        })?;
         text = std::fs::read_to_string(&file).ok()?;
         file_dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
         dir = sub;
@@ -155,10 +167,8 @@ fn reachable_path(root_file: &Path, full: &str, in_crate: bool) -> Option<String
 /// The file the attribute `#[path = "…"]` of the declaration `mod m;` in `text` names (`masked`: `text` with comments
 /// and strings blanked, at the same offsets).
 fn path_attribute<'a>(text: &'a str, masked: &str, m: &str) -> Option<&'a str> {
-    let needle = format!("mod {m}");
-    masked.match_indices(&needle).find_map(|(p, _)| {
-        let starts_word = p == 0 || !(masked.as_bytes()[p - 1].is_ascii_alphanumeric() || masked.as_bytes()[p - 1] == b'_');
-        if !starts_word || !masked[p + needle.len()..].trim_start().starts_with(';') {
+    declarations(masked, m).find_map(|(p, name_end)| {
+        if !masked[name_end..].trim_start().starts_with(';') {
             return None;
         }
         // The item with its attributes: from the end of the one before.
@@ -190,6 +200,25 @@ mod tests {
         assert_eq!(public_path(&root, "searcher::inline::Shown").as_deref(), Some("searcher::inline::Shown"), "an inline pub module");
         assert_eq!(public_path(&root, "searcher::inline::deep::Deeper"), None, "a private module inside an inline one");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `gen` is a keyword from edition 2024 on: a crate of that edition declares its module `r#gen`, in the file `gen.rs`.
+    #[test]
+    fn test_modules_declared_with_a_raw_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lib.rs");
+        std::fs::write(
+            &root,
+            "pub mod r#gen;\npub mod r#type {\n    pub mod r#made { pub struct Deep; }\n}\nmod r#fn;\npub use r#fn::*;\n#[path = \"other.rs\"]\npub mod r#async;\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("gen.rs"), "pub struct Made;\n").unwrap();
+        std::fs::write(dir.path().join("other.rs"), "pub mod r#gen { pub struct Far; }\n").unwrap();
+        for path in ["app::gen::Made", "app::r#type::made::Deep", "app::async::gen::Far"] {
+            assert_eq!(public_path(&root, path).as_deref(), Some(path));
+        }
+        assert_eq!(public_path(&root, "app::r#fn::Hidden").as_deref(), Some("app::Hidden"));
+        assert_eq!(public_path(&root, "app::r#match::None"), None);
     }
 
     #[test]

@@ -12,6 +12,7 @@
 //! and nothing of its modules. A module of the crate that has the crate's name is one of these items.
 
 use super::{extract_colon_qualifier, item, BeforeColons, OwnerCompletionContext, MAX_COMPLETION_ITEMS};
+use crate::lsp::intelligence::completion_spelling::starts_with;
 use crate::lsp::intelligence::syntax_pos::{classify_colon_position, is_def_allowed_in_position};
 use crate::lsp::protocol::lsp_completion_kind;
 use ridx_format::{item_path, WorkspaceIndex};
@@ -40,7 +41,7 @@ pub fn crate_root_items(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_>) -
     let mut seen = HashSet::new();
     let mut items = Vec::new();
     for (name, def) in at_root {
-        if !name.starts_with(ctx.prefix) || !is_def_allowed_in_position(def.kind, position) {
+        if !starts_with(name, ctx.prefix) || !is_def_allowed_in_position(def.kind, position) {
             continue;
         }
         let krate = def.reader_idx.and_then(|i| ws.readers().get(i)).map_or("", |r| r.crate_name());

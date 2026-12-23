@@ -11,9 +11,9 @@
 //! Cross-file caller processing for `Inline into all callers` (`refactor.inline`).
 
 use super::action_inline_callers_helpers::{FnParamInfo, SelfKind};
-use super::action_parse::{is_ident_byte, line_starts_of, mask_comments_and_strings};
+use super::action_parse::{follows_keyword, line_starts_of, mask_comments_and_strings};
 use super::action_struct_conv_helpers::to_lsp_edits;
-use ridx_format::WorkspaceIndex;
+use ridx_format::{raw_names, WorkspaceIndex};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -59,19 +59,8 @@ pub(crate) fn is_safe_for_cross_file_inline(body: &str, masked_doc: &str) -> boo
     while let Some(open_paren) = b[idx..].find('(') {
         let abs_paren = idx + open_paren;
         let pre = b[..abs_paren].trim_end();
-        let mut start = pre.len();
-        while start > 0 {
-            let prev_ch = pre.as_bytes()[start - 1];
-            if prev_ch.is_ascii_alphanumeric() || prev_ch == b'_' {
-                start -= 1;
-            } else {
-                break;
-            }
-        }
-        if start < pre.len() {
-            let fn_name = &pre[start..];
-            let before_fn = pre[..start].trim_end();
-            if !before_fn.ends_with('.') && !SAFE_PRELUDE_TYPES.contains(&fn_name) {
+        if let Some(called) = raw_names::token_at(pre, pre.len()) {
+            if !pre[..called.start].trim_end().ends_with('.') && !SAFE_PRELUDE_TYPES.contains(&&pre[called]) {
                 return false;
             }
         }
@@ -82,22 +71,12 @@ pub(crate) fn is_safe_for_cross_file_inline(body: &str, masked_doc: &str) -> boo
     while let Some(dot_pos) = b[dot_idx..].find('.') {
         let abs_dot = dot_idx + dot_pos;
         let after_dot = b[abs_dot + 1..].trim_start();
-        let mut end = 0;
-        while end < after_dot.len() {
-            let ch = after_dot.as_bytes()[end];
-            if ch.is_ascii_alphanumeric() || ch == b'_' {
-                end += 1;
-            } else {
-                break;
-            }
-        }
-        if end > 0 {
-            let method_name = &after_dot[..end];
-            let next_tail = after_dot[end..].trim_start();
-            if !next_tail.starts_with('(') {
+        let method = &after_dot[raw_names::typed_at(after_dot, 0)];
+        if !method.is_empty() {
+            if !after_dot[method.len()..].trim_start().starts_with('(') {
                 return false;
             }
-            if has_private_fn_def(method_name, masked_doc) {
+            if has_private_fn_def(raw_names::of_token(method), masked_doc) {
                 return false;
             }
         }
@@ -107,29 +86,11 @@ pub(crate) fn is_safe_for_cross_file_inline(body: &str, masked_doc: &str) -> boo
 }
 
 fn has_private_fn_def(method: &str, masked_doc: &str) -> bool {
-    let mb = masked_doc.as_bytes();
-    let pat = format!("fn {method}");
-    let pat_b = pat.as_bytes();
-    let mut idx = 0;
-    while let Some(pos) = masked_doc[idx..].find(&pat) {
-        let abs = idx + pos;
-        let prev_ok = abs == 0 || !is_ident_byte(mb[abs - 1]);
-        let after_byte = abs + pat_b.len();
-        let next_ok = after_byte < mb.len() && (mb[after_byte].is_ascii_whitespace() || mb[after_byte] == b'(' || mb[after_byte] == b'<');
-        if prev_ok && next_ok {
-            let pre = masked_doc[..abs].trim_end();
-            let mut start = pre.len();
-            while start > 0 && mb[start - 1] != b';' && mb[start - 1] != b'{' && mb[start - 1] != b'}' {
-                start -= 1;
-            }
-            let vis_span = &pre[start..];
-            if !vis_span.contains("pub") {
-                return true;
-            }
-        }
-        idx = abs + pat_b.len();
-    }
-    false
+    raw_names::places(masked_doc, method).any(|name| {
+        let head = &masked_doc[..name.start];
+        let declared = follows_keyword(masked_doc, name.start, "fn") && masked_doc[name.end..].starts_with(|c: char| c.is_ascii_whitespace() || matches!(c, '(' | '<'));
+        declared && !head[head.rfind([';', '{', '}']).map_or(0, |p| p + 1)..].contains("pub")
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

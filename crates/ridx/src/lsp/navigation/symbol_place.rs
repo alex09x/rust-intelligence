@@ -63,7 +63,7 @@ impl Asked<'_> {
         let own = |s: &WorkspaceSymbol| self.ws.workspace_root().is_some_and(|r| symbol_file(s).starts_with(r));
         match qualifier.map(|q| q.trim_start_matches("::").split("::").next().unwrap_or("")) {
             Some("crate" | "self" | "super" | "$crate") => syms.retain(own),
-            Some(krate) => syms.retain(|s| s.crate_name.replace('-', "_") == krate),
+            Some(krate) => syms.retain(|s| s.crate_name.replace('-', "_") == krate.trim_start_matches("r#")),
             None => syms.sort_by_key(|s| macro_rank(own(s), s.crate_name)),
         }
         self.of_symbol(syms.first()?, conv)

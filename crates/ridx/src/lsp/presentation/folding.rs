@@ -39,8 +39,9 @@ impl<'a> Folder<'a> {
         }
     }
 
+    /// The word that starts at `i`; `r#match` is no keyword and none.
     fn word_at(&self, i: usize) -> &'a str {
-        if i >= self.m.len() || !is_ident(self.m[i]) || (i > 0 && is_ident(self.m[i - 1])) {
+        if i >= self.m.len() || !is_ident(self.m[i]) || (i > 0 && is_ident(self.m[i - 1])) || self.m[..i].ends_with(b"r#") {
             return "";
         }
         let mut j = i;

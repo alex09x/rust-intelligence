@@ -13,7 +13,7 @@
 use super::type_definition::is_primitive_or_builtin;
 use super::type_definition_lookup::format_location;
 use crate::lsp::protocol::PositionConverter;
-use ridx_format::WorkspaceIndex;
+use ridx_format::{raw_names, WorkspaceIndex};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -184,9 +184,8 @@ pub(super) fn split_top_level_keyword<'a>(s: &'a str, kw: &str) -> Option<(&'a s
 pub(super) fn following_angle_bracket_cols(line_str: &str, col_1based: u32) -> Option<(u32, u32, &str)> {
     let chars: Vec<(usize, char)> = line_str.char_indices().collect();
     let idx = (col_1based as usize).checked_sub(1).filter(|&i| i < chars.len())?;
-    let is_id = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut end = idx;
-    while end < chars.len() && is_id(chars[end].1) {
+    while end < chars.len() && raw_names::in_token(line_str, chars[end].0) {
         end += 1;
     }
     if end + 2 < chars.len() && chars[end].1 == ':' && chars[end + 1].1 == ':' && chars[end + 2].1 == '<' {

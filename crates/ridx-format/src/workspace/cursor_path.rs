@@ -12,6 +12,7 @@
 
 use super::WorkspaceIndex;
 use crate::format::join_resolving_overlap;
+use crate::raw_names::{of_token, path_start, plain, token_at};
 use crate::reader::ResolvedDefinition;
 use std::path::Path;
 
@@ -56,11 +57,10 @@ fn extract_use_tree_prefix(lines: &[&str], line_idx: usize, p_start_byte: usize)
                     } else {
                         let before = code[..i].trim_end();
                         if let Some(before_colons) = before.strip_suffix("::") {
-                            let mut k = before_colons.len();
-                            while k > 0 && (is_ident_byte(before_colons.as_bytes()[k - 1]) || before_colons.as_bytes()[k - 1] == b':') {
-                                k -= 1;
-                            }
-                            let seg = before_colons[k..].trim_end_matches(':');
+                            let k = path_start(before, before.len());
+                            // `::old::{` starts at a crate.
+                            let k = if before[..k].ends_with("::") { k - 2 } else { k };
+                            let seg = before_colons.get(k..).unwrap_or_default().trim_end_matches(':');
                             if !seg.is_empty() {
                                 prefixes.push(seg.to_string());
                             }
@@ -251,29 +251,9 @@ impl WorkspaceIndex {
             return None;
         }
         let cidx = (col as usize).saturating_sub(1).min(chars.len() - 1);
-        let bpos = chars[cidx].0;
-        let bytes = line_str.as_bytes();
-        let pos = if bpos < bytes.len() && is_ident_byte(bytes[bpos]) {
-            bpos
-        } else if bpos > 0 && is_ident_byte(bytes[bpos - 1]) {
-            bpos - 1
-        } else {
-            return None;
-        };
-        let mut s = pos;
-        while s > 0 && is_ident_byte(bytes[s - 1]) {
-            s -= 1;
-        }
-        let mut e = pos + 1;
-        while e < bytes.len() && is_ident_byte(bytes[e]) {
-            e += 1;
-        }
-        if bytes[s].is_ascii_digit() {
-            return None;
-        }
-        let sc = line_str[..s].chars().count() as u32 + 1;
-        let ec = line_str[..e].chars().count() as u32 + 1;
-        Some((line_str[s..e].to_string(), sc, ec))
+        let token = token_at(line_str, chars[cidx].0)?;
+        let col_of = |byte: usize| line_str[..byte].chars().count() as u32 + 1;
+        Some((of_token(&line_str[token.clone()]).to_string(), col_of(token.start), col_of(token.end)))
     }
 
     pub(crate) fn resolve_cursor_path_at<'a>(&'a self, file: &str, line: u32, col: u32) -> Option<ResolvedDefinition<'a>> {
@@ -286,40 +266,10 @@ impl WorkspaceIndex {
             return None;
         }
         let cidx = (col as usize).saturating_sub(1).min(chars.len() - 1);
-        let bpos = chars[cidx].0;
-        let bytes = line_str.as_bytes();
-        let pos = if bpos < bytes.len() && is_ident_byte(bytes[bpos]) {
-            bpos
-        } else if bpos > 0 && is_ident_byte(bytes[bpos - 1]) {
-            bpos - 1
-        } else {
-            return None;
-        };
-        let mut id_start = pos;
-        while id_start > 0 && is_ident_byte(bytes[id_start - 1]) {
-            id_start -= 1;
-        }
-        let mut id_end = pos + 1;
-        while id_end < bytes.len() && is_ident_byte(bytes[id_end]) {
-            id_end += 1;
-        }
-        let ident = &line_str[id_start..id_end];
-        if ident.as_bytes()[0].is_ascii_digit() {
-            return None;
-        }
-        let mut p_start = id_start;
-        while p_start >= 2 && &line_str[p_start - 2..p_start] == "::" {
-            let seg_end = p_start - 2;
-            let mut seg_start = seg_end;
-            while seg_start > 0 && is_ident_byte(bytes[seg_start - 1]) {
-                seg_start -= 1;
-            }
-            if seg_start == seg_end {
-                break;
-            }
-            p_start = seg_start;
-        }
-        let prefix = if p_start < id_start { &line_str[p_start..id_start - 2] } else { "" };
+        let std::ops::Range { start: id_start, end: id_end } = token_at(line_str, chars[cidx].0)?;
+        let ident = of_token(&line_str[id_start..id_end]);
+        let p_start = path_start(line_str, id_start);
+        let prefix = &*plain(if p_start < id_start { &line_str[p_start..id_start - 2] } else { "" });
         let has_trailing_colons = line_str[id_end..].starts_with("::");
         let use_outer = extract_use_tree_prefix(&lines, line_idx, p_start);
         if prefix.is_empty() && !has_trailing_colons && use_outer.is_none() {
@@ -348,6 +298,7 @@ impl WorkspaceIndex {
             Some(outer) if !outer.is_empty() => format!("{outer}::{local_path}"),
             _ => local_path.to_string(),
         };
+        let full_qual = plain(&full_qual);
         // `self::` at the head of a path is the module it is written in, not what a `use fmt::{self}` of the file names.
         if full_qual == "self" {
             let module = self.enclosing_inline_mod_path(file, line, col).map(str::to_string).or_else(|| self.module_path_for_file(file))?;

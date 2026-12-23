@@ -13,7 +13,7 @@
 use super::action_generics_sub::{split_top_level_colon, split_top_level_commas, strip_leading_attrs_keep_cfg, GenKind, GenericDecl};
 use super::action_parse::{is_ident_byte, mask_comments_and_strings};
 use super::action_parse_decl::{extract_angle_generics, find_header_terminator, next_ident_token};
-use super::action_parse_items::{contains_word, skip_balanced};
+use super::action_parse_items::{contains_word, has_keyword, skip_balanced};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,7 +220,7 @@ pub fn qualify_trait_self_calls(
     if !colliding_methods.iter().any(|m| contains_word(body_masked_init, m)) {
         return Some(fn_src.to_string());
     }
-    if contains_word(body_masked_init, "impl") {
+    if has_keyword(body_masked_init, "impl") {
         return None;
     }
 

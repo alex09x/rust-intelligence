@@ -15,7 +15,9 @@
 //! `Some`) for any spot in a loop's body.
 
 use super::symbol_place::Asked;
+use crate::lsp::editing::cargo_meta::edition_year;
 use crate::overlay::OverlayManager;
+use ridx_format::raw_names::{is_name_in, of_token};
 use ridx_syntax::{parse, SyntaxKind as K, SyntaxTree, TokenKind as T};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -75,7 +77,7 @@ pub(crate) fn shorthand(text: &str, offset: usize) -> Option<(usize, String)> {
     }
     let record = tree.ancestors(field).find(|&a| matches!(tree.kind(a), K::RecordExpr | K::RecordPat))?;
     let path = tree.child(record, K::Path)?;
-    Some((type_name(&tree, path)?.start, tok.text(text).trim_start_matches("r#").to_string()))
+    Some((type_name(&tree, path)?.start, of_token(tok.text(text)).to_string()))
 }
 
 /// The token a request at byte `offset` is about: the one under it, or the name or keyword ending right at it (a caret
@@ -161,6 +163,7 @@ pub(crate) fn definition(file: &Path, text: &str, offset: usize) -> Option<Targe
         T::SelfKw if up().any(|a| tree.kind(a) == K::SelfParam) => Some(Target::Here(tok.range())),
         // `Self` is the index's (it records the type itself, in any file): see `self_type` for when it has none.
         T::Ident | T::RawIdent => ident_target(file, text, &tree, i, node),
+        T::Async | T::Await | T::Dyn if is_name_in(tok.text(text), || edition_year(file)) => None,
         k if is_keyword(k) && !matches!(k, T::SelfKw | T::SelfType | T::Crate | T::Super) => Some(Target::Nothing),
         _ => None,
     }
@@ -228,7 +231,7 @@ pub(crate) fn trait_member_declaration(
     let tree = parse(text);
     let i = token_index(&tree, offset)?;
     let node = tree.covering(tree.tokens[i].start as usize);
-    let name = tree.tokens[i].text(text).trim_start_matches("r#");
+    let name = of_token(tree.tokens[i].text(text));
     match impl_member(&tree, node, name, true)?? {
         Target::Member { anchor, member, kinds } => Asked { file, text, overlays, ws: ws? }.member_place(anchor, &member, kinds, conv),
         _ => None,
@@ -238,11 +241,11 @@ pub(crate) fn trait_member_declaration(
 /// A name the syntax resolves: a `mod foo;`'s file, a macro call's `macro_rules!`.
 fn ident_target(file: &Path, text: &str, tree: &SyntaxTree, i: usize, node: ridx_syntax::NodeId) -> Option<Target> {
     let tok = tree.tokens[i];
-    let name = tok.text(text).trim_start_matches("r#");
+    let name = of_token(tok.text(text));
     let next = tree.tokens[i + 1..].iter().find(|t| !t.is_trivia()).copied();
     // `mod foo;`: the file of the module.
     if tree.kind(node) == K::Name && tree.parent(node).is_some_and(|m| tree.kind(m) == K::Module && tree.child(m, K::ItemList).is_none()) {
-        return module_file(file, name).map(Target::File);
+        return module_file(file, name.trim_start_matches("r#")).map(Target::File);
     }
     // The name of a constant or type of `impl Trait for T`: the trait's declaration of it, as rust-analyzer goes. A
     // method is its own definition there, as in rust-analyzer: `fn drop` of `impl Drop for Example` went to
@@ -276,7 +279,7 @@ fn ident_target(file: &Path, text: &str, tree: &SyntaxTree, i: usize, node: ridx
             .filter(|&d| tree.kind(d) == K::MacroRules && tree.range(d).end <= tok.start as usize)
             .filter(|&d| tree.parent(d).is_some_and(|s| tree.range(s).contains(&(tok.start as usize)) || s == tree.root()))
             .filter_map(|d| tree.child(d, K::Name))
-            .filter(|&n| tree.text(n) == name)
+            .filter(|&n| of_token(tree.text(n)) == name)
             .map(|n| tree.range(n))
             .last();
         if let Some(r) = in_scope {
@@ -286,13 +289,9 @@ fn ident_target(file: &Path, text: &str, tree: &SyntaxTree, i: usize, node: ridx
     let use_sites = tree
         .descendants(tree.root())
         .filter(|&d| tree.kind(d) == K::Use)
-        .flat_map(|u| {
-            tree.tokens_of(u)
-                .iter()
-                .filter(|t| matches!(t.kind, T::Ident | T::RawIdent) && t.text(text).trim_start_matches("r#") == name)
-                .map(|t| t.start as usize)
-                .collect::<Vec<_>>()
-        })
+        .flat_map(|u| tree.tokens_of(u))
+        .filter(|t| matches!(t.kind, T::Ident | T::RawIdent) && of_token(t.text(text)) == name)
+        .map(|t| t.start as usize)
         .collect();
     Some(Target::Macro { name: name.to_string(), use_sites, qualifier })
 }

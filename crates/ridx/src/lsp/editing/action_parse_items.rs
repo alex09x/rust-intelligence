@@ -61,7 +61,7 @@ pub fn parse_item_with_masked(src: &str, masked: &str, starts: &[usize], cursor_
         if sp.ch == b'{' {
             let hf = find_prev_item_boundary(mb, sp.open_byte);
             let (_, hkw, _, _, _, _) = scan_outer_attrs_and_docs(src, masked, starts, hf, sp.open_byte);
-            if hkw < sp.open_byte && contains_word(&masked[hkw..sp.open_byte], "fn") {
+            if hkw < sp.open_byte && has_keyword(&masked[hkw..sp.open_byte], "fn") {
                 in_fn_body = true;
             }
         }
@@ -325,6 +325,11 @@ pub fn skip_balanced(mb: &[u8], open_idx: usize, open_ch: u8, close_ch: u8) -> O
         i += 1;
     }
     None
+}
+
+/// Whether the masked text has the keyword `word`; the name `r#return` is not the keyword `return`.
+pub fn has_keyword(masked_slice: &str, word: &str) -> bool {
+    ridx_format::raw_names::keywords(masked_slice, word).next().is_some()
 }
 
 pub fn contains_word(masked_slice: &str, word: &str) -> bool {

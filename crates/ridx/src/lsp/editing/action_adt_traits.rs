@@ -17,8 +17,8 @@ use super::action_generics_helpers::{clean_param_ident, contains_inferred_unders
 use super::action_generics_sub::{parse_generics_list, split_top_level_colon, split_top_level_commas, strip_leading_attrs_keep_cfg, GenKind};
 use super::action_parse::{byte_to_utf16_pos, is_ident_byte, mask_comments_and_strings, AdtFieldsKind, EnclosingContext, ItemKindInfo, ParsedCursorItem};
 use super::action_parse_decl::{collapse_ws, next_ident_token};
-use super::action_parse_items::{contains_word, skip_balanced};
-use ridx_format::WorkspaceIndex;
+use super::action_parse_items::{contains_word, has_keyword, skip_balanced};
+use ridx_format::{raw_names, WorkspaceIndex};
 use serde_json::{json, Value};
 
 pub fn build_single_field_from(doc_text: &str, masked_doc: &str, starts: &[usize], file_path: &str, item: &ParsedCursorItem) -> Option<(u32, u32, String)> {
@@ -117,7 +117,7 @@ pub fn build_default_from_new(doc_text: &str, masked_doc: &str, starts: &[usize]
     if !fn_gens.trim().is_empty() || !fn_where.trim().is_empty() || !params_src.trim().is_empty() {
         return None;
     }
-    if contains_word(&masked_doc[item.decl_start_byte..*bo], "async") {
+    if has_keyword(&masked_doc[item.decl_start_byte..*bo], "async") {
         return None;
     }
     let EnclosingContext::InherentImpl { generics_src, self_ty, where_src, cfg_attrs, indent, body_close_byte, .. } = &item.enclosing else {
@@ -304,14 +304,10 @@ fn phantom_value(ty: &str) -> Option<String> {
 /// Whether the field type may name the struct itself: its name bare or under `crate`/`self`/`super`, not one reached
 /// through another module or crate (`regex_automata::MatchKind` in `struct MatchKind`).
 fn names_own_type(fty_masked: &str, name: &str) -> bool {
-    let b = fty_masked.as_bytes();
-    fty_masked.match_indices(name).any(|(p, _)| {
-        if (p > 0 && is_ident_byte(b[p - 1])) || b.get(p + name.len()).is_some_and(|c| is_ident_byte(*c)) {
-            return false;
-        }
-        let path = fty_masked[..p].rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':')).next().unwrap_or("");
-        let root = path.split("::").next().unwrap_or("");
-        path.is_empty() || matches!(root, "crate" | "self" | "super" | "Self")
+    raw_names::places(fty_masked, name).any(|place| {
+        let start = raw_names::path_start(fty_masked, place.start);
+        let is_first = |root: &str| fty_masked[start..].strip_prefix(root).is_some_and(|rest| rest.starts_with("::"));
+        !fty_masked[..start].ends_with("::") && (start == place.start || ["crate", "self", "super", "Self"].into_iter().any(is_first))
     })
 }
 
@@ -326,6 +322,8 @@ mod tests {
         assert!(!names_own_type("regex_automata::MatchKind", "MatchKind"));
         assert!(!names_own_type("onepass::Config", "Config"));
         assert!(!names_own_type("MatchKinds", "MatchKind"));
+        assert!(!names_own_type("<T as Go>::Config", "Config") && !names_own_type("::krate::Config", "Config"));
+        assert!(names_own_type("Box<r#static>", "static") && !names_own_type("&'static str", "static"));
     }
 
     #[test]

@@ -256,8 +256,10 @@ impl WorkspaceIndex {
     }
 
     /// Workspace symbol search. A plain query follows rust-analyzer (see `search_workspace_symbols_like_ra`); an empty
-    /// query or a path query (`a::b`) keeps the local-first substring search.
+    /// query or a path query (`a::b`) keeps the local-first substring search. A raw name is found with and without its
+    /// `r#`.
     pub fn search_workspace_symbols<'a>(&'a self, query: &str, limit: usize) -> Vec<WorkspaceSymbol<'a>> {
+        let query = &*crate::raw_names::shown(query);
         if !query.is_empty() && !query.contains("::") {
             return self.search_workspace_symbols_like_ra(query, limit);
         }

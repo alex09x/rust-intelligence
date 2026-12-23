@@ -26,7 +26,8 @@ pub(crate) fn is_function_value_use_in_lines(lines: &[&str], name: &str, start_l
         return false;
     }
     let spelled: String = first.chars().skip(start_col.saturating_sub(1) as usize).take(end_col.saturating_sub(start_col) as usize).collect();
-    if !spelled.ends_with(name) {
+    // `r#gen` for the `gen` of the index.
+    if !spelled.ends_with(name) && !ridx_format::raw_names::is_token_of(&spelled, name) {
         return false;
     }
     let before: String = first.chars().take(start_col.saturating_sub(1) as usize).collect();

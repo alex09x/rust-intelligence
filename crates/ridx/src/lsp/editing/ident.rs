@@ -10,9 +10,12 @@
 
 //! Rust identifier validation, keyword detection, and declaration span resolution.
 
+use super::cargo_meta::edition_year;
 use crate::overlay::mapping::is_byte_in_string_or_comment;
 use crate::overlay::parser::{is_rust_ident_continue, is_rust_ident_start};
+use ridx_format::raw_names;
 use ridx_format::DefKind;
+use std::ops::Range;
 
 pub fn is_ident_start(c: char) -> bool {
     is_rust_ident_start(c)
@@ -47,60 +50,15 @@ pub fn is_valid_rust_ident(s: &str) -> bool {
     true
 }
 
+/// Whether `s` is a keyword in edition 2021: `gen` is a name there.
 pub fn is_rust_keyword(s: &str) -> bool {
-    matches!(
-        s,
-        "as" | "break"
-            | "const"
-            | "continue"
-            | "crate"
-            | "else"
-            | "enum"
-            | "extern"
-            | "false"
-            | "fn"
-            | "for"
-            | "if"
-            | "impl"
-            | "in"
-            | "let"
-            | "loop"
-            | "match"
-            | "mod"
-            | "move"
-            | "mut"
-            | "pub"
-            | "ref"
-            | "return"
-            | "self"
-            | "Self"
-            | "static"
-            | "struct"
-            | "super"
-            | "trait"
-            | "true"
-            | "type"
-            | "unsafe"
-            | "use"
-            | "where"
-            | "while"
-            | "async"
-            | "await"
-            | "dyn"
-            | "abstract"
-            | "become"
-            | "box"
-            | "do"
-            | "final"
-            | "macro"
-            | "override"
-            | "priv"
-            | "typeof"
-            | "unsized"
-            | "virtual"
-            | "yield"
-            | "try"
-    )
+    raw_names::is_keyword_in(s, 2021)
+}
+
+/// Whether `s` is a keyword in the source `file`: `async` is a name in a crate of edition 2015, `gen` in every one before
+/// 2024.
+pub fn is_keyword_of_file(s: &str, file: &str) -> bool {
+    raw_names::is_keyword_in(s, if raw_names::depends_on_edition(s) { edition_year(file.as_ref()) } else { 2021 })
 }
 
 fn declaration_keyword(target_kind: DefKind) -> &'static str {
@@ -135,39 +93,19 @@ fn find_standalone_keyword_after_pos(line: &str, kw: &str) -> Option<usize> {
     None
 }
 
-/// Locates the 1-based character column where `target_name` begins on `line`.
+/// Where `line` has the identifier `name` outside strings and comments: the bytes of each, with the `r#` it may be
+/// written with.
+pub fn ident_places<'a>(line: &'a str, name: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
+    raw_names::places(line, name).filter(|place| !is_byte_in_string_or_comment(line, place.start))
+}
+
+/// Locates the 1-based character column where `target_name` begins on `line`, at its `r#` when it has one.
 pub fn find_declaration_ident_col(line: &str, target_name: &str, target_kind: DefKind) -> Option<u32> {
-    if target_name.is_empty() {
-        return None;
-    }
-
-    let kw = declaration_keyword(target_kind);
-    let kw_after_pos = find_standalone_keyword_after_pos(line, kw);
-
-    let mut first_match = None;
-    let mut search_from = 0;
-    while let Some(rel_pos) = line[search_from..].find(target_name) {
-        let abs_pos = search_from + rel_pos;
-        let end_pos = abs_pos + target_name.len();
-
-        let prev_ok = if abs_pos == 0 { true } else { !is_ident_continue(line[..abs_pos].chars().next_back().unwrap_or(' ')) };
-        let next_ok = if end_pos >= line.len() { true } else { !is_ident_continue(line[end_pos..].chars().next().unwrap_or(' ')) };
-
-        if prev_ok && next_ok && !is_byte_in_string_or_comment(line, abs_pos) {
-            let col = line[..abs_pos].chars().count() as u32 + 1;
-            if let Some(after_kw) = kw_after_pos {
-                if abs_pos >= after_kw {
-                    return Some(col);
-                }
-            }
-            if first_match.is_none() {
-                first_match = Some(col);
-            }
-        }
-        search_from = end_pos.max(search_from + 1);
-    }
-
-    first_match
+    let after_keyword = find_standalone_keyword_after_pos(line, declaration_keyword(target_kind));
+    let mut places = ident_places(line, target_name).map(|p| p.start).peekable();
+    let first = *places.peek()?;
+    let at = places.find(|&at| after_keyword.is_some_and(|end| at >= end)).unwrap_or(first);
+    Some(line[..at].chars().count() as u32 + 1)
 }
 
 /// Locates (line_1based, col_1based) of `target_name` in multiline declaration text.
@@ -189,32 +127,14 @@ pub fn find_declaration_ident_in_lines(lines: &[&str], start_line_1based: u32, t
     fallback
 }
 
-/// Extracts identifier string at 1-based character column.
+/// Extracts identifier string at 1-based character column: from there to its end, a raw one with its `r#`.
 pub fn extract_ident_at_col(line: &str, col_1based: u32) -> Option<&str> {
-    let char_idx = col_1based.saturating_sub(1) as usize;
-    let mut byte_start = None;
-    for (current_char_idx, (b_idx, c)) in line.char_indices().enumerate() {
-        if current_char_idx == char_idx {
-            if is_ident_start(c) || is_ident_continue(c) {
-                byte_start = Some(b_idx);
-            }
-            break;
-        }
-    }
-    let start = byte_start?;
-    let mut end = start;
-    for (b_idx, c) in line[start..].char_indices() {
-        if is_ident_continue(c) {
-            end = start + b_idx + c.len_utf8();
-        } else {
-            break;
-        }
-    }
-    if end > start {
-        Some(&line[start..end])
-    } else {
-        None
-    }
+    let (start, _) = line.char_indices().nth(col_1based.saturating_sub(1) as usize)?;
+    let rest = &line[start..];
+    let raw = rest.strip_prefix("r#").is_some_and(|name| name.starts_with(is_ident_start));
+    let from = if raw { "r#".len() } else { 0 };
+    let len = from + rest[from..].find(|c| !is_ident_continue(c)).unwrap_or(rest.len() - from);
+    (len > 0).then(|| &rest[..len])
 }
 
 pub fn utf16_col_to_byte_offset(s: &str, utf16_col: usize) -> usize {

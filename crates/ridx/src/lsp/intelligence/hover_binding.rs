@@ -63,7 +63,7 @@ fn position(src: &str, offset: usize, utf16: bool) -> (u32, usize) {
 /// its own line (review of 68375e6e: a `mut` on the line above lost the layout).
 pub(crate) fn binding_hover(src: &str, line_0: u32, col: u32, ty: &str, layout_at: &dyn Fn(u32, u32) -> Option<String>) -> Option<Value> {
     let b = binding_at(src, offset_of(src, line_0, col)?)?;
-    let text = format!("{}{}{}: {}", if b.is_let { "let " } else { "" }, if b.is_mut { "mut " } else { "" }, b.name, super::hover_decl::short_type(ty));
+    let text = format!("{}{}{}: {}", if b.is_let { "let " } else { "" }, if b.is_mut { "mut " } else { "" }, b.name, ridx_format::item_path::short(ty));
     let block = format!("```rust\n{text}\n```");
     let (pat_line, pat_col) = position(src, b.pattern_start, false);
     let layout = layout_at(pat_line, pat_col as u32 + 1);

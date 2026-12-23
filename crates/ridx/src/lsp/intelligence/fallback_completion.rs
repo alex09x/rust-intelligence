@@ -11,9 +11,10 @@
 //! Streaming, low-latency fallback completion for dot- and colon-triggered queries.
 
 use super::super::protocol::lsp_completion_kind;
+use super::completion_spelling::starts_with;
 use super::owner_completion::{extract_colon_qualifier, signature_takes_receiver, BeforeColons, OwnerCompletionContext};
 use crate::overlay::DocumentOverlay;
-use ridx_format::{item_path, DefKind, WorkspaceIndex};
+use ridx_format::{item_path, raw_names, DefKind, WorkspaceIndex};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -67,8 +68,8 @@ pub fn try_fallback_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext
 
     let (target_prefix, target_suffix, target_for_needle, target_crate) = if ctx.is_dot {
         let before_dot = ctx.trimmed_before[..ctx.trimmed_before.len() - 1].trim_end();
-        let rname: String = before_dot.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<Vec<_>>().into_iter().rev().collect();
-        let rstart = before_dot.len().saturating_sub(rname.len());
+        let rstart = raw_names::typed_start(before_dot);
+        let rname = raw_names::of_token(&before_dot[rstart..]);
         let rcol = ctx.line_slice[..rstart].chars().count() as u32 + 1;
         let rend_col = ctx.line_slice[..before_dot.len()].chars().count() as u32;
         let rtype = ws
@@ -167,7 +168,7 @@ pub fn try_fallback_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext
             return true;
         }
 
-        if !ctx.prefix.is_empty() && !name.starts_with(ctx.prefix) {
+        if !starts_with(name, ctx.prefix) {
             return true;
         }
 

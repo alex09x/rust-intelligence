@@ -10,12 +10,15 @@
 
 //! Project declarative item expansions onto the invocation. Never run a proc
 //! macro or build script. Nested calls share the outer file's expansion budget.
+use super::generic::bare_path;
 use super::surface::{conditional, module_names, Surface};
 use crate::lsp::intelligence::use_tree;
-use ridx_format::WorkspaceIndex;
+use ridx_format::{raw_names, WorkspaceIndex};
 use ridx_syntax::{
     name_res::{mbe_expand::map_span_range, MacroRulesDef},
-    parse, NodeId, SyntaxKind as K, SyntaxTree,
+    parse,
+    sema_fn::norm_ident,
+    NodeId, SyntaxKind as K, SyntaxTree,
 };
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -62,7 +65,7 @@ fn exported<'a>(ws: &'a WorkspaceIndex, file: &str, path: &str) -> Option<&'a st
         }
         for m in r.macro_defs_iter().filter(|m| m.is_macro_rules() && m.is_exported() && !m.is_builtin()) {
             let d = r.definitions().get(m.def_index as usize)?;
-            if r.get_str(d.name_offset()) == name {
+            if norm_ident(r.get_str(d.name_offset())) == name {
                 if body.is_some_and(|b| b != m.body) {
                     return None;
                 }
@@ -110,7 +113,7 @@ impl Scope<'_> {
         }
         self.calls -= 1;
         let path = t.child(node, K::Path)?;
-        let name = t.text(path);
+        let name = &*bare_path(t.text(path));
         let tt = t.child(node, K::TokenTree)?;
         let text = t.text(tt);
         if !bounded(text) {
@@ -153,7 +156,7 @@ impl Scope<'_> {
         if self.budget == 0 {
             return None;
         }
-        let prefix = owner.map(|s| format!("impl {s} {{ ")).unwrap_or_default();
+        let prefix = owner.map(|s| format!("impl {} {{ ", raw_names::of_bare(s))).unwrap_or_default();
         let wrapped = if owner.is_some() { format!("{prefix}{expanded} }}") } else { expanded };
         let tree = parse(&wrapped);
         let mut generated = Surface::read(&tree, false);
@@ -177,7 +180,7 @@ impl Scope<'_> {
             // Navigate to the invocation in that case, never a synthetic offset.
             decl.span = map_span_range(&spans, start as u32, end as u32)
                 .map(|(s, e)| s as usize..e as usize)
-                .filter(|r| t.src.get(r.clone()) == Some(decl.name.as_str()))
+                .filter(|r| t.src.get(r.clone()).map(norm_ident) == Some(decl.name.as_str()))
                 .unwrap_or_else(|| t.range(path));
             out.declarations.push(decl);
         }
@@ -215,7 +218,7 @@ fn read_with(t: &SyntaxTree<'_>, uses: bool, ws: &WorkspaceIndex, file: &str, ch
     for node in t.children(t.root()).filter(|&n| t.kind(n) == K::Use && !conditional(t, n)) {
         let text = t.text(node);
         let Some((_, tree)) = text.split_once("use") else { continue };
-        for leaf in use_tree::use_leaves(tree.trim_end_matches(';')) {
+        for leaf in use_tree::bare_leaves(tree.trim_end_matches(';')) {
             if let Some(alias) = leaf.name {
                 scope.imports.entry(alias).and_modify(|p| *p = None).or_insert(Some(leaf.path));
             }
@@ -227,10 +230,10 @@ fn read_with(t: &SyntaxTree<'_>, uses: bool, ws: &WorkspaceIndex, file: &str, ch
                 let Some(name) = t.child(node, K::Name) else { continue };
                 let body = t.child(node, K::TokenTree).map(|b| t.text(b)).filter(|b| !conditional(t, node) && bounded(b));
                 if let Some(raw) = body.filter(|_| t.children(node).any(|a| t.kind(a) == K::Attr && t.tokens_of(a).iter().any(|tok| tok.text(t.src) == "macro_export"))) {
-                    result.exports.insert(t.text(name).into(), raw.into());
+                    result.exports.insert(norm_ident(t.text(name)).into(), raw.into());
                 }
                 let rule = body.and_then(MacroRulesDef::parse_body);
-                scope.definitions.insert(t.text(name).to_owned(), rule);
+                scope.definitions.insert(norm_ident(t.text(name)).to_owned(), rule);
             }
             _ => scope.expand_item(t, node, ws, file, &mut result),
         }

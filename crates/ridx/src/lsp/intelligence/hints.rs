@@ -11,8 +11,9 @@
 //! LSP inlay hints, inline values, and inline completions.
 
 use super::super::error::{LspError, LspResult};
+use crate::lsp::editing::ident::is_keyword_of_file;
 use crate::overlay::OverlayManager;
-use ridx_format::WorkspaceIndex;
+use ridx_format::{raw_names, WorkspaceIndex};
 use serde_json::{json, Value};
 
 pub fn handle_inlay_hint(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager) -> LspResult<Value> {
@@ -36,44 +37,20 @@ pub fn handle_inline_value(msg: &Value, overlay_mgr: Option<&crate::overlay::Ove
     };
 
     let mut values = Vec::new();
-    for (l, line_str) in doc_text.lines().enumerate().take(el + 1).skip(sl) {
-        let mut in_ident = false;
-        let mut start_col = 0u32;
-        let mut cur_col = 0u32;
-        let mut cur_ident = String::new();
-
-        for ch in line_str.chars() {
-            let ch_utf16_len = ch.len_utf16() as u32;
-            if ch.is_alphanumeric() || ch == '_' {
-                if !in_ident {
-                    in_ident = true;
-                    start_col = cur_col;
-                    cur_ident.clear();
-                }
-                cur_ident.push(ch);
-            } else if in_ident {
-                in_ident = false;
-                if !crate::lsp::editing::ident::is_rust_keyword(&cur_ident) && !cur_ident.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-                    values.push(json!({
-                        "range": {
-                            "start": { "line": l, "character": start_col },
-                            "end": { "line": l, "character": cur_col }
-                        },
-                        "variableName": cur_ident,
-                        "caseSensitiveLookup": true
-                    }));
-                }
-            }
-            cur_col += ch_utf16_len;
-        }
-
-        if in_ident && !crate::lsp::editing::ident::is_rust_keyword(&cur_ident) && !cur_ident.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+    for (l, line) in doc_text.lines().enumerate().take(el + 1).skip(sl) {
+        // Counted on from the name before: a generated line can be megabytes long.
+        let (mut counted, mut column) = (0, 0);
+        let mut column_of = |at: usize| {
+            column += line[counted..at].encode_utf16().count();
+            counted = at;
+            column
+        };
+        for name in raw_names::tokens(line).filter(|name| !is_keyword_of_file(&line[name.clone()], &file)) {
+            let (start, end) = (column_of(name.start), column_of(name.end));
             values.push(json!({
-                "range": {
-                    "start": { "line": l, "character": start_col },
-                    "end": { "line": l, "character": cur_col }
-                },
-                "variableName": cur_ident,
+                "range": { "start": { "line": l, "character": start }, "end": { "line": l, "character": end } },
+                // A debugger knows the variable `r#type` as `type`.
+                "variableName": line[name.clone()].trim_start_matches("r#"),
                 "caseSensitiveLookup": true
             }));
         }

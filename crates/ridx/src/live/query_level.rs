@@ -13,9 +13,10 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use ridx_format::{is_type_or_module, DefKind, WorkspaceIndex};
+use ridx_format::{is_type_or_module, raw_names, DefKind, WorkspaceIndex};
 use ridx_syntax::name_res::per_ns::{compute_vis_mod, is_descendant_or_eq};
 use ridx_syntax::name_res::{extract_visibility, BindingOrigin, FileId, GlobalDefId, ModuleId, ModuleTree};
+use ridx_syntax::sema_fn::norm_ident;
 use ridx_syntax::{SyntaxKind, SyntaxTree};
 
 use super::query_loc::map_item_kind_to_def_kind;
@@ -23,7 +24,7 @@ use super::query_name::{declared, NameTarget};
 use super::query_state::LiveEngine;
 use super::v5_db::RidxV5ItemDb;
 
-/// The names of one module that a new `use` in it has to go with.
+/// The names of one module that a new `use` in it has to go with, each without `r#`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModuleLevel {
     /// What the module declares or imports by name: types and modules, values, macros.
@@ -43,7 +44,7 @@ impl ModuleLevel {
     /// Whether the module declares or imports something called `name` where an item of the kind `kind` would have its
     /// name: a `use` of the item would be the second one (E0252, E0255). The constructor of a struct is a value.
     pub fn has(&self, name: &str, kind: DefKind) -> bool {
-        let [types, values, macros] = &self.named;
+        let ([types, values, macros], name) = (&self.named, norm_ident(name));
         match kind {
             DefKind::Macro => macros.contains(name),
             DefKind::Struct => types.contains(name) || values.contains(name),
@@ -55,7 +56,7 @@ impl ModuleLevel {
     /// Whether `name`, the name of a crate, stands for something else in the module, so that a path to the crate has to
     /// start with `::name`.
     pub fn hides_crate(&self, name: &str) -> bool {
-        self.hidden_crates.contains(name)
+        self.hidden_crates.contains(norm_ident(name))
     }
 }
 
@@ -91,7 +92,7 @@ fn declared_at(ws: &WorkspaceIndex, def: GlobalDefId) -> Option<&str> {
 pub(super) fn query_use_start(ws: &WorkspaceIndex, engine: &LiveEngine, r_idx: usize, (fid, canon): (FileId, &Path), at: u32, name: &str) -> Option<NameTarget> {
     let parsed = engine.parsed.as_ref()?;
     let (snap, mod_tree, dm) = engine.active_def_map(r_idx)?;
-    let st = parsed.tree();
+    let (st, name) = (parsed.tree(), norm_ident(name));
     let found = dm.scope(module_around(&st, mod_tree.unwrap_or(&snap.mod_tree), fid, at)?).get(name).types?;
     let wins = match found.origin {
         BindingOrigin::Explicit => true,
@@ -103,18 +104,18 @@ pub(super) fn query_use_start(ws: &WorkspaceIndex, engine: &LiveEngine, r_idx: u
 }
 
 /// The items called `name` that the file `fid` declares in other modules than the one around the byte `at`, which can see
-/// them: the path of each from the root of the crate, and its kind.
+/// them: the path of each from the root of the crate, as the index would spell it, and its kind.
 pub(super) fn query_items_beside(engine: &LiveEngine, r_idx: usize, fid: FileId, at: u32, name: &str) -> Option<Vec<(String, DefKind)>> {
     let parsed = engine.parsed.as_ref()?;
     let (snap, mod_tree, dm) = engine.active_def_map(r_idx)?;
-    let (st, mod_tree) = (parsed.tree(), mod_tree.unwrap_or(&snap.mod_tree));
+    let (st, mod_tree, name) = (parsed.tree(), mod_tree.unwrap_or(&snap.mod_tree), norm_ident(name));
     let here = module_around(&st, mod_tree, fid, at)?;
     let of_file = mod_tree.modules_for_file(fid).next()?;
     let mut items = Vec::new();
     let mut modules = vec![(of_file, st.root(), mod_tree.crate_path(of_file).to_string())];
     while let Some((module, body, path)) = modules.pop() {
         for item in st.children(body) {
-            let Some((kind, declared)) = kind_of_item(st.kind(item)).zip(st.child(item, SyntaxKind::Name).map(|n| st.text(n))) else { continue };
+            let Some((kind, declared)) = kind_of_item(st.kind(item)).zip(st.child(item, SyntaxKind::Name).map(|n| norm_ident(st.text(n)))) else { continue };
             // By the text: a module read from the index has `pub(in a::b)` for `pub(crate)`.
             let (vis, within) = extract_visibility(&st, item);
             if !is_descendant_or_eq(mod_tree, here, compute_vis_mod(mod_tree, module, vis, within).1) {
@@ -124,7 +125,7 @@ pub(super) fn query_items_beside(engine: &LiveEngine, r_idx: usize, fid: FileId,
             let compiled = dm.scope(module).get(declared);
             let is_compiled = [compiled.types, compiled.values].into_iter().flatten().any(|b| map_item_kind_to_def_kind(b.kind) == kind);
             if declared == name && module != here && is_compiled {
-                items.push((format!("{path}::{name}"), kind));
+                items.push((raw_names::of_bare(&format!("{path}::{name}")), kind));
             }
             let inner = st.child(item, SyntaxKind::ItemList).filter(|_| kind == DefKind::Mod);
             modules.extend(inner.and_then(|inner| Some((mod_tree.find_child(module, declared)?, inner, format!("{path}::{declared}")))));

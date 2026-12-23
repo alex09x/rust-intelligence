@@ -12,7 +12,7 @@
 //! on Linux). The compiler drops them, so the index holds no reference there; rust-analyzer still lists the
 //! occurrences it resolves. An occurrence of the name counts when the definition at it is the target.
 
-use ridx_format::{LocationReferences, WorkspaceIndex};
+use ridx_format::{raw_names, LocationReferences, WorkspaceIndex};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -182,27 +182,21 @@ pub(super) fn inactive_item_refs(ws: &WorkspaceIndex, refs: &LocationReferences<
     // belongs to one body.
     use ridx_format::DefKind as K;
     let assoc = matches!(refs.target_kind, K::AssocFn | K::AssocConst | K::AssocTy | K::Field | K::Local | K::TyParam | K::LifetimeParam);
-    if assoc || name.is_empty() || refs.target_file.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+    if assoc || refs.target_file.is_empty() || raw_names::token_at(name, 0) != Some(0..name.len()) {
         return Vec::new();
     }
     let target = (refs.target_resolved_path(), refs.target_line);
-    let is_id = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
     let mut out = Vec::new();
     for item in inactive_items(ws).iter() {
         let Some(file) = item.path.to_str() else { continue };
         for (k, scan) in item.masked.iter().enumerate() {
-            let b = scan.as_bytes();
-            for (at, _) in scan.match_indices(name) {
-                let end = at + name.len();
-                if (at > 0 && is_id(b[at - 1])) || (end < b.len() && is_id(b[end])) {
-                    continue;
-                }
+            for place in raw_names::places(scan, name) {
                 let line = item.first_line + k as u32;
-                let Some(orig) = item.lines.get(k).and_then(|l| l.get(..at)) else { continue };
-                let char_col = orig.chars().count() as u32 + 1;
+                let Some((before, token)) = item.lines.get(k).and_then(|l| Some((l.get(..place.start)?, l.get(place.clone())?))) else { continue };
+                let char_col = before.chars().count() as u32 + 1;
                 if ws.find_definition_at(file, line, char_col).is_some_and(|d| (d.resolved_path(), d.start_line) == target) {
-                    let col = orig.encode_utf16().count() as u32;
-                    out.push((item.path.clone(), line - 1, col, col + name.encode_utf16().count() as u32));
+                    let col = before.encode_utf16().count() as u32;
+                    out.push((item.path.clone(), line - 1, col, col + token.encode_utf16().count() as u32));
                 }
             }
         }

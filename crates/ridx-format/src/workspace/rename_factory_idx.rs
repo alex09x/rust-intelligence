@@ -13,6 +13,7 @@
 use super::rename_parse::has_self_receiver;
 use super::WorkspaceIndex;
 use crate::format::DefKind;
+use crate::raw_names::{of_token, tokens};
 use std::collections::{HashMap, HashSet};
 
 /// Compact pre-indexed function or associated function whose signature return type mentions a workspace nominal type.
@@ -28,32 +29,14 @@ pub struct FactoryFnCandidate {
     pub all_shard_assoc_return_owner: bool,
 }
 
-#[inline]
-fn is_ident_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
-}
-
 fn extract_return_nominal_idents<'a>(sig: &'a str, known_types: &HashSet<String>) -> Vec<&'a str> {
     let Some((_, ret)) = sig.split_once("->") else {
         return Vec::new();
     };
-    let bytes = ret.as_bytes();
     let mut out: Vec<&'a str> = Vec::new();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if (b.is_ascii_alphabetic() || b == b'_') && (i == 0 || bytes[i - 1] != b'\'') {
-            let start = i;
-            i += 1;
-            while i < bytes.len() && is_ident_char(bytes[i]) {
-                i += 1;
-            }
-            let tok = &ret[start..i];
-            if known_types.contains(tok) && !out.contains(&tok) {
-                out.push(tok);
-            }
-        } else {
-            i += 1;
+    for name in tokens(ret).map(|token| of_token(&ret[token])) {
+        if known_types.contains(name) && !out.contains(&name) {
+            out.push(name);
         }
     }
     out
@@ -132,4 +115,19 @@ pub fn build_factory_return_index(ws: &WorkspaceIndex, type_def_crates_by_name: 
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_the_types_a_function_returns() {
+        let known: HashSet<String> = ["r#type", "gen", "Made", "types"].map(String::from).into();
+        let returned = |signature| extract_return_nominal_idents(signature, &known);
+        assert_eq!(returned("fn(Made) -> Result<old::r#type, r#type>"), ["r#type"]);
+        assert_eq!(returned("fn() -> (&'Made u8, Vec<Made>, types)"), ["Made", "types"]);
+        assert_eq!(returned("fn() -> Option<(r#gen, r#Made)>"), ["gen", "Made"]);
+        assert!(returned("fn(Made)").is_empty() && returned("fn() -> (MadeUp, r#Type)").is_empty());
+    }
 }

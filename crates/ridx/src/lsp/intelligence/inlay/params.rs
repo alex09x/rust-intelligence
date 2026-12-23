@@ -12,7 +12,8 @@
 //! ones. Parameter names come from the callee's declaration in source (the standard library's from `rust-src`).
 
 use super::{Hint, SourceMap};
-use ridx_format::{DefKind, WorkspaceIndex};
+use ridx_format::{raw_names, DefKind, WorkspaceIndex};
+use ridx_syntax::sema_fn::norm_ident;
 use std::collections::HashMap;
 
 /// `to_index` gives the line (1-based) of the index's text for a live line, `None` for a line the edit added or changed:
@@ -39,7 +40,7 @@ pub fn parameter_hints(src: &SourceMap<'_>, ws: &WorkspaceIndex, file: &str, lin
         let open = i;
         i += 1;
         let Some((name_start, name_end, is_method)) = callee_before(m, open) else { continue };
-        let name = &m[name_start..name_end];
+        let name = raw_names::of_token(&m[name_start..name_end]);
         let Some(close) = matching_paren(b, open) else { continue };
         // Structure from the masked text, contents from the source (a string literal argument is blank in the mask).
         let args: Vec<(usize, usize)> = split_args(m, open + 1, close).into_iter().filter(|&(s, e)| !src.text[s..e].trim().is_empty()).collect();
@@ -89,8 +90,8 @@ pub fn parameter_hints(src: &SourceMap<'_>, ws: &WorkspaceIndex, file: &str, lin
     out
 }
 
-/// The callee name right before the `(` at `open` (past a turbofish), and whether it is a method call; `None` for
-/// declarations, keywords and macros. The index distinguishes constructors from uppercase functions.
+/// The callee name right before the `(` at `open` (past a turbofish), with its `r#`, and whether it is a method call;
+/// `None` for declarations, keywords and macros. The index distinguishes constructors from uppercase functions.
 fn callee_before(m: &str, open: usize) -> Option<(usize, usize, bool)> {
     let mut end = open;
     let before = m[..open].trim_end();
@@ -121,10 +122,14 @@ fn callee_before(m: &str, open: usize) -> Option<(usize, usize, bool)> {
     if name.is_empty() || name.as_bytes()[0].is_ascii_digit() {
         return None;
     }
-    if matches!(
-        name,
-        "if" | "while" | "match" | "for" | "return" | "loop" | "in" | "fn" | "let" | "move" | "as" | "impl" | "where" | "else" | "break" | "continue" | "unsafe" | "await"
-    ) {
+    let is_raw = raw_names::is_raw_at(m, start);
+    let start = if is_raw { start - 2 } else { start };
+    if !is_raw
+        && matches!(
+            name,
+            "if" | "while" | "match" | "for" | "return" | "loop" | "in" | "fn" | "let" | "move" | "as" | "impl" | "where" | "else" | "break" | "continue" | "unsafe" | "await"
+        )
+    {
         return None;
     }
     let prev = m[..start].trim_end();
@@ -218,8 +223,9 @@ fn param_names(d: &ridx_format::ResolvedDefinition<'_>) -> Option<Vec<Option<Str
     Some(fp.params.iter().map(|p| p.binding().map(str::to_string)).collect())
 }
 
-/// rust-analyzer's rules for a parameter hint not worth showing.
+/// rust-analyzer's rules for a parameter hint not worth showing. They compare names, so no name keeps its `r#`.
 fn should_hide(param: &str, arg: &str, fn_name: &str, n_params: usize) -> bool {
+    let (param, fn_name, arg) = (param.trim_start_matches("r#"), fn_name.trim_start_matches("r#"), &arg.replace("r#", ""));
     let param = param.trim_start_matches('_');
     if param.is_empty() {
         return true;
@@ -301,7 +307,7 @@ fn name_like_param(argument: &str, param: &str) -> bool {
 fn constructor_like_param(arg: &str, param: &str) -> bool {
     let a = arg.trim().trim_start_matches('&');
     let head = a.split(['(', '{', ' ']).next().unwrap_or(a);
-    let segs: Vec<&str> = head.split("::").collect();
+    let segs: Vec<&str> = head.split("::").map(norm_ident).collect();
     let ty = match segs.as_slice() {
         [.., ty, _method] if ty.chars().next().is_some_and(char::is_uppercase) => *ty,
         [.., ty] if ty.chars().next().is_some_and(char::is_uppercase) => *ty,
@@ -338,6 +344,7 @@ mod tests {
         assert!(should_hide("x", "1", "f", 1));
         assert!(should_hide("index", "5", "set_index", 1));
         assert!(should_hide("config", "Config::default()", "f", 2));
+        assert!(should_hide("config", "of::r#Config::default()", "f", 2));
         assert!(should_hide("ty", "&field.ty_of()", "f", 2));
         assert!(!should_hide("ty", "&field.kind()", "f", 2));
         assert!(!should_hide("len", "5", "f", 2));

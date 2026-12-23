@@ -27,41 +27,7 @@ pub fn full_type(ty: &str) -> Option<String> {
     }
     // A default type argument is not shown, as rustc and rust-analyzer print types: `HashSet<String>`, not
     // `HashSet<String, RandomState>` (the type a just-typed binding infers carries it).
-    Some(short_paths(ty).replace(", RandomState>", ">").replace(", Global>", ">"))
-}
-
-/// Every path in `ty` cut to its last segment, except an associated item after a qualified self type
-/// (`<Self as Serializer>::SerializeMap` keeps `::SerializeMap`).
-pub fn short_paths(ty: &str) -> String {
-    let chars: Vec<char> = ty.chars().collect();
-    let mut out = String::with_capacity(ty.len());
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if c.is_alphabetic() || c == '_' {
-            let start = i;
-            let mut last_seg_start = i;
-            let mut j = i;
-            loop {
-                while j < chars.len() && (chars[j].is_alphanumeric() || chars[j] == '_') {
-                    j += 1;
-                }
-                if j + 2 < chars.len() && chars[j] == ':' && chars[j + 1] == ':' && (chars[j + 2].is_alphabetic() || chars[j + 2] == '_') {
-                    j += 2;
-                    last_seg_start = j;
-                } else {
-                    break;
-                }
-            }
-            let keep_from = if start > 0 && chars[start - 1] == ':' { start } else { last_seg_start };
-            out.extend(&chars[keep_from..j]);
-            i = j;
-        } else {
-            out.push(c);
-            i += 1;
-        }
-    }
-    out
+    Some(ridx_format::item_path::short(ty).replace(", RandomState>", ">").replace(", Global>", ">"))
 }
 
 /// `ty` with each type argument and tuple element that starts past `max` characters replaced by `…`, and the rest

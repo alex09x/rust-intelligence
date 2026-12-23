@@ -147,7 +147,7 @@ fn test_doc_blocks_span_their_comment_lines() {
 
 #[test]
 fn test_detached_file_types_definitions_and_bindings_only() {
-    let text = "use other::Thing;\nstruct S {\n    a: u8,\n}\nfn main() {\n    let x = Thing::new();\n    let f = |y: u8| y;\n}\n";
+    let text = "use other::Thing;\nstruct S {\n    a: u8,\n}\nfn main() {\n    let x = Thing::new();\n    let f = |y: u8| y;\n    let r#type = x;\n    let r#None = y;\n}\n";
     let mut tokens = Vec::new();
     tokens_detached::detached_definition_tokens(text, &mut tokens);
     let got = spans(&tokens);
@@ -156,6 +156,8 @@ fn test_detached_file_types_definitions_and_bindings_only() {
     assert!(got.contains(&(4, 3, 4, TOKEN_TYPE_FUNCTION)), "{got:?}");
     assert!(got.contains(&(5, 8, 1, TOKEN_TYPE_VARIABLE)), "{got:?}");
     assert!(got.contains(&(6, 13, 1, TOKEN_TYPE_VARIABLE)), "closure parameter: {got:?}");
+    assert!(got.contains(&(7, 8, 6, TOKEN_TYPE_VARIABLE)), "a raw name: {got:?}");
+    assert!(got.iter().all(|t| t.0 != 8), "a constant in a pattern: {got:?}");
     assert!(got.iter().all(|t| t.0 != 0), "the unresolved import has no token: {got:?}");
     assert!(!got.iter().any(|t| t.0 == 5 && t.1 >= 12), "uses have no token: {got:?}");
 }

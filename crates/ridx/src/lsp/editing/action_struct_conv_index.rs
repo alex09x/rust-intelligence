@@ -13,7 +13,7 @@
 //! conversion is offered only when every such reference lies inside one of its edits.
 
 use super::action_struct_conv_fields::RawEdit;
-use ridx_format::WorkspaceIndex;
+use ridx_format::{raw_names, WorkspaceIndex};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
@@ -114,8 +114,7 @@ pub(crate) fn indexed_field_refs(ws: &WorkspaceIndex, file: &str, doc: &str, sta
     });
     for (idx, (&fb, refs)) in field_bytes.iter().zip(lookups).enumerate() {
         let refs = refs?;
-        let name_len = doc[fb..].find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(doc.len() - fb);
-        let name = &doc[fb..fb + name_len];
+        let name = raw_names::of_token(&doc[raw_names::typed_at(doc, fb)]);
         for r in &refs.references {
             if r.file == file {
                 sites.insert(line_col_to_byte(doc, starts, r.span.start_line(), r.span.start_col())?);
@@ -139,7 +138,8 @@ pub(crate) fn indexed_field_refs(ws: &WorkspaceIndex, file: &str, doc: &str, sta
             let at = line_col_to_byte(&of.src, &of.starts, r.span.start_line(), r.span.start_col())?;
             let src = &of.src;
             let before = src[..at].trim_end();
-            if !src[at..].starts_with(name) {
+            let end = raw_names::typed_at(src, at).end;
+            if !raw_names::is_token_of(&src[at..end], name) {
                 return None;
             }
             if !(before.ends_with('.') && !before.ends_with("..")) {
@@ -147,11 +147,11 @@ pub(crate) fn indexed_field_refs(ws: &WorkspaceIndex, file: &str, doc: &str, sta
                 of.labels.push(at);
                 continue;
             }
-            if src[at + name.len()..].trim_start().starts_with('(') || receiver_ends_in_tuple_index(&before[..before.len() - 1]) {
+            if src[end..].trim_start().starts_with('(') || receiver_ends_in_tuple_index(&before[..before.len() - 1]) {
                 return None;
             }
             if !of.accesses.iter().any(|e| e.0 == at) {
-                of.accesses.push((at, at + name.len(), idx.to_string()));
+                of.accesses.push((at, end, idx.to_string()));
             }
         }
     }
@@ -169,12 +169,10 @@ pub(crate) fn struct_ref_sites(refs: &ridx_format::LocationReferences, file: &st
         .collect()
 }
 
-/// Byte offset of the struct's name in its declaration `[decl_start, open_delim)`.
+/// Byte offset of the struct's name, with its `r#`, in its declaration `[decl_start, open_delim)`.
 pub(crate) fn struct_name_byte(masked: &str, decl_start: usize, open_delim: usize, name: &str) -> Option<usize> {
-    let b = masked.as_bytes();
-    let is_id = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-    let kw = decl_start + masked[decl_start..open_delim].find("struct")?;
-    masked[kw + 6..open_delim].match_indices(name).map(|(p, _)| kw + 6 + p).find(|&p| !is_id(b[p - 1]) && b.get(p + name.len()).is_none_or(|c| !is_id(*c)))
+    let after = decl_start + masked[decl_start..open_delim].find("struct")? + "struct".len();
+    Some(after + raw_names::places(&masked[after..open_delim], name).next()?.start)
 }
 
 pub(crate) fn skip_generic_args(s: &str) -> &str {
@@ -199,21 +197,20 @@ pub(crate) fn skip_generic_args(s: &str) -> &str {
     s
 }
 
-/// Byte offset of each field's name inside the struct body `body` (starting at `body_start`), in declaration order.
+/// Byte offset of each field's name, with its `r#`, inside the struct body `body` (starting at `body_start`), in
+/// declaration order.
 pub(crate) fn field_name_bytes(masked_body: &str, body_start: usize, names: &[&str]) -> Option<Vec<usize>> {
-    let b = masked_body.as_bytes();
-    let is_id = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
     let mut from = 0;
     let mut out = Vec::with_capacity(names.len());
     for name in names {
-        let rel = masked_body[from..].match_indices(name).map(|(p, _)| from + p).find(|&p| {
-            (p == 0 || !is_id(b[p - 1])) && b.get(p + name.len()).is_none_or(|c| !is_id(*c)) && {
-                let rest = masked_body[p + name.len()..].trim_start();
-                rest.starts_with(':') && !rest.starts_with("::")
-            }
-        })?;
-        out.push(body_start + rel);
-        from = rel + name.len();
+        let rest = &masked_body[from..];
+        let is_declared = |place: &std::ops::Range<usize>| {
+            let after = rest[place.end..].trim_start();
+            after.starts_with(':') && !after.starts_with("::")
+        };
+        let place = raw_names::places(rest, name).find(is_declared)?;
+        out.push(body_start + from + place.start);
+        from += place.end;
     }
     Some(out)
 }
@@ -239,6 +236,9 @@ mod tests {
         let body = &src[open..];
         assert_eq!(field_name_bytes(body, open, &["inner", "count"]), Some(vec![src.find("inner").unwrap(), src.find("count").unwrap()]));
         assert_eq!(field_name_bytes(body, open, &["missing"]), None);
+        let raw = "struct r#gen { gens: r#gen::T, r#gen: u8, r#type: u8 }";
+        assert_eq!(struct_name_byte(raw, 0, 13, "gen"), Some(7));
+        assert_eq!(field_name_bytes(&raw[13..], 13, &["gen", "type"]), Some(vec![raw.find("r#gen:").unwrap() + 10, raw.find("r#type").unwrap()]));
         assert_eq!(skip_generic_args("::<'a, Vec<u8>> {").trim_start(), "{");
         assert_eq!(skip_generic_args(" {"), " {");
     }

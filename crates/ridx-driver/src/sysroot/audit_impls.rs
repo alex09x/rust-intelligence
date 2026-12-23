@@ -19,10 +19,7 @@ use rustc_span::def_id::{CrateNum, DefId};
 
 use super::audit_types::{CrateCompleteness, FamilyCompleteness};
 use super::util::{is_publicly_visible, is_stable_api};
-
-pub(super) fn canon_path(tcx: TyCtxt<'_>, did: DefId) -> String {
-    rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(did)))
-}
+use crate::item_path::compiler_path;
 
 pub(super) fn family_key(cname: &str, path: &str) -> String {
     let rest = path.strip_prefix(cname).and_then(|s| s.strip_prefix("::")).unwrap_or("");
@@ -126,7 +123,7 @@ pub(super) fn audit_primitive_impls(
                 if tcx.opt_item_name(a_did).is_none_or(|s| s.as_str().starts_with("__")) {
                     continue;
                 }
-                let ap = canon_path(tcx, a_did);
+                let ap = compiler_path(tcx, a_did);
                 let fk = family_key(cname, &ap);
                 let fam = families.entry(fk.clone()).or_insert_with(|| FamilyCompleteness { family: fk, ..Default::default() });
                 cc.tcx_pub_stable_defs += 1;

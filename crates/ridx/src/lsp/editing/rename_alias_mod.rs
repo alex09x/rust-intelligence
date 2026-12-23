@@ -11,10 +11,10 @@
 //! `use ... as` alias rename, generic parameter expansion, module file rename,
 //! and LSP `WorkspaceEdit` serialization.
 
-use super::ident::{extract_ident_at_col, is_ident_continue};
+use super::ident::{extract_ident_at_col, ident_places};
 use crate::lsp::protocol::{path_to_uri, uri_to_path, PositionConverter};
-use crate::overlay::mapping::is_byte_in_string_or_comment;
 use crate::overlay::OverlayManager;
+use ridx_format::raw_names::{columns, is_token_of, keywords, of_token, token_at};
 use ridx_format::rename_cache::RenameWorkspaceCache;
 use ridx_format::rename_parse::ParsedUnindexedTarget;
 use ridx_format::{DefKind, LocationReferences, WorkspaceIndex};
@@ -22,20 +22,16 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
 
+/// The line and the column of the alias `alias_name` where a `use … as alias_name` makes it.
 fn find_use_as_alias_decl_in_lines(lines: &[&str], alias_name: &str) -> Option<(u32, u32)> {
-    let pat = format!(" as {alias_name}");
     for (idx, &line) in lines.iter().enumerate() {
         let code = line.split("//").next().unwrap_or(line);
-        if !code.contains("use ") {
-            continue;
-        }
-        if let Some(pos) = code.find(&pat) {
-            let (id_start, id_end, before_as) = (pos + 4, pos + 4 + alias_name.len(), code[..pos].trim_end());
-            let after_ok = id_end >= code.len() || !is_ident_continue(code[id_end..].chars().next().unwrap_or(' '));
-            let orig_ident = before_as.rsplit(|c: char| !is_ident_continue(c)).next().unwrap_or("");
-            if after_ok && !orig_ident.is_empty() && orig_ident != alias_name && alias_name != "_" {
-                let col_1 = line[..id_start].chars().count() as u32 + 1;
-                return Some(((idx + 1) as u32, col_1));
+        let Some(import) = keywords(code, "use").next().filter(|_| code.contains(" as ")) else { continue };
+        if let Some(alias) = ident_places(code, alias_name).find(|place| place.start > import && code[..place.start].ends_with(" as ")) {
+            let before_as = code[..alias.start - " as ".len()].trim_end();
+            let original = token_at(before_as, before_as.len()).map(|token| &before_as[token]);
+            if original.is_some_and(|name| !is_token_of(name, of_token(alias_name))) && alias_name != "_" {
+                return Some(((idx + 1) as u32, columns(line, &alias).0));
             }
         }
     }
@@ -62,7 +58,7 @@ pub fn try_prepare_rename_use_as_alias(
     };
     let cur_line = text.lines().nth(line_1based.saturating_sub(1) as usize)?;
     let (sc_1, cursor_ident) = super::rename_special::extract_full_ident_around_col(cur_line, col_1based)?;
-    if cursor_ident == "_" || !text.contains(&format!(" as {cursor_ident}")) {
+    if cursor_ident == "_" || !text.contains(" as ") {
         return None;
     }
     let lines: Vec<&str> = text.lines().collect();
@@ -103,7 +99,7 @@ pub fn try_rename_use_as_alias(
     };
     let cur_line = text.lines().nth(line_1based.saturating_sub(1) as usize)?;
     let (_, cursor_ident) = super::rename_special::extract_full_ident_around_col(cur_line, col_1based)?;
-    if cursor_ident == "_" || !text.contains(&format!(" as {cursor_ident}")) {
+    if cursor_ident == "_" || !text.contains(" as ") {
         return None;
     }
     let lines: Vec<&str> = text.lines().collect();
@@ -114,24 +110,17 @@ pub fn try_rename_use_as_alias(
 
     let mut changes_map: HashMap<String, Vec<Value>> = HashMap::new();
     let doc_uri = path_to_uri(file);
-    let name_chars = cursor_ident.chars().count() as u32;
 
     for (idx, &ln_str) in lines.iter().enumerate() {
         let ln_1 = (idx + 1) as u32;
-        for (b_pos, _) in ln_str.match_indices(cursor_ident) {
-            let end_b = b_pos + cursor_ident.len();
-            let prev_ok = b_pos == 0 || !is_ident_continue(ln_str[..b_pos].chars().next_back().unwrap_or(' '));
-            let next_ok = end_b >= ln_str.len() || !is_ident_continue(ln_str[end_b..].chars().next().unwrap_or(' '));
-            if !prev_ok || !next_ok || is_byte_in_string_or_comment(ln_str, b_pos) {
-                continue;
-            }
-            let before = ln_str[..b_pos].trim_end();
+        for place in ident_places(ln_str, cursor_ident) {
+            let before = ln_str[..place.start].trim_end();
             if before.ends_with('.') || (before.ends_with("::") && !before.ends_with("self::")) {
                 continue;
             }
-            let col_1 = ln_str[..b_pos].chars().count() as u32 + 1;
-            let sc = ov.map(|o| o.char_col_to_utf16_col(ln_1, col_1)).unwrap_or_else(|| conv.char_col_to_utf16_col(file, ln_1, col_1));
-            let ec = ov.map(|o| o.char_col_to_utf16_col(ln_1, col_1 + name_chars)).unwrap_or_else(|| conv.char_col_to_utf16_col(file, ln_1, col_1 + name_chars));
+            let (from, to) = columns(ln_str, &place);
+            let sc = ov.map(|o| o.char_col_to_utf16_col(ln_1, from)).unwrap_or_else(|| conv.char_col_to_utf16_col(file, ln_1, from));
+            let ec = ov.map(|o| o.char_col_to_utf16_col(ln_1, to)).unwrap_or_else(|| conv.char_col_to_utf16_col(file, ln_1, to));
             let edit = json!({
                 "range": { "start": { "line": ln_1 - 1, "character": sc }, "end": { "line": ln_1 - 1, "character": ec } },
                 "newText": new_name
@@ -154,9 +143,10 @@ pub fn try_rename_use_as_alias(
                 let Some(r_str) = r_path.to_str().filter(|&s| s != file) else { continue };
                 let Ok(r_text) = std::fs::read_to_string(r_str) else { continue };
                 let (r_line, r_col) = (r.span.start_line(), r.span.start_col());
-                if r_text.lines().nth(r_line.saturating_sub(1) as usize).and_then(|ln| extract_ident_at_col(ln, r_col)) == Some(cursor_ident) {
+                let written = r_text.lines().nth(r_line.saturating_sub(1) as usize).and_then(|ln| extract_ident_at_col(ln, r_col));
+                if let Some(written) = written.filter(|written| is_token_of(written, of_token(cursor_ident))) {
                     let sc = conv.char_col_to_utf16_col(r_str, r_line, r_col);
-                    let ec = conv.char_col_to_utf16_col(r_str, r_line, r_col + name_chars);
+                    let ec = conv.char_col_to_utf16_col(r_str, r_line, r_col + written.chars().count() as u32);
                     let edit = json!({
                         "range": { "start": { "line": r_line - 1, "character": sc }, "end": { "line": r_line - 1, "character": ec } },
                         "newText": new_name
@@ -199,23 +189,16 @@ pub fn expand_generic_param_edits(
     let target_name = loc_refs.target_symbol.rsplit("::").next().unwrap_or(loc_refs.target_symbol);
     let (s_idx, e_idx) = super::rename_special::find_enclosing_item_range(&lines, loc_refs.target_line.saturating_sub(1) as usize, Some(target_name));
     let doc_uri = path_to_uri(file_str);
-    let name_chars = target_name.chars().count() as u32;
     for (idx, &ln_str) in lines.iter().enumerate().take(e_idx + 1).skip(s_idx) {
         let ln_1 = (idx + 1) as u32;
-        for (b_pos, _) in ln_str.match_indices(target_name) {
-            let end_b = b_pos + target_name.len();
-            let prev_ok = b_pos == 0 || !is_ident_continue(ln_str[..b_pos].chars().next_back().unwrap_or(' '));
-            let next_ok = end_b >= ln_str.len() || !is_ident_continue(ln_str[end_b..].chars().next().unwrap_or(' '));
-            if !prev_ok || !next_ok || is_byte_in_string_or_comment(ln_str, b_pos) {
-                continue;
-            }
-            let before = ln_str[..b_pos].trim_end();
+        for place in ident_places(ln_str, target_name) {
+            let before = ln_str[..place.start].trim_end();
             if before.ends_with('.') || (before.ends_with("::") && !before.ends_with("Self::")) {
                 continue;
             }
-            let col_1 = ln_str[..b_pos].chars().count() as u32 + 1;
-            let sc = ov.map(|o| o.char_col_to_utf16_col(ln_1, col_1)).unwrap_or_else(|| conv.char_col_to_utf16_col(file_str, ln_1, col_1));
-            let ec = ov.map(|o| o.char_col_to_utf16_col(ln_1, col_1 + name_chars)).unwrap_or_else(|| conv.char_col_to_utf16_col(file_str, ln_1, col_1 + name_chars));
+            let (from, to) = columns(ln_str, &place);
+            let sc = ov.map(|o| o.char_col_to_utf16_col(ln_1, from)).unwrap_or_else(|| conv.char_col_to_utf16_col(file_str, ln_1, from));
+            let ec = ov.map(|o| o.char_col_to_utf16_col(ln_1, to)).unwrap_or_else(|| conv.char_col_to_utf16_col(file_str, ln_1, to));
             let edit = json!({
                 "range": { "start": { "line": ln_1 - 1, "character": sc }, "end": { "line": ln_1 - 1, "character": ec } },
                 "newText": new_name
@@ -232,14 +215,14 @@ pub fn expand_generic_param_edits(
 /// (old, new) URIs in the order to apply them: its file `target_name.rs` and, beside it, the directory `target_name/`
 /// holding its submodules; or the directory alone for a `target_name/mod.rs`. As rust-analyzer moves them: moving the
 /// file alone left `foo/inner.rs` where `mod inner;` of the renamed `bar.rs` no longer looks (issue #40). A name taken
-/// on disk refuses the rename rather than overwrite it or move half of the module.
+/// on disk refuses the rename rather than overwrite it or move half of the module. The file of `mod r#type;` is `type.rs`.
 pub fn detect_module_file_rename(decl_file: &str, decl_lines: &[&str], decl_line_1based: u32, target_name: &str, new_name: &str) -> Result<Vec<(String, String)>, String> {
     let idx = decl_line_1based.saturating_sub(1) as usize;
     let Some(line) = decl_lines.get(idx) else { return Ok(Vec::new()) };
-    let code = line.split("//").next().unwrap_or(line).trim();
-    if !code.ends_with(';') || !code.contains(&format!("mod {target_name};")) {
-        return Ok(Vec::new());
-    }
+    let code = line.split("//").next().unwrap_or(line);
+    let declared = ident_places(code, target_name).find(|place| code[..place.start].trim_end().ends_with("mod") && code[place.end..].trim_start().starts_with(';'));
+    let Some(declared) = declared.filter(|_| code.trim_end().ends_with(';')) else { return Ok(Vec::new()) };
+    let [target_name, new_name] = [target_name, new_name].map(|name| name.strip_prefix("r#").unwrap_or(name));
     // The module's own `#[path]` keeps its file where it is: on its line, or on the attribute lines right above it (not
     // an inline module's further up: ocr review of 32e0e526).
     let own_attrs = decl_lines[..idx]
@@ -265,7 +248,7 @@ pub fn detect_module_file_rename(decl_file: &str, decl_lines: &[&str], decl_line
         None => auto_target_root(decl_p).unwrap_or(matches!(stem, "lib" | "main")),
     };
     let mut dir = if crate_root || stem == "mod" { parent.to_path_buf() } else { parent.join(stem) };
-    let Some(inline) = enclosing_inline_modules(decl_lines, idx, target_name) else {
+    let Some(inline) = enclosing_inline_modules(decl_lines, idx, declared.start) else {
         // A text-only rename would leave the file where the new name is not looked for (ocr review of 32e0e526).
         return Err(format!("Cannot rename module `{target_name}`: an inline module around it has a `#[path]`, so where its file lies is not known"));
     };
@@ -293,13 +276,12 @@ pub fn detect_module_file_rename(decl_file: &str, decl_lines: &[&str], decl_line
     Ok(moves.into_iter().map(|(old, new)| (uri(old), uri(new))).collect())
 }
 
-/// The inline modules (`mod outer { … }`) around line `idx` of `lines`, outermost first; `None` when one of them has a
-/// `#[path]`, which puts its submodules elsewhere.
-fn enclosing_inline_modules(lines: &[&str], idx: usize, target_name: &str) -> Option<Vec<String>> {
+/// The inline modules (`mod outer { … }`) around the declaration at byte `in_line` of line `idx` of `lines`, outermost
+/// first; `None` when one of them has a `#[path]`, which puts its submodules elsewhere. At the declaration itself:
+/// `mod outer { mod foo;` has the line start outside `outer` (ocr review of 32e0e526).
+fn enclosing_inline_modules(lines: &[&str], idx: usize, in_line: usize) -> Option<Vec<String>> {
     use ridx_syntax::SyntaxKind as K;
     let text = lines.join("\n");
-    // At the declaration itself: `mod outer { mod foo;` has the line start outside `outer` (ocr review of 32e0e526).
-    let in_line = lines[idx].find(&format!("mod {target_name};")).unwrap_or(lines[idx].len() - lines[idx].trim_start().len());
     let at = lines[..idx].iter().map(|l| l.len() + 1).sum::<usize>() + in_line;
     let tree = ridx_syntax::parse(&text);
     let mut out = Vec::new();
@@ -376,7 +358,7 @@ pub(super) fn extract_impl_header_owners(lines: &[&str]) -> Vec<Option<(String, 
                 None => (head.trim(), false),
             };
             let clean = raw_owner.split('<').next().unwrap_or(raw_owner).trim().trim_start_matches('&').trim_start_matches("mut ").trim();
-            let short = clean.rsplit("::").next().unwrap_or(clean).trim();
+            let short = of_token(clean.rsplit("::").next().unwrap_or(clean).trim());
             if !short.is_empty() {
                 pending = Some((short.to_string(), is_tr));
             }
@@ -404,12 +386,13 @@ pub(super) fn has_call_syntax(text: &str, prefix: &str, fn_name: &str) -> bool {
 }
 
 pub(super) fn has_qual_in_code(cache: &RenameWorkspaceCache, ut: &ParsedUnindexedTarget, target_crate: &str, needle: &str) -> bool {
-    if !ut.content.contains(needle) {
+    let text = ut.plain_content();
+    if !text.contains(needle) {
         return false;
     }
     ut.dep_crates.iter().filter(|dc| cache.cargo_targets.crate_can_reexport(dc, target_crate)).any(|dc| {
         let pfx = format!("{dc}::");
-        ut.content.lines().map(str::trim_start).any(|t| !t.starts_with("use ") && !t.starts_with("pub use ") && t.contains(&pfx) && t.contains(needle))
+        text.lines().map(str::trim_start).any(|t| !t.starts_with("use ") && !t.starts_with("pub use ") && t.contains(&pfx) && t.contains(needle))
     })
 }
 

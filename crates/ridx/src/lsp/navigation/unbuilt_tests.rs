@@ -43,7 +43,8 @@ fn workspace(root: &Path, home: &Path) -> Vec<Unbuilt> {
     write(&registry.join("ringfire-0.2.0/src/async_ring.rs"), RING);
     let checkout = home.join("git/checkouts/ipc-api-5720/1a2b3c4");
     write(&checkout.join("Cargo.toml"), "[package]\nname = \"ipc-api\"\nversion = \"0.4.0\"\n");
-    write(&checkout.join("src/lib.rs"), "pub mod private;\npub mod market;\npub use ringfire;\n");
+    write(&checkout.join("src/lib.rs"), "pub mod private;\npub mod market;\npub use ringfire;\npub mod r#type;\n");
+    write(&checkout.join("src/type.rs"), "pub fn gen() {}\npub struct Kind;\nimpl Kind {\n    pub fn r#match(&self) {}\n    pub fn gen() {}\n}\n");
     write(&checkout.join("src/private.rs"), "pub struct Slot { pub asset_id: u32 }\n");
     write(&checkout.join("src/market.rs"), "pub struct MarketEvent { pub asset_id: u32 }\n");
     read_unbuilt(root, home)
@@ -102,6 +103,13 @@ fn test_a_name_from_a_crate_that_does_not_build_here_is_found_in_its_sources() {
     let text = "use ipc_api::private;\nfn f(event: &u8) -> u32 { event.asset_id }\n";
     let both = answer_for(&crates, &lib, text, 1, text.lines().nth(1).unwrap().find("asset_id").unwrap() as u32 + 2);
     assert_eq!(both.and_then(|v| v.as_array().map(Vec::len)), Some(2), "neither named: both");
+
+    // Names written with `r#`: `r#gen` is called `gen` there, a keyword of every edition has its `r#` in both places.
+    let text = "fn f(x: ipc_api::r#type::r#Kind) { ipc_api::r#type::r#gen(); x.r#match(); r#Kind::r#gen(); }\n";
+    let named = |name: &str, nth: usize| target(answer_for(&crates, &lib, text, 0, text.match_indices(name).nth(nth).unwrap().0 as u32 + 2));
+    let found = |line: u64| Some(("type.rs".to_string(), line));
+    assert_eq!([named("r#Kind", 0), named("r#gen", 0), named("r#match", 0), named("r#gen", 1)], [found(1), found(0), found(3), found(4)]);
+    assert_eq!(named("r#type", 1), Some(("lib.rs".to_string(), 3)), "the module at the top of the crate");
 }
 
 #[test]
@@ -110,6 +118,7 @@ fn test_the_type_an_item_is_a_member_of() {
     assert_eq!(member_of("impl<T> AsyncRingConsumer<T>"), "AsyncRingConsumer");
     assert_eq!(member_of("impl<T: Clone> fmt::Display for ring::Ring<T>"), "Ring");
     assert_eq!(member_of("MarketEvent"), "MarketEvent");
+    assert_eq!(member_of("impl old::r#type::Go for old::r#type<u8>"), "r#type");
 }
 
 #[test]

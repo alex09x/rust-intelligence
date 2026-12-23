@@ -13,13 +13,16 @@
 use super::*;
 use crate::lsp::intelligence::use_tree;
 use crate::overlay::DocumentOverlay;
-use ridx_syntax::{parse, SyntaxKind as K, TokenKind};
+use ridx_syntax::{parse, sema_fn::norm_ident, SyntaxKind as K, TokenKind};
 
+/// Every name of this view is without `r#`, as the files of the modules are: a crate of edition 2021 may write `gen` for
+/// what one of 2024 has to call `r#gen`.
 #[derive(Clone)]
 pub(super) struct Item {
     pub name: String,
     pub kind: DefKind,
     pub start: usize,
+    pub end: usize,
     pub position: (u32, u32),
     pub signature: String,
 }
@@ -57,7 +60,7 @@ fn declarations_in(text: &str, tree: &ridx_syntax::SyntaxTree<'_>) -> (Vec<Item>
     let mut modules = Vec::new();
     for node in tree.children(tree.root()) {
         let Some(name) = tree.child(node, K::Name) else { continue };
-        let spelling = tree.text(name).to_owned();
+        let spelling = norm_ident(tree.text(name)).to_owned();
         if tree.children(node).any(|n| tree.kind(n) == K::Attr && ["cfg", "path"].iter().any(|attr| tree.text(n).contains(attr))) {
             continue;
         }
@@ -72,10 +75,10 @@ fn declarations_in(text: &str, tree: &ridx_syntax::SyntaxTree<'_>) -> (Vec<Item>
             _ => continue,
         };
         let signature = tree.text(node).split('{').next().unwrap_or_default().trim().to_owned();
-        let start = tree.range(name).start;
+        let std::ops::Range { start, end } = tree.range(name);
         let line = lines.partition_point(|&at| at <= start);
         let position = (line as u32, text[lines[line - 1]..start].chars().count() as u32 + 1);
-        items.push(Item { name: spelling, kind, start, position, signature });
+        items.push(Item { name: spelling, kind, start, end, position, signature });
     }
     (items, modules)
 }
@@ -151,7 +154,7 @@ impl Source {
             .collect();
         let removed = difference(&previous, &items);
         let added = difference(&items, &previous);
-        let imports: Vec<_> = use_tree::level_uses(&text, (0, text.len())).into_iter().flat_map(|(_, s)| use_tree::use_leaves(&s)).collect();
+        let imports: Vec<_> = use_tree::level_uses(&text, (0, text.len())).into_iter().flat_map(|(_, s)| use_tree::bare_leaves(&s)).collect();
         own_names.extend(imports.iter().filter(|l| l.name.as_deref() != Some(l.path.trim_start_matches("::"))).filter_map(|l| l.name.clone()));
         let krate = crate_name(ws, file, &base).unwrap_or_default();
         let externs = ws.extern_crate_names_for_file(path).unwrap_or_default().into_iter().map(str::to_owned).collect();
@@ -194,18 +197,18 @@ impl Source {
         if self.base == dest.base {
             return self.local_module(prefix).is_some_and(|p| p == dest.module);
         }
-        let mut parts = prefix.strip_prefix("::").unwrap_or(prefix).split("::");
+        let mut parts = prefix.strip_prefix("::").unwrap_or(prefix).split("::").map(norm_ident);
         !krate.is_empty() && self.may_start_at_a_crate(prefix) && parts.next() == Some(krate) && parts.eq(dest.module.iter().map(String::as_str))
     }
 
     /// Whether the crate is meant by a name of a crate at the start of `path`: `::config` always is one, `config` only
     /// where the file has nothing else of this name.
     pub(super) fn may_start_at_a_crate(&self, path: &str) -> bool {
-        !path.split("::").next().is_some_and(|first| self.own_names.contains(first))
+        !path.split("::").next().is_some_and(|first| self.own_names.contains(norm_ident(first)))
     }
 
     pub(super) fn local_module(&self, prefix: &str) -> Option<Vec<String>> {
-        let mut parts = prefix.split("::");
+        let mut parts = prefix.split("::").map(norm_ident);
         let mut path = match parts.next()? {
             "crate" => Vec::new(),
             "self" => self.module.clone(),
@@ -267,7 +270,7 @@ impl Source {
         let tree = parse(text);
         let mut hits = vec![];
         for tok in &tree.tokens {
-            if !matches!(tok.kind, TokenKind::Ident | TokenKind::RawIdent) || tok.text(text) != item.name {
+            if !matches!(tok.kind, TokenKind::Ident | TokenKind::RawIdent) || norm_ident(tok.text(text)) != item.name {
                 continue;
             }
             let start = tok.start as usize;
@@ -305,9 +308,9 @@ impl Source {
                     if !ancestors().any(|n| matches!(tree.kind(n), K::Path | K::PathType | K::PathExpr | K::PathSegment)) {
                         continue;
                     }
-                    if ancestors()
-                        .any(|n| tree.child(n, K::GenericParamList).is_some_and(|g| tree.children(g).any(|p| tree.child(p, K::Name).is_some_and(|k| tree.text(k) == item.name))))
-                    {
+                    if ancestors().any(|n| {
+                        tree.child(n, K::GenericParamList).is_some_and(|g| tree.children(g).any(|p| tree.child(p, K::Name).is_some_and(|k| norm_ident(tree.text(k)) == item.name)))
+                    }) {
                         continue;
                     }
                 }

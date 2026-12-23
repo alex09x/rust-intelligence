@@ -186,9 +186,11 @@ impl<B: AsRef<[u8]>> IndexReader<B> {
         FieldIter::new(self.ty_arena(), &all[start..end])
     }
 
-    /// Looks up a specific field `name` (or positional `"0"`, `"1"`) on `owner_def_index`.
+    /// Looks up a specific field `name` (or positional `"0"`, `"1"`) on `owner_def_index`; the field `r#type` is `type` in
+    /// this table.
     #[inline]
     pub fn find_field(&self, owner_def_index: u32, name: &str) -> Option<FieldView<'_>> {
+        let name = name.strip_prefix("r#").unwrap_or(name);
         self.fields_for_owner(owner_def_index).find(|f| f.name == name)
     }
 

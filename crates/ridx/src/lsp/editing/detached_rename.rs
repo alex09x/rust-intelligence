@@ -11,9 +11,10 @@
 //! Single-file and trait-linked rename fallback for standalone unindexed files
 //! that are not part of the precompiled `.ridx` shard set.
 
-use super::ident::{extract_ident_at_col, find_declaration_ident_in_lines};
+use super::ident::{find_declaration_ident_in_lines, ident_places};
 use crate::lsp::protocol::{path_to_uri, PositionConverter};
 use crate::overlay::{find_document_matching_identifiers, DocumentOverlay, OverlayManager};
+use ridx_format::raw_names::{columns, of_token};
 use ridx_format::{DefKind, RenameRefusal, WorkspaceIndex};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -56,7 +57,7 @@ fn find_enclosing_trait_impl_short_name(lines: &[&str], decl_line_1based: u32) -
                 }
             }
             let base = tr.split('<').next().unwrap_or(tr).trim();
-            let short = base.rsplit("::").next().unwrap_or(base).trim();
+            let short = of_token(base.rsplit("::").next().unwrap_or(base).trim());
             if !short.is_empty() {
                 return Some(short.to_string());
             }
@@ -118,9 +119,8 @@ pub(super) fn try_prepare_detached_rename(
     }
 
     let cur_line = lines.get(line_1based.saturating_sub(1) as usize).copied().unwrap_or("");
-    let placeholder = extract_ident_at_col(cur_line, col_1based).unwrap_or(target_def.name.as_str()).to_string();
-    let ident_col = super::rename_special::extract_full_ident_around_col(cur_line, col_1based).map(|(c, _)| c).unwrap_or(col_1based);
-    let name_len = placeholder.chars().count() as u32;
+    let (ident_col, placeholder) = super::rename_special::extract_full_ident_around_col(cur_line, col_1based).unwrap_or((col_1based, &target_def.name));
+    let (placeholder, name_len) = (placeholder.to_string(), placeholder.chars().count() as u32);
     let sc = overlay_opt.map(|o| o.char_col_to_utf16_col(line_1based, ident_col)).unwrap_or_else(|| conv.char_col_to_utf16_col(file, line_1based, ident_col));
     let ec = overlay_opt.map(|o| o.char_col_to_utf16_col(line_1based, ident_col + name_len)).unwrap_or_else(|| conv.char_col_to_utf16_col(file, line_1based, ident_col + name_len));
     let l0 = line_1based.saturating_sub(1);
@@ -173,9 +173,8 @@ pub(super) fn collect_detached_rename_edits(
 
     let delegated_trait_pos = resolve_delegated_trait_pos(ws, &lines, decl_line, target_def.kind, &target_def.name);
     let doc_uri = path_to_uri(file);
-    let name_len = target_def.name.chars().count() as u32;
 
-    for (l, c) in find_document_matching_identifiers(&ov.text, &target_def.name) {
+    for (l, c, end_col) in find_document_matching_identifiers(&ov.text, &target_def.name) {
         let is_decl = l == decl_line && c == decl_col;
         let matches_target = if is_decl {
             true
@@ -195,7 +194,7 @@ pub(super) fn collect_detached_rename_edits(
 
         if matches_target {
             let sc = overlay_opt.map(|o| o.char_col_to_utf16_col(l, c)).unwrap_or_else(|| conv.char_col_to_utf16_col(file, l, c));
-            let ec = overlay_opt.map(|o| o.char_col_to_utf16_col(l, c + name_len)).unwrap_or_else(|| conv.char_col_to_utf16_col(file, l, c + name_len));
+            let ec = overlay_opt.map(|o| o.char_col_to_utf16_col(l, end_col)).unwrap_or_else(|| conv.char_col_to_utf16_col(file, l, end_col));
             let sl = l.saturating_sub(1);
             let edit = json!({
                 "range": { "start": { "line": sl, "character": sc }, "end": { "line": sl, "character": ec } },
@@ -223,22 +222,17 @@ pub(super) fn collect_detached_rename_edits(
                             continue;
                         }
                         let ln_1 = (idx + 1) as u32;
-                        for (b_pos, _) in ln.match_indices(&target_def.name) {
-                            let end_b = b_pos + target_def.name.len();
-                            let prev_ok = b_pos == 0 || !super::ident::is_ident_continue(ln[..b_pos].chars().next_back().unwrap_or(' '));
-                            let next_ok = end_b >= ln.len() || !super::ident::is_ident_continue(ln[end_b..].chars().next().unwrap_or(' '));
-                            if prev_ok && next_ok {
-                                let col_1 = ln[..b_pos].chars().count() as u32 + 1;
-                                let sc = conv.char_col_to_utf16_col(sib_str, ln_1, col_1);
-                                let ec = conv.char_col_to_utf16_col(sib_str, ln_1, col_1 + name_len);
-                                let edit = json!({
-                                    "range": { "start": { "line": ln_1 - 1, "character": sc }, "end": { "line": ln_1 - 1, "character": ec } },
-                                    "newText": new_name
-                                });
-                                let edits = changes_map.entry(sib_uri.clone()).or_default();
-                                if !edits.iter().any(|e| e["range"] == edit["range"]) {
-                                    edits.push(edit);
-                                }
+                        for place in ident_places(ln, &target_def.name) {
+                            let (from, to) = columns(ln, &place);
+                            let sc = conv.char_col_to_utf16_col(sib_str, ln_1, from);
+                            let ec = conv.char_col_to_utf16_col(sib_str, ln_1, to);
+                            let edit = json!({
+                                "range": { "start": { "line": ln_1 - 1, "character": sc }, "end": { "line": ln_1 - 1, "character": ec } },
+                                "newText": new_name
+                            });
+                            let edits = changes_map.entry(sib_uri.clone()).or_default();
+                            if !edits.iter().any(|e| e["range"] == edit["range"]) {
+                                edits.push(edit);
                             }
                         }
                     }

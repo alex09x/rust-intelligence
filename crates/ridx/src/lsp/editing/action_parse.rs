@@ -238,6 +238,23 @@ pub fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
+/// Whether byte `at` of `text` is in an identifier, the `r#` it is written with included.
+pub(crate) fn in_ident(text: &str, at: usize) -> bool {
+    let b = text.as_bytes()[at];
+    is_ident_byte(b) || (b == b'#' && ridx_format::raw_names::is_raw_at(text, at + 1))
+}
+
+/// Whether `text` ends with the word `keyword`: neither `remove` nor a name written `r#move` ends with `move`.
+pub(crate) fn ends_with_keyword(text: &str, keyword: &str) -> bool {
+    text.strip_suffix(keyword).is_some_and(|head| !head.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '#')))
+}
+
+/// Whether the word `keyword` stands before byte `at` of `text`, with nothing but white space between them.
+pub(crate) fn follows_keyword(text: &str, at: usize, keyword: &str) -> bool {
+    let before = text[..at].trim_end();
+    before.len() < at && ends_with_keyword(before, keyword)
+}
+
 pub fn line_starts_of(src: &str) -> Vec<usize> {
     let mut starts = vec![0usize];
     for (idx, b) in src.bytes().enumerate() {

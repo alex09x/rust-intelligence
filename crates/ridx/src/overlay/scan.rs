@@ -11,11 +11,12 @@
 //! Fast lexer-level scanner for identifier occurrences in open document buffers.
 
 use super::parser::{is_rust_ident_continue, is_rust_ident_start};
+use ridx_format::raw_names::is_token_of;
 
-/// Scans the full document text in lexer order and returns (line_1based, char_col_1based)
-/// for all identifier occurrences matching `target_name` that are real code tokens
+/// Scans the full document text in lexer order and returns the line and the columns where it starts and ends (1-based,
+/// in characters) for all identifier occurrences matching `target_name` that are real code tokens
 /// (ignoring comments, block comments with nesting, string literals, raw string literals, and char literals).
-pub fn find_document_matching_identifiers(text: &str, target_name: &str) -> Vec<(u32, u32)> {
+pub fn find_document_matching_identifiers(text: &str, target_name: &str) -> Vec<(u32, u32, u32)> {
     let mut matches = Vec::new();
     let bytes = text.as_bytes();
     let n = bytes.len();
@@ -154,8 +155,8 @@ pub fn find_document_matching_identifiers(text: &str, target_name: &str) -> Vec<
             }
 
             let ident = &text[start_byte..start_byte + ident_len];
-            if ident == target_name {
-                matches.push((ident_line, char_col));
+            if is_token_of(ident, target_name) {
+                matches.push((ident_line, char_col, char_col + ident.chars().count() as u32));
             }
             i += ident_len;
             continue;

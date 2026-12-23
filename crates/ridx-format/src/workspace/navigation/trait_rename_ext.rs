@@ -14,12 +14,13 @@
 
 use super::trait_impl_refs::{is_one_of, path_matches_trait, strip_generics};
 use super::*;
+use crate::raw_names::{columns, path_start, places, plain, token_at};
 use crate::workspace::cursor_path::{is_ident_byte, is_in_string_or_comment, strip_generics_and_refs};
 use crate::workspace::cursor_path_assoc::{scan_enclosing_impl_or_trait_headers, scan_type_param_bounds};
 use std::collections::HashSet;
 
 fn trait_name_matches(candidate: &str, raw_parent: &str, local_trait: &str, global_trait: &str, trait_short: &str, std_cands: &[String]) -> bool {
-    let base = strip_generics_and_refs(strip_generics(candidate));
+    let base = &*plain(strip_generics_and_refs(strip_generics(candidate)));
     if base.is_empty() {
         return false;
     }
@@ -56,12 +57,8 @@ fn find_enclosing_angle_trait<'a>(lines: &[&'a str], line_idx: usize, pos_byte: 
                         depth -= 1;
                     } else {
                         let before = code[..i].trim_end().trim_end_matches("::");
-                        let mut k = before.len();
-                        while k > 0 && (is_ident_byte(before.as_bytes()[k - 1]) || before.as_bytes()[k - 1] == b':') {
-                            k -= 1;
-                        }
-                        let tr = before[k..].trim_matches(':');
-                        return (!tr.is_empty()).then_some(tr);
+                        let last = token_at(before, before.len())?;
+                        return Some(&before[path_start(before, last.start)..]);
                     }
                 }
                 b';' | b'{' | b'}' if depth == 0 => return None,
@@ -199,7 +196,6 @@ impl WorkspaceIndex {
         assoc_files.sort_unstable();
         assoc_files.dedup();
 
-        let item_chars = item_name.chars().count() as u32;
         let mut scanned_files: HashSet<&str> = HashSet::new();
         for &(r_idx, fid) in assoc_files.iter() {
             let reader = &self.readers[r_idx];
@@ -241,13 +237,9 @@ impl WorkspaceIndex {
 
             for (l_idx, &line) in lines.iter().enumerate() {
                 let line_1based = (l_idx + 1) as u32;
-                for (b_pos, _) in line.match_indices(&pat) {
-                    let id_start = b_pos + 2;
-                    let id_end = id_start + item_name.len();
-                    if (id_end < line.len() && is_ident_byte(line.as_bytes()[id_end])) || is_in_string_or_comment(&lines, l_idx, id_start) {
-                        continue;
-                    }
-                    let col_1based = line[..id_start].chars().count() as u32 + 1;
+                for place in places(line, item_name).filter(|place| line[..place.start].ends_with("::") && !is_in_string_or_comment(&lines, l_idx, place.start)) {
+                    let b_pos = place.start - 2;
+                    let (col_1based, end_col) = columns(line, &place);
                     if seen_locs.contains(&(file.to_string(), line_1based, col_1based)) {
                         continue;
                     }
@@ -257,10 +249,7 @@ impl WorkspaceIndex {
                             matches_target = trait_name_matches(tr, raw_parent, local_trait, global_trait, trait_short, std_cands);
                         }
                     } else {
-                        let mut p_start = b_pos;
-                        while p_start > 0 && is_ident_byte(line.as_bytes()[p_start - 1]) {
-                            p_start -= 1;
-                        }
+                        let p_start = token_at(&line[..b_pos], b_pos).map_or(b_pos, |token| token.start);
                         let prefix = &line[p_start..b_pos];
                         if prefix == "Self" {
                             matches_target = scan_enclosing_impl_or_trait_headers(&lines, l_idx)
@@ -290,7 +279,7 @@ impl WorkspaceIndex {
                         out_refs.push(WorkspaceReference {
                             crate_name: reader.crate_name(),
                             file,
-                            span: crate::format::Span::new(fid, line_1based, col_1based, line_1based, col_1based + item_chars),
+                            span: crate::format::Span::new(fid, line_1based, col_1based, line_1based, end_col),
                             kind: DefKind::AssocTy,
                             is_write: false,
                             is_macro_expansion: false,
@@ -300,13 +289,10 @@ impl WorkspaceIndex {
                     }
                 }
 
-                if (line.contains('=') || line.contains(':')) && line.contains(item_name) {
-                    for (id_start, _) in line.match_indices(item_name) {
-                        let id_end = id_start + item_name.len();
-                        if (id_start > 0 && is_ident_byte(line.as_bytes()[id_start - 1])) || (id_end < line.len() && is_ident_byte(line.as_bytes()[id_end])) {
-                            continue;
-                        }
-                        let after = line[id_end..].trim_start();
+                if line.contains('=') || line.contains(':') {
+                    for place in places(line, item_name) {
+                        let id_start = place.start;
+                        let after = line[place.end..].trim_start();
                         let is_eq = after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>");
                         let is_bound = after.starts_with(':') && !after.starts_with("::");
                         if !is_eq && !is_bound {
@@ -323,7 +309,7 @@ impl WorkspaceIndex {
                         if !matches!(prev_delim, Some(b'<') | Some(b',')) || is_in_string_or_comment(&lines, l_idx, id_start) {
                             continue;
                         }
-                        let col_1based = line[..id_start].chars().count() as u32 + 1;
+                        let (col_1based, end_col) = columns(line, &place);
                         if seen_locs.contains(&(file.to_string(), line_1based, col_1based)) {
                             continue;
                         }
@@ -334,7 +320,7 @@ impl WorkspaceIndex {
                                 out_refs.push(WorkspaceReference {
                                     crate_name: reader.crate_name(),
                                     file,
-                                    span: crate::format::Span::new(fid, line_1based, col_1based, line_1based, col_1based + item_chars),
+                                    span: crate::format::Span::new(fid, line_1based, col_1based, line_1based, end_col),
                                     kind: DefKind::AssocTy,
                                     is_write: false,
                                     is_macro_expansion: false,

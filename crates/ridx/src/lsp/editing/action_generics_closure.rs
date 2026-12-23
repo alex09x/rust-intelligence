@@ -13,7 +13,7 @@
 use super::action_generics_sub::{collect_tokens_and_lifetimes, split_top_level_colon, GenKind, GenericDecl};
 use super::action_parse::{is_ident_byte, mask_comments_and_strings};
 use super::action_parse_decl::{collapse_ws, extract_angle_generics, next_ident_token, split_top_level_where};
-use super::action_parse_items::{contains_word, skip_balanced};
+use super::action_parse_items::{has_keyword, skip_balanced};
 use std::collections::HashSet;
 
 pub fn impl_body_defines_assoc_type(masked_body: &str, assoc: &str) -> bool {
@@ -258,7 +258,7 @@ where
         impl_decls.push(GenericDecl { name: pname.clone(), kind: GenKind::Type, head_no_bounds: pname.clone(), inline_bounds: vec![collapse_ws(bound_str)] });
         cur.replace_range(impl_start..bound_end, &pname);
     }
-    if contains_word(&mask_comments_and_strings(&cur), "impl") {
+    if has_keyword(&mask_comments_and_strings(&cur), "impl") {
         None
     } else {
         Some(cur)

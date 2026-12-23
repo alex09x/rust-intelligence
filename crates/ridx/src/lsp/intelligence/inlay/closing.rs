@@ -158,7 +158,7 @@ fn impl_label(header: &str) -> String {
     let h = header.trim_start_matches("unsafe ").trim_start_matches("impl");
     let h = if h.starts_with('<') { skip_generics(h) } else { h }.trim();
     let h = h.split(" where ").next().unwrap_or(h).trim();
-    let short = |s: &str| super::type_label::truncate(&super::type_label::short_paths(s.trim()), super::type_label::MAX_LENGTH);
+    let short = |s: &str| super::type_label::truncate(&ridx_format::item_path::short(s.trim()), super::type_label::MAX_LENGTH);
     match h.split_once(" for ") {
         Some((tr, ty)) => {
             let tr = tr.trim().trim_start_matches('!');

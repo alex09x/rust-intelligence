@@ -12,6 +12,8 @@
 
 pub(crate) use super::action_inline_callers_format::format_inlined_call;
 pub(crate) use super::action_inline_callers_params::{is_primitive_scalar, is_writable_binding_type, normalize_param_type_for_binding, parse_fn_params, FnParamInfo, SelfKind};
+use super::action_parse::{follows_keyword, in_ident, is_ident_byte};
+use ridx_format::raw_names;
 
 /// Where the receiver of the method call whose `.` is at `dot_byte` starts: the whole chain before it (`a.b()?.c()`
 /// for `.d()`), which the inlined block binds once, as the call evaluated it once; and whether a call follows another
@@ -91,7 +93,7 @@ fn receiver_link_start(_src: &str, masked: &str, dot_byte: usize) -> Option<usiz
         loop {
             q = before_turbofish(q);
             let seg_end = q;
-            while q > 0 && (mb[q - 1].is_ascii_alphanumeric() || mb[q - 1] == b'_' || mb[q - 1] == b':') {
+            while q > 0 && (in_ident(masked, q - 1) || mb[q - 1] == b':') {
                 q -= 1;
             }
             if q == seg_end || !(q > 0 && mb[q - 1] == b'>' && masked[q..].starts_with("::")) {
@@ -103,7 +105,7 @@ fn receiver_link_start(_src: &str, masked: &str, dot_byte: usize) -> Option<usiz
     if last == b']' {
         let open = skip_balanced_backwards(mb, p - 1, b']', b'[')?;
         let mut q = open;
-        while q > 0 && (mb[q - 1].is_ascii_alphanumeric() || mb[q - 1] == b'_' || mb[q - 1] == b'.') {
+        while q > 0 && (in_ident(masked, q - 1) || mb[q - 1] == b'.') {
             q -= 1;
         }
         return Some(q);
@@ -113,8 +115,7 @@ fn receiver_link_start(_src: &str, masked: &str, dot_byte: usize) -> Option<usiz
     }
     let mut q = p;
     while q > 0 {
-        let b = mb[q - 1];
-        if b.is_ascii_alphanumeric() || b == b'_' || (b == b'.' && q > 1 && (mb[q - 2].is_ascii_alphanumeric() || mb[q - 2] == b'_')) {
+        if in_ident(masked, q - 1) || (mb[q - 1] == b'.' && q > 1 && is_ident_byte(mb[q - 2])) {
             q -= 1;
         } else {
             break;
@@ -182,7 +183,7 @@ pub(crate) fn find_path_start(masked: &str, ref_byte: usize) -> usize {
             }
         }
         let id_end = p;
-        while p > 0 && (mb[p - 1].is_ascii_alphanumeric() || mb[p - 1] == b'_') {
+        while p > 0 && in_ident(masked, p - 1) {
             p -= 1;
         }
         if p == id_end {
@@ -202,48 +203,22 @@ pub(crate) fn find_path_start(masked: &str, ref_byte: usize) -> usize {
 }
 
 pub(crate) fn contains_recursive_call(masked_body: &str, fn_name: &str) -> bool {
-    let mb = masked_body.as_bytes();
     // A local of the same name (`let new = |r| …;`) is what a bare `new(…)` calls.
-    let shadowed = super::action_parse_items::contains_word(masked_body, "let")
-        && masked_body.match_indices("let ").any(|(p, _)| {
-            let rest = masked_body[p + 4..].trim_start();
-            let rest = rest.strip_prefix("mut ").map_or(rest, str::trim_start);
-            rest.starts_with(fn_name) && !rest[fn_name.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
-        });
-    let mut start = 0;
-    while let Some(idx) = masked_body[start..].find(fn_name) {
-        let abs_idx = start + idx;
-        let before_ok = abs_idx == 0 || (!mb[abs_idx - 1].is_ascii_alphanumeric() && mb[abs_idx - 1] != b'_');
-        let after_idx = abs_idx + fn_name.len();
-        let after_ok = after_idx == mb.len() || (!mb[after_idx].is_ascii_alphanumeric() && mb[after_idx] != b'_');
-        if before_ok && after_ok {
-            let mut p = after_idx;
-            while p < mb.len() && mb[p].is_ascii_whitespace() {
-                p += 1;
-            }
-            if p < mb.len() && mb[p] == b'(' {
-                if abs_idx > 0 && mb[abs_idx - 1] == b'.' {
-                    let before_dot = masked_body[..abs_idx - 1].trim_end();
-                    if before_dot.ends_with("self") {
-                        let self_start = before_dot.len() - 4;
-                        let self_before_ok = self_start == 0 || (!before_dot.as_bytes()[self_start - 1].is_ascii_alphanumeric() && before_dot.as_bytes()[self_start - 1] != b'_');
-                        if self_before_ok {
-                            return true;
-                        }
-                    }
-                } else if abs_idx >= 2 && &mb[abs_idx - 2..abs_idx] == b"::" {
-                    let before_colons = masked_body[..abs_idx - 2].trim_end();
-                    if before_colons.ends_with("Self") {
-                        return true;
-                    }
-                } else if !shadowed {
-                    return true;
-                }
-            }
+    let shadowed = raw_names::places(masked_body, fn_name).any(|name| {
+        let is_mut = follows_keyword(masked_body, name.start, "mut");
+        let binding = if is_mut { masked_body[..name.start].trim_end().len() - "mut".len() } else { name.start };
+        follows_keyword(masked_body, binding, "let")
+    });
+    raw_names::places(masked_body, fn_name).filter(|name| masked_body[name.end..].trim_start().starts_with('(')).any(|name| {
+        let before = &masked_body[..name.start];
+        if let Some(receiver) = before.strip_suffix('.').map(str::trim_end) {
+            receiver.strip_suffix("self").is_some_and(|head| !head.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+        } else if let Some(owner) = before.strip_suffix("::") {
+            owner.trim_end().ends_with("Self")
+        } else {
+            !shadowed
         }
-        start = abs_idx + fn_name.len();
-    }
-    false
+    })
 }
 
 pub(crate) fn is_caller_return_compatible(src: &str, masked: &str, starts: &[usize], ref_byte: usize, callee_ret: &str) -> bool {

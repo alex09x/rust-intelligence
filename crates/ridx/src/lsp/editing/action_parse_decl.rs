@@ -11,7 +11,7 @@
 //! Declaration and enclosing `impl`/`trait` header parsers for compile-safe code actions.
 
 use super::action_parse::{AdtFieldsKind, EnclosingContext, ItemKindInfo, ParsedCursorItem};
-use super::action_parse_items::{contains_word, skip_balanced};
+use super::action_parse_items::{has_keyword, skip_balanced};
 pub use super::action_parse_lex::{collapse_ws, extract_angle_generics, find_header_terminator, next_ident_token, split_impl_trait_for, split_top_level_where};
 
 #[allow(clippy::too_many_arguments)]
@@ -35,7 +35,7 @@ pub fn classify_enclosing_brace(
     }
 
     let (_, mut pos, _, has_extern) = skip_item_modifiers(hdr_src, hdr_masked, 0);
-    if has_extern && !contains_word(&hdr_masked[pos..], "fn") {
+    if has_extern && !has_keyword(&hdr_masked[pos..], "fn") {
         return EnclosingContext::ExternBlock;
     }
     let Some((kw, kw_end)) = next_ident_token(hdr_masked, pos) else {

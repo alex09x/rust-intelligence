@@ -14,6 +14,8 @@ use super::{
     surface::{Access, Decl, Kind},
     *,
 };
+use ridx_format::raw_names::of_bare;
+use ridx_syntax::sema_fn::norm_ident;
 
 fn location(path: &Path, src: &Source, start: usize, end: usize) -> Value {
     json!({"uri":path_to_uri(&path.to_string_lossy()),"range":src.range(start,end)})
@@ -25,6 +27,7 @@ pub(super) fn unique<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
 }
 
 fn same_label(d: &Decl, label: &str) -> bool {
+    let label = norm_ident(label);
     d.name == label || d.via_trait.as_deref().is_some_and(|tr| label.strip_prefix(&d.name).and_then(|s| s.strip_prefix("(as ")).and_then(|s| s.strip_suffix(')')) == Some(tr))
 }
 
@@ -50,7 +53,7 @@ impl Source {
 impl Moves {
     fn matches_use(&self, src: &Source, target: &Source, decl: &Decl, a: &Access) -> bool {
         a.kind == decl.kind
-            && (decl.kind == Kind::Struct || src.doc.text[a.range.clone()] == decl.name)
+            && (decl.kind == Kind::Struct || norm_ident(&src.doc.text[a.range.clone()]) == decl.name)
             && self.owner(src, a).is_some_and(|(s, name)| std::ptr::eq(s, target) && name == decl.owner)
             && src.visible(target, decl)
     }
@@ -89,9 +92,11 @@ impl Moves {
                         .declarations
                         .iter()
                         .filter(move |d| {
-                            (std::ptr::eq(src, target) && d.span.contains(&at) && target.doc.text.get(d.span.clone()) == Some(d.name.as_str()))
+                            (std::ptr::eq(src, target) && d.span.contains(&at) && target.doc.text.get(d.span.clone()).map(norm_ident) == Some(d.name.as_str()))
                                 || resolved.is_some_and(|(s, name)| std::ptr::eq(s, target) && name == d.owner)
-                                    && selected.is_some_and(|a| a.kind == d.kind && (d.kind == Kind::Struct || src.doc.text[a.range.clone()] == d.name) && src.visible(target, d))
+                                    && selected.is_some_and(|a| {
+                                        a.kind == d.kind && (d.kind == Kind::Struct || norm_ident(&src.doc.text[a.range.clone()]) == d.name) && src.visible(target, d)
+                                    })
                         })
                         .map(move |d| (p, target, d))
                 },
@@ -105,8 +110,14 @@ impl Moves {
             "textDocument/declaration" if decl.via_trait.is_some() && !result.is_null() => {}
             "textDocument/definition" | "textDocument/declaration" => *result = loc,
             "textDocument/hover" if decl.kind == Kind::Field => {
+                let detail = target.api.detail(decl, selected);
+                // What the index knows of this very field says more: its docs, its struct.
+                let known = result["contents"]["value"].as_str().unwrap_or_default();
+                if known.contains(&format!("::{}\n", of_bare(&decl.owner))) && known.contains(&format!("{detail}\n```")) {
+                    return;
+                }
                 let range = selected.map_or_else(|| loc["range"].clone(), |a| src.range(a.range.start, a.range.end));
-                *result = json!({"contents":{"kind":"markdown","value":format!("```rust\n{}\n```",target.api.detail(decl,selected))},"range":range});
+                *result = json!({"contents":{"kind":"markdown","value":format!("```rust\n{detail}\n```")},"range":range});
             }
             "textDocument/references" if decl.kind != Kind::Struct => {
                 let mut refs = result.as_array().cloned().unwrap_or_default();
@@ -132,7 +143,7 @@ impl Moves {
         if !self.providers(self.sources.values().any(|s| std::ptr::eq(s, src))).any(|(_, s)| std::ptr::eq(s, target)) {
             return;
         }
-        let Some(prefix) = src.doc.text.get(a.range.start..at) else { return };
+        let Some(prefix) = src.doc.text.get(a.range.start..at).map(norm_ident) else { return };
         if result.is_null() {
             *result = json!([]);
         }
@@ -161,7 +172,7 @@ impl Moves {
                 }
             } else {
                 let kind = if d.kind == Kind::Field { 5 } else { 2 };
-                items.push(json!({"label":d.name,"kind":kind,"detail":target.api.detail(d,Some(a))}));
+                items.push(json!({"label":of_bare(&d.name),"kind":kind,"detail":target.api.detail(d,Some(a))}));
             }
         }
     }

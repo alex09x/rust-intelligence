@@ -10,15 +10,11 @@
 
 //! Module-qualified, `use`-re-exported, and cross-crate `macro_rules!` resolver for [`RidxV5ItemDb`].
 
-use ridx_format::{DefKind, UseOwner, USE_FLAG_GLOB};
+use ridx_format::{raw_names, DefKind, UseOwner, USE_FLAG_GLOB};
 use ridx_syntax::name_res::{CrateId, GlobalDefId, ItemDb};
+use ridx_syntax::sema_fn::norm_ident;
 
 use super::v5_db::{RidxV5ItemDb, CRATE_ROOT_DEF_IDX, PROC_MACRO_SYNTH_BIT};
-
-#[inline]
-fn norm_ident(s: &str) -> &str {
-    s.strip_prefix("r#").unwrap_or(s)
-}
 
 pub fn resolve_v5_macro_rules<'w>(db: &'w RidxV5ItemDb<'w>, krate: CrateId, module_path: &str, call_path: &str) -> Option<(&'w str, &'w str)> {
     let r_idx = krate.0 as usize;
@@ -115,12 +111,13 @@ fn resolve_prefix_head(db: &RidxV5ItemDb<'_>, krate: CrateId, r_idx: usize, modu
     }
 }
 
+/// The module at `module_path`, a path of the module tree: with every name written without `r#`.
 fn mod_gid_from_crate_path(db: &RidxV5ItemDb<'_>, r_idx: usize, module_path: &str) -> GlobalDefId {
     let rel = module_path.strip_prefix("crate::").unwrap_or(if module_path == "crate" { "" } else { module_path });
     if rel.is_empty() {
         return db.crate_root_gid(r_idx);
     }
-    let found = db.find_def_in_reader_by_path(r_idx, &db.ws.readers()[r_idx].from_root(rel));
+    let found = db.find_def_in_reader_by_path(r_idx, &db.ws.readers()[r_idx].from_root(&raw_names::of_bare(rel)));
     if found.is_some() {
         found
     } else {

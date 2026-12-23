@@ -13,7 +13,7 @@
 use crate::lsp::navigation::unsaved_name::UnsavedName;
 use crate::lsp::protocol::PositionConverter;
 use crate::overlay::OverlayManager;
-use ridx_format::{is_type_or_module, ResolvedDefinition, WorkspaceIndex};
+use ridx_format::{is_type_or_module, raw_names, ResolvedDefinition, WorkspaceIndex};
 
 /// Strips turbofish generic arguments `::<...>` from a path or code line.
 ///
@@ -107,7 +107,12 @@ pub fn strip_turbofish(s: &str) -> String {
 
 use super::ufcs::extract_ufcs_qualifier;
 
-/// Extracts the path qualifier preceding `::`, accounting for turbofish generic arguments,
+/// The path at the end of `text`, as the index spells it: `old::gen` of `use old::r#gen`. Empty when there is none.
+pub(super) fn path_at_end(text: &str) -> String {
+    raw_names::path_before(text, text.len()).map_or_else(String::new, |path| raw_names::plain(path).into_owned())
+}
+
+/// Extracts the path qualifier preceding `::`, as the index spells it, accounting for turbofish generic arguments,
 /// UFCS expressions (`<T as Tr>::`, `<&Type>::`), and nested `use` groups like `use alloc::{string::`.
 pub fn extract_colon_qualifier(trimmed_before: &str) -> String {
     let stripped;
@@ -126,7 +131,7 @@ pub fn extract_colon_qualifier(trimmed_before: &str) -> String {
 
     if before_colon.ends_with('>') {
         if let Some(ufcs_qual) = extract_ufcs_qualifier(before_colon) {
-            return ufcs_qual;
+            return raw_names::plain(&ufcs_qual).into_owned();
         }
     }
 
@@ -136,8 +141,8 @@ pub fn extract_colon_qualifier(trimmed_before: &str) -> String {
             let after_brace = &before_colon[brace_idx + 1..];
             if !after_brace.contains('}') {
                 let last_item = after_brace.rsplit(',').next().unwrap_or(after_brace).trim();
-                let sub_qual: String = last_item.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':').collect::<Vec<_>>().into_iter().rev().collect();
-                let base_qual: String = prefix_base.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':').collect::<Vec<_>>().into_iter().rev().collect();
+                let sub_qual = path_at_end(last_item);
+                let base_qual = path_at_end(prefix_base);
                 let base_trimmed = base_qual.trim_end_matches(':');
                 if !base_trimmed.is_empty() && !sub_qual.is_empty() {
                     return format!("{base_trimmed}::{sub_qual}");
@@ -150,7 +155,12 @@ pub fn extract_colon_qualifier(trimmed_before: &str) -> String {
         }
     }
 
-    before_colon.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':').collect::<Vec<_>>().into_iter().rev().collect()
+    let path = path_at_end(before_colon);
+    // The link of a doc comment names an item called `r#type` by `type`.
+    if s.trim_start().starts_with("//") {
+        return raw_names::of_bare(&path);
+    }
+    path
 }
 
 /// What stands before `::`, by name resolution over the text as it is now. Its spelling alone cannot tell a crate from a
@@ -217,6 +227,13 @@ mod tests {
         assert_eq!(extract_colon_qualifier("    use alloc::{vec::Vec, string::"), "alloc::string");
         assert_eq!(extract_colon_qualifier("unsafe { UniqueEntityEquivalentSlice::"), "UniqueEntityEquivalentSlice");
         assert_eq!(extract_colon_qualifier("match x { Some(v) => Foo::"), "Foo");
+        assert_eq!(extract_colon_qualifier("let x:::std::fmt::"), "::std::fmt");
+        assert_eq!(
+            ["old::r#gen::", "use old::{r#type::r#gen::", "<T as old::r#gen::Make>::", "r#made::"].map(extract_colon_qualifier),
+            ["old::gen", "old::r#type::gen", "old::gen::Make", "made"]
+        );
+        // The link of a doc comment has its names without `r#`.
+        assert_eq!(["/// See [`old::type::", "    //! [`gen::"].map(extract_colon_qualifier), ["old::r#type", "gen"]);
 
         // Turbofish test cases
         assert_eq!(extract_colon_qualifier("Foo::<T>::new"), "Foo");

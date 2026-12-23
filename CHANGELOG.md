@@ -13,6 +13,17 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - After the shared cache (`~/.cache/ridx`) was deleted, `ridx index` called the index up to date, and definitions and references in dependencies and in the standard library were gone until the dependencies changed. The next run makes the missing files again (#110).
 - The index of the standard library is the same whatever is compiled first. It serves all workspaces, and took the names of types from the crate that was compiled when it was made: hover showed `test::ExitCode` in place of `std::process::ExitCode` when that was a test (#111).
 - A workspace that compiles the standard library itself (`-Zbuild-std`) for an AArch64 target had no index: `ridx-driver` panicked in `core`, at a structure of two scalable vectors (#112).
+- A name that needs `r#` in some editions only is one name in the index: `gen` since edition 2024, `async`, `await`, `dyn` and `try` since 2018. The index had the spelling of each crate, so a call `x.r#gen()` in a crate of edition 2024 was no use of the method `gen` that a crate of 2021 declares. Find References left it out, and after a rename the code did not compile (#108).
+- Edits write a name the way its file needs it. A rename to `gen` puts `r#gen` into a crate of edition 2024 and `gen` into one of 2021, and the bare name into comments and format strings. Imports that completion adds, code actions and the types an inlay hint inserts follow the same rule.
+- Names such as `r#type` are read whole in every request. Rename left out their uses in files that are not open. "Run test" on a test called `r#match` ran nothing. `workspace/symbol` found nothing for `r#type` and for `shapes::type`. Completion did not offer an item called so from another module, and accepting a completion in front of `r#gen` replaced only its `r`. "Inline into all callers" and "Replace qualified path with use" wrote code that does not compile. In unsaved text, an item called `r#use` took the index's answers from the whole file.
+- `async`, `await` and `dyn` are names in a crate of edition 2015. They had no hover and no definition there and could not be renamed.
+- Renaming a trait changes `<T as Trait>::Item` in types too, and Go to Definition and Find References know these places. The code did not compile after such a rename.
+- Renaming a macro leaves a variable of the same name alone on a line that calls the macro by another name.
+- A call by another name (`use tools::make as build;`) leads to the function when a module or a macro is called `make` too. It led to the module.
+- Hover on a field keeps its docs while the file has unsaved edits.
+- After `let content_type = Mime::`, completion offers everything `Mime` has. It read the end of `content_type` as the keyword `type` and offered only types.
+
+The index writes names differently than before, so the first run after the update builds it anew.
 
 ## [0.5.2] - 2026-12-23
 

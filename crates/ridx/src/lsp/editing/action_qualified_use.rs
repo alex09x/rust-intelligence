@@ -30,15 +30,12 @@ use crate::lsp::intelligence::{auto_import, completion_import, use_tree};
 use crate::lsp::navigation::live_db_for;
 use crate::lsp::protocol::uri_to_path;
 use crate::overlay::OverlayManager;
-use ridx_format::WorkspaceIndex;
+use ridx_format::{raw_names, WorkspaceIndex};
 use serde_json::{json, Value};
+use std::ops::Range;
 
 /// Which of the places (bytes of the document) where a name starts a path mean by it what a `use` would.
 type CratesAt<'a> = dyn Fn(&str, &[usize]) -> Vec<bool> + 'a;
-
-fn is_ident(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
-}
 
 /// The `Replace qualified path with use` action at the cursor of an empty `range`, with its edit.
 pub fn qualified_use_action(doc: &str, uri: &str, range: &Value, doc_version: Option<i32>, ws: &WorkspaceIndex, overlays: &OverlayManager) -> Option<Value> {
@@ -95,23 +92,20 @@ pub(crate) fn qualified_use_edits(doc: &str, line0: u32, col: u32, crates_at: &C
     let name = path.last()?.as_str();
     let modules = completion_import::inline_mod_ranges(&masked);
     let module_of = |at: usize| use_tree::level_in(&modules, masked.len(), at);
+    let last_names = occurrences(&masked, &path);
     let module = module_of(start);
     // In a block with a `use` of its own that brings in the name, the name alone would mean that.
     let elsewhere: Vec<_> = use_tree::imports_in_braces(&masked, name).into_iter().filter(|(path, _)| path.trim_start_matches("::") != text).collect();
     let stays = |at: usize| module_of(at) != module || elsewhere.iter().any(|(_, block)| block.contains(&at));
-    let mut places: Vec<usize> = occurrences(&masked, &text).into_iter().filter(|&at| !stays(at)).collect();
+    let mut places: Vec<usize> = last_names.iter().map(|&(at, _)| at).filter(|&at| !stays(at)).collect();
     let mut is_crate = crates_at(&path[0], &places).into_iter();
     places.retain(|_| is_crate.next().unwrap_or(false));
-    if !places.contains(&start) || name_in_use(&masked, name, &places, text.len(), &|at| sees_imports_of(&masked, module, module_of(at), name)) {
+    let ours: Vec<Range<usize>> = last_names.into_iter().filter(|(at, _)| places.contains(at)).map(|(at, name)| at..name.start).collect();
+    if !places.contains(&start) || name_in_use(&masked, name, &ours, &|at| sees_imports_of(&masked, module, module_of(at), name)) {
         return None;
     }
-    let mut edits: Vec<Value> = places
-        .iter()
-        .map(|&at| {
-            let first_seg_len = text.len() - name.len();
-            json!({ "range": { "start": pos(doc, &starts, at), "end": pos(doc, &starts, at + first_seg_len) }, "newText": "" })
-        })
-        .collect();
+    let mut edits: Vec<Value> =
+        ours.iter().map(|before| json!({ "range": { "start": pos(doc, &starts, before.start), "end": pos(doc, &starts, before.end) }, "newText": "" })).collect();
     let imports: Vec<_> = use_tree::level_uses(&masked, module).iter().flat_map(|(_, tree)| use_tree::use_leaves(tree)).filter(|leaf| leaf.name.as_deref() == Some(name)).collect();
     // Already imported under this very path: only the occurrences are rewritten.
     if imports.is_empty() {
@@ -125,75 +119,53 @@ pub(crate) fn qualified_use_edits(doc: &str, line0: u32, col: u32, crates_at: &C
     Some(edits)
 }
 
-/// The path under the cursor that the assist imports, with the byte it starts at: its segments through the cursor's
-/// one, or all of them when the cursor is on the first. `None` unless at least two segments remain.
+/// The path under the cursor that the assist imports, with the byte it starts at: its names, as the index spells them,
+/// through the cursor's one, or all of them when the cursor is on the first. `None` unless at least two remain.
 fn path_at(masked: &str, cursor: usize) -> Option<(usize, Vec<String>)> {
-    let b = masked.as_bytes();
-    let mut s = cursor.min(b.len());
-    while s > 0 && is_ident(b[s - 1]) {
-        s -= 1;
-    }
-    let mut e = cursor.min(b.len());
-    while e < b.len() && is_ident(b[e]) {
-        e += 1;
-    }
-    if s == e {
-        return None;
-    }
+    let named = |token: &Range<usize>| raw_names::of_token(&masked[token.clone()]).to_string();
+    let token = raw_names::token_at(masked, cursor.min(masked.len()))?;
     // Walk back over `seg::` to the path's start, then forward over `::seg` to its end.
-    let mut start = s;
-    let mut before = Vec::new();
-    while start >= 2 && &masked[start - 2..start] == "::" {
-        let mut p = start - 2;
-        while p > 0 && is_ident(b[p - 1]) {
-            p -= 1;
-        }
-        if p == start - 2 {
-            return None; // `::seg` from the crate root or after generics
-        }
-        before.push(masked[p..start - 2].to_string());
-        start = p;
+    let mut start = token.start;
+    let mut names = vec![named(&token)];
+    while let Some(before) = masked[..start].strip_suffix("::") {
+        let segment = raw_names::token_at(before, before.len())?; // None: `::seg` from the crate root or after generics
+        names.insert(0, named(&segment));
+        start = segment.start;
     }
-    if start > 0 && (is_ident(b[start - 1]) || b[start - 1] == b'>' || b[start - 1] == b'.') {
+    if masked[..start].ends_with(['>', '.']) {
         return None;
     }
-    before.reverse();
-    let mut after = Vec::new();
-    let mut end = e;
-    while masked[end..].starts_with("::") && end + 2 < b.len() && is_ident(b[end + 2]) {
-        let mut q = end + 2;
-        while q < b.len() && is_ident(b[q]) {
-            q += 1;
+    let mut end = token.end;
+    let at_first = names.len() == 1;
+    while let Some(segment) = next_name(masked, end) {
+        if at_first {
+            names.push(named(&segment));
         }
-        after.push(masked[end + 2..q].to_string());
-        end = q;
+        end = segment.end;
     }
     // A macro path, or one carrying generic arguments: not offered.
     if masked[end..].starts_with("::<") || masked[end..].trim_start().starts_with('!') {
         return None;
     }
-    let mut segs = before;
-    let at_first = segs.is_empty();
-    segs.push(masked[s..e].to_string());
-    if at_first {
-        segs.extend(after);
-    }
-    (segs.len() >= 2).then_some((start, segs))
+    (names.len() >= 2).then_some((start, names))
 }
 
-/// Byte offsets of `path` written as a whole path (not the tail of a longer one) outside `use` items.
-fn occurrences(masked: &str, path: &str) -> Vec<usize> {
-    let b = masked.as_bytes();
-    masked
-        .match_indices(path)
-        .map(|(i, _)| i)
-        .filter(|&i| {
-            let starts_clean = i == 0 || !(is_ident(b[i - 1]) || (i >= 2 && &masked[i - 2..i] == "::"));
-            let after = i + path.len();
-            let ends_clean = after >= b.len() || !is_ident(b[after]);
-            starts_clean && ends_clean && !masked[after..].starts_with("::<") && !in_use_item(masked, i)
-        })
-        .collect()
+/// The place of the name after the `::` at the byte `end`.
+fn next_name(masked: &str, end: usize) -> Option<Range<usize>> {
+    let at = end + masked[end..].strip_prefix("::").map(|_| "::".len())?;
+    raw_names::token_at(masked, at).filter(|name| name.start == at)
+}
+
+/// Where `path` is written as a whole path (not the tail of a longer one) outside `use` items: the byte it starts at, and
+/// the place of its last name.
+fn occurrences(masked: &str, path: &[String]) -> Vec<(usize, Range<usize>)> {
+    let Some((first, rest)) = path.split_first() else { return Vec::new() };
+    let whole = |first: Range<usize>| {
+        let last = rest.iter().try_fold(first.clone(), |before, name| next_name(masked, before.end).filter(|next| raw_names::is_token_of(&masked[next.clone()], name)))?;
+        let is_whole = !masked[..first.start].ends_with("::") && !masked[last.end..].starts_with("::<") && !in_use_item(masked, first.start);
+        is_whole.then_some((first.start, last))
+    };
+    raw_names::places(masked, first).filter_map(whole).collect()
 }
 
 /// Whether what a `use` brings into `module` as `name` is what the name means in the module `other`: the same one, or one
@@ -204,14 +176,13 @@ fn sees_imports_of(masked: &str, module: (usize, usize), other: (usize, usize), 
 }
 
 /// Whether `name` already means something unqualified (a binding, an item) where `sees_it` says that the new import would
-/// be seen: importing it would clash or change what an existing reference names. The `use` items are looked at apart.
-fn name_in_use(masked: &str, name: &str, ours: &[usize], path_len: usize, sees_it: &dyn Fn(usize) -> bool) -> bool {
-    let b = masked.as_bytes();
-    masked.match_indices(name).any(|(i, _)| {
-        let end = i + name.len();
-        let bounded = (i == 0 || !is_ident(b[i - 1])) && (end >= b.len() || !is_ident(b[end]));
-        let in_our_path = ours.iter().any(|&o| i >= o && end <= o + path_len);
-        bounded && !in_our_path && !(i >= 2 && &masked[i - 2..i] == "::") && !(i >= 1 && b[i - 1] == b'.') && sees_it(i) && !in_use_item(masked, i)
+/// be seen: importing it would clash or change what an existing reference names. The `use` items are looked at apart, and
+/// so are `ours`, the parts of the paths before their last name.
+fn name_in_use(masked: &str, name: &str, ours: &[Range<usize>], sees_it: &dyn Fn(usize) -> bool) -> bool {
+    raw_names::places(masked, name).any(|place| {
+        let (at, before) = (place.start, &masked[..place.start]);
+        let is_alone = !before.ends_with('.') && !before.ends_with("::") && !ours.iter().any(|path| path.start <= at && at <= path.end);
+        is_alone && sees_it(at) && !in_use_item(masked, at)
     })
 }
 

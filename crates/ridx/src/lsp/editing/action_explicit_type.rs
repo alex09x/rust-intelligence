@@ -18,7 +18,7 @@ use crate::live::NameTarget;
 use crate::lsp::intelligence::inlay::{binding_type_complete, type_label};
 use crate::lsp::navigation::live_db_for;
 use crate::overlay::OverlayManager;
-use ridx_format::{ResolvedDefinition, WorkspaceIndex};
+use ridx_format::{raw_names, ResolvedDefinition, WorkspaceIndex};
 use serde_json::{json, Value};
 
 const PRIMITIVES: &[&str] = &["bool", "char", "str", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f32", "f64", "Self"];
@@ -41,7 +41,7 @@ pub fn explicit_type_action(doc: &str, uri: &str, range: &Value, doc_version: Op
         return None;
     }
     let file = crate::lsp::protocol::uri_to_path(uri);
-    let name_start = line[..name_end].rfind(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(0, |i| i + 1);
+    let name_start = raw_names::typed_start(&line[..name_end]);
     let complete = binding_type_complete(ws, ov, &file, line0 + 1, name_start as u32 + 1)?;
     let ty = type_label::full_type(&complete)?;
     let at = doc.split_inclusive('\n').take(line0 as usize).map(str::len).sum::<usize>() + name_end;
@@ -76,7 +76,7 @@ fn untyped_let_name_end(line: &str) -> Option<usize> {
         Some(r) => (4, r),
         None => (0, rest),
     };
-    let name_len = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
+    let name_len = raw_names::typed_at(rest, 0).end;
     if name_len == 0 || rest.starts_with(|c: char| c.is_ascii_digit()) {
         return None;
     }
@@ -91,7 +91,7 @@ fn nameable(ty: &str, doc: &str, line0: usize) -> bool {
     if ty.is_empty() || ty.contains(['{', '?', '\'', '…']) || ty.contains("impl ") || ty.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| w == "_") {
         return false;
     }
-    let mut words = ty.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':')).filter(|w| !w.is_empty());
+    let mut words = ty.split(|c: char| !in_path(c)).filter(|w| !w.is_empty());
     words.all(|w| {
         let head = w.split("::").next().unwrap_or(w);
         if w.contains("::") {
@@ -120,10 +120,14 @@ fn names_the_items(ty: &str, complete: &str, ws: &WorkspaceIndex, ov: &OverlayMa
     known.into_iter().all(|(paths, target)| paths.iter().all(|path| is_the_item(&target, path, ws)))
 }
 
+/// Whether `c` is part of a name or path of a type; the `#` is that of a `r#type`.
+fn in_path(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | ':' | '#')
+}
+
 /// The names and paths of a type, each with its byte.
 fn words(ty: &str) -> impl Iterator<Item = (usize, &str)> {
-    let is_part = |c: char| c.is_alphanumeric() || c == '_' || c == ':';
-    ty.split(move |c| !is_part(c)).map(move |word| (word.as_ptr() as usize - ty.as_ptr() as usize, word)).filter(|(_, word)| word.contains(|c: char| c != ':'))
+    ty.split(|c| !in_path(c)).map(move |word| (word.as_ptr() as usize - ty.as_ptr() as usize, word)).filter(|(_, word)| word.contains(|c: char| c != ':'))
 }
 
 /// Whether `target` is the item with the complete path `path`.
@@ -180,7 +184,7 @@ fn imported_around(doc: &str, line0: usize, name: &str) -> bool {
             b'}' => {
                 open_braces.pop();
             }
-            b'u' if b[p..].starts_with(b"use ") && (p == 0 || !(b[p - 1].is_ascii_alphanumeric() || b[p - 1] == b'_')) => {
+            b'u' if b[p..].starts_with(b"use ") && raw_names::is_keyword_at(&masked, p, "use") => {
                 if let Some(end) = masked[p..].find(';').map(|i| p + i) {
                     let in_scope = open_braces.last().is_some_and(|&open| open < at && encloses(open));
                     if in_scope && crate::lsp::intelligence::use_tree::use_leaves(&masked[p + 4..end]).iter().any(|l| l.name.as_deref() == Some(name)) {
@@ -201,9 +205,8 @@ fn imported_around(doc: &str, line0: usize, name: &str) -> bool {
 fn declared_or_imported(doc: &str, name: &str) -> bool {
     let declared = doc.lines().any(|line| {
         let item = ["pub(crate) ", "pub "].iter().find_map(|v| line.strip_prefix(v)).unwrap_or(line);
-        ["struct ", "enum ", "union ", "trait ", "type "]
-            .iter()
-            .any(|kw| item.strip_prefix(kw).and_then(|rest| rest.strip_prefix(name)).is_some_and(|after| !after.starts_with(|c: char| c.is_alphanumeric() || c == '_')))
+        let is_named = |rest: &str| raw_names::is_token_of(&rest[raw_names::typed_at(rest, 0)], name);
+        ["struct ", "enum ", "union ", "trait ", "type "].iter().any(|kw| item.strip_prefix(kw).is_some_and(is_named))
     });
     declared || crate::lsp::intelligence::completion_import::name_imported(doc, name)
 }
@@ -219,6 +222,8 @@ mod tests {
         assert_eq!(untyped_let_name_end("    let rule: Flat = Flat(10);"), None, "already typed");
         assert_eq!(untyped_let_name_end("    let (a, b) = pair;"), None, "a pattern");
         assert_eq!(untyped_let_name_end("    let x;"), None, "no initializer");
+        assert_eq!(["let r#gen = 1;", "let mut r#type = 1;", "let r = 1;"].map(untyped_let_name_end), [Some(9), Some(14), Some(5)]);
+        assert_eq!(untyped_let_name_end("let r#type: u8 = 1;"), None);
     }
 
     #[test]
@@ -245,6 +250,10 @@ mod tests {
         assert!(!nameable("Inner", nested, 0), "an item of `mod tests` is not seen outside it");
         assert!(!nameable("Local", nested, 0), "nor an item of a function");
         assert!(nameable("Top", nested, 0));
+        // The type is in the spelling of the index, the text in that of its edition.
+        let raw = "use old::r#gen;\npub struct r#type;\nenum r#async {}\n";
+        assert!(["gen", "r#type", "Vec<async>", "crate::r#type::Made"].iter().all(|ty| nameable(ty, raw, 0)) && !nameable("r#match", raw, 0));
+        assert_eq!(words("Vec<r#type::Made, (gen, u8)>").collect::<Vec<_>>(), [(0, "Vec"), (4, "r#type::Made"), (19, "gen"), (24, "u8")]);
     }
 
     /// In Zed: `HashSet` imported in `mod tests` and a `let` in a test there got no `Add explicit type`.

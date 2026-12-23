@@ -14,7 +14,7 @@
 use super::tokens::{defkind_to_token, RawToken, TOKEN_TYPE_MACRO};
 use super::tokens_doc_macro::MacroArgs;
 use super::tokens_scan::{byte_to_utf16_col, scan_code_line};
-use ridx_format::{DefKind, WorkspaceIndex};
+use ridx_format::{raw_names, DefKind, WorkspaceIndex};
 
 /// Whether a fence's info string marks Rust code, as rustdoc reads it.
 fn is_rust_fence(info: &str) -> bool {
@@ -231,8 +231,8 @@ fn resolve_link(ws: &WorkspaceIndex, target: &str) -> Option<(u32, u32)> {
     }
     let is_macro = t.ends_with('!');
     let path = t.trim_end_matches("()").trim_end_matches('!');
-    let path = path.split('<').next().unwrap_or(path);
-    if !path.split("::").all(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')) {
+    let path = raw_names::of_bare(path.split('<').next().unwrap_or(path));
+    if !path.split("::").all(|name| raw_names::token_at(name, 0).is_some_and(|token| token.len() == name.len())) {
         return None;
     }
     let name = path.rsplit("::").next()?;

@@ -137,6 +137,8 @@ fn use_table_merges_multi_ns_and_preserves_globs_and_underscores() {
     assert_eq!(pair.value_def, Some(pair_ctor));
     assert_eq!(pair.macro_def, Some(derive_mac));
 
+    // `r#u32` and `u32` are one name; an item called `r#type` is `type` in this table.
+    assert_eq!(reader.use_by_name(UseOwner::CrateRoot, "r#u32").map(|found| found.prim_ty), Some(UsePrimTy::U32));
     let prim = reader.use_by_name(UseOwner::CrateRoot, "u32").expect("u32 prim use");
     assert!(prim.has_prim_ty());
     assert_eq!(prim.flags & USE_FLAG_PRIM_TY, USE_FLAG_PRIM_TY);

@@ -11,7 +11,7 @@
 //! Text helpers of `Inline macro`: the expansion's operators rejoined, and the macro arguments read as expressions.
 
 use super::action_parse::mask_comments_and_strings;
-use super::action_parse_items::contains_word;
+use super::action_parse_items::has_keyword;
 
 /// The expansion with the spaces the transcription put between the characters of one operator removed: a `tt`
 /// sequence is written token by token, so `tokio::net` comes out `tokio : : net`. Only pairs that are one token in
@@ -167,7 +167,7 @@ pub(crate) fn is_atomic(expr: &str) -> bool {
             _ => {}
         }
     }
-    !contains_word(expr, "as")
+    !has_keyword(expr, "as")
 }
 
 #[cfg(test)]

@@ -44,7 +44,7 @@ fn test_a_path_query_finds_a_dependencys_item_by_its_crate_and_type() {
         w.write_to(&mut std::fs::File::create(&p).unwrap()).unwrap();
         p
     };
-    let app = shard("app", &[("main", "main", DefKind::Fn)]);
+    let app = shard("app", &[("main", "main", DefKind::Fn), ("r#type", "shapes::r#type", DefKind::Mod), ("cut", "shapes::r#type::cut", DefKind::Fn), ("gen", "gen", DefKind::Fn)]);
     let dep = shard("rapidfire", &[("bounded", "mpsc::bounded", DefKind::Fn), ("recv_many", "mpsc::Receiver::<T>::recv_many", DefKind::AssocFn)]);
     let mut ws = build_mock_workspace(vec![(&app, None, None, HashMap::new()), (&dep, None, None, HashMap::new())], dir.clone());
     ws.reader_is_dependency[1] = true;
@@ -57,6 +57,17 @@ fn test_a_path_query_finds_a_dependencys_item_by_its_crate_and_type() {
         assert_eq!(found, ["recv_many"], "{q}");
     }
     assert!(ws.search_workspace_symbols("app::main", 128).iter().any(|s| s.name == "main"), "a local path still matches first");
+    for (q, path) in [
+        ("type", "shapes::r#type"),
+        ("r#type", "shapes::r#type"),
+        ("shapes::type", "shapes::r#type"),
+        ("type::cut", "shapes::r#type::cut"),
+        ("app::shapes::r#type::cut", "shapes::r#type::cut"),
+        ("r#gen", "gen"),
+        ("app::r#gen", "gen"),
+    ] {
+        assert_eq!(ws.search_workspace_symbols(q, 128).first().map(|s| s.path), Some(path), "{q}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

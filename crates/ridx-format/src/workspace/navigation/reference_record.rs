@@ -32,63 +32,6 @@ pub(super) struct ReferenceTarget<'a> {
 
 type SeenKey = (PathBuf, u32, u32, u32, u32);
 
-pub(super) fn is_raw_ident_keyword(name: &str) -> bool {
-    matches!(
-        name,
-        "as" | "async"
-            | "await"
-            | "box"
-            | "break"
-            | "const"
-            | "continue"
-            | "crate"
-            | "dyn"
-            | "else"
-            | "enum"
-            | "extern"
-            | "false"
-            | "fn"
-            | "for"
-            | "gen"
-            | "if"
-            | "impl"
-            | "in"
-            | "let"
-            | "loop"
-            | "macro"
-            | "match"
-            | "mod"
-            | "move"
-            | "mut"
-            | "pub"
-            | "ref"
-            | "return"
-            | "self"
-            | "Self"
-            | "static"
-            | "struct"
-            | "super"
-            | "trait"
-            | "true"
-            | "try"
-            | "type"
-            | "unsafe"
-            | "use"
-            | "where"
-            | "while"
-            | "yield"
-            | "abstract"
-            | "become"
-            | "do"
-            | "final"
-            | "override"
-            | "priv"
-            | "typeof"
-            | "unsized"
-            | "virtual"
-    )
-}
-
 /// Checks whether `r` matches the target definition kind, token width, and definition line.
 pub(super) fn matches_reference_target(reader: &IndexReader<Mmap>, r: &RefEntry, target: &ReferenceTarget<'_>) -> bool {
     let r_kind = DefKind::from(r.kind);
@@ -114,10 +57,10 @@ pub(super) fn matches_reference_target(reader: &IndexReader<Mmap>, r: &RefEntry,
             let p = reader.get_str(r.target_path_offset());
             p.rsplit("::").next().unwrap_or(p)
         });
-        let name_chars = name.chars().count();
         let width = span.end_col().saturating_sub(span.start_col()) as usize;
+        let as_wide = crate::raw_names::is_width_of(width, name);
         if r.is_macro_expansion() {
-            if width != name_chars {
+            if !as_wide {
                 return false;
             }
             if r_kind == DefKind::Variant && name == "Ready" && reader.get_str(r.target_path_offset()).ends_with("Poll::Ready") {
@@ -125,8 +68,7 @@ pub(super) fn matches_reference_target(reader: &IndexReader<Mmap>, r: &RefEntry,
             }
         } else if target.name.is_some() {
             let valid_width = width == 0
-                || width == name_chars
-                || (width == name_chars + 2 && is_raw_ident_keyword(name))
+                || as_wide
                 // `Self` (four columns) naming the type of the enclosing impl.
                 || (width == 4 && matches!(r_kind, DefKind::Mod | DefKind::StructCtor | DefKind::Struct | DefKind::Enum | DefKind::Union))
                 || (width == 5 && r_kind == DefKind::Mod)
@@ -135,7 +77,7 @@ pub(super) fn matches_reference_target(reader: &IndexReader<Mmap>, r: &RefEntry,
             if !valid_width {
                 return false;
             }
-        } else if width == name_chars + 2 && !is_raw_ident_keyword(name) {
+        } else if !as_wide && width == name.chars().count() + 2 {
             return false;
         }
     }

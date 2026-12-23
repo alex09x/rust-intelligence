@@ -15,7 +15,7 @@
 use super::{handle_definition, place};
 use crate::lsp::protocol::{path_to_uri, uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
-use ridx_format::{DefKind, ResolvedDefinition, WorkspaceIndex};
+use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
 use serde_json::{json, Value};
 
 const DECL_KEYWORDS: &[&str] = &["fn", "struct", "enum", "trait", "type", "union", "const", "static", "mod"];
@@ -124,23 +124,11 @@ fn raw_string_fixture_decl_cols(file: &str, line_1based: u32, col_1based: u32, o
     }
     let rest = &text[line_start_byte..];
     let line_str = rest.split('\n').next()?.trim_end_matches('\r');
-    let chars: Vec<(usize, char)> = line_str.char_indices().collect();
-    let idx = (col_1based as usize).checked_sub(1).filter(|&i| i < chars.len())?;
-    let is_id = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    if !is_id(chars[idx].1) {
-        return None;
-    }
-    let mut s = idx;
-    while s > 0 && is_id(chars[s - 1].1) {
-        s -= 1;
-    }
-    let mut e = idx + 1;
-    while e < chars.len() && is_id(chars[e].1) {
-        e += 1;
-    }
-    let before = line_str[..chars[s].0].trim_end();
-    let has_decl_kw = DECL_KEYWORDS.iter().any(|&kw| before.strip_suffix(kw).is_some_and(|prefix| prefix.is_empty() || !prefix.chars().next_back().is_some_and(is_id)));
-    has_decl_kw.then_some(((s as u32) + 1, (e as u32) + 1))
+    let (at, _) = line_str.char_indices().nth((col_1based as usize).checked_sub(1)?)?;
+    let name = raw_names::token_at(line_str, at).filter(|name| at < name.end)?;
+    let before = line_str[..name.start].trim_end();
+    let has_decl_kw = DECL_KEYWORDS.iter().any(|&kw| before.strip_suffix(kw).is_some_and(|prefix| !prefix.ends_with(|c: char| c.is_alphanumeric() || c == '_')));
+    has_decl_kw.then(|| raw_names::columns(line_str, &name))
 }
 
 fn is_in_multiline_raw_string(prefix: &str) -> bool {

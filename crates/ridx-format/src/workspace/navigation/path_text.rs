@@ -74,8 +74,9 @@ pub fn path_without_generics(path: &str) -> Cow<'_, str> {
 }
 
 /// Whether a path query is in `path`, both read as written and without generic lists, with or without the crate's name
-/// in front (`rapidfire::mpsc::Receiver::<T>::recv_many`, `Receiver::recv_many`).
+/// in front (`rapidfire::mpsc::Receiver::<T>::recv_many`, `Receiver::recv_many`). The query has no `r#`.
 pub(super) fn path_matches(crate_name: &str, path: &str, query: &str) -> bool {
+    let path = &*crate::raw_names::shown(path);
     // Every form below holds the query's last segment's name as written: skip the rest without building them.
     // Taken from the query without its generic lists: `Map::get::<K, a::Key>` ends in `get`, not `Key>` (review of #14).
     let q_plain = path_without_generics(query);

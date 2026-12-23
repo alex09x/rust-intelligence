@@ -29,7 +29,7 @@ pub(super) fn imports(t: &SyntaxTree<'_>) -> Vec<Import> {
     for node in t.children(t.root()).filter(|&n| t.kind(n) == K::Use && !surface::conditional(t, n)) {
         let public = t.child(node, K::Visibility).is_some_and(|vis| t.text(vis) == "pub");
         for (_, tree) in use_tree::level_uses(t.text(node), (0, t.text(node).len())) {
-            out.extend(use_tree::use_leaves(&tree).into_iter().map(|leaf| Import { leaf, public }));
+            out.extend(use_tree::bare_leaves(&tree).into_iter().map(|leaf| Import { leaf, public }));
         }
     }
     out

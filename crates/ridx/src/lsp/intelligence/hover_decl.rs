@@ -13,6 +13,7 @@
 //! its own.
 
 use super::hover_generics::with_where_layout;
+use ridx_format::raw_names::token_at;
 
 /// How many fields or variants a struct or enum hover lists before `/* … */`, as rust-analyzer's default.
 const SHOWN_MEMBERS: usize = 5;
@@ -238,9 +239,8 @@ pub(crate) fn render_adt(src: &str, start: usize, is_enum: bool) -> Option<Strin
 
 /// An enum variant inside its enum's hover: fields elided.
 fn variant_summary(variant: &str) -> String {
-    let name_end = variant.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(variant.len());
-    let rest = variant[name_end..].trim_start();
-    let name = &variant[..name_end];
+    let (name, rest) = variant.split_at(token_at(variant, 0).map_or(0, |name| name.end));
+    let rest = rest.trim_start();
     if rest.starts_with('{') {
         format!("{name} {{ /* … */ }}")
     } else if rest.starts_with('(') {
@@ -253,9 +253,8 @@ fn variant_summary(variant: &str) -> String {
 /// An enum variant on its own: `Name`, `Name(T)`, or `Name { pub f: T, }` as rust-analyzer prints it.
 pub(crate) fn render_variant(src: &str, start: usize) -> Option<String> {
     let text = &src[start..];
-    let name_end = text.find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
-    let name = &text[..name_end];
-    let rest = text[name_end..].trim_start();
+    let (name, rest) = text.split_at(token_at(text, 0)?.end);
+    let rest = rest.trim_start();
     let open = start + (text.len() - rest.len());
     if rest.starts_with('{') {
         let close = matching_close(src, open)?;
@@ -288,31 +287,6 @@ pub(crate) fn render_field(src: &str, start: usize) -> Option<String> {
         }
     }
     None
-}
-
-/// Type paths shortened to their last segment, as rust-analyzer prints types: `std::vec::Vec<shapes::Circle>`
-/// becomes `Vec<Circle>`.
-pub(crate) fn short_type(ty: &str) -> String {
-    let mut out = String::with_capacity(ty.len());
-    let mut word_start = 0;
-    let chars: Vec<char> = ty.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == ':' && chars.get(i + 1) == Some(&':') && out.len() > word_start && chars.get(i + 2).is_some_and(|n| n.is_alphabetic() || *n == '_') {
-            out.truncate(word_start);
-            i += 2;
-            continue;
-        }
-        if !(c.is_alphanumeric() || c == '_') {
-            out.push(c);
-            word_start = out.len();
-        } else {
-            out.push(c);
-        }
-        i += 1;
-    }
-    out
 }
 
 #[cfg(test)]

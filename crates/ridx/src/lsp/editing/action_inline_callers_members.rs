@@ -14,9 +14,9 @@
 use super::action_default_safety::is_rust_kw_or_prelude;
 use super::action_inline_callers_qualify::{line_col, reachable, tokens};
 use super::action_inline_callers_vis::{inside, member_owner, restricted_scope};
-use super::action_parse::{is_ident_byte, mask_comments_and_strings};
+use super::action_parse::{follows_keyword, is_ident_byte, mask_comments_and_strings};
 use super::action_parse_items::contains_word;
-use ridx_format::{DefKind, ItemVis, WorkspaceIndex};
+use ridx_format::{raw_names, DefKind, ItemVis, WorkspaceIndex};
 
 /// The visibility of field `path` (`krate::m::S::name` or `…::S::0`) from the index's field table, which records it
 /// (a definition's own visibility does not for fields).
@@ -27,16 +27,17 @@ fn field_vis(reader: &ridx_format::IndexReader<memmap2::Mmap>, path: &str) -> Op
     reader.find_field(idx as u32, name).map(|f| f.vis)
 }
 
-/// The names of the items a function body declares (`const`, `static`, `fn`, `struct`, `enum`, `union`, `type`,
-/// `trait`, `mod`), which are local to it and have no path outside, and those its `use` declarations import: the
+/// The names, without `r#`, of the items a function body declares (`const`, `static`, `fn`, `struct`, `enum`, `union`,
+/// `type`, `trait`, `mod`), which are local to it and have no path outside, and those its `use` declarations import: the
 /// `use` moves with the body.
 pub(crate) fn body_item_names(masked: &str) -> Vec<String> {
     const KW: &[&str] = &["const", "static", "fn", "struct", "enum", "union", "type", "trait", "mod"];
+    let bare = |name: &str| name.strip_prefix("r#").unwrap_or(name).to_string();
     let toks = tokens(masked);
     let mut names: Vec<String> = toks
         .windows(2)
         .filter(|w| KW.contains(&&masked[w[0].0..w[0].1]) && masked[w[0].1..w[1].0].trim().is_empty())
-        .map(|w| masked[w[1].0..w[1].1].to_string())
+        .map(|w| bare(&masked[w[1].0..w[1].1]))
         .filter(|n| n != "mut")
         .collect();
     for (p, _) in masked.match_indices("use ").filter(|&(p, _)| p == 0 || !is_ident_byte(masked.as_bytes()[p - 1])) {
@@ -53,8 +54,9 @@ pub(crate) fn body_item_names(masked: &str) -> Vec<String> {
                 Some((_, alias)) => alias.trim(),
                 None => leaf.rsplit("::").next().unwrap_or("").trim(),
             };
-            if !name.is_empty() && name != "*" && name != "self" && name.bytes().all(is_ident_byte) {
-                names.push(name.to_string());
+            let name = bare(name);
+            if !name.is_empty() && name != "self" && name.bytes().all(is_ident_byte) {
+                names.push(name);
             }
         }
     }
@@ -68,8 +70,7 @@ pub(crate) fn reexported_above(ws: &WorkspaceIndex, def: &ridx_format::ResolvedD
     let Some(reader) = def.reader_idx.and_then(|r| ws.readers().get(r)) else { return false };
     let item = def.path.rsplit("::").next().unwrap_or(def.path);
     let file = ws.resolve_path_for_crate(reader.crate_name(), def.file);
-    let declares_mod =
-        |t: &str| t.match_indices("mod ").any(|(p, _)| t[p + 4..].trim_start().starts_with(module) && t[p + 4..].trim_start()[module.len()..].starts_with([';', ' ', '{']));
+    let declares_mod = |t: &str| raw_names::places(t, module).any(|name| follows_keyword(t, name.start, "mod") && t[name.end..].starts_with([';', ' ', '{']));
     for dir in file.ancestors().skip(1) {
         for cand in [dir.join("mod.rs"), dir.with_extension("rs"), dir.join("lib.rs")] {
             let Ok(text) = std::fs::read_to_string(&cand) else { continue };

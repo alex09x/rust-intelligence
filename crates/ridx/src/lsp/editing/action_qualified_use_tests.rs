@@ -67,6 +67,8 @@ fn test_not_offered_where_the_result_may_not_compile() {
     // The name already means something here.
     let own = format!("{DOC}fn read_to_string() {{}}\n").replace("std::fs::read_to_string", "s|td::fs::read_to_string");
     assert_eq!(run(&own), None);
+    let typed = DOC.replace("p: &Path", "p: &Path, of:read_to_string").replace("std::fs::read_to_string", "s|td::fs::read_to_string");
+    assert_eq!(run(&typed), None);
     let local = DOC.replace("let m =", "let fs =").replace("let _ = m;", "let _ = fs;").replace("std::fs::read_to_string", "std::f|s::read_to_string");
     assert_eq!(run(&local), None);
 }

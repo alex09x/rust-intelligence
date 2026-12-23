@@ -12,6 +12,7 @@
 //! methods reachable through `iter()`.
 
 use super::{item, signature_takes_receiver, trait_short_name, OwnerCompletionContext};
+use crate::lsp::intelligence::completion_spelling::starts_with;
 use crate::lsp::intelligence::scope_cache::{get_or_collect_file_referenced_traits, get_or_parse_file_scopes, get_or_resolve_deref_chain};
 use crate::lsp::protocol::lsp_completion_kind;
 use ridx_format::{DefKind, WorkspaceIndex};
@@ -93,7 +94,7 @@ pub(super) fn collect_extension_and_blanket_items(
             if !matches!(def.kind, DefKind::AssocFn | DefKind::Fn) || !def.signature.is_some_and(signature_takes_receiver) {
                 continue;
             }
-            if !ctx.prefix.is_empty() && !def.name.starts_with(ctx.prefix) {
+            if !starts_with(def.name, ctx.prefix) {
                 continue;
             }
             let detail = def.signature.map(|sig| format!("{sig} (in {})", def.path)).unwrap_or_else(|| format!("{} (in {})", def.name, def.path));
@@ -108,7 +109,7 @@ pub(super) fn collect_extension_and_blanket_items(
             if !matches!(def.kind, DefKind::AssocFn | DefKind::Fn) || !def.signature.is_some_and(signature_takes_receiver) || super::alias::is_hidden_library_item(&def) {
                 continue;
             }
-            if !ctx.prefix.is_empty() && !def.name.starts_with(ctx.prefix) {
+            if !starts_with(def.name, ctx.prefix) {
                 continue;
             }
             let detail = def.signature.map(|sig| format!("{sig} (in {})", def.path)).unwrap_or_else(|| format!("{} (in {})", def.name, def.path));
@@ -188,7 +189,7 @@ pub(crate) fn collect_through_iter_items(ws: &WorkspaceIndex, ctx: &OwnerComplet
             if !matches!(def.kind, DefKind::AssocFn | DefKind::Fn) || !def.signature.is_some_and(signature_takes_receiver) {
                 continue;
             }
-            if !ctx.prefix.is_empty() && !def.name.starts_with(ctx.prefix) {
+            if !starts_with(def.name, ctx.prefix) {
                 continue;
             }
             let note = item::def_note(&def, Some(tr)).unwrap_or_default();

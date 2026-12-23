@@ -12,13 +12,13 @@
 //! that holds the item, its declaration, then its documentation with intra-doc links resolved. A trait impl method
 //! without docs of its own shows the trait method's docs.
 
-use super::hover_decl::{header_end, line_start, render_adt, render_field, render_variant, short_type, skip_trivia};
+use super::hover_decl::{header_end, line_start, render_adt, render_field, render_variant, skip_trivia};
 use super::hover_doc;
 use super::hover_generics::{generic_impl_header, with_impl_bounds, with_where_layout};
 use crate::lsp::protocol::PositionConverter;
 use crate::overlay::OverlayManager;
 use ridx_format::prelude::prelude_candidate_paths;
-use ridx_format::{DefKind, ResolvedDefinition, WorkspaceIndex};
+use ridx_format::{item_path, raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
 
 /// Crates whose documentation lives on doc.rust-lang.org.
 const STD_CRATES: [&str; 5] = ["std", "core", "alloc", "proc_macro", "test"];
@@ -62,7 +62,7 @@ fn qualified(path: &str, crate_name: &str) -> String {
     if STD_CRATES.iter().any(|c| path.starts_with(&format!("{c}::"))) {
         path
     } else {
-        ridx_format::item_path::full(&path, crate_name).into_owned()
+        item_path::full(&path, crate_name).into_owned()
     }
 }
 
@@ -134,7 +134,8 @@ fn local_binding(d: &ResolvedDefinition<'_>, src: &str, ty: &str) -> Option<Stri
 
 fn binding_text(line: &str, start_col: u32, name: &str, ty: &str) -> Option<String> {
     let col = line.char_indices().nth(start_col.saturating_sub(1) as usize).map_or(line.len(), |(i, _)| i);
-    let d_name = name;
+    // As it is written: `r#gen` in a crate of edition 2024.
+    let d_name = raw_names::token_at(line, col).map(|token| &line[token]).filter(|token| raw_names::is_token_of(token, name)).unwrap_or(name);
     let before = line[..col].trim_end();
     let (is_mut, before) = match before.strip_suffix("mut") {
         Some(rest) if rest.is_empty() || rest.ends_with([' ', '(', ',']) => (true, rest.trim_end()),
@@ -142,15 +143,20 @@ fn binding_text(line: &str, start_col: u32, name: &str, ty: &str) -> Option<Stri
     };
     let is_let = before == "let" || before.ends_with(" let") || before.ends_with("\tlet");
     let mutability = if is_mut { "mut " } else { "" };
-    let ty = short_type(ty);
+    let ty = item_path::short(ty);
     Some(if is_let { format!("let {mutability}{d_name}: {ty}") } else { format!("{mutability}{d_name}: {ty}") })
+}
+
+/// A name as rustdoc has it in the names of pages and anchors.
+fn without_raw(name: &str) -> &str {
+    name.strip_prefix("r#").unwrap_or(name)
 }
 
 /// The documentation page of `d`, as rust-analyzer links it.
 fn doc_url(d: &ResolvedDefinition<'_>, ws: &WorkspaceIndex) -> Option<String> {
     let (cname, version) = crate_of(d, ws);
     let full = full_path(d, ws);
-    let segs: Vec<&str> = full.split("::").collect();
+    let segs: Vec<&str> = full.split("::").map(without_raw).collect();
     let krate = *segs.first()?;
     let base = if STD_CRATES.contains(&krate) {
         format!("https://doc.rust-lang.org/stable/{krate}/")
@@ -191,10 +197,10 @@ fn doc_url(d: &ResolvedDefinition<'_>, ws: &WorkspaceIndex) -> Option<String> {
         None => page(&segs, d.kind),
         Some(anchor) => {
             if let Some(primitive) = primitive_of_impl(d.path) {
-                return Some(format!("{PRIMITIVE_PAGES}{primitive}.html#{anchor}.{}", d.name));
+                return Some(format!("{PRIMITIVE_PAGES}{primitive}.html#{anchor}.{}", without_raw(d.name)));
             }
             let (name, parent) = segs.split_last()?;
-            let parent_kind = ws.find_definition_by_path(&parent.join("::")).map_or(DefKind::Struct, |p| ws.trait_over_derive(p).kind);
+            let parent_kind = full.rsplit_once("::").and_then(|(holder, _)| ws.find_definition_by_path(holder)).map_or(DefKind::Struct, |p| ws.trait_over_derive(p).kind);
             let anchor = if anchor == "method" && parent_kind == DefKind::Trait && is_required_method(d) { "tymethod" } else { anchor };
             Some(format!("{}#{anchor}.{name}", page(parent, parent_kind)?))
         }
@@ -277,7 +283,8 @@ fn resolve_link(d: &ResolvedDefinition<'_>, ws: &WorkspaceIndex, src: &str, targ
 /// index leads to.
 fn primitive_item_url(path: &str) -> Option<String> {
     let is_primitive = |name: &str| hover_doc::is_primitive(name) || matches!(name, "slice" | "array" | "pointer" | "tuple" | "fn");
-    let (primitive, item) = path.split_once("::").filter(|(first, rest)| is_primitive(first) && !rest.contains("::"))?;
+    let (primitive, item) =
+        path.split_once("::").map(|(first, rest)| (without_raw(first), without_raw(rest))).filter(|(first, rest)| is_primitive(first) && !rest.contains("::"))?;
     let anchor = if item.starts_with(|c: char| c.is_ascii_uppercase()) { "associatedconstant" } else { "method" };
     Some(format!("{PRIMITIVE_PAGES}{primitive}.html#{anchor}.{item}"))
 }
@@ -301,7 +308,7 @@ fn imported_path(src: &str, link: &str) -> Option<String> {
     for stmt in src.split(';') {
         let stmt = stmt.trim_start();
         let Some(body) = stmt.strip_prefix("pub use ").or_else(|| stmt.strip_prefix("use ")).or_else(|| stmt.strip_prefix("pub(crate) use ")) else { continue };
-        let body: String = body.split_whitespace().collect();
+        let body: String = raw_names::plain(body).split_whitespace().collect();
         let found = match body.split_once('{') {
             Some((prefix, group)) => group.trim_end_matches('}').split(',').find(|item| item.rsplit("::").next() == Some(first)).map(|item| format!("{prefix}{item}")),
             None => (body.rsplit("::").next() == Some(first)).then(|| body.clone()),
@@ -385,7 +392,7 @@ pub(crate) fn render_hover(
 fn associated_return(decl: &str, inferred: Option<&str>) -> Option<String> {
     let ty = inferred.filter(|t| !t.starts_with("fn(") && !t.starts_with("for<") && !t.contains('{'))?;
     let ret = decl.lines().find_map(|l| l.split_once(") -> ").map(|(_, r)| r.trim()))?;
-    (ret.starts_with("Self::") && !ret.contains(['<', ' '])).then(|| format!("`{ret}` = `{}`", short_type(ty)))
+    (ret.starts_with("Self::") && !ret.contains(['<', ' '])).then(|| format!("`{ret}` = `{}`", item_path::short(ty)))
 }
 
 #[cfg(test)]

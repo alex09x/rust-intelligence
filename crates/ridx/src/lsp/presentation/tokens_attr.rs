@@ -127,9 +127,10 @@ pub(super) fn attr_spans(text: &str) -> AttrSpans {
         let Some(close) = close_of(open) else { break };
         out.attrs.push((pos(i), pos(close + 1)));
         let body = m[open + 1..close].trim_start();
-        let first = body.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next().unwrap_or("");
+        let first = body.strip_prefix("r#").unwrap_or(body).split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next().unwrap_or("");
         if !first.is_empty() && !BUILTIN_ATTRS.contains(&first) {
-            let path_len = body.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':')).unwrap_or(body.len());
+            // `old::r#gen`, with the `#` of a name written `r#`.
+            let path_len = body.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '#'))).unwrap_or(body.len());
             out.macro_attrs.push((pos(i), pos(close + 1)));
             out.macro_path_ends.push(pos(close - body.len() + path_len));
         }

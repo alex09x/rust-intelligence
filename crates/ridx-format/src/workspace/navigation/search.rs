@@ -221,7 +221,7 @@ impl WorkspaceIndex {
             .iter()
             .map(|&(line, col)| {
                 let (exact, fallback_wide_ref, fallback_mod) = self.find_indexed_definition_candidates_in_pairs(pairs, file, line, col);
-                exact.or_else(|| self.resolve_cursor_path_at(file, line, col)).or(fallback_wide_ref).or(fallback_mod)
+                exact.or_else(|| self.written_definition_at(file, line, col, fallback_wide_ref.as_ref())).or(fallback_wide_ref).or(fallback_mod)
             })
             .collect()
     }
@@ -295,7 +295,7 @@ impl WorkspaceIndex {
         let used_cursor_fallback = exact.is_none();
         let def = match exact {
             Some(d) => d,
-            None => self.resolve_cursor_path_at(file, line, col).or(fallback_wide_ref).or(fallback_mod)?,
+            None => self.written_definition_at(file, line, col, fallback_wide_ref.as_ref()).or(fallback_wide_ref).or(fallback_mod)?,
         };
         let explicit = Some((def.file, def.start_line, def.kind, def.name));
         let mut refs = if self.is_crate_root(&def) { self.uses_of_crate(&def) } else { self.find_references_for_unit_with_target(def.path, def.unit_key, explicit) };
@@ -349,7 +349,7 @@ impl WorkspaceIndex {
         let (exact, fallback_wide_ref, fallback_mod) = self.find_indexed_definition_candidates_in_pairs(&pairs, file, line, col);
         let def = if let Some(resolved) = exact {
             Some(resolved)
-        } else if let Some(cursor_def) = self.resolve_cursor_path_at(file, line, col) {
+        } else if let Some(cursor_def) = self.written_definition_at(file, line, col, fallback_wide_ref.as_ref()) {
             Some(cursor_def)
         } else if self.type_entry_at_in_pairs(&pairs, line, col).is_some() {
             // A reference spanning more than the name under the cursor, and named otherwise (a `for` loop's

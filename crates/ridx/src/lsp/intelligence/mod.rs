@@ -19,6 +19,7 @@ pub mod completion_edits;
 pub(crate) mod completion_import;
 mod completion_keywords;
 pub(crate) mod completion_response;
+mod completion_spelling;
 mod declared_vis;
 pub mod fallback_completion;
 pub(crate) mod fn_params;

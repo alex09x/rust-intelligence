@@ -22,6 +22,7 @@ pub mod item_path;
 pub mod kept;
 pub mod large_unit;
 pub(crate) mod paths;
+pub mod raw_names;
 pub mod reader;
 pub mod relocate;
 pub mod source_caches;

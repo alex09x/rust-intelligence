@@ -16,6 +16,9 @@ use super::tokens::{
     RawToken, MOD_DEFINITION, TOKEN_TYPE_ENUM, TOKEN_TYPE_ENUM_MEMBER, TOKEN_TYPE_FUNCTION, TOKEN_TYPE_INTERFACE, TOKEN_TYPE_MACRO, TOKEN_TYPE_METHOD, TOKEN_TYPE_NAMESPACE,
     TOKEN_TYPE_PROPERTY, TOKEN_TYPE_STRUCT, TOKEN_TYPE_TYPE, TOKEN_TYPE_VARIABLE,
 };
+use crate::lsp::editing::action_parse::ends_with_keyword;
+use ridx_format::raw_names;
+use ridx_syntax::sema_fn::norm_ident;
 use serde_json::Value;
 
 /// Token type for an LSP `SymbolKind`; `None` for kinds with no definition-site token (impl blocks).
@@ -106,28 +109,14 @@ fn local_binding_tokens(scan: &str, line: &str, line_idx: u32, out: &mut Vec<Raw
     };
     // Lowercase identifiers of a pattern in `[from, to)`, skipping `mut`/`ref`, paths and constructor names.
     let pattern = |from: usize, to: usize, push: &mut dyn FnMut(usize, usize)| {
-        let mut i = from;
-        while i < to {
-            if is_id(b[i]) && (i == 0 || !is_id(b[i - 1])) {
-                let s = i;
-                while i < to && is_id(b[i]) {
-                    i += 1;
-                }
-                let w = &scan[s..i];
-                let next = scan[i..to].trim_start();
-                let first = w.as_bytes()[0];
-                if (first.is_ascii_lowercase() || first == b'_')
-                    && w != "_"
-                    && !matches!(w, "mut" | "ref")
-                    && !next.starts_with("::")
-                    && !next.starts_with('(')
-                    && !next.starts_with('{')
-                {
-                    push(s, i);
-                }
-                continue;
+        for token in raw_names::tokens(&scan[from..to]) {
+            let (s, e) = (from + token.start, from + token.end);
+            let w = &scan[s..e];
+            let next = scan[e..to].trim_start();
+            let first = norm_ident(w).as_bytes()[0];
+            if (first.is_ascii_lowercase() || first == b'_') && !matches!(w, "_" | "mut" | "ref") && !next.starts_with("::") && !next.starts_with(['(', '{']) {
+                push(s, e);
             }
-            i += 1;
         }
     };
     let mut push_dyn = |s: usize, e: usize| push(s, e);
@@ -142,7 +131,7 @@ fn local_binding_tokens(scan: &str, line: &str, line_idx: u32, out: &mut Vec<Raw
     let mut i = 0;
     while let Some(p) = scan[i..].find('|').map(|p| i + p) {
         let before = scan[..p].trim_end();
-        let opens = before.is_empty() || before.ends_with(['(', ',', '=', '{', ';']) || before.ends_with("move") || before.ends_with("async");
+        let opens = before.is_empty() || before.ends_with(['(', ',', '=', '{', ';']) || ends_with_keyword(before, "move") || ends_with_keyword(before, "async");
         let Some(close) = scan[p + 1..].find('|').map(|c| p + 1 + c) else { break };
         if opens && close > p + 1 {
             let mut start = p + 1;

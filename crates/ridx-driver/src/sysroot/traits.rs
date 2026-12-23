@@ -14,6 +14,7 @@ use rustc_middle::ty::TyCtxt;
 use rustc_span::def_id::{CrateNum, DefId};
 
 use super::util::{is_publicly_visible, is_stable_api};
+use crate::item_path::compiler_path;
 use crate::owner::resolve_owner_from_ty;
 
 /// Collects all public stable traits declared in sysroot crates (`core`, `alloc`, `std`)
@@ -55,7 +56,7 @@ pub fn collect_sysroot_traits<'tcx>(tcx: TyCtxt<'tcx>) -> Vec<(DefId, String)> {
                     if tcx.associated_item_def_ids(did).is_empty() {
                         continue;
                     }
-                    let path = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(did)));
+                    let path = compiler_path(tcx, did);
                     if path.starts_with("core::marker::") {
                         continue;
                     }

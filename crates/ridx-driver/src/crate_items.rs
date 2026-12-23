@@ -9,6 +9,7 @@
  */
 
 use super::*;
+use ridx_format::raw_names;
 
 // Nested imports have their own definition ids but are no longer HIR owners.
 // Both the definition and use tables need every leaf, including grouped globs.
@@ -153,8 +154,8 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
                     if trimmed.ends_with("::*") || trimmed.ends_with("::*;") {
                         name = "*".to_string();
                         path = format!("{path}::*");
-                    } else if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                        name = trimmed.to_string();
+                    } else if raw_names::token_at(trimmed, trimmed.len()).is_some_and(|name| name.start == 0) {
+                        name = raw_names::of_token(trimmed).to_string();
                         path = child_path(tcx, path.rsplit_once("::").map_or("", |(parent, _)| parent), &name);
                     }
                 }

@@ -14,11 +14,8 @@
 
 use super::tokens::RawToken;
 use super::tokens_gated::{retype_unresolved, starts_use, UnresolvedScope};
+use ridx_format::raw_names;
 use std::collections::HashSet;
-
-fn is_id(c: u8) -> bool {
-    c.is_ascii_alphanumeric() || c == b'_'
-}
 
 /// The item keyword a line starts with, after visibility and qualifiers (`pub(crate) unsafe fn` → `fn`).
 fn item_keyword(line: &str) -> Option<&str> {
@@ -124,30 +121,21 @@ fn names(scans: &[&str], mask: &[bool], inside: bool) -> (HashSet<String>, HashS
             in_use = false;
             continue;
         }
-        let words: Vec<&str> = s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '!')).filter(|w| !w.is_empty()).collect();
+        let words: Vec<&str> = raw_names::tokens(s).map(|token| &s[token]).collect();
         for w in words.windows(2) {
-            if matches!(w[0], "fn" | "mod" | "struct" | "enum" | "trait" | "type" | "const" | "static" | "union" | "macro_rules!") && w[1].bytes().all(is_id) {
-                defined.insert(w[1].to_string());
+            if matches!(w[0], "fn" | "mod" | "struct" | "enum" | "trait" | "type" | "const" | "static" | "union" | "macro_rules") {
+                defined.insert(raw_names::of_token(w[1]).to_string());
             }
         }
         if in_use || starts_use(s) {
             in_use = !s.contains(';');
             let body = s.split_once("use ").map_or(*s, |(_, b)| b);
-            let b = body.as_bytes();
-            let mut i = 0;
-            while i < b.len() {
-                if is_id(b[i]) && (i == 0 || !is_id(b[i - 1])) {
-                    let st = i;
-                    while i < b.len() && is_id(b[i]) {
-                        i += 1;
-                    }
-                    let next = body[i..].trim_start();
-                    if !next.starts_with("::") && !matches!(&body[st..i], "self" | "super" | "crate" | "as") {
-                        imported.insert(body[st..i].to_string());
-                    }
-                    continue;
+            for token in raw_names::tokens(body) {
+                let next = body[token.end..].trim_start();
+                let name = &body[token];
+                if !next.starts_with("::") && !matches!(name, "self" | "super" | "crate" | "as") {
+                    imported.insert(raw_names::of_token(name).to_string());
                 }
-                i += 1;
             }
         }
     }

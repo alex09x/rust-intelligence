@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
-use ridx_format::{item_path, join_resolving_overlap, DefKind, ItemVis};
+use ridx_format::{item_path, join_resolving_overlap, raw_names, DefKind, ItemVis};
 use ridx_syntax::name_res::{CrateDefMap, CrateId, GlobalDefId, ItemKind as IK, ModuleId};
 use ridx_syntax::ty_infer::{FnBodySummary, LocalCstDefs};
 use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree};
@@ -263,7 +263,7 @@ fn find_synth_ty_def_on_disk(db: &RidxV5ItemDb<'_>, def: GlobalDefId) -> Option<
         .and_then(|f| Path::new(f).parent())
         .map(|p| join_resolving_overlap(root, p))
         .unwrap_or_else(|| root.join("src"));
-    let mod_slash = mod_rel.replace("::", "/");
+    let mod_slash = mod_rel.replace("::", "/").replace("r#", "");
     let mut cands = Vec::with_capacity(5);
     if mod_slash.is_empty() {
         cands.push(src_dir.join("lib.rs"));
@@ -325,8 +325,8 @@ pub(crate) fn is_def_visible_from(db: &RidxV5ItemDb<'_>, cur_krate: CrateId, cur
     if d.visibility == ItemVis::Crate as u8 {
         return true;
     }
-    let mod_path = dm.mod_tree.crate_path(cur_mod);
-    let cur_rel = mod_path.strip_prefix("crate::").unwrap_or(if mod_path == "crate" { "" } else { mod_path });
+    let mod_path = raw_names::of_bare(dm.mod_tree.crate_path(cur_mod));
+    let cur_rel = mod_path.strip_prefix("crate::").unwrap_or(if mod_path == "crate" { "" } else { &mod_path });
     let dp = item_path::to_root(rdr.get_str(d.path_offset()), &db.metas[r_idx].crate_name);
     let owner_mod = super::assoc_path::assoc_owner_module(dp);
     owner_mod.is_empty() || cur_rel == owner_mod || cur_rel.starts_with(&format!("{owner_mod}::"))

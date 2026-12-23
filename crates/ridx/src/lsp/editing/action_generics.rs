@@ -20,7 +20,7 @@ use super::action_generics_sub::{
 };
 use super::action_parse::{mask_comments_and_strings, EnclosingContext, ItemKindInfo, ParsedCursorItem};
 use super::action_parse_decl::collapse_ws;
-use super::action_parse_items::contains_word;
+use super::action_parse_items::{contains_word, has_keyword};
 use ridx_format::WorkspaceIndex;
 use std::collections::HashSet;
 
@@ -38,7 +38,7 @@ pub fn build_fn_type_aliases(doc_text: &str, masked_doc: &str, current_file: &st
 
     if let Some(ret) = ret_src {
         let rm = mask_comments_and_strings(ret);
-        if contains_word(&rm, "impl") || rm.contains("use<") {
+        if has_keyword(&rm, "impl") || rm.contains("use<") {
             return None;
         }
     }
@@ -158,7 +158,7 @@ pub fn build_fn_type_aliases(doc_text: &str, masked_doc: &str, current_file: &st
             return None;
         };
         let ty_desugared = desugar_param_impl_trait(ty_raw, doc_text, &mut impl_trait_decls, &sub_self)?;
-        if contains_word(&mask_comments_and_strings(&ty_desugared), "impl") || contains_inferred_underscore(&ty_desugared) {
+        if has_keyword(&mask_comments_and_strings(&ty_desugared), "impl") || contains_inferred_underscore(&ty_desugared) {
             return None;
         }
         other_params_elided_count += count_elided_lifetimes_outside_fn(&ty_desugared);
@@ -281,9 +281,9 @@ pub fn build_fn_type_aliases(doc_text: &str, masked_doc: &str, current_file: &st
     }
 
     let (gen_header, where_clause) = assemble_kept_generics_and_where(&rhs_unnamed, &all_candidates, &where_preds)?;
-    if contains_word(&mask_comments_and_strings(&gen_header), "impl")
-        || contains_word(&mask_comments_and_strings(&where_clause), "impl")
-        || contains_word(&mask_comments_and_strings(&rhs_unnamed), "impl")
+    if has_keyword(&mask_comments_and_strings(&gen_header), "impl")
+        || has_keyword(&mask_comments_and_strings(&where_clause), "impl")
+        || has_keyword(&mask_comments_and_strings(&rhs_unnamed), "impl")
     {
         return None;
     }

@@ -129,6 +129,8 @@ pub mod mitts_index_tests;
 pub mod path_answers_tests;
 pub mod path_module_tests;
 pub mod pipeline_tests;
+pub mod raw_name_edit_tests;
+pub mod raw_name_tests;
 pub mod required_features_tests;
 pub mod root_names_tests;
 pub mod seed_replace_tests;

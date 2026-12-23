@@ -18,6 +18,7 @@
 
 use super::completion_call::{call_edit, client};
 use super::fn_params::{params_in, params_on_disk, FnParams};
+use ridx_format::raw_names;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -80,6 +81,7 @@ pub fn apply(response: &mut Value, site: &EditSite<'_>) {
         _ => return,
     };
     let word = word_at(site);
+    super::completion_spelling::name_items(items, site.file, word.after_raw);
     let receiver = receiver_before(site.before, word.prefix_chars);
     let head: String = site.before.chars().take(site.before.chars().count() - word.prefix_chars).collect();
     let method_call = head.ends_with('.') && !head.ends_with("..");
@@ -116,13 +118,27 @@ pub fn apply(response: &mut Value, site: &EditSite<'_>) {
             _ => {}
         }
     }
+    // The editor replaces the word it sees at the cursor, which may not have the `r#`.
+    for it in items.iter_mut() {
+        let text = it["insertText"].as_str().or(it["label"].as_str()).unwrap_or_default().to_string();
+        if it.get("textEdit").is_none() && (word.raw || text.contains("r#")) {
+            set_main_edit(it, site, &word, text, false);
+        }
+        if let Some(filter) = it["filterText"].as_str().filter(|_| word.after_raw) {
+            it["filterText"] = json!(format!("r#{filter}"));
+        }
+    }
+    super::completion_spelling::spell_edits(items, site.file);
 }
 
-/// The word under the cursor: its UTF-16 range on the line and whether a call already follows it.
+/// The word under the cursor: its UTF-16 range on the line, with its `r#`, and whether a call already follows it.
 pub(super) struct Word {
     start_utf16: u32,
     end_utf16: u32,
     prefix_chars: usize,
+    /// It is written with `r#`, and that stands before the cursor.
+    raw: bool,
+    after_raw: bool,
     followed_by_call: bool,
 }
 
@@ -131,15 +147,17 @@ pub(super) fn is_ident(c: char) -> bool {
 }
 
 fn word_at(site: &EditSite<'_>) -> Word {
-    let prefix: Vec<char> = site.before.chars().rev().take_while(|c| is_ident(*c)).collect();
-    let suffix: String = site.after.chars().take_while(|c| is_ident(*c)).collect();
-    let rest = site.after[suffix.len()..].trim_start();
-    let prefix_utf16: u32 = prefix.iter().map(|c| c.len_utf16() as u32).sum();
+    let (line, cursor) = (format!("{}{}", site.before, site.after), site.before.len());
+    let word = raw_names::typed_at(&line, cursor);
+    let (prefix, suffix, rest) = (&line[word.start..cursor], &line[cursor..word.end], line[word.end..].trim_start());
+    let prefix_utf16: u32 = prefix.chars().map(|c| c.len_utf16() as u32).sum();
     let suffix_utf16: u32 = suffix.chars().map(|c| c.len_utf16() as u32).sum();
     Word {
         start_utf16: site.col_utf16.saturating_sub(prefix_utf16),
         end_utf16: site.col_utf16 + suffix_utf16,
-        prefix_chars: prefix.len(),
+        prefix_chars: prefix.chars().count(),
+        raw: line[word].starts_with("r#"),
+        after_raw: prefix.starts_with("r#"),
         followed_by_call: rest.starts_with('(') || rest.starts_with('!') || rest.starts_with("::<"),
     }
 }
@@ -182,7 +200,7 @@ pub(crate) fn receiver_before(before: &str, prefix_chars: usize) -> Option<Recei
     while i > 0 {
         let (b, c) = chars[i - 1];
         let inner_dot = c == '.' && i >= 2 && chars[i - 2].1 != '.' && start < dot_byte;
-        if is_ident(c) || c == '?' || c == '!' || inner_dot {
+        if is_ident(c) || c == '?' || c == '!' || inner_dot || (c == '#' && raw_names::is_raw_at(&head, b + 1)) {
             i -= 1;
             start = b;
         } else if c == ':' && i >= 2 && chars[i - 2].1 == ':' {

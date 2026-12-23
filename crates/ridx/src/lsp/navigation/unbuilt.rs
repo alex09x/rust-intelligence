@@ -16,6 +16,7 @@
 //! that built (another dependency's) is in the index; its definitions are not the ones this code uses.
 
 use crate::lsp::protocol::path_to_uri;
+use ridx_format::raw_names;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -90,7 +91,7 @@ fn member_of(parent: &str) -> &str {
         depth == 0 && (c.is_alphabetic() || c == '_')
     });
     let rest = start.map_or("", |(i, _)| &rest[i..]);
-    let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':')).unwrap_or(rest.len());
+    let end = rest.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | ':' | '#'))).unwrap_or(rest.len());
     rest[..end].rsplit("::").next().unwrap_or_default()
 }
 
@@ -169,7 +170,7 @@ pub(crate) fn answer(crates: &[Unbuilt], home: Option<usize>, file_text: &str, l
         Context::Of(ty) => named
             .filter(|(c, i)| match c.package.replace('-', "_") == *ty {
                 true => i.parent.is_empty(),
-                false => names_word(&i.parent, ty) || (i.parent.is_empty() && module_of(&i.file) == Some(ty.as_str())),
+                false => names_word(&i.parent, ty) || (i.parent.is_empty() && module_of(&i.file).is_some_and(|module| raw_names::of_bare(module) == *ty)),
             })
             .map(|(_, i)| i)
             .collect(),
@@ -195,26 +196,11 @@ enum Context {
     Bare,
 }
 
-/// The identifier at 1-based character column `col` of `line`, and what comes before it.
+/// The identifier at 1-based character column `col` of `line` as the index would hold it, and what comes before it.
 fn name_at(line: &str, col: u32) -> Option<(String, Context)> {
-    let chars: Vec<char> = line.chars().collect();
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
-    let mut at = (col as usize).checked_sub(1)?.min(chars.len().checked_sub(1)?);
-    if !ident(chars[at]) && at > 0 && ident(chars[at - 1]) {
-        at -= 1;
-    }
-    if !ident(chars[at]) {
-        return None;
-    }
-    let start = (0..=at).rev().take_while(|&i| ident(chars[i])).last()?;
-    let end = (at..chars.len()).take_while(|&i| ident(chars[i])).last()? + 1;
-    let name: String = chars[start..end].iter().collect();
-    if name.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    let before: String = chars[..start].iter().collect();
-    let before = before.trim_end();
-    let after: String = chars[end..].iter().collect();
+    let at = line.char_indices().nth((col as usize).checked_sub(1)?).map_or(line.len(), |(at, _)| at);
+    let name = raw_names::token_at(line, at)?;
+    let (before, after) = (line[..name.start].trim_end(), &line[name.end..]);
     let called = after.trim_start().starts_with('(') || after.starts_with("::");
     let context = if before.ends_with('.') && !before.ends_with("..") {
         if called {
@@ -232,7 +218,7 @@ fn name_at(line: &str, col: u32) -> Option<(String, Context)> {
     } else {
         Context::Bare
     };
-    Some((name, context))
+    Some((raw_names::of_token(&line[name]).to_string(), context))
 }
 
 /// The last segment of the path `path` ends with, its generic arguments (`Ring::<Event>`) left out.
@@ -248,7 +234,7 @@ fn last_segment(path: &str) -> String {
         }
     }
     let plain = plain.trim_end().trim_end_matches("::");
-    plain.rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or_default().to_string()
+    raw_names::token_at(plain, plain.len()).map_or(String::new(), |name| raw_names::of_token(&plain[name]).to_string())
 }
 
 /// The module a file is: `private` for `private.rs` and `private/mod.rs`.
@@ -261,11 +247,7 @@ fn module_of(file: &Path) -> Option<&str> {
 
 /// Whether `text` holds `word` as a whole word (`impl<T> Ring<T>` holds `Ring`).
 fn names_word(text: &str, word: &str) -> bool {
-    text.match_indices(word).any(|(i, _)| {
-        let before = text[..i].chars().next_back();
-        let after = text[i + word.len()..].chars().next();
-        !before.is_some_and(|c| c.is_alphanumeric() || c == '_') && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
-    })
+    raw_names::places(text, word).next().is_some()
 }
 
 fn unbuilt(root: &Path) -> Arc<Vec<Unbuilt>> {
@@ -386,9 +368,9 @@ pub(crate) fn file_items(file: &Path, text: &str) -> Vec<Item> {
 
 fn flatten(symbols: &Value, parent: &str, file: &Path, out: &mut Vec<Item>) {
     for s in symbols.as_array().into_iter().flatten() {
-        let name = s["name"].as_str().unwrap_or_default();
+        let name = raw_names::plain(s["name"].as_str().unwrap_or_default());
         out.push(Item { name: name.to_string(), kind: s["kind"].as_u64().unwrap_or(0), parent: parent.to_string(), file: file.to_path_buf(), range: s["selectionRange"].clone() });
-        flatten(&s["children"], name, file, out);
+        flatten(&s["children"], &name, file, out);
     }
 }
 

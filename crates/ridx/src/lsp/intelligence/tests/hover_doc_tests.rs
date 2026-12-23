@@ -76,5 +76,9 @@ fn test_link_path_strips_decorations() {
     assert_eq!(link_path("struct@Circle").as_deref(), Some("Circle"));
     assert_eq!(link_path("vec!").as_deref(), Some("vec"));
     assert_eq!(link_path("Vec<T>").as_deref(), Some("Vec"));
-    assert_eq!(link_path("two words"), None);
+    // rustdoc reads names without `r#`, which the index has on the keywords of every edition.
+    assert_eq!(link_path("mod@type").as_deref(), Some("r#type"));
+    assert_eq!(link_path("`crate::gen::Self::match()`").as_deref(), Some("crate::gen::Self::r#match"));
+    assert_eq!(link_path("old::r#gen::make").as_deref(), Some("old::gen::make"));
+    assert_eq!([link_path("two words"), link_path("::a"), link_path("a::"), link_path("a#b"), link_path("1")], [None, None, None, None, None]);
 }

@@ -12,7 +12,7 @@
 
 use super::action_parse::{EnclosingContext, ParsedCursorItem};
 use super::action_parse_decl::{classify_enclosing_brace, next_ident_token, parse_decl_modifiers, parse_declaration_at};
-use super::action_parse_items::{collect_enclosing_delims, contains_word, find_prev_item_boundary, is_macro_delimiter, scan_outer_attrs_and_docs};
+use super::action_parse_items::{collect_enclosing_delims, find_prev_item_boundary, has_keyword, is_macro_delimiter, scan_outer_attrs_and_docs};
 
 pub fn find_enclosing_fn_at_cursor(src: &str, masked: &str, starts: &[usize], cursor_byte: usize) -> Option<ParsedCursorItem> {
     if src.is_empty() || cursor_byte > src.len() {
@@ -33,7 +33,7 @@ pub fn find_enclosing_fn_at_cursor(src: &str, masked: &str, starts: &[usize], cu
         if sp.ch == b'{' {
             let hf = find_prev_item_boundary(mb, sp.open_byte);
             let (_, hkw, _, _, _, _) = scan_outer_attrs_and_docs(src, masked, starts, hf, sp.open_byte);
-            if hkw < sp.open_byte && contains_word(&masked[hkw..sp.open_byte], "fn") {
+            if hkw < sp.open_byte && has_keyword(&masked[hkw..sp.open_byte], "fn") {
                 target_fn_open = Some(sp.open_byte);
                 outer_brace = enclosing_spans[..idx].iter().rev().find(|s| s.ch == b'{').copied();
                 break;
@@ -41,7 +41,7 @@ pub fn find_enclosing_fn_at_cursor(src: &str, masked: &str, starts: &[usize], cu
         } else if sp.ch == b'(' {
             let hf = find_prev_item_boundary(mb, sp.open_byte);
             let (_, hkw, _, _, _, _) = scan_outer_attrs_and_docs(src, masked, starts, hf, sp.open_byte);
-            if hkw < sp.open_byte && contains_word(&masked[hkw..sp.open_byte], "fn") {
+            if hkw < sp.open_byte && has_keyword(&masked[hkw..sp.open_byte], "fn") {
                 let mut p = sp.close_byte + 1;
                 while p < mb.len() && mb[p] != b'{' && mb[p] != b';' {
                     p += 1;

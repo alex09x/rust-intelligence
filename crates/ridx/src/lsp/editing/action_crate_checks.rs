@@ -12,7 +12,7 @@
 
 use super::action_parse::{is_ident_byte, mask_comments_and_strings};
 use super::action_parse_decl::{find_header_terminator, next_ident_token};
-use super::action_parse_items::{contains_word, skip_balanced};
+use super::action_parse_items::{contains_word, has_keyword, skip_balanced};
 use std::path::{Path, PathBuf};
 
 pub(crate) fn crate_denies_missing_docs(masked_doc: &str, file_path: &str) -> bool {
@@ -249,7 +249,7 @@ pub(crate) fn doc_already_implements_trait_for(masked_doc: &str, trait_kw: &str,
         if &mb[i..i + 4] == b"impl" && (i == 0 || !is_ident_byte(mb[i - 1])) && !is_ident_byte(mb[i + 4]) {
             if let Some(bo) = masked_doc[i..].find('{') {
                 let hdr = &masked_doc[i..i + bo];
-                if contains_word(hdr, trait_kw) && contains_word(hdr, "for") && contains_word(hdr, type_name) {
+                if contains_word(hdr, trait_kw) && has_keyword(hdr, "for") && contains_word(hdr, type_name) {
                     return true;
                 }
             }
@@ -291,6 +291,7 @@ fn is_std_runtime_macro(masked: &str, block_masked: &str, bang: usize) -> bool {
 /// Whether NAME is used after the nested fn where a closure cannot stand: in an attribute, an item, or the
 /// arguments of a macro that is not a std run-time macro. `block_masked` is the whole enclosing block.
 pub(crate) fn nested_fn_has_non_runtime_ref(after_masked: &str, block_masked: &str, name: &str) -> bool {
+    let names = |part: &str| ridx_format::raw_names::places(part, name).next().is_some();
     let mb = after_masked.as_bytes();
     let mut i = 0usize;
     while i < mb.len() {
@@ -303,7 +304,7 @@ pub(crate) fn nested_fn_has_non_runtime_ref(after_masked: &str, block_masked: &s
                 k += 1;
             }
             if let Some(end_a) = skip_balanced(mb, k, b'[', b']') {
-                if contains_word(&after_masked[k..end_a], name) {
+                if names(&after_masked[k..end_a]) {
                     return true;
                 }
                 i = end_a;
@@ -322,7 +323,7 @@ pub(crate) fn nested_fn_has_non_runtime_ref(after_masked: &str, block_masked: &s
                 _ => None,
             };
             if let Some(em) = end_m {
-                if contains_word(&after_masked[k..em], name) && !is_std_runtime_macro(after_masked, block_masked, i) {
+                if names(&after_masked[k..em]) && !is_std_runtime_macro(after_masked, block_masked, i) {
                     return true;
                 }
                 i = em;
@@ -334,7 +335,7 @@ pub(crate) fn nested_fn_has_non_runtime_ref(after_masked: &str, block_masked: &s
                 if matches!(kw, "fn" | "const" | "static" | "struct" | "enum" | "union" | "trait" | "impl" | "type" | "mod") {
                     if let Some(term) = find_header_terminator(mb, after_kw) {
                         let end_item = if mb[term] == b'{' { skip_balanced(mb, term, b'{', b'}').unwrap_or(term + 1) } else { term + 1 };
-                        if contains_word(&after_masked[i..end_item], name) {
+                        if names(&after_masked[i..end_item]) {
                             return true;
                         }
                         i = end_item;
@@ -369,7 +370,7 @@ pub(crate) fn is_leaf_scope_without_macros(scope_masked: &str, name: &str) -> bo
                 _ => None,
             };
             if let Some(em) = end_m {
-                if contains_word(&scope_masked[k..em], name) {
+                if ridx_format::raw_names::places(&scope_masked[k..em], name).next().is_some() {
                     return false;
                 }
                 i = em;

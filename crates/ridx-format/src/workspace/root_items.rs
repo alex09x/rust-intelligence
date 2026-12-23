@@ -234,7 +234,9 @@ impl WorkspaceIndex {
         let seen_from_there = |vis: ItemVis| inside || vis == ItemVis::Public;
         let mut seen = HashSet::new();
         let mut items = Vec::new();
-        let mut add = |name, def: &ResolvedDefinition<'_>| seen.insert((name, def.kind as u8, def.file.to_string(), def.start_line, def.start_col));
+        // An item called `r#type` is `type` among the `use`s.
+        let bare = |name: &'_ str| -> String { name.strip_prefix("r#").unwrap_or(name).to_string() };
+        let mut add = |name, def: &ResolvedDefinition<'_>| seen.insert((bare(name), def.kind as u8, def.file.to_string(), def.start_line, def.start_col));
         for def in reader.definitions() {
             let kind = DefKind::from(def.kind);
             if !is_item_of_module(kind) || !seen_from_there(def.item_vis()) {
@@ -252,10 +254,10 @@ impl WorkspaceIndex {
         }
         items.extend(self.items_named_by_uses(idx, UseOwner::CrateRoot, seen_from_there).into_iter().filter(|(name, def)| add(name, def)));
         if inside {
-            let named: HashSet<(&str, Namespace)> = items.iter().map(|(name, def)| (*name, Namespace::of(def.kind))).collect();
+            let named: HashSet<(String, Namespace)> = items.iter().map(|(name, def)| (bare(name), Namespace::of(def.kind))).collect();
             // The names of the other globs are among those of the `use`s.
             for glob in reader.glob_uses_for_owner(UseOwner::CrateRoot).filter(|u| u.vis == ItemVis::Private && !u.is_prelude()) {
-                let brought_in = self.items_of_glob(idx, &glob).into_iter().filter(|(name, def)| !named.contains(&(*name, Namespace::of(def.kind))) && add(name, def));
+                let brought_in = self.items_of_glob(idx, &glob).into_iter().filter(|(name, def)| !named.contains(&(bare(name), Namespace::of(def.kind))) && add(name, def));
                 items.extend(brought_in);
             }
         }

@@ -15,6 +15,8 @@ use crate::lsp::{
     protocol::{lsp_completion_kind, lsp_symbol_kind, PositionConverter},
     MultiRootWorkspace,
 };
+use ridx_format::raw_names;
+use ridx_syntax::sema_fn::norm_ident;
 
 pub(crate) fn handles(method: &str) -> bool {
     matches!(
@@ -76,8 +78,7 @@ impl Moves {
     }
 
     fn location(&self, m: &Moved) -> Value {
-        let start = m.item.start;
-        json!({"uri":uri(&m.to),"range":self.sources[&m.to].range(start,start+m.item.name.len())})
+        json!({"uri":uri(&m.to),"range":self.sources[&m.to].range(m.item.start,m.item.end)})
     }
 
     pub fn answer(&self, msg: &Value, mr: &MultiRootWorkspace, conv: &mut PositionConverter) -> LspResult<Value> {
@@ -119,7 +120,7 @@ impl Moves {
 
     fn unchanged_refs(&self, m: &Moved, ws: &WorkspaceIndex, implementation: bool, conv: &mut PositionConverter, out: &mut Vec<Value>) {
         let Some(def) = ws.find_definition_at(&m.from.to_string_lossy(), m.original.0, m.original.1) else { return };
-        if def.name != m.item.name || def.kind != m.item.kind {
+        if norm_ident(def.name) != m.item.name || def.kind != m.item.kind {
             return;
         }
         let refs = if implementation { ws.find_implementations(&def, &m.from) } else { ws.find_references_for_unit(def.path, def.unit_key) };
@@ -146,15 +147,17 @@ impl Moves {
         match msg["method"].as_str() {
             Some("workspace/symbol") => {
                 let Some(list) = result.as_array_mut() else { return };
-                let q = msg["params"]["query"].as_str().unwrap_or_default().to_lowercase();
+                let q = norm_ident(msg["params"]["query"].as_str().unwrap_or_default()).to_lowercase();
                 for m in &self.items {
                     let old = uri(&m.from);
                     let removed = list.len();
-                    list.retain(|v| !(v["location"]["uri"] == old && v["name"] == m.item.name && v["location"]["range"]["start"]["line"] == m.original.0 - 1));
+                    let is_it = |v: &Value| v["name"].as_str().map(norm_ident) == Some(&m.item.name) && v["location"]["range"]["start"]["line"] == m.original.0 - 1;
+                    list.retain(|v| !(v["location"]["uri"] == old && is_it(v)));
                     if list.len() < 128 && (list.len() < removed || m.item.name.to_lowercase().contains(&q)) {
                         let dest = &self.sources[&m.to];
-                        list.push(json!({"name":m.item.name,"kind":lsp_symbol_kind(m.item.kind),"location":self.location(m),
-                            "containerName":dest.module.last().unwrap_or(&m.krate),"containerPath":dest.module.join("::")}));
+                        let spelled = raw_names::of_bare;
+                        list.push(json!({"name":spelled(&m.item.name),"kind":lsp_symbol_kind(m.item.kind),"location":self.location(m),
+                            "containerName":spelled(dest.module.last().unwrap_or(&m.krate)),"containerPath":spelled(&dest.module.join("::"))}));
                     }
                 }
             }
@@ -171,11 +174,12 @@ impl Moves {
         let before = &src.doc.text[..at];
         let ident = |c: char| c.is_alphanumeric() || c == '_';
         let prefix = before.rsplit(|c| !ident(c)).next().unwrap_or_default();
-        let left = &before[..at - prefix.len()];
-        if left.ends_with('.') || src.doc.opaque.iter().any(|&(a, b)| a <= at && at < b) {
+        let start = at - prefix.len();
+        let left = &before[..if raw_names::is_raw_at(before, start) { start - "r#".len() } else { start }];
+        if left.ends_with('.') || src.doc.is_opaque(at) {
             return;
         }
-        let qualifier = left.strip_suffix("::").and_then(|s| s.rsplit(|c| !ident(c) && c != ':').next());
+        let qualifier = left.strip_suffix("::").map(|path| raw_names::path_before(path, path.len()).unwrap_or_default());
         let list = if result.is_array() { result.as_array_mut() } else { result.get_mut("items").and_then(Value::as_array_mut) };
         let Some(list) = list else { return };
         for m in &self.items {
@@ -186,10 +190,10 @@ impl Moves {
             let visible = qualifier.map_or_else(|| path == m.to || src.imports_item(dest, &m.item, &m.krate), |q| src.binds(q, dest, &m.krate));
             let kind = lsp_completion_kind(m.item.kind);
             if visible || qualifier.is_some_and(|q| src.binds(q, &self.sources[&m.from], &m.krate)) {
-                list.retain(|v| v["label"] != m.item.name || v["kind"] != kind);
+                list.retain(|v| v["label"].as_str().map(norm_ident) != Some(&m.item.name) || v["kind"] != kind);
             }
             if visible {
-                list.push(json!({"label":m.item.name,"kind":kind,"detail":m.item.signature,
+                list.push(json!({"label":raw_names::of_bare(&m.item.name),"kind":kind,"detail":m.item.signature,
                     "data":{"ridxDecl":{"file":m.to,"line":m.item.position.0}}}));
             }
         }

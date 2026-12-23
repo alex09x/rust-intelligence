@@ -258,6 +258,11 @@ pub(crate) fn package_edition(file: &Path) -> Option<String> {
         .map(|(_, e)| e)
 }
 
+/// The edition that tells which names are keywords in `file`: its package's, the newest where nothing tells it.
+pub(crate) fn edition_year(file: &Path) -> u16 {
+    package_edition(file).and_then(|edition| edition.parse().ok()).unwrap_or(2024)
+}
+
 /// Where the Cargo workspace holding a file keeps its sources, as Cargo resolves them (canonical).
 pub(crate) struct Layout {
     pub root: PathBuf,

@@ -19,12 +19,8 @@ use super::inlay::binding_type_complete;
 use crate::lsp::navigation::unsaved_name::UnsavedName;
 use crate::lsp::protocol::PositionConverter;
 use crate::overlay::{DocumentOverlay, OverlayDefinition, OverlayManager};
-use ridx_format::{DefKind, ResolvedDefinition, WorkspaceHover, WorkspaceIndex};
+use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceHover, WorkspaceIndex};
 use serde_json::{json, Value};
-
-fn is_ident(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
 
 /// The hover of the name at the 1-based `line`/`col` of `file` (its line `line_text`), from its definition: in an
 /// edited buffer (`edited`) any name, else only a path the index keeps no reference for, as in a `use` item.
@@ -40,27 +36,20 @@ pub(super) fn hover_unindexed(
     overlay_mgr: &OverlayManager,
     conv: &mut PositionConverter,
 ) -> Option<Value> {
-    let text: Vec<char> = line_text.chars().collect();
-    let at = (col.saturating_sub(1) as usize).min(text.len());
-    let mut s = at;
-    while s > 0 && is_ident(text[s - 1]) {
-        s -= 1;
-    }
-    let mut e = at;
-    while e < text.len() && is_ident(text[e]) {
-        e += 1;
-    }
-    if s == e || text[s].is_ascii_digit() {
-        return None;
-    }
-    let name: String = text[s..e].iter().collect();
-    let def = if s > 0 && text[s - 1] == '.' && (s < 2 || text[s - 2] != '.') {
-        method_def(ws, file, overlay.filter(|_| edited)?, line, e as u32 + 1, &name, overlay_mgr)?
+    let at = line_text.char_indices().nth(col.saturating_sub(1) as usize).map_or(line_text.len(), |(at, _)| at);
+    let place = raw_names::token_at(line_text, at)?;
+    let (start, end) = raw_names::columns(line_text, &place);
+    let (before, token, after) = (&line_text[..place.start], &line_text[place.clone()], &line_text[place.end..]);
+    let def = if before.ends_with('.') && !before.ends_with("..") {
+        method_def(ws, file, overlay.filter(|_| edited)?, line, end, token, overlay_mgr)?
     } else {
-        match UnsavedName::at(ws, overlay_mgr, conv, file, line, s as u32 + 1) {
+        match UnsavedName::at(ws, overlay_mgr, conv, file, line, start) {
             Some(UnsavedName { def: Some(def), .. }) => def,
             Some(UnsavedName { place: Some(at), .. }) => return new_declaration_hover(ws, overlay_mgr, at.file.to_str()?, at.line, at.col),
-            _ => path_def(ws, file, &text[..s], &name, edited).filter(|d| !text[e..].starts_with(&[':', ':']) || ridx_format::is_type_or_module(d.kind))?,
+            _ => {
+                let in_comment = super::hover::in_comment(overlay, line_text, line, col);
+                path_def(ws, file, before, token, edited, in_comment).filter(|d| !after.starts_with("::") || ridx_format::is_type_or_module(d.kind))?
+            }
         }
     };
     let hover = WorkspaceHover { definition: Some(def), inferred_type: None };
@@ -94,50 +83,49 @@ fn new_declaration_hover(ws: &WorkspaceIndex, overlay_mgr: &OverlayManager, file
     Some(json!({ "contents": { "kind": "markdown", "value": format!("```rust\n{declaration}\n```") } }))
 }
 
-/// The method `name` of the receiver before the `.`, from the receiver's inferred type.
+/// The method the identifier `token` names, of the receiver before the `.`, from the receiver's inferred type.
 fn method_def<'a>(
     ws: &'a WorkspaceIndex,
     file: &str,
     overlay: &DocumentOverlay,
     line: u32,
     end_col: u32,
-    name: &str,
+    token: &str,
     overlay_mgr: &OverlayManager,
 ) -> Option<ResolvedDefinition<'a>> {
     let off = overlay.line_char_col_to_byte(line, end_col) as u32;
     let db = crate::lsp::navigation::live_db_for(ws);
     let mut db = db.lock().unwrap_or_else(|e| e.into_inner());
-    let cand = db.dot_completion(ws, file, off, Some(overlay_mgr)).cands.into_iter().find(|c| c.label == name)?;
+    let cand = db.dot_completion(ws, file, off, Some(overlay_mgr)).cands.into_iter().find(|c| raw_names::is_token_of(token, &c.label))?;
     let loc = cand.def_location?;
-    ws.find_definition_at(loc.file.to_str()?, loc.line, loc.col).filter(|d| d.name.rsplit("::").next() == Some(name))
+    ws.find_definition_at(loc.file.to_str()?, loc.line, loc.col).filter(|d| d.name.rsplit("::").next().is_some_and(|name| raw_names::is_token_of(token, name)))
 }
 
-/// The item a path ending in `name` names: `std::fs::metadata`, `crate::a::b` or `dep_crate::Item` through the index
+/// What the index calls the name or path `written`, in a comment or in code.
+fn index_form(written: &str, in_comment: bool) -> String {
+    if in_comment {
+        raw_names::of_bare(written)
+    } else {
+        raw_names::plain(written).into_owned()
+    }
+}
+
+/// The item a path ending in `token` names: `std::fs::metadata`, `crate::a::b` or `dep_crate::Item` through the index
 /// (inside a `use a::b::{X, Y}` group too), and, when `bare` is allowed, a bare name through the one item so named in
-/// the file's crate.
-fn path_def<'a>(ws: &'a WorkspaceIndex, file: &str, before: &[char], name: &str, bare: bool) -> Option<ResolvedDefinition<'a>> {
+/// the file's crate. A path `in_comment` has its names without `r#`.
+fn path_def<'a>(ws: &'a WorkspaceIndex, file: &str, before: &str, token: &str, bare: bool, in_comment: bool) -> Option<ResolvedDefinition<'a>> {
+    let name = &index_form(token, in_comment);
     // In a `{..}` group of a `use`, the path continues before the brace.
-    let mut before = before;
-    if let Some(b) = before.iter().rposition(|&c| c == '{').filter(|&b| b >= 2 && before[b - 2..b] == [':', ':']) {
-        if before[b + 1..].iter().all(|&c| is_ident(c) || c == ',' || c == ' ' || c == ':') && !before[b + 1..].ends_with(&[':', ':']) {
-            before = &before[..b];
-        }
+    let of_group = |c: char| c.is_alphanumeric() || matches!(c, '_' | ',' | ' ' | ':' | '#');
+    let before = match before.rsplit_once('{') {
+        Some((path, group)) if path.ends_with("::") && group.chars().all(of_group) && !group.ends_with("::") => path,
+        _ => before,
+    };
+    let (rest, path) = before.split_at(raw_names::path_start(before, before.len()));
+    if rest.ends_with("::") {
+        return None; // generics or a leading `::`
     }
-    let mut segs: Vec<String> = Vec::new();
-    let mut i = before.len();
-    while i >= 2 && before[i - 1] == ':' && before[i - 2] == ':' {
-        let mut j = i - 2;
-        while j > 0 && is_ident(before[j - 1]) {
-            j -= 1;
-        }
-        if j == i - 2 {
-            return None; // generics or a leading `::`
-        }
-        segs.push(before[j..i - 2].iter().collect());
-        i = j;
-    }
-    segs.reverse();
-    if segs.is_empty() {
+    if path.is_empty() {
         if !bare {
             return None;
         }
@@ -147,10 +135,11 @@ fn path_def<'a>(ws: &'a WorkspaceIndex, file: &str, before: &[char], name: &str,
         return found.next().is_none().then(|| ws.find_definition_by_path(only.path)).flatten();
     }
     // A path from a crate, as a `use` writes it, or from a module of the file that has the name of one.
-    let first = segs[0].as_str();
+    let path = index_form(path, in_comment);
+    let first = path.split("::").next().unwrap_or_default();
     let is_crate = matches!(first, "std" | "core" | "alloc" | "crate") || ws.readers().iter().any(|r| r.crate_name() == first);
     if is_crate {
-        ws.resolve_qualifier(file, &format!("{}::{name}", segs.join("::")))
+        ws.resolve_qualifier(file, &format!("{path}{name}"))
     } else {
         None
     }

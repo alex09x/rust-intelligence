@@ -11,6 +11,7 @@
 //! Balanced lexical scanners for declaration headers, generics, and `where` clauses.
 
 use super::action_parse::is_ident_byte;
+use ridx_format::raw_names;
 
 pub fn next_ident_token(s: &str, from: usize) -> Option<(&str, usize)> {
     let b = s.as_bytes();
@@ -102,13 +103,9 @@ pub fn split_top_level_where<'a>(src_slice: &'a str, masked_slice: &'a str) -> (
             b'}' => brace = (brace - 1).max(0),
             b'<' if paren == 0 && bracket == 0 && brace == 0 => angle += 1,
             b'>' if paren == 0 && bracket == 0 && brace == 0 && prev != b'-' && prev != b'=' => angle = (angle - 1).max(0),
-            _ if paren == 0 && bracket == 0 && brace == 0 && angle == 0 && i + 5 <= mb.len() && &mb[i..i + 5] == b"where" => {
-                let prev_ok = i == 0 || !is_ident_byte(mb[i - 1]);
-                let next_ok = i + 5 == mb.len() || !is_ident_byte(mb[i + 5]);
-                if prev_ok && next_ok {
-                    let w = collapse_ws(src_slice[i + 5..].trim());
-                    return (&src_slice[..i], &masked_slice[..i], w);
-                }
+            b'w' if paren == 0 && bracket == 0 && brace == 0 && angle == 0 && raw_names::is_keyword_at(masked_slice, i, "where") => {
+                let w = collapse_ws(src_slice[i + 5..].trim());
+                return (&src_slice[..i], &masked_slice[..i], w);
             }
             _ => {}
         }
@@ -119,6 +116,8 @@ pub fn split_top_level_where<'a>(src_slice: &'a str, masked_slice: &'a str) -> (
 
 pub fn split_impl_trait_for<'a>(head_src: &'a str, head_masked: &'a str) -> Option<(&'a str, &'a str)> {
     let mb = head_masked.as_bytes();
+    // The `for` of a bound (`for<'a> Fn(&'a u8)`) has a `<` behind it.
+    let is_for = |at| raw_names::is_keyword_at(head_masked, at, "for") && !head_masked[at + 3..].trim_start().starts_with('<');
     let (mut paren, mut bracket, mut brace, mut angle) = (0i32, 0i32, 0i32, 0i32);
     let mut i = 0;
     while i < mb.len() {
@@ -132,19 +131,7 @@ pub fn split_impl_trait_for<'a>(head_src: &'a str, head_masked: &'a str) -> Opti
             b'}' => brace = (brace - 1).max(0),
             b'<' if paren == 0 && bracket == 0 && brace == 0 => angle += 1,
             b'>' if paren == 0 && bracket == 0 && brace == 0 && prev != b'-' && prev != b'=' => angle = (angle - 1).max(0),
-            _ if paren == 0 && bracket == 0 && brace == 0 && angle == 0 && i + 3 <= mb.len() && &mb[i..i + 3] == b"for" => {
-                let prev_ok = i == 0 || !is_ident_byte(mb[i - 1]);
-                let next_ok = i + 3 == mb.len() || !is_ident_byte(mb[i + 3]);
-                if prev_ok && next_ok {
-                    let mut k = i + 3;
-                    while k < mb.len() && mb[k].is_ascii_whitespace() {
-                        k += 1;
-                    }
-                    if mb.get(k).copied() != Some(b'<') {
-                        return Some((&head_src[..i], &head_src[i + 3..]));
-                    }
-                }
-            }
+            b'f' if paren == 0 && bracket == 0 && brace == 0 && angle == 0 && is_for(i) => return Some((&head_src[..i], &head_src[i + 3..])),
             _ => {}
         }
         i += 1;

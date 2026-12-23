@@ -14,25 +14,12 @@ use super::action_generics_sub::{parse_generics_list, GenKind};
 use super::action_parse::is_ident_byte;
 use super::action_parse_items::{contains_word, skip_balanced};
 
-/// A type with every path cut to its last segment, whitespace dropped (`std::sync::Arc<a::B>` → `Arc<B>`).
+/// A type as the index names it, with every path cut to its last segment and whitespace dropped (`::std::sync::Arc<a::B>`
+/// → `Arc<B>`).
 fn strip_paths(t: &str) -> String {
-    let t: String = t.split_whitespace().collect();
-    let mut out = String::new();
-    let mut word = String::new();
-    let flush = |out: &mut String, word: &mut String| {
-        out.push_str(word.rsplit("::").next().unwrap_or(word));
-        word.clear();
-    };
-    for c in t.chars() {
-        if c.is_alphanumeric() || c == '_' || c == ':' {
-            word.push(c);
-        } else {
-            flush(&mut out, &mut word);
-            out.push(c);
-        }
-    }
-    flush(&mut out, &mut word);
-    out
+    let short = ridx_format::item_path::short(&t.split_whitespace().collect::<String>());
+    // The `::` that a path may start with.
+    ridx_format::raw_names::plain(&short.replace("::", "")).into_owned()
 }
 
 /// Whether the (masked) text implements `From<A>` or `TryFrom<A>` for `type_name` with an `A` that a new
@@ -61,7 +48,7 @@ pub(crate) fn doc_has_conflicting_conversion(masked: &str, type_name: &str, fiel
         let rest = rest.split_whitespace().collect::<Vec<_>>().join(" ");
         let Some((trait_part, self_part)) = rest.split_once(" for ") else { continue };
         let self_base = self_part.split(['<', ' ']).find(|s| !s.is_empty()).unwrap_or("");
-        if self_base.rsplit("::").next() != Some(type_name) {
+        if !self_base.rsplit("::").next().is_some_and(|name| ridx_format::raw_names::is_token_of(name, type_name)) {
             continue;
         }
         let trait_part = trait_part.trim();
@@ -108,5 +95,9 @@ mod tests {
         assert!(!doc_has_conflicting_conversion("impl<T: Component> From<ComponentIdFor<'_, T>> for ComponentId {}", "ComponentId", "usize"));
         assert!(doc_has_conflicting_conversion("impl<T> From<Vec<T>> for Ids {}", "Ids", "Vec<u8>"));
         assert!(doc_has_conflicting_conversion("impl<'a, T> From<&'a T> for Ids {}", "Ids", "&'static str"));
+        assert!(doc_has_conflicting_conversion("impl From<u8> for old::r#type {}", "type", "u8"));
+        assert!(doc_has_conflicting_conversion("impl From<::std::vec::Vec<r#made>> for Name {}", "Name", "Vec<made>"));
+        assert!(!doc_has_conflicting_conversion("impl From<::std::vec::Vec<r#type>> for Name {}", "Name", "Vec<types>"));
+        assert!(!doc_has_conflicting_conversion("impl From<u8> for r#typed {}", "type", "u8"));
     }
 }

@@ -11,28 +11,27 @@
 //! Symbol resolution, definition lookup, and identifier inspection for document overlays.
 
 use super::mapping::{strip_leading_whitespace_and_comments, strip_trailing_whitespace_and_comments};
-use super::parser::{is_rust_ident_continue, is_rust_ident_start};
+use super::parser::is_rust_ident_continue;
 use super::{DocumentOverlay, OverlayDefinition, OverlaySymbol};
+use ridx_format::raw_names::{of_bare, path_before, plain, token_at};
 use ridx_format::DefKind;
 
-/// The identifier `line[start..end]` widened to its raw form (`r#type`), whether `start..end` covers the `r` or the
-/// name after `#`; any other identifier as it is.
-fn widen_raw_ident(line: &str, start: usize, end: usize) -> (usize, usize) {
-    let name_follows = |at: usize| line[at..].starts_with('#') && line[at + 1..].chars().next().is_some_and(is_rust_ident_start);
-    if &line[start..end] == "r" && name_follows(end) {
-        let after = end + 1;
-        let len = line[after..].find(|c: char| !is_rust_ident_continue(c)).unwrap_or(line.len() - after);
-        return (start, after + len);
-    }
-    let raw_prefix = line[..start].ends_with("r#") && !line[..start - 2].chars().next_back().is_some_and(is_rust_ident_continue);
-    if raw_prefix {
-        (start - 2, end)
-    } else {
-        (start, end)
-    }
-}
-
 impl DocumentOverlay {
+    /// What the index calls the name or path `written` at byte `at`. The link of a doc comment and a format string name an
+    /// item called `r#type` by `type`.
+    pub fn index_form(&self, written: &str, at: usize) -> String {
+        if self.is_opaque(at) {
+            of_bare(written)
+        } else {
+            plain(written).into_owned()
+        }
+    }
+
+    /// Whether byte `at` is in a comment or a literal.
+    pub fn is_opaque(&self, at: usize) -> bool {
+        self.opaque.iter().any(|&(start, end)| (start..end).contains(&at))
+    }
+
     /// Finds a symbol definition at a cursor location within the active buffer.
     pub fn find_definition_at(&self, line: u32, col: u32) -> Option<OverlayDefinition> {
         // 1. Direct hit on an existing overlay definition span
@@ -101,11 +100,12 @@ impl DocumentOverlay {
         }
 
         // Walk up scope chain to find nearest visible matching symbol
+        let name = self.index_form(&ident, ident_start);
         let mut cur = Some(best_scope);
         while let Some(sid) = cur {
             let mut best_match: Option<&OverlaySymbol> = None;
             for sym in &self.symbols {
-                if sym.scope_id == sid && sym.name == ident {
+                if sym.scope_id == sid && sym.name == name {
                     let is_visible = match sym.kind {
                         DefKind::Fn | DefKind::Struct | DefKind::Enum | DefKind::Trait | DefKind::TyAlias | DefKind::Const | DefKind::Mod => true,
                         _ => sym.scope_start_byte <= byte_pos,
@@ -145,7 +145,7 @@ impl DocumentOverlay {
         self.get_ident_and_span_at(line, col).map(|(s, _, _)| s)
     }
 
-    /// Returns the module path prefix before an identifier (e.g. "foo::bar" before "baz").
+    /// Returns the module path prefix before an identifier (e.g. "foo::bar" before "baz"), its names as the index has them.
     pub fn get_path_prefix_at(&self, line: u32, col: u32) -> Option<String> {
         let (_, start_b, _) = self.get_ident_and_span_at(line, col)?;
         let line_idx = line.saturating_sub(1) as usize;
@@ -153,23 +153,8 @@ impl DocumentOverlay {
         let ident_start = line_start + start_b;
         let prefix = strip_trailing_whitespace_and_comments(&self.text[..ident_start]);
         if let Some(raw_path) = prefix.strip_suffix("::") {
-            let path_part = raw_path.trim_end();
-            let mut start_pos = path_part.len();
-            let bytes = path_part.as_bytes();
-            while start_pos > 0 {
-                let b = bytes[start_pos - 1];
-                if start_pos >= 2 && &bytes[start_pos - 2..start_pos] == b"::" {
-                    start_pos -= 2;
-                } else if b == b'_' || b.is_ascii_alphanumeric() {
-                    start_pos -= 1;
-                } else {
-                    break;
-                }
-            }
-            let res = &path_part[start_pos..];
-            if !res.is_empty() {
-                return Some(res.to_string());
-            }
+            let path = raw_path.trim_end();
+            return path_before(path, path.len()).map(|path| self.index_form(path, ident_start));
         }
         None
     }
@@ -202,39 +187,11 @@ impl DocumentOverlay {
             target_idx = Some(char_indices.len().saturating_sub(1));
         }
 
+        // The character at the column is part of the identifier, or the one before it is.
         let idx = target_idx?;
-        let c = char_indices[idx].1;
-        if !is_rust_ident_continue(c) {
-            if idx > 0 && is_rust_ident_continue(char_indices[idx - 1].1) {
-                let mut start_i = idx - 1;
-                while start_i > 0 && is_rust_ident_continue(char_indices[start_i - 1].1) {
-                    start_i -= 1;
-                }
-                if is_rust_ident_start(char_indices[start_i].1) {
-                    let (start_b, end_b) = widen_raw_ident(line_text, char_indices[start_i].0, char_indices[idx].0);
-                    return Some((line_text[start_b..end_b].to_string(), start_b, end_b));
-                }
-            }
-            return None;
-        }
-
-        let mut start_i = idx;
-        while start_i > 0 && is_rust_ident_continue(char_indices[start_i - 1].1) {
-            start_i -= 1;
-        }
-        let mut end_i = idx + 1;
-        while end_i < char_indices.len() && is_rust_ident_continue(char_indices[end_i].1) {
-            end_i += 1;
-        }
-
-        if is_rust_ident_start(char_indices[start_i].1) {
-            let start_b = char_indices[start_i].0;
-            let end_b = if end_i < char_indices.len() { char_indices[end_i].0 } else { line_text.len() };
-            let (start_b, end_b) = widen_raw_ident(line_text, start_b, end_b);
-            Some((line_text[start_b..end_b].to_string(), start_b, end_b))
-        } else {
-            None
-        }
+        let idx = if is_rust_ident_continue(char_indices[idx].1) { idx } else { idx.checked_sub(1).filter(|&i| is_rust_ident_continue(char_indices[i].1))? };
+        let token = token_at(line_text, char_indices[idx].0)?;
+        Some((line_text[token.clone()].to_string(), token.start, token.end))
     }
 
     /// Returns all top-level and item symbols for LSP documentSymbol.
@@ -257,10 +214,9 @@ impl DocumentOverlay {
         let target_name = &target_def.name;
 
         // Iterate through all real code identifier tokens across the document
-        for (line_1based, char_col) in find_document_matching_identifiers(&self.text, target_name) {
+        for (line_1based, char_col, end_col) in find_document_matching_identifiers(&self.text, target_name) {
             if let Some(resolved) = self.find_definition_at(line_1based, char_col) {
                 if resolved.start_line == target_def.start_line && resolved.start_col == target_def.start_col && resolved.file == target_def.file {
-                    let end_col = char_col + target_name.chars().count() as u32;
                     let span = (line_1based, char_col, line_1based, end_col);
                     if !results.contains(&span) {
                         results.push(span);

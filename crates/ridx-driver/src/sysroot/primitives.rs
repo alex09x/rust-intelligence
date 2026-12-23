@@ -19,8 +19,8 @@ use rustc_span::def_id::{CrateNum, DefId};
 
 use super::util::{format_assoc_fn_sig, is_publicly_visible, is_stable_api, remap_sysroot_path};
 use super::SysrootCollector;
+use crate::item_path::{compiler_path, text};
 use crate::map_def_kind;
-use crate::sanitize::sanitize_type_name;
 
 /// Extracts inherent methods and `ImplEntry` headers for primitive, trait-object (`dyn Any`, `dyn Error`),
 /// and incoherent non-ADT types in `cnum`.
@@ -77,7 +77,7 @@ pub fn extract_primitive_inherent_impls<'tcx>(
             if impls.is_empty() {
                 continue;
             }
-            let trait_owner = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(trait_did)));
+            let trait_owner = compiler_path(tcx, trait_did);
             for &impl_did in impls {
                 if impl_did.krate != cnum {
                     continue;
@@ -127,9 +127,9 @@ fn extract_incoherent_assoc_defs<'tcx>(
             continue;
         }
         let a_kind = tcx.def_kind(assoc_did);
-        let a_path = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(assoc_did)));
+        let a_path = compiler_path(tcx, assoc_did);
         let a_sig = match a_kind {
-            DefKind::Fn => Some(sanitize_type_name(&tcx.fn_sig(assoc_did).skip_binder().to_string())),
+            DefKind::Fn => Some(text(tcx, tcx.fn_sig(assoc_did).skip_binder())),
             DefKind::AssocFn => Some(format_assoc_fn_sig(tcx, assoc_did)),
             _ => None,
         };

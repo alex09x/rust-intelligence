@@ -12,7 +12,8 @@
 //! is not, unless that file already calls it.
 
 use super::action_inline_callers_qualify::tokens;
-use super::action_parse::{is_ident_byte, mask_comments_and_strings};
+use super::action_parse::mask_comments_and_strings;
+use ridx_format::raw_names;
 
 /// Macros every expansion site sees wherever it is (`vec!`, `write!`, …).
 pub(crate) const STD_MACROS: &[&str] = &[
@@ -57,12 +58,9 @@ pub(crate) fn macros_in_scope(body: &str, dest: &str) -> bool {
     let masked = mask_comments_and_strings(body);
     let dest_masked = mask_comments_and_strings(dest);
     tokens(&masked).into_iter().all(|(i, e)| {
-        let tok = &masked[i..e];
+        let name = raw_names::of_token(&masked[i..e]);
         let bang = masked[e..].starts_with('!') && !masked[e..].starts_with("!=");
-        !bang
-            || masked[..i].ends_with("::")
-            || STD_MACROS.contains(&tok)
-            || dest_masked.match_indices(tok).any(|(p, _)| dest_masked[p + tok.len()..].starts_with('!') && (p == 0 || !is_ident_byte(dest_masked.as_bytes()[p - 1])))
+        !bang || masked[..i].ends_with("::") || STD_MACROS.contains(&name) || raw_names::places(&dest_masked, name).any(|place| dest_masked[place.end..].starts_with('!'))
     })
 }
 

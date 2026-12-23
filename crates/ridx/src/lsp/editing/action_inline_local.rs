@@ -18,7 +18,8 @@ use super::action_inline_callers_helpers::contains_recursive_call;
 use super::action_nested_fn_cfg as nested_cfg;
 use super::action_parse::{byte_to_utf16_pos, is_ident_byte, mask_comments_and_strings, EnclosingContext, ItemKindInfo, ParsedCursorItem};
 use super::action_parse_decl::{collapse_ws, extract_angle_generics, next_ident_token};
-use super::action_parse_items::{contains_word, skip_balanced};
+use super::action_parse_items::{contains_word, has_keyword, skip_balanced};
+use ridx_format::raw_names;
 use serde_json::{json, Value};
 
 pub fn build_nested_fn_to_closure(doc_text: &str, masked_doc: &str, starts: &[usize], item: &ParsedCursorItem) -> Option<Vec<Value>> {
@@ -50,7 +51,7 @@ pub fn build_nested_fn_to_closure(doc_text: &str, masked_doc: &str, starts: &[us
         return None;
     }
     let hdr_m = &masked_doc[item.decl_start_byte..*bo];
-    if contains_word(hdr_m, "async") || contains_word(hdr_m, "const") {
+    if has_keyword(hdr_m, "async") || has_keyword(hdr_m, "const") {
         return None;
     }
     // Avoid closure return-reference lifetime inference pitfalls (`|x: &T| -> &T`).
@@ -61,7 +62,7 @@ pub fn build_nested_fn_to_closure(doc_text: &str, masked_doc: &str, starts: &[us
     }
     let (blk_open, blk_close) = item.enclosing_block?;
     // Reject forward calls before declaration or recursive self-calls inside body, or turbofish calls.
-    if contains_word(&masked_doc[blk_open + 1..item.decl_start_byte], &item.name) || contains_word(&masked_doc[*bo..*bc], &item.name) {
+    if [blk_open + 1..item.decl_start_byte, *bo..*bc].into_iter().any(|part| raw_names::places(&masked_doc[part], &item.name).next().is_some()) {
         return None;
     }
     let after_slice = &masked_doc[*bc..blk_close];
@@ -105,7 +106,7 @@ pub fn build_inline_type_alias(doc_text: &str, masked_doc: &str, starts: &[usize
         return None;
     }
     let eq_rel = decl_m[after_g..].find('=')?;
-    if contains_word(&decl_m[after_g..after_g + eq_rel], "where") {
+    if has_keyword(&decl_m[after_g..after_g + eq_rel], "where") {
         return None;
     }
     let rhs_raw = decl_src[after_g + eq_rel + 1..decl_src.len() - 1].trim();
@@ -125,9 +126,8 @@ pub fn build_inline_type_alias(doc_text: &str, masked_doc: &str, starts: &[usize
             continue;
         }
         if mb[i].is_ascii_alphabetic() || mb[i] == b'_' {
-            if let Some((raw_tok, tok_end)) = next_ident_token(masked_doc, i) {
-                let tok = raw_tok.strip_prefix("r#").unwrap_or(raw_tok);
-                if tok == item.name {
+            if let Some((tok, tok_end)) = next_ident_token(masked_doc, i) {
+                if raw_names::is_token_of(tok, &item.name) {
                     let prev_bad = (i > 0 && mb[i - 1] == b'.') || (i >= 2 && &mb[i - 2..i] == b"::");
                     if prev_bad {
                         i = tok_end;
@@ -184,11 +184,11 @@ pub fn build_inline_into_all_callers(doc_text: &str, masked_doc: &str, starts: &
         return None;
     }
     let hdr_m = &masked_doc[item.decl_start_byte..*bo];
-    if contains_word(hdr_m, "async") || contains_word(hdr_m, "const") {
+    if has_keyword(hdr_m, "async") || has_keyword(hdr_m, "const") {
         return None;
     }
     let body_inner_m = &masked_doc[*bo + 1..*bc - 1];
-    if contains_word(body_inner_m, "return")
+    if has_keyword(body_inner_m, "return")
         || body_inner_m.contains('?')
         || contains_word(body_inner_m, "super")
         || contains_word(body_inner_m, "self")
@@ -233,9 +233,8 @@ pub fn build_inline_into_all_callers(doc_text: &str, masked_doc: &str, starts: &
             continue;
         }
         if mb[i].is_ascii_alphabetic() || mb[i] == b'_' {
-            if let Some((raw_tok, tok_end)) = next_ident_token(masked_doc, i) {
-                let tok = raw_tok.strip_prefix("r#").unwrap_or(raw_tok);
-                if tok == item.name {
+            if let Some((tok, tok_end)) = next_ident_token(masked_doc, i) {
+                if raw_names::is_token_of(tok, &item.name) {
                     let prev_qual = (i > 0 && mb[i - 1] == b'.') || (i >= 2 && &mb[i - 2..i] == b"::");
                     if prev_qual {
                         i = tok_end;
