@@ -13,6 +13,7 @@
 
 use super::{Hint, SourceMap};
 use ridx_format::{raw_names, DefKind, WorkspaceIndex};
+use ridx_syntax::sema_fn::norm_ident;
 use std::collections::HashMap;
 
 /// `to_index` gives the line (1-based) of the index's text for a live line, `None` for a line the edit added or changed:
@@ -306,7 +307,7 @@ fn name_like_param(argument: &str, param: &str) -> bool {
 fn constructor_like_param(arg: &str, param: &str) -> bool {
     let a = arg.trim().trim_start_matches('&');
     let head = a.split(['(', '{', ' ']).next().unwrap_or(a);
-    let segs: Vec<&str> = head.split("::").collect();
+    let segs: Vec<&str> = head.split("::").map(norm_ident).collect();
     let ty = match segs.as_slice() {
         [.., ty, _method] if ty.chars().next().is_some_and(char::is_uppercase) => *ty,
         [.., ty] if ty.chars().next().is_some_and(char::is_uppercase) => *ty,
@@ -343,6 +344,7 @@ mod tests {
         assert!(should_hide("x", "1", "f", 1));
         assert!(should_hide("index", "5", "set_index", 1));
         assert!(should_hide("config", "Config::default()", "f", 2));
+        assert!(should_hide("config", "of::r#Config::default()", "f", 2));
         assert!(should_hide("ty", "&field.ty_of()", "f", 2));
         assert!(!should_hide("ty", "&field.kind()", "f", 2));
         assert!(!should_hide("len", "5", "f", 2));

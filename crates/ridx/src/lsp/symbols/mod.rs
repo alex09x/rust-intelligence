@@ -17,12 +17,11 @@ pub(crate) mod document_symbol_tree;
 pub use document_symbol::handle_document_symbol;
 
 use super::protocol::{lsp_symbol_kind, path_to_uri, PositionConverter};
-use ridx_format::{raw_names, WorkspaceIndex};
+use ridx_format::WorkspaceIndex;
 use serde_json::{json, Value};
 
 pub fn handle_workspace_symbol<'a>(msg: &Value, workspaces: impl Iterator<Item = &'a WorkspaceIndex>, conv: &mut PositionConverter) -> Value {
-    // `r#gen` asks for the item the index calls `gen`, and `r#type` for the one listed as `type`.
-    let query = &raw_names::plain(msg["params"]["query"].as_str().unwrap_or(""));
+    let query = msg["params"]["query"].as_str().unwrap_or("");
     let mut results = Vec::new();
     let mut seen = std::collections::HashSet::new();
 

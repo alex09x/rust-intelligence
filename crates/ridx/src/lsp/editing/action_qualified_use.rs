@@ -180,8 +180,9 @@ fn sees_imports_of(masked: &str, module: (usize, usize), other: (usize, usize), 
 /// so are `ours`, the parts of the paths before their last name.
 fn name_in_use(masked: &str, name: &str, ours: &[Range<usize>], sees_it: &dyn Fn(usize) -> bool) -> bool {
     raw_names::places(masked, name).any(|place| {
-        let at = place.start;
-        !ours.iter().any(|before| before.start <= at && at <= before.end) && !masked[..at].ends_with(['.', ':']) && sees_it(at) && !in_use_item(masked, at)
+        let (at, before) = (place.start, &masked[..place.start]);
+        let is_alone = !before.ends_with('.') && !before.ends_with("::") && !ours.iter().any(|path| path.start <= at && at <= path.end);
+        is_alone && sees_it(at) && !in_use_item(masked, at)
     })
 }
 

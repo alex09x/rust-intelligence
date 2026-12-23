@@ -68,14 +68,15 @@ pub fn run(made: &Made) -> u8 {
 ";
 
 /// The lines that the edits of `answer` change, each with its crate, as they are then.
-fn changed(ws: &Path, answer: &Value) -> Vec<String> {
+fn changed(answer: &Value) -> Vec<String> {
     let edits = answer["result"]["changes"].as_object().unwrap_or_else(|| panic!("{answer}"));
     let mut changed = Vec::new();
     for (uri, edits) in edits {
         let file = uri_to_path(uri);
         let before = fs::read_to_string(&file).unwrap();
         let after = apply_workspace_text_edits_to_content(&before, edits.as_array().unwrap()).unwrap();
-        let krate = Path::new(&file).strip_prefix(ws).unwrap().iter().next().unwrap().to_str().unwrap();
+        // `old` of `old/src/lib.rs`.
+        let krate = Path::new(&file).iter().rev().nth(2).unwrap().to_str().unwrap();
         let lines = after.lines().zip(before.lines()).filter(|(after, before)| after != before);
         changed.extend(lines.map(|(after, _)| format!("{krate}: {}", after.trim())));
     }
@@ -107,7 +108,7 @@ fn test_names_are_the_same_items_in_crates_of_all_editions() {
     let (old, new, first) = ((&*old, OLD), (&*new, NEW), (&*first, FIRST));
 
     // A new name is spelled for the edition of each file.
-    let mut rename = |at, mark: &str, name: &str| changed(&ws, &ask("rename", at, mark, json!({ "newName": name })));
+    let mut rename = |at, mark: &str, name: &str| changed(&ask("rename", at, mark, json!({ "newName": name })));
     let of_gen = [
         "new: use old::{of::r#gen, shout as loud, Has, Held};",
         "new: r#gen() + called + r#type as u8 + <u8 as Has>::LEAST + held.r#type + third.0",

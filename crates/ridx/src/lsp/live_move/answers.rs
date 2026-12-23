@@ -147,7 +147,7 @@ impl Moves {
         match msg["method"].as_str() {
             Some("workspace/symbol") => {
                 let Some(list) = result.as_array_mut() else { return };
-                let q = raw_names::plain(msg["params"]["query"].as_str().unwrap_or_default()).to_lowercase();
+                let q = norm_ident(msg["params"]["query"].as_str().unwrap_or_default()).to_lowercase();
                 for m in &self.items {
                     let old = uri(&m.from);
                     let removed = list.len();

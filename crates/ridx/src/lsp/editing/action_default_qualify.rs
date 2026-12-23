@@ -16,6 +16,7 @@ use super::action_parse::{is_ident_byte, mask_comments_and_strings};
 use super::action_parse_decl::next_ident_token;
 use super::public_path::public_path;
 use ridx_format::{DefKind, WorkspaceIndex};
+use ridx_syntax::sema_fn::norm_ident;
 use std::collections::HashSet;
 
 /// Where a member body sits: the trait file's text and path, the file's `(reader, file id)` pairs in the index (from
@@ -198,7 +199,7 @@ pub(crate) fn qualify_member_paths(
             && !(after.starts_with(':') && !is_path_head)
             // `Visitor<'de, Value = …>` binds an associated type by its bare name.
             && !(after.starts_with('=') && !after.starts_with("==") && (before.ends_with('<') || before.ends_with(',')))
-            && (is_path_head || tok.starts_with(|c: char| c.is_ascii_uppercase()))
+            && (is_path_head || norm_ident(tok).starts_with(|c: char| c.is_ascii_uppercase()))
             && !visible(tok);
         if candidate {
             let abs = origin.start + i;

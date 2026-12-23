@@ -101,9 +101,18 @@ fn holds_text(kind: TokenKind) -> bool {
     matches!(kind, LineComment | BlockComment | Str | RawStr | ByteStr | RawByteStr | CStr | RawCStr)
 }
 
+/// The macros of the standard library that are given code: expressions, patterns or items.
+#[rustfmt::skip]
+const TAKE_CODE: [&str; 24] = [
+    "assert", "assert_eq", "assert_matches", "assert_ne", "dbg", "debug_assert", "debug_assert_eq", "debug_assert_matches",
+    "debug_assert_ne", "eprint", "eprintln", "format", "format_args", "matches", "panic", "print", "println", "thread_local",
+    "todo", "unimplemented", "unreachable", "vec", "write", "writeln",
+];
+
 /// `code` as a file of an edition has to hold it: with `r#` before each name that is a keyword there. A word that the
-/// code uses as the keyword stays (`async move {`, `Box<dyn Any>`), and so does what a macro or an attribute is given
-/// (`#[builder(async)]`), but for a path. The edition is asked for only when there is such a name.
+/// code uses as the keyword stays (`async move {`, `Box<dyn Any>`), and so does what an attribute or a macro that is not
+/// the standard library's is given (`#[builder(async)]`), but for a path. The edition is asked for only when there is
+/// such a name.
 pub(crate) fn spelled(code: &str, edition: impl FnOnce() -> u16) -> Cow<'_, str> {
     let tokens: Vec<Token> = if raw_names::tokens(code).any(|name| raw_names::depends_on_edition(&code[name])) {
         lex(code).into_iter().filter(|token| !token.is_trivia()).collect()
@@ -145,13 +154,13 @@ impl Code<'_> {
 
     /// The words that name something and are a keyword in some editions.
     fn names(&self) -> Vec<&Token> {
-        // For each bracket still open, whether a macro or an attribute has what is in it.
+        // For each bracket still open, whether what is in it may be words of a macro or an attribute.
         let mut given = Vec::<bool>::new();
         let mut names = Vec::new();
         for (i, token) in self.tokens.iter().enumerate() {
             let text = token.text(self.code);
             match text {
-                "(" | "[" | "{" => given.push(given.last() == Some(&true) || self.opens_a_macro_or_an_attribute(i)),
+                "(" | "[" | "{" => given.push(self.holds_words(i, given.last() == Some(&true))),
                 ")" | "]" | "}" => drop(given.pop()),
                 word if raw_names::depends_on_edition(word) && self.is_name(i, word, given.last() == Some(&true)) => names.push(token),
                 _ => {}
@@ -160,16 +169,26 @@ impl Code<'_> {
         names
     }
 
-    /// Whether the bracket at token `i` holds what a macro (`vec![`, `macro_rules! list {`) or an attribute is given.
-    fn opens_a_macro_or_an_attribute(&self, i: usize) -> bool {
+    /// Whether the bracket at token `i` holds what an attribute or a macro (`select! {`, `macro_rules! list {`) is given,
+    /// which can be words of its own. `outside`: the bracket around it does.
+    fn holds_words(&self, i: usize, outside: bool) -> bool {
         let is_name = |back: usize| i.checked_sub(back).is_some_and(|i| matches!(self.tokens[i].kind, TokenKind::Ident | TokenKind::RawIdent));
-        let called = self.at(i, -1) == "!" && is_name(2) && self.touches_next(i - 2);
+        if self.at(i, -1) == "!" && is_name(2) && self.touches_next(i - 2) {
+            return !TAKE_CODE.contains(&self.at(i, -2));
+        }
         let attribute = self.at(i, 0) == "[" && (self.at(i, -1) == "#" || (self.at(i, -1) == "!" && self.at(i, -2) == "#"));
-        called || attribute || (is_name(1) && self.at(i, -2) == "!" && self.at(i, -3) == "macro_rules")
+        outside || attribute || (is_name(1) && self.at(i, -2) == "!" && self.at(i, -3) == "macro_rules")
     }
 
-    /// Whether the word `word` at token `i` is a name there, by the tokens around it. `given`: it is a macro's or an
-    /// attribute's, which can take the bare keyword for a word of its own.
+    /// Whether the brace at token `i` holds the fields of a struct: `{ made: 1 }`, `{ made, .. }`, `{}`.
+    fn holds_fields(&self, i: usize) -> bool {
+        let (first, second) = (self.at(i, 1), self.at(i, 2));
+        let is_name = self.tokens.get(i + 1).is_some_and(|token| matches!(token.kind, TokenKind::Ident | TokenKind::RawIdent));
+        first == "}" || (first == "." && second == ".") || (second == ":" && self.at(i, 3) != ":") || (is_name && matches!(second, "," | "}"))
+    }
+
+    /// Whether the word `word` at token `i` is a name there, by the tokens around it. `given`: a macro or an attribute has
+    /// it, which can take the bare keyword for a word of its own.
     fn is_name(&self, i: usize, word: &str, given: bool) -> bool {
         let (prev, next) = (self.at(i, -1), self.at(i, 1));
         // `dyn ::std::any::Any` has a space.
@@ -192,7 +211,11 @@ impl Code<'_> {
             "as" | "in" | "if" | "else" | "where" => true,
             "(" | "<" | "?" => word != "dyn",
             "|" => word != "async" && word != "dyn",
-            "{" => word == "gen" && matches!(prev, "match" | "if" | "while" | "in" | "="),
+            // `gen { yield 1; }` makes a generator.
+            "{" => {
+                let is_type = matches!(prev, "for" | "impl" | "as") || (prev == ">" && self.at(i, -2) != "=");
+                word == "gen" && (is_type || matches!(prev, "match" | "if" | "while" | "in") || self.holds_fields(i + 1))
+            }
             _ => false,
         }
     }
@@ -217,7 +240,12 @@ mod tests {
             ("match gen { old::Kind::Of(gen) if gen > 1 => gen, _ => 0 }", "match r#gen { old::Kind::Of(r#gen) if r#gen > 1 => r#gen, _ => 0 }"),
             ("impl old::dyn::Go for Box<dyn old::gen::Make + 'static> {}", "impl old::r#dyn::Go for Box<dyn old::r#gen::Make + 'static> {}"),
             ("mod gen {\n}\npub trait try {}", "mod r#gen {\n}\npub trait r#try {}"),
-            ("vec![old::gen::make(), rng.gen()]", "vec![old::r#gen::make(), rng.r#gen()]"),
+            ("select! { old::gen::make(), rng.gen() }", "select! { old::r#gen::make(), rng.r#gen() }"),
+            ("vec![gen; try]; format!(\"{gen}\", gen = async)", "vec![r#gen; r#try]; format!(\"{gen}\", r#gen = r#async)"),
+            ("select! { gen => assert!(matches!(gen, Of(gen) if go(gen))) }", "select! { gen => assert!(matches!(r#gen, Of(r#gen) if go(r#gen))) }"),
+            ("let a = gen { made: 1 }; go(gen { made, .. }, gen {}, gen { ..a })", "let a = r#gen { made: 1 }; go(r#gen { made, .. }, r#gen {}, r#gen { ..a })"),
+            ("impl old::Go for gen { fn go() -> gen { 1 } }", "impl old::Go for r#gen { fn go() -> r#gen { 1 } }"),
+            ("match go() { _ => gen { made: 1 } }", "match go() { _ => r#gen { made: 1 } }"),
         ] {
             assert_eq!(spelled(code, || 2024), in_2024);
             assert_eq!(spelled(in_2024, || 2024), in_2024, "twice is once");
@@ -234,6 +262,8 @@ mod tests {
             "let f = async || 1; let g = async |x| x; let h: &mut dyn ::std::any::Any = y;",
             "impl async Fn(u8), dyn for<'a> Fn(&'a u8), dyn 'a + Go, dyn ?Sized, Box<dyn (Go) + Send>, *mut dyn Go",
             "gen move { 1 }; async gen fn go() {} gen { 2 }",
+            "let a = gen { yield 1; }; let b = gen { old::go(); }; for x in go(gen { yield made }) {}",
+            "match go() { _ => gen { yield 1; } }",
             "// gen, async\n\"old::gen::make {gen}\" /* try */ 'gen: loop { break 'gen }",
             "#[builder(async, try)]\n#![go(gen)]\nselect! { async, (gen) => 1 }\nmacro_rules! list { ($gen:ident, async) => { $gen } }",
         ] {

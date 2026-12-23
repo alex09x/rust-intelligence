@@ -36,6 +36,18 @@ fn signature_replaces_stale_completion_and_keeps_metadata() {
 }
 
 #[test]
+fn an_impl_of_a_type_with_a_parameter_written_raw_has_its_methods() {
+    let mut f = scenario();
+    fs::write(&f.to, "pub struct Item<T>(T); impl<r#T> Item<r#T> { pub fn fresh(&self) {} }").unwrap();
+    let text = "use crate::b::Item; fn f(v:&Item<u8>) { v.fresh(); }";
+    fs::write(&f.from, text).unwrap();
+    f.notify();
+    let mut value = Value::Null;
+    f.mr.moves.supplement(&f.at(0, text.find("fresh").unwrap() as u32), &mut value);
+    assert!(!value.is_null());
+}
+
+#[test]
 fn inferred_receiver_follows_aliases_but_not_shadowing() {
     let mut f = scenario();
     for (stmt, found) in [("let a=v; let w=a;", true), ("let w=v; let w=other();", false), ("let w=unknown;", false), ("let w=v; { let w=other(); }", true)] {

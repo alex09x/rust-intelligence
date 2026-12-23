@@ -59,7 +59,8 @@ fn max_fingerprint_mtime(cargo_ridx_dir: &Path, prefix: &str) -> SystemTime {
         for entry in rd.flatten() {
             let p = entry.path();
             if entry.file_name() == "fingerprint" && d.parent().and_then(Path::file_name).and_then(|n| n.to_str()) == prefix.strip_suffix('-') {
-                let m = entry.metadata().unwrap().modified().unwrap();
+                // What the directory tells of its entry can be a little behind on Windows.
+                let m = fs::metadata(&p).unwrap().modified().unwrap();
                 latest = Some(latest.map_or(m, |cur| cur.max(m)));
             } else if d.file_name().and_then(|n| n.to_str()) == Some(".fingerprint") {
                 if entry.file_name().to_string_lossy().starts_with(prefix) {

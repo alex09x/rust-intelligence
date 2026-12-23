@@ -68,6 +68,21 @@ fn test_raw_identifiers() {
 }
 
 #[test]
+fn test_the_keywords_of_a_file_are_those_of_its_edition() {
+    let dir = tempfile::tempdir().unwrap();
+    for (edition, keywords) in [("2015", &["type"][..]), ("2021", &["type", "async", "dyn"]), ("2024", &["type", "async", "dyn", "gen"])] {
+        let package = dir.path().join(edition);
+        std::fs::create_dir_all(package.join("src")).unwrap();
+        std::fs::write(package.join("Cargo.toml"), format!("[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"{edition}\"\n")).unwrap();
+        let file = package.join("src/lib.rs");
+        std::fs::write(&file, "").unwrap();
+        for word in ["type", "async", "dyn", "gen", "made", "r#type", "r#gen"] {
+            assert_eq!(is_keyword_of_file(word, file.to_str().unwrap()), keywords.contains(&word), "`{word}` in {edition}");
+        }
+    }
+}
+
+#[test]
 fn test_unicode_identifiers() {
     let unicode_cases = ["grüßen", "smörgås", "variable_δ", "alpha_α", "β_beta", "日本語"];
     for case in unicode_cases {

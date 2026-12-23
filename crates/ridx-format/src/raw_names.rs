@@ -160,6 +160,15 @@ pub fn plain(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// `text` with its names as they are shown: none with `r#`.
+pub fn shown(text: &str) -> Cow<'_, str> {
+    if text.contains("r#") {
+        Cow::Owned(text.replace("r#", ""))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
 /// A path whose names are written without `r#`, as a link in a doc comment and the name of a module's file have them, as
 /// the index holds it: `type::make` is `r#type::make`.
 pub fn of_bare(path: &str) -> String {

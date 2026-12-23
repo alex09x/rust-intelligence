@@ -45,7 +45,7 @@ pub fn to_root<'a>(path: &'a str, krate: &str) -> &'a str {
 }
 
 /// `text`, a type or a signature, with every path cut to its last name: `std::vec::Vec<shapes::r#type::Made>` is
-/// `Vec<Made>`. What follows a qualified type stays (`<Self as Serializer>::Ok`).
+/// `Vec<Made>`. What follows a qualified type stays (`<Self as Serializer>::Ok`), and so does a string (`Of<"a::b">`).
 pub fn short(text: &str) -> String {
     let in_name = |c: char| c.is_alphanumeric() || c == '_';
     let mut out = String::with_capacity(text.len());
@@ -56,14 +56,26 @@ pub fn short(text: &str) -> String {
             rest = after;
             continue;
         }
-        out.push(c);
+        let end = if c == '"' && !out.ends_with('\'') { string_end(rest) } else { c.len_utf8() };
+        out.push_str(&rest[..end]);
         // `r#type` is one name.
         if !in_name(c) && &out[name..] != "r#" {
             name = out.len();
         }
-        rest = &rest[c.len_utf8()..];
+        rest = &rest[end..];
     }
     out
+}
+
+/// Where the string literal ends that `text` starts with.
+fn string_end(text: &str) -> usize {
+    let mut escaped = false;
+    let quote = text.char_indices().skip(1).find(|&(_, c)| {
+        let ends = c == '"' && !escaped;
+        escaped = c == '\\' && !escaped;
+        ends
+    });
+    quote.map_or(text.len(), |(at, _)| at + 1)
 }
 
 #[cfg(test)]
@@ -80,6 +92,7 @@ mod tests {
             ("<Self as ser::Serializer>::Ok", "<Self as Serializer>::Ok"),
             ("std::vec::Vec::<u8>::new", "Vec::<u8>::new"),
             ("a::Of<{ r#\"b\"# }>", "Of<{ r#\"b\"# }>"),
+            ("a::Of<\"b::c \\\" d::e\", '\"', b::C>", "Of<\"b::c \\\" d::e\", '\"', C>"),
         ] {
             assert_eq!(short(text), shown);
         }

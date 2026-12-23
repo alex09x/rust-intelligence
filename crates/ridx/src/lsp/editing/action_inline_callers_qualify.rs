@@ -18,6 +18,7 @@ use super::action_inline_callers_members::struct_field_vis;
 use super::action_parse::{is_ident_byte, mask_comments_and_strings};
 use super::action_parse_decl::next_ident_token;
 use ridx_format::{raw_names, DefKind, ItemVis, WorkspaceIndex};
+use ridx_syntax::sema_fn::norm_ident;
 use std::collections::{HashMap, HashSet};
 
 /// A name in `masked` at `[i, end)` that is written as a path when moved: a type (`Name`), a path head (`m::`), a
@@ -35,7 +36,7 @@ fn is_candidate(masked: &str, i: usize, end: usize, tok: &str) -> bool {
         && !(after.starts_with(':') && !after.starts_with("::"))
         && (after.starts_with("::")
             || after.starts_with('(')
-            || tok.starts_with(|c: char| c.is_ascii_uppercase())
+            || norm_ident(tok).starts_with(|c: char| c.is_ascii_uppercase())
             || (before.ends_with(['(', ',', '=', '{', ';']) && after.starts_with([',', ')', ';', ']', '}'])))
 }
 
@@ -259,6 +260,7 @@ mod tests {
         assert!(is_candidate(body, at("Style"), at("Style") + 5, "Style"));
         assert!(is_candidate(body, at("helper"), at("helper") + 6, "helper"));
         assert!(!is_candidate(body, at("push"), at("push") + 4, "push"), "a method");
+        assert!(is_candidate("x: r#Style", 3, 10, "r#Style") && !is_candidate("x: r#style", 3, 10, "r#style"));
         let paths: HashMap<String, String> = [("Style", "crate::fmt::Style"), ("helper", "crate::util::helper"), ("io", "std::io"), ("Error", "crate::Error")]
             .into_iter()
             .map(|(a, b)| (a.to_string(), b.to_string()))

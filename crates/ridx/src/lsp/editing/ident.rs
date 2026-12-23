@@ -55,9 +55,10 @@ pub fn is_rust_keyword(s: &str) -> bool {
     raw_names::is_keyword_in(s, 2021)
 }
 
-/// Whether `s` is a keyword in the source `file`: `async` is a name in a crate of edition 2015.
+/// Whether `s` is a keyword in the source `file`: `async` is a name in a crate of edition 2015, `gen` in every one before
+/// 2024.
 pub fn is_keyword_of_file(s: &str, file: &str) -> bool {
-    is_rust_keyword(s) && !raw_names::is_name_in(s, || edition_year(file.as_ref()))
+    raw_names::is_keyword_in(s, if raw_names::depends_on_edition(s) { edition_year(file.as_ref()) } else { 2021 })
 }
 
 fn declaration_keyword(target_kind: DefKind) -> &'static str {

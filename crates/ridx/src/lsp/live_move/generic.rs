@@ -130,8 +130,8 @@ pub(super) fn impl_owner<'s>(t: &SyntaxTree<'s>, node: NodeId) -> Option<(&'s st
     } else {
         (first, None)
     };
-    let receiver = Receiver::read(t, ty)?;
-    if receiver.arguments.as_ref() != parameters(t, node)?.as_slice() {
+    let (receiver, parameters) = (Receiver::read(t, ty)?, parameters(t, node)?);
+    if !receiver.arguments.iter().map(|argument| norm_ident(argument)).eq(parameters.iter().map(String::as_str)) {
         return None;
     }
     match receiver.name {

@@ -14,6 +14,7 @@
 use super::{Hint, SourceMap, TypeSpan};
 use crate::lsp::editing::action_parse::ends_with_keyword;
 use ridx_format::raw_names;
+use ridx_syntax::sema_fn::norm_ident;
 
 /// Type hints for the bindings in `masked` (comments and strings blanked) on lines `lines` (0-based, inclusive);
 /// `live_type` names the type of a binding (its byte range) the index has none for.
@@ -232,7 +233,7 @@ fn binding_idents(text: &str, s: usize, e: usize) -> Vec<(usize, usize)> {
             let is_path = prev.ends_with("::") || prev.ends_with('.') || prev.ends_with('\'') || next.starts_with("::");
             let is_ctor = next.starts_with('(') || next.starts_with('{') || next.starts_with('!');
             let is_label = next.starts_with(':') && !next.starts_with("::");
-            let upper = word.as_bytes()[0].is_ascii_uppercase();
+            let upper = norm_ident(word).as_bytes()[0].is_ascii_uppercase();
             let numeric_suffix = start > 0 && b[start - 1].is_ascii_digit();
             if !(is_keyword || is_path || is_ctor || is_label || upper || numeric_suffix) {
                 out.push((start, i));
@@ -258,6 +259,8 @@ mod tests {
         assert_eq!(names(fors), ["i", "item"]);
         assert_eq!(names(match_arm_patterns(t)), ["k", "w", "y"]);
         assert_eq!(names(closure_params(t)), ["p"]);
+        let t = "match x { r#None => 1, Some(r#type) => 2 }";
+        assert_eq!(match_arm_patterns(t).iter().flat_map(|&(s, e)| binding_idents(t, s, e)).map(|(s, e)| &t[s..e]).collect::<Vec<_>>(), ["r#type"]);
         let t = "let r#type = f(); c(|r#match, r| r);";
         assert_eq!(binding_idents(t, 0, 12).iter().map(|&(s, e)| &t[s..e]).collect::<Vec<_>>(), ["r#type"]);
         assert_eq!(closure_params(t).iter().flat_map(|&(s, e)| binding_idents(t, s, e)).map(|(s, e)| &t[s..e]).collect::<Vec<_>>(), ["r#match", "r"]);

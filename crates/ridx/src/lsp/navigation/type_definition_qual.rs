@@ -98,8 +98,8 @@ fn token_slice(line_str: &str, start_col_1based: u32, end_col_1based: u32) -> Op
 }
 
 pub(super) fn should_prefer_def_at(ctx: &[FileReaderCtx<'_>], (line, col): (u32, u32), line_str: &str) -> bool {
-    let qual =
-        extract_qualified_path(line_str, col).filter(|(p, _, _)| p.contains("::") && p.rsplit("::").next().is_some_and(|last| last.starts_with(|c: char| c.is_ascii_uppercase())));
+    let qual = extract_qualified_path(line_str, col)
+        .filter(|(p, _, _)| p.rsplit_once("::").is_some_and(|(_, last)| raw_names::of_token(last).starts_with(|c: char| c.is_ascii_uppercase())));
     let best_entry = ctx
         .iter()
         .filter_map(|c| {

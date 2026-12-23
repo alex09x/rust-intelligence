@@ -18,6 +18,7 @@ use super::tokens::{
 };
 use crate::lsp::editing::action_parse::ends_with_keyword;
 use ridx_format::raw_names;
+use ridx_syntax::sema_fn::norm_ident;
 use serde_json::Value;
 
 /// Token type for an LSP `SymbolKind`; `None` for kinds with no definition-site token (impl blocks).
@@ -112,7 +113,7 @@ fn local_binding_tokens(scan: &str, line: &str, line_idx: u32, out: &mut Vec<Raw
             let (s, e) = (from + token.start, from + token.end);
             let w = &scan[s..e];
             let next = scan[e..to].trim_start();
-            let first = w.as_bytes()[0];
+            let first = norm_ident(w).as_bytes()[0];
             if (first.is_ascii_lowercase() || first == b'_') && !matches!(w, "_" | "mut" | "ref") && !next.starts_with("::") && !next.starts_with(['(', '{']) {
                 push(s, e);
             }

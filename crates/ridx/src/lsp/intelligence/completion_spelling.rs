@@ -42,7 +42,7 @@ pub(super) fn name_items(items: &mut Vec<Value>, file: &Path, after_raw: bool) {
         }
         for key in ["label", "filterText"] {
             if let Some(shown) = item[key].as_str().filter(|shown| shown.contains("r#")) {
-                item[key] = json!(shown.replace("r#", ""));
+                item[key] = json!(raw_names::shown(shown));
             }
         }
     }

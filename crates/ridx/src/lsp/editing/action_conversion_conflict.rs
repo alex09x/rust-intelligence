@@ -14,9 +14,12 @@ use super::action_generics_sub::{parse_generics_list, GenKind};
 use super::action_parse::is_ident_byte;
 use super::action_parse_items::{contains_word, skip_balanced};
 
-/// A type with every path cut to its last segment, whitespace dropped (`std::sync::Arc<a::B>` → `Arc<B>`).
+/// A type as the index names it, with every path cut to its last segment and whitespace dropped (`::std::sync::Arc<a::B>`
+/// → `Arc<B>`).
 fn strip_paths(t: &str) -> String {
-    ridx_format::item_path::short(&t.split_whitespace().collect::<String>())
+    let short = ridx_format::item_path::short(&t.split_whitespace().collect::<String>());
+    // The `::` that a path may start with.
+    ridx_format::raw_names::plain(&short.replace("::", "")).into_owned()
 }
 
 /// Whether the (masked) text implements `From<A>` or `TryFrom<A>` for `type_name` with an `A` that a new
@@ -93,6 +96,8 @@ mod tests {
         assert!(doc_has_conflicting_conversion("impl<T> From<Vec<T>> for Ids {}", "Ids", "Vec<u8>"));
         assert!(doc_has_conflicting_conversion("impl<'a, T> From<&'a T> for Ids {}", "Ids", "&'static str"));
         assert!(doc_has_conflicting_conversion("impl From<u8> for old::r#type {}", "type", "u8"));
+        assert!(doc_has_conflicting_conversion("impl From<::std::vec::Vec<r#made>> for Name {}", "Name", "Vec<made>"));
+        assert!(!doc_has_conflicting_conversion("impl From<::std::vec::Vec<r#type>> for Name {}", "Name", "Vec<types>"));
         assert!(!doc_has_conflicting_conversion("impl From<u8> for r#typed {}", "type", "u8"));
     }
 }

@@ -23,6 +23,7 @@ use super::action_struct_conv_index::byte_to_line_col;
 use super::action_struct_conv_outside::enclosing_open;
 use ridx_format::{raw_names, DefKind, WorkspaceIndex};
 use ridx_syntax::name_res::mbe_parse::MacroRulesDef;
+use ridx_syntax::sema_fn::norm_ident;
 
 pub const KIND_INLINE_MACRO: &str = "refactor.inline.macro";
 
@@ -252,7 +253,7 @@ fn binders(m: &str) -> Vec<String> {
                 for &(s, e) in toks[i + 1..].iter().take_while(|&&(s, _)| s < pat_end) {
                     let name = &m[s..e];
                     let after = m[e..].trim_start();
-                    let binds = name.starts_with(|c: char| c.is_lowercase() || c == '_') && !matches!(name, "mut" | "ref" | "_");
+                    let binds = norm_ident(name).starts_with(|c: char| c.is_lowercase() || c == '_') && !matches!(name, "mut" | "ref" | "_");
                     if binds && !m[..s].ends_with("::") && !after.starts_with(['(', '{', '!']) && !after.starts_with("::") && !m[toks[i].1..s].contains('$') {
                         out.push(raw_names::of_token(name).to_string());
                     }

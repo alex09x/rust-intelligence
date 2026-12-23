@@ -14,6 +14,7 @@ use crate::lsp::editing::ident::is_keyword_of_file;
 use crate::lsp::protocol::PositionConverter;
 use ridx_format::raw_names::{is_token_of, of_token};
 use ridx_format::DefKind;
+use ridx_syntax::sema_fn::norm_ident;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -325,7 +326,7 @@ pub(crate) fn fallback_cursor_highlights(file: &str, text: &str, line_1based: u3
             let p_trim = prefix.trim_end();
             let s_trim = suffix.trim_start();
             let is_qual = p_trim.ends_with("::") || p_trim.ends_with('.') || s_trim.starts_with("::");
-            let is_upper = tok.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+            let is_upper = norm_ident(tok).starts_with(|c: char| c.is_ascii_uppercase());
             cursor_tok = Some((tok.to_string(), is_qual, is_upper));
         }
     });
