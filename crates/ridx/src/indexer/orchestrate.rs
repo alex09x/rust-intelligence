@@ -28,7 +28,7 @@ use std::time::{Instant, SystemTime};
 pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> {
     let cache_dir = opts.cache_dir.clone().unwrap_or_else(ridx_format::resolve_cache_dir);
     let published = run(opts, &cache_dir)?;
-    super::unused::note_use(&published, &cache_dir);
+    super::unused::note_use(&published.base_out_dir, &published.variant_out_dir, &cache_dir);
     Ok(published)
 }
 
@@ -128,10 +128,12 @@ fn run(opts: IndexOptions, cache_dir: &Path) -> Result<PublishedVariant, String>
     let cargo_cache_id = super::feature_graph::compute_shared_cargo_cache_id(profile_name, effective_target.as_deref());
     let cargo_target_dir = work_dir.join("target/ridx_cargo").join(super::no_build::scoped(&cargo_cache_id));
     let _ = fs::create_dir_all(&cargo_target_dir);
-    // The index another state had until now is used for the last time.
-    for used in previous_variant.iter().chain([&cargo_target_dir]) {
-        super::unused::note_use_of(used);
+    // Before this run takes anything from it: another run may look now for what nothing used. The index another state had
+    // until now is used for the last time.
+    if let Some(active) = &active_before {
+        super::unused::note_use(&base_out_dir, active, cache_dir);
     }
+    super::unused::note_use_of(&cargo_target_dir);
 
     eprintln!("{}", "═══════════════════════════════════════════════════════════════════════".dimmed());
     eprintln!("  {} {}", "RIDX Workspace Indexer:".bold(), work_dir.display().to_string().cyan());

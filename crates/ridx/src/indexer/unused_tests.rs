@@ -84,6 +84,15 @@ fn test_an_index_and_a_build_not_used_for_a_week_go() {
     assert_eq!(clean(&base, &cache).indexes, 1);
     assert!(!old.exists());
     assert_eq!(Deleted::default().told(), None);
+
+    // The build directories beside an index that is elsewhere may be of another workspace.
+    let elsewhere = dir.0.join("other/index");
+    let build = dir.0.join("other/ridx_cargo/dev-00000000000000cc");
+    file(&build.join(USED), 30, 30);
+    file(&elsewhere.join("variants/dev-0000000000000001").join(USED), 30, 30);
+    fs::write(elsewhere.join("ridx_manifest.json"), "{\"variant_dir\": \"variants/dev-0000000000000002\", \"complete\": true}").unwrap();
+    assert_eq!(clean(&elsewhere, &cache), Deleted { indexes: 1, bytes: 4, ..Deleted::default() });
+    assert!(build.is_dir());
 }
 
 #[test]

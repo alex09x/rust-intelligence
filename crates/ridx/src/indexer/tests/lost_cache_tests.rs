@@ -15,6 +15,7 @@ use super::failed_build_tests::{index_opts, write};
 use super::*;
 use crate::indexer::driver::find_driver_binary;
 use crate::indexer::orchestrate::try_run_indexing;
+use crate::indexer::shared_cache::restore_library;
 use crate::indexer::unused::USED;
 use crate::indexer::IndexBuilder;
 use serde_json::Value;
@@ -74,7 +75,14 @@ fn a_deleted_cache_is_made_again(builder: IndexBuilder) {
     for lost in ["objects", "sysroot", ""] {
         let before = generation();
         fs::remove_dir_all(cas.join(lost)).unwrap();
-        assert_ne!(defined(&variant), whole, "{lost}");
+        if lost == "sysroot" {
+            // A driver that cannot make it leaves the index as it is, and the next run tries again.
+            let left = published();
+            restore_library(&ws.join("target/ridx"), Path::new("no-such-driver"), &cas);
+            assert!(published() == left);
+        } else {
+            assert_ne!(defined(&variant), whole, "{lost}");
+        }
         assert_eq!(defined(&run()), whole, "{lost}");
         assert!(in_cache() == made, "{lost}: {:?}", files(&cas));
         assert!(generation() > before, "a server loads it: {lost}");
@@ -84,16 +92,21 @@ fn a_deleted_cache_is_made_again(builder: IndexBuilder) {
         assert!(published() == after, "{lost}");
     }
 
-    // The files count as read when a run uses the index, though the system noted no read for long.
-    let old = SystemTime::now() - Duration::from_secs(40 * 24 * 60 * 60);
-    for (_, file) in &made {
-        fs::OpenOptions::new().write(true).open(file).unwrap().set_times(fs::FileTimes::new().set_accessed(old).set_modified(old)).unwrap();
-    }
-    fs::remove_file(variant.join(USED)).unwrap();
-    run();
-    for (_, file) in &made {
-        let read = fs::metadata(file).unwrap().accessed().unwrap();
-        assert!(read.elapsed().unwrap_or_default() < Duration::from_secs(60 * 60), "{file:?}");
+    // The files count as read when a run uses the index, though the system noted no read for long: when that was last
+    // noted a day ago, or before the index was published.
+    let hours_ago = |hours: u64| SystemTime::now() - Duration::from_secs(hours * 60 * 60);
+    let set = |file: &Path, hours: u64| {
+        let times = fs::FileTimes::new().set_accessed(hours_ago(hours)).set_modified(hours_ago(hours));
+        fs::OpenOptions::new().write(true).open(file).unwrap().set_times(times).unwrap();
+    };
+    for (noted, published) in [(25, 30), (3, 2)] {
+        made.iter().for_each(|(_, file)| set(file, 40 * 24));
+        set(&variant.join(USED), noted);
+        set(&ws.join("target/ridx/ridx_manifest.json"), published);
+        run();
+        for (_, file) in &made {
+            assert!(fs::metadata(file).unwrap().accessed().unwrap() > hours_ago(1), "noted {noted} hours ago, published {published}: {file:?}");
+        }
     }
 }
 

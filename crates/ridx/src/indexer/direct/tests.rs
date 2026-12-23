@@ -10,6 +10,8 @@
 
 use super::config::compute_workspace_config_hashes;
 use super::try_direct_crate_indexing;
+#[cfg(unix)]
+use crate::indexer::tests::write_script;
 use crate::indexer::types::IndexOptions;
 use std::fs;
 use std::path::Path;
@@ -189,13 +191,11 @@ fn test_a_cargo_index_lists_the_files_no_unit_compiles() {
 #[cfg(unix)]
 #[test]
 fn test_an_edit_with_errors_is_indexed_without_cargo() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let driver = |name: &str, body: &str| {
         let path = root.join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\nexit 1\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&path, &format!("#!/bin/sh\n{body}\nexit 1\n"));
         path
     };
     let indexes_with_errors = driver("errors-driver", "touch \"$RIDX_OUT_DIR/.deps/w-1.json\"");
@@ -220,13 +220,11 @@ fn test_an_edit_with_errors_is_indexed_without_cargo() {
 #[cfg(unix)]
 #[test]
 fn test_an_edit_reaching_eleven_packages_takes_the_fast_path() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     // Indexes every unit as with errors: a compile that leaves an index.
     let driver = root.join("errors-driver");
-    fs::write(&driver, "#!/bin/sh\ntouch \"$RIDX_OUT_DIR\"/.deps/*.json\nexit 1\n").unwrap();
-    fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+    write_script(&driver, "#!/bin/sh\ntouch \"$RIDX_OUT_DIR\"/.deps/*.json\nexit 1\n");
 
     let variant = root.join("target/ridx").join(VARIANT);
     let unit = |name: &str, dir: &Path, args: Vec<String>| {
@@ -265,12 +263,10 @@ fn test_an_edit_reaching_eleven_packages_takes_the_fast_path() {
 #[cfg(unix)]
 #[test]
 fn test_a_unit_kept_from_another_configuration_is_not_compiled_from_its_arguments() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let driver = root.join("errors-driver");
-    fs::write(&driver, "#!/bin/sh\ntouch \"$RIDX_OUT_DIR/.deps/w-1.json\"\nexit 1\n").unwrap();
-    fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+    write_script(&driver, "#!/bin/sh\ntouch \"$RIDX_OUT_DIR/.deps/w-1.json\"\nexit 1\n");
     indexed_workspace(&root, VARIANT);
     let mut shard = ridx_format::IndexWriter::new("w", "0.1.0");
     shard.write_to(&mut fs::File::create(root.join("target/ridx").join(VARIANT).join("w-1.ridx")).unwrap()).unwrap();
@@ -292,13 +288,11 @@ fn test_a_unit_kept_from_another_configuration_is_not_compiled_from_its_argument
 #[cfg(unix)]
 #[test]
 fn test_a_kept_unit_needing_features_left_off_keeps_its_index() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     // Builds whatever it is given: a kept unit reaching it would be compiled from another configuration's arguments.
     let driver = root.join("driver");
-    fs::write(&driver, "#!/bin/sh\ntouch \"$RIDX_OUT_DIR/.deps/w-1.json\"\nexit 0\n").unwrap();
-    fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+    write_script(&driver, "#!/bin/sh\ntouch \"$RIDX_OUT_DIR/.deps/w-1.json\"\nexit 0\n");
     indexed_workspace(&root, VARIANT);
     let variant = root.join("target/ridx").join(VARIANT);
     let s = |v: &str| v.to_string();
@@ -382,13 +376,11 @@ fn test_an_old_alias_beside_a_current_sidecar_is_no_unit_of_its_own() {
 #[cfg(unix)]
 #[test]
 fn test_a_fallback_after_a_unit_was_compiled_leaves_the_index_incomplete() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     // `w` builds; `t`, which depends on it, leaves no index.
     let driver = root.join("half-driver");
-    fs::write(&driver, "#!/bin/sh\ncase \"$*\" in *tests/t.rs*) exit 1;; esac\ntouch \"$RIDX_OUT_DIR/.deps/w-1.json\"\n").unwrap();
-    fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+    write_script(&driver, "#!/bin/sh\ncase \"$*\" in *tests/t.rs*) exit 1;; esac\ntouch \"$RIDX_OUT_DIR/.deps/w-1.json\"\n");
     indexed_workspace(&root, VARIANT);
     let test_file = root.join("tests/t.rs");
     fs::create_dir_all(test_file.parent().unwrap()).unwrap();
@@ -462,13 +454,11 @@ fn test_a_revert_after_errors_is_compiled_whichever_sidecar_is_read_first() {
 #[cfg(unix)]
 #[test]
 fn test_a_unit_keeps_the_incremental_cache_it_was_compiled_with() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let driver = root.join("recording-driver");
     // Asked for the sysroot too, from the directory of these sources.
-    fs::write(&driver, "#!/bin/sh\n[ \"$1\" != --sysroot-cas-key ] || exit 0\nprintf '%s\\n' \"$@\" > args.txt\ntouch \"$RIDX_OUT_DIR/.deps/w-1.json\"\n").unwrap();
-    fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+    write_script(&driver, "#!/bin/sh\n[ \"$1\" != --sysroot-cas-key ] || exit 0\nprintf '%s\\n' \"$@\" > args.txt\ntouch \"$RIDX_OUT_DIR/.deps/w-1.json\"\n");
     let outside = tempfile::tempdir().unwrap();
     let cargo_cache = root.join("target/ridx_cargo/dev/debug/incremental");
     let own_cache = root.join("target/ridx-direct/incremental");

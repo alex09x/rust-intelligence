@@ -131,12 +131,7 @@ fn test_compare_capabilities_and_print() {
     let mock_bin = temp_dir.join("bin");
     let _ = fs::create_dir_all(&mock_bin);
     let mock_script = mock_bin.join("prod-code");
-    let _ = fs::write(&mock_script, b"#!/bin/sh\necho '\xE2\x80\xA2 file:///src/lib.rs:10:1'\n");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&mock_script, fs::Permissions::from_mode(0o755));
-    }
+    crate::indexer::tests::write_script(&mock_script, "#!/bin/sh\necho '• file:///src/lib.rs:10:1'\n");
     let orig_path = std::env::var("PATH").unwrap_or_default();
     let _path_guard = crate::indexer::tests::EnvGuard::set("PATH", format!("{}:{}", mock_bin.display(), orig_path));
 
@@ -146,7 +141,7 @@ fn test_compare_capabilities_and_print() {
     let res_mock_syms = compare_symbols(&ws, "test_fn");
     assert!(res_mock_syms.prodcode_found);
 
-    let _ = fs::write(&mock_script, b"#!/bin/sh\nexit 1\n");
+    crate::indexer::tests::write_script(&mock_script, "#!/bin/sh\nexit 1\n");
     let res_err = compare_references(&ws, "test_crate::test_fn");
     assert!(!res_err.prodcode_found);
 }

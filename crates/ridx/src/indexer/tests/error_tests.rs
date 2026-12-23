@@ -113,12 +113,7 @@ fn test_indexer_helpers_and_error_paths() {
 
     // 5. find_driver_binary_with with RIDX_DRIVER_BIN override and fallbacks
     let dummy_driver = temp.0.join("mock_driver");
-    fs::write(&dummy_driver, b"#!/bin/sh\nexec \"$@\"\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&dummy_driver, fs::Permissions::from_mode(0o755));
-    }
+    write_script(&dummy_driver, "#!/bin/sh\nexec \"$@\"\n");
     let found = find_driver_binary_with(dummy_driver.to_str(), None, None, None);
     assert_eq!(found, crate::indexer::driver::canonical(&dummy_driver), "canonical, without Windows' \\\\?\\ prefix");
     let _ = find_driver_binary();
@@ -196,12 +191,7 @@ fn test_indexer_helpers_and_error_paths() {
 
     // 11. try_run_indexing cargo/driver failure when driver exits non-zero
     let failing_driver = temp.0.join("failing_driver");
-    fs::write(&failing_driver, b"#!/bin/sh\nexit 1\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&failing_driver, fs::Permissions::from_mode(0o755));
-    }
+    write_script(&failing_driver, "#!/bin/sh\nexit 1\n");
     let err_cargo = try_run_indexing(IndexOptions {
         path: direct_manifest.clone(),
         out_dir_opt: Some(temp.0.join("out_test_cargo")),

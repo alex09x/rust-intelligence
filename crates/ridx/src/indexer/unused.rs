@@ -43,38 +43,26 @@ fn written(file: &Path) -> Option<SystemTime> {
     fs::metadata(file).and_then(|m| m.modified()).ok()
 }
 
-/// Notes that `dir`, an index or a build directory, is used now; whether that was to be noted: once a day is enough.
-pub(super) fn note_use_of(dir: &Path) -> bool {
-    let file = dir.join(USED);
-    if written(&file).is_some_and(|noted| days_since(noted) == 0) {
-        return false;
-    }
-    let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(file);
-    file.and_then(|file| file.set_modified(SystemTime::now())).is_ok()
+/// Notes that `dir`, an index or a build directory, is used now.
+pub(super) fn note_use_of(dir: &Path) {
+    let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(USED));
+    let _ = file.and_then(|file| file.set_modified(SystemTime::now()));
 }
 
-/// Notes that the index a run `published` is used, and what it takes from the shared cache.
-pub(super) fn note_use(published: &PublishedVariant, cache_dir: &Path) {
-    if !note_use_of(&published.variant_out_dir) {
+/// Notes that `variant`, the index published in `base_out_dir`, is used, and what it takes from the shared cache. Once a
+/// day is enough, unless it was published since.
+pub(super) fn note_use(base_out_dir: &Path, variant: &Path, cache_dir: &Path) {
+    let published = base_out_dir.join("ridx_manifest.json");
+    let noted = written(&variant.join(USED)).filter(|noted| days_since(*noted) == 0);
+    if noted.is_some() && noted >= written(&published) {
         return;
     }
-    let manifest = fs::read(published.base_out_dir.join("ridx_manifest.json")).ok();
-    let Some(manifest) = manifest.and_then(|b| serde_json::from_slice::<ridx_format::VariantManifest>(&b).ok()) else { return };
-    let library = manifest.sysroot_cas_key.iter().flat_map(|key| files(&library_dir(key, cache_dir)));
-    let dependencies = manifest.dependency_shards.iter().filter_map(|d| file_of(&d.object_path, &d.unit_key, cache_dir));
-    dependencies.chain(library).for_each(|file| note_read(&file));
-}
-
-/// Sets the time `file` was last read to now.
-fn note_read(file: &Path) {
-    let mut open = fs::OpenOptions::new();
-    open.read(true);
-    #[cfg(windows)]
-    {
-        const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
-        std::os::windows::fs::OpenOptionsExt::access_mode(&mut open, FILE_WRITE_ATTRIBUTES);
+    if let Some(manifest) = fs::read(published).ok().and_then(|b| serde_json::from_slice::<ridx_format::VariantManifest>(&b).ok()) {
+        let library = manifest.sysroot_cas_key.iter().flat_map(|key| files(&library_dir(key, cache_dir)));
+        let dependencies = manifest.dependency_shards.iter().filter_map(|d| file_of(&d.object_path, &d.unit_key, cache_dir));
+        dependencies.chain(library).for_each(|file| ridx_format::note_cache_use(&file));
     }
-    let _ = open.open(file).and_then(|file| file.set_times(fs::FileTimes::new().set_accessed(SystemTime::now())));
+    note_use_of(variant);
 }
 
 /// How much [`clean`] deleted.
@@ -108,10 +96,10 @@ pub(crate) fn clean(base_out_dir: &Path, cache_dir: &Path) -> Deleted {
         return deleted;
     }
     if begin_day(base_out_dir).is_some() {
-        // Beside an index that is where it is by default.
-        let builds = base_out_dir.with_file_name("ridx_cargo");
-        put_aside(base_out_dir, &builds, &mut deleted);
-        deleted.bytes = [base_out_dir, &builds].iter().map(|dir| delete(&dir.join(ASIDE))).sum();
+        // Beside an index that is where it is by default. One elsewhere may be in the directory of another workspace.
+        let builds = base_out_dir.ends_with("target/ridx").then(|| base_out_dir.with_file_name("ridx_cargo"));
+        put_aside(base_out_dir, builds.as_deref(), &mut deleted);
+        deleted.bytes = builds.iter().map(PathBuf::as_path).chain([base_out_dir]).map(|dir| delete(&dir.join(ASIDE))).sum();
     }
     if let Some(first) = begin_day(cache_dir) {
         clean_cache(cache_dir, first, &mut deleted);
@@ -143,7 +131,7 @@ fn begin_day(dir: &Path) -> Option<SystemTime> {
 
 /// Puts the unused indexes in `base_out_dir` and the unused directories in `builds` aside, and counts them. One an older
 /// version left has no use noted, and is used now for the last time.
-fn put_aside(base_out_dir: &Path, builds: &Path, deleted: &mut Deleted) -> Option<()> {
+fn put_aside(base_out_dir: &Path, builds: Option<&Path>, deleted: &mut Deleted) -> Option<()> {
     // A run that goes now may take any of them.
     let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(base_out_dir.join(".index.lock"));
     let _lock = lock.ok().filter(|file| file.try_lock().is_ok())?;
@@ -160,7 +148,7 @@ fn put_aside(base_out_dir: &Path, builds: &Path, deleted: &mut Deleted) -> Optio
         unused.filter(|dir| fs::create_dir_all(&to).is_ok() && fs::rename(dir, to.join(dir.file_name().unwrap_or_default())).is_ok()).count()
     };
     deleted.indexes = move_all(&base_out_dir.join("variants"), base_out_dir.join(ASIDE));
-    deleted.builds = move_all(builds, builds.join(ASIDE));
+    deleted.builds = builds.map_or(0, |builds| move_all(builds, builds.join(ASIDE)));
     Some(())
 }
 

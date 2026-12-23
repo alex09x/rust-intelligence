@@ -68,6 +68,18 @@ impl Drop for CwdGuard {
     }
 }
 
+/// Writes the script `text` at `path`, for a test to run. A process of its own does it: with the file open here, one that
+/// another test starts now would have it open too, and running it would say "Text file busy".
+pub(crate) fn write_script(path: &std::path::Path, text: &str) {
+    if cfg!(windows) {
+        return fs::write(path, text).unwrap();
+    }
+    let mut sh = std::process::Command::new("/bin/sh");
+    let mut sh = sh.args(["-c", "/bin/cat > \"$0\" && /bin/chmod 755 \"$0\""]).arg(path).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(&mut sh.stdin.take().unwrap(), text.as_bytes()).unwrap();
+    assert!(sh.wait().unwrap().success());
+}
+
 /// Whether tests can index with `builder` here.
 pub(crate) fn is_installed(builder: super::IndexBuilder) -> bool {
     std::process::Command::new(builder.as_str()).arg("--version").output().is_ok()

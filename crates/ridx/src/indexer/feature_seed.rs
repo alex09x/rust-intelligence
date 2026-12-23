@@ -337,6 +337,9 @@ pub(super) fn copy_seeded_group(group: &[(PathBuf, PathBuf, serde_json::Value)],
             if let Some(lh) = cargo_lock_hash {
                 val["cargo_lock_hash"] = serde_json::json!(lh);
             }
+        } else {
+            // It may be of a variant not used for long, and another run may delete it before this one publishes.
+            ridx_format::note_cache_use(&src_obj);
         }
         let sidecar = match src_sidecar.file_name() {
             Some(sfname) => match serde_json::to_vec_pretty(&val).ok().and_then(|bytes| Staged::write(&dst_deps.join(sfname), &bytes).ok()) {

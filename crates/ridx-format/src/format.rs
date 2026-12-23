@@ -113,6 +113,20 @@ pub fn cache_object_path(cache_dir: &std::path::Path, unit_key: &str) -> std::pa
     cache_dir.join("objects").join(prefix).join(format!("{}.ridx", unit_key))
 }
 
+/// Notes that `file` of the shared cache is used now, as the time it was last read. A file not used for long is deleted, and
+/// not every system keeps that time.
+pub fn note_cache_use(file: &std::path::Path) {
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true);
+    #[cfg(windows)]
+    {
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+        std::os::windows::fs::OpenOptionsExt::access_mode(&mut open, FILE_WRITE_ATTRIBUTES);
+    }
+    let now = std::fs::FileTimes::new().set_accessed(std::time::SystemTime::now());
+    let _ = open.open(file).and_then(|file| file.set_times(now));
+}
+
 /// Joins a base root directory with a relative path, resolving any overlapping path prefix.
 ///
 /// For instance, if `root` is `/workspace/crates/app` and `rel` is `crates/app/src/lib.rs`,

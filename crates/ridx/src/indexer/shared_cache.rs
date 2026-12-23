@@ -70,9 +70,12 @@ pub(super) fn restore_library(base_out_dir: &Path, driver_bin: &Path, cache_dir:
     let path = base_out_dir.join("ridx_manifest.json");
     let Some(mut manifest) = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return };
     let Some(key) = manifest["sysroot_cas_key"].as_str().filter(|key| !library_dir(key, cache_dir).join("core.ridx").is_file()).map(str::to_string) else { return };
-    let made = with_library(Some(key), driver_bin, manifest["target"].as_str(), cache_dir);
-    eprintln!("  Std index      : {}", if made.is_some() { "was gone from the shared cache, made again" } else { "is gone from the shared cache" });
-    manifest["sysroot_cas_key"] = json!(made);
+    if with_library(Some(key), driver_bin, manifest["target"].as_str(), cache_dir).is_none() {
+        // The next run tries again.
+        eprintln!("  Std index      : is gone from the shared cache, and the driver could not make it again");
+        return;
+    }
+    eprintln!("  Std index      : was gone from the shared cache, made again");
     manifest["generation"] = json!(manifest["generation"].as_u64().unwrap_or(0) + 1);
     if let Ok(bytes) = serde_json::to_vec_pretty(&manifest) {
         let _ = write_replacing(&path, &bytes);

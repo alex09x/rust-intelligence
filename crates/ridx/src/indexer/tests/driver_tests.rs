@@ -56,12 +56,7 @@ fn test_indexer_cargo_config_and_driver() {
 
     let mock_bin_dir = new_test_dir("mock_bin_for_which");
     let mock_bin_driver = mock_bin_dir.0.join(&name);
-    fs::write(&mock_bin_driver, b"#!/bin/sh\nexit 0\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&mock_bin_driver, fs::Permissions::from_mode(0o755));
-    }
+    write_script(&mock_bin_driver, "#!/bin/sh\nexit 0\n");
     let orig_path = std::env::var("PATH").ok();
     let new_path =
         std::env::join_paths(std::iter::once(mock_bin_dir.0.clone()).chain(std::env::split_paths(orig_path.as_deref().unwrap_or("")))).unwrap().to_string_lossy().into_owned();
