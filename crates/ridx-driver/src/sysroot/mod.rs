@@ -19,6 +19,7 @@ use rustc_middle::ty::TyCtxt;
 use crate::map_def_kind;
 use crate::sanitize::sanitize_type_name;
 
+pub(crate) mod alone;
 pub mod audit;
 mod audit_impls;
 pub mod audit_types;
@@ -33,7 +34,7 @@ pub use cas::{compute_sysroot_cas_key, compute_sysroot_cas_key_str, ensure_sysro
 pub(crate) use lang::is_materialized_unstable_type;
 pub use primitives::extract_primitive_inherent_impls;
 pub use traits::{collect_sysroot_traits, extract_trait_and_deref_links};
-pub use util::{discover_rust_src_path, format_assoc_fn_sig, is_publicly_visible, is_stable_api, remap_sysroot_path};
+pub use util::{discover_rust_src_path, format_assoc_fn_sig, is_installed, is_publicly_visible, is_stable_api, remap_sysroot_path};
 
 /// Statistics collected during sysroot crate metadata extraction.
 #[derive(Debug, Clone, Default)]

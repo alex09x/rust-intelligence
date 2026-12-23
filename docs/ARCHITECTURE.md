@@ -50,8 +50,10 @@ unchanged dependencies anyway). Two projects that use the same `serde` from the 
 same features share one shard; a second worktree of the same project indexes only its own crates.
 
 The standard library (`core`, `alloc`, `std`) is indexed from its metadata into
-`~/.cache/ridx/v5/sysroot/<key>/`, once per toolchain, so navigation and hover reach into `std` without
-`ridx` analyzing its sources.
+`~/.cache/ridx/v5/sysroot/<key>/`, once per toolchain and target, so navigation and hover reach into `std`
+without `ridx` analyzing its sources. The driver does that in a run of its own (`ridx-driver --index-sysroot`),
+because the compiler names a type by the paths the crate it compiles can see. A build that compiles the
+standard library itself (`-Zbuild-std`) indexes it on the way.
 
 ### Workspace crates and variants
 
@@ -60,7 +62,9 @@ shard the workspace needs, its own and its dependencies'. The variant id is a ha
 compiled code: profile, target, package selection (`-p`), features (`--features`, `--all-features`,
 `--no-default-features`), the `Cargo.toml` files, `Cargo.lock`, `.cargo/config.toml`, the rustc version,
 the toolchain, `RUSTFLAGS` and `CARGO_ENCODED_RUSTFLAGS`, and the format and extractor versions. Switching
-features or targets produces another variant next to the first instead of overwriting it.
+features or targets produces another variant next to the first instead of overwriting it. A variant is deleted
+after 7 days without a run that used it, and a file of the shared store after 30 days without an index that was
+built with it or opened it.
 
 ### A failed build keeps the last good index
 

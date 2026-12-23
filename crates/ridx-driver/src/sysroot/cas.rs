@@ -44,7 +44,7 @@ pub fn compute_sysroot_cas_key(tcx: TyCtxt<'_>) -> String {
 }
 
 /// Ensures sysroot shards (`core.ridx`, `alloc.ridx`, `std.ridx`) are indexed and cached
-/// in `~/.cache/ridx/v3/sysroot/<cas_key>/`. Uses atomic rename into CAS cache directory.
+/// in `sysroot/<cas_key>/` of the shared cache. Uses atomic rename into CAS cache directory.
 pub fn ensure_sysroot_indexed<'tcx>(tcx: TyCtxt<'tcx>, sysroot_src: Option<&Path>) -> Vec<(String, SysrootExtractStats)> {
     let cas_key = compute_sysroot_cas_key(tcx);
     let cache_dir = ridx_format::resolve_cache_dir().join("sysroot").join(&cas_key);

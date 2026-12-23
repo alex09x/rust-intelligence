@@ -24,7 +24,7 @@ pub fn run_cli(command: Commands) {
             if no_build_scripts {
                 crate::indexer::no_build::set(true);
             }
-            run_indexing(IndexOptions {
+            let published = run_indexing(IndexOptions {
                 path,
                 out_dir_opt: out_dir,
                 package,
@@ -38,6 +38,7 @@ pub fn run_cli(command: Commands) {
                 capture_child_output: false,
                 builder,
             });
+            crate::indexer::unused::clean_after(&published);
         }
         Commands::Scip { path, output, no_index, release, features, no_default_features, all_features, target, builder, no_build_scripts } => {
             if no_build_scripts {

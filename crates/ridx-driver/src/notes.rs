@@ -159,8 +159,12 @@ pub(crate) fn record_adt_layouts(tcx: TyCtxt<'_>, visitor: &mut HirVisitor<'_>) 
         let Ok(layout) = tcx.layout_of(env.as_query_input(ty)) else { continue };
         for (i, field) in adt.non_enum_variant().fields.iter().enumerate() {
             let field_ty = tcx.type_of(field.did).skip_binder();
-            let offset = if adt.is_union() { 0 } else { layout.fields.offset(i).bytes() };
-            if let (Some(text), Some(span)) = (layout_text(tcx, env, field_ty, Some(offset)), tcx.def_ident_span(field.did)) {
+            // `svint32x2_t` of `core` on AArch64 has two vectors, and its layout the place of the first alone.
+            let offset = match adt.is_union() {
+                true => Some(0),
+                false => (i < layout.fields.count()).then(|| layout.fields.offset(i).bytes()),
+            };
+            if let (Some(text), Some(span)) = (layout_text(tcx, env, field_ty, offset), tcx.def_ident_span(field.did)) {
                 visitor.add_note(span, NOTE_LAYOUT, text);
             }
         }

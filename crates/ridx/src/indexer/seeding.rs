@@ -184,7 +184,12 @@ pub fn seed_unaffected_and_prune_invalidated(
             if !any_feats_matched {
                 feat_dirty.insert(pkg_id.clone());
             }
-            let why = if any_feats_matched { "its sources or build differ from every earlier index" } else { "its features differ from every earlier index" };
+            let is_gone = |record: &serde_json::Value| record["is_dependency"] == true && record["object_path"].as_str().is_some_and(|file| !Path::new(file).is_file());
+            let why = match any_feats_matched {
+                _ if cands.iter().any(|(_, _, record)| is_gone(record)) => "its index is gone from the shared cache",
+                true => "its sources or build differ from every earlier index",
+                false => "its features differ from every earlier index",
+            };
             reasons.insert(pkg_id.clone(), why.into());
         }
     }

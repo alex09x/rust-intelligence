@@ -264,6 +264,8 @@ impl Reindexer {
                 (None, Some(failure_reason(&log)))
             };
             if !Self::end_run(&roots, &finished, &ended, &root, registration, error, index, unchanged) {
+                let deleted = crate::indexer::unused::clean(&root.join("target/ridx"), &ridx_format::resolve_cache_dir());
+                deleted.told().iter().for_each(|told| crate::lsp::logger::log_info(told));
                 break;
             }
         });

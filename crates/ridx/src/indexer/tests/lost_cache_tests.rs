@@ -1,0 +1,155 @@
+/*
+ * Rust Intelligence — compiler-backed Rust code intelligence
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/rust-intelligence
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
+//! The cache the indexes of all workspaces share may be deleted while they stay. Every later run called the index up to
+//! date, and it answered nothing in the dependencies and in the standard library.
+
+use super::failed_build_tests::{index_opts, write};
+use super::*;
+use crate::indexer::driver::find_driver_binary;
+use crate::indexer::orchestrate::try_run_indexing;
+use crate::indexer::unused::USED;
+use crate::indexer::IndexBuilder;
+use serde_json::Value;
+use std::path::Path;
+use std::time::{Duration, SystemTime};
+
+/// A package that uses one of the registry, as the driver sees it: unpacked where Cargo keeps such a one.
+fn package(root: &Path) -> PathBuf {
+    let unpacked = ".cargo/registry/src/index.example-0/dep-1.0.0";
+    write(root, &format!("{unpacked}/Cargo.toml"), "[package]\nname = \"dep\"\nversion = \"1.0.0\"\nedition = \"2021\"\n");
+    write(root, &format!("{unpacked}/src/lib.rs"), "pub fn dep() -> u32 {\n    1\n}\n");
+    let ws = root.join("app");
+    write(
+        &ws,
+        "Cargo.toml",
+        &format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\ndep = {{ path = \"../{unpacked}\" }}\n\n[workspace]\n"),
+    );
+    write(&ws, "src/lib.rs", "pub fn app() -> Option<u32> {\n    Some(dep::dep())\n}\n");
+    ws
+}
+
+fn files(dir: &Path) -> Vec<PathBuf> {
+    let paths = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+    let mut files: Vec<_> = paths.flat_map(|p| if p.is_dir() { files(&p) } else { vec![p] }).collect();
+    files.sort();
+    files
+}
+
+fn a_deleted_cache_is_made_again(builder: IndexBuilder) {
+    let _lock = lock_indexer_test();
+    let Some(driver) = find_driver_binary().filter(|_| is_installed(builder)) else { return };
+    let dir = new_test_dir("ridx_lost_cache");
+    let root = dir.0.canonicalize().unwrap();
+    let (ws, cas) = (package(&root), root.join("cas"));
+    let _cas = EnvGuard::set("RIDX_CACHE_DIR", &cas);
+    let run = || {
+        let mut options = index_opts(&ws, &cas, &driver);
+        options.builder = Some(builder);
+        try_run_indexing(options).expect("index").variant_out_dir
+    };
+    let published = || fs::read(ws.join("target/ridx/ridx_manifest.json")).unwrap();
+    let generation = || serde_json::from_slice::<Value>(&published()).unwrap()["generation"].as_u64().unwrap();
+    // What the uses of `dep` and `Some` in the package lead to.
+    let defined = |variant: &Path| {
+        let index = ridx_format::WorkspaceIndex::open(variant).expect("open");
+        let at =
+            |column| index.find_definition_at(ws.join("src/lib.rs").to_str().unwrap(), 2, column).map(|found| format!("{} in {}:{}", found.name, found.file, found.start_line));
+        [at(15), at(5)]
+    };
+    let variant = run();
+    let whole = defined(&variant);
+    let in_cache = || files(&cas).into_iter().filter(|f| f.extension().is_some_and(|e| e == "ridx")).map(|f| (fs::read(&f).unwrap(), f)).collect::<Vec<_>>();
+    let made = in_cache();
+    assert!(whole[0].as_ref().is_some_and(|dep| dep.contains("lib.rs")) && whole[1].as_ref().is_some_and(|some| some.contains("option.rs")), "{whole:?}");
+    assert_eq!(made.len(), 4, "the dependency and three libraries: {:?}", files(&cas));
+
+    for lost in ["objects", "sysroot", ""] {
+        let before = generation();
+        fs::remove_dir_all(cas.join(lost)).unwrap();
+        assert_ne!(defined(&variant), whole, "{lost}");
+        assert_eq!(defined(&run()), whole, "{lost}");
+        assert!(in_cache() == made, "{lost}: {:?}", files(&cas));
+        assert!(generation() > before, "a server loads it: {lost}");
+        // And that settles it: nothing is published the next time.
+        let after = published();
+        run();
+        assert!(published() == after, "{lost}");
+    }
+
+    // The files count as read when a run uses the index, though the system noted no read for long.
+    let old = SystemTime::now() - Duration::from_secs(40 * 24 * 60 * 60);
+    for (_, file) in &made {
+        fs::OpenOptions::new().write(true).open(file).unwrap().set_times(fs::FileTimes::new().set_accessed(old).set_modified(old)).unwrap();
+    }
+    fs::remove_file(variant.join(USED)).unwrap();
+    run();
+    for (_, file) in &made {
+        let read = fs::metadata(file).unwrap().accessed().unwrap();
+        assert!(read.elapsed().unwrap_or_default() < Duration::from_secs(60 * 60), "{file:?}");
+    }
+}
+
+#[test]
+fn test_a_deleted_cache_is_made_again_with_cargo() {
+    a_deleted_cache_is_made_again(IndexBuilder::Cargo);
+}
+
+#[test]
+fn test_a_deleted_cache_is_made_again_with_mitts() {
+    a_deleted_cache_is_made_again(IndexBuilder::Mitts);
+}
+
+/// The index of the standard library serves every workspace. It was made in the compile of whichever crate came first, and
+/// named types as that crate saw them: `test::ExitCode` after a test, `futures::...` in one that uses `futures`.
+#[test]
+fn test_the_index_of_the_library_is_the_same_from_every_workspace() {
+    let _lock = lock_indexer_test();
+    let Some(driver) = find_driver_binary() else { return };
+    let dir = new_test_dir("ridx_library_index");
+    let root = dir.0.canonicalize().unwrap();
+    let made_by = |name: &str, edition: &str, file: &str| {
+        let (ws, cas) = (root.join(name), root.join(format!("{name}-cas")));
+        let _cas = EnvGuard::set("RIDX_CACHE_DIR", &cas);
+        write(&ws, "Cargo.toml", &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"{edition}\"\n\n[workspace]\n"));
+        write(&ws, file, "#[test]\nfn one() {}\n");
+        try_run_indexing(index_opts(&ws, &cas, &driver)).expect("index");
+        files(&cas.join("sysroot")).iter().map(|f| (f.file_name().unwrap().to_os_string(), fs::read(f).unwrap())).collect::<Vec<_>>()
+    };
+    let from_a_test = made_by("old", "2015", "tests/one.rs");
+    assert_eq!(from_a_test.len(), 3);
+    assert!(from_a_test == made_by("new", "2021", "src/lib.rs"));
+}
+
+/// A record whose file no build makes would send every later run to the builder.
+#[test]
+fn test_the_record_of_a_file_no_build_makes_goes() {
+    let _lock = lock_indexer_test();
+    let Some(driver) = find_driver_binary() else { return };
+    let dir = new_test_dir("ridx_lost_for_good");
+    let root = dir.0.canonicalize().unwrap();
+    let (ws, cas) = (package(&root), root.join("cas"));
+    let _cas = EnvGuard::set("RIDX_CACHE_DIR", &cas);
+    let run = || try_run_indexing(index_opts(&ws, &cas, &driver)).expect("index").variant_out_dir;
+    let variant = run();
+    let of_dep = files(&variant.join(".deps")).into_iter().find(|f| f.file_name().is_some_and(|n| n.to_string_lossy().starts_with("dep"))).unwrap();
+    let mut record: Value = serde_json::from_slice(&fs::read(&of_dep).unwrap()).unwrap();
+    record["unit_key"] = "00000000000000ff".into();
+    record["object_path"] = cas.join("objects/00/00000000000000ff.ridx").to_str().unwrap().into();
+    let of_none = of_dep.with_file_name("dep-ff.json");
+    fs::write(&of_none, serde_json::to_vec(&record).unwrap()).unwrap();
+
+    run();
+    assert!(!of_none.exists() && of_dep.is_file());
+    let manifest = || fs::read(ws.join("target/ridx/ridx_manifest.json")).unwrap();
+    let after = manifest();
+    run();
+    assert!(manifest() == after, "up to date");
+}

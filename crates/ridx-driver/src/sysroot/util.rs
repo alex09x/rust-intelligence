@@ -29,6 +29,13 @@ pub fn remap_sysroot_path(raw_path: &str, sysroot_src: Option<&Path>) -> String 
     raw_path.to_string()
 }
 
+/// Whether the toolchain has the standard library of the target compiled for. A build for one without makes it itself
+/// (`-Zbuild-std`).
+pub fn is_installed(tcx: TyCtxt<'_>) -> bool {
+    let libraries = std::fs::read_dir(&tcx.sess.target_tlib_path.dir);
+    libraries.into_iter().flatten().flatten().any(|file| file.file_name().to_string_lossy().starts_with("libcore-"))
+}
+
 /// Discovers the path to `library` inside `rust-src` for the current sysroot if installed.
 pub fn discover_rust_src_path(tcx: TyCtxt<'_>) -> Option<PathBuf> {
     let candidate = tcx.sess.opts.sysroot.path().join("lib/rustlib/src/rust/library");
