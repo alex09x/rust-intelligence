@@ -1,7 +1,7 @@
-<!-- translation-source: 8e91576b2fcb1f8327ca6017adfc631f5970db40 -->
+<!-- translation-source: 8f3bcd3f34461e4ad745b570df30229979181c59 -->
 
 > [!NOTE]
-> これはコミット [8e91576](https://github.com/alex09x/rust-intelligence/blob/8e91576b2fcb1f8327ca6017adfc631f5970db40/README.md) 時点の英語版 README の翻訳です。正式かつ最新の版は[英語版 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)です。
+> これはコミット [8f3bcd3](https://github.com/alex09x/rust-intelligence/blob/8f3bcd3f34461e4ad745b570df30229979181c59/README.md) 時点の英語版 README の翻訳です。正式かつ最新の版は[英語版 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)です。
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -237,19 +237,19 @@ mitts test --workspace
 ## 引用
 
 研究やドキュメントで ridx を使う場合は、Zenodo にアーカイブされたリリースを引用してください：
-プロジェクト全体には [10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816)（最新版に解決されます）、0.5.1 そのものには [10.5281/zenodo.25540914](https://doi.org/10.5281/zenodo.25540914)。
+プロジェクト全体には [10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816)（最新版に解決されます）、0.5.2 そのものには [10.5281/zenodo.25568667](https://doi.org/10.5281/zenodo.25568667)。
 [`CITATION.cff`](../CITATION.cff) には GitHub の「Cite this repository」が使うメタデータがあります。
 
 ```bibtex
-@software{panasenko_2026_25540914,
+@software{panasenko_2026_25568667,
   author    = {Panasenko, Alexander},
   title     = {Rust Intelligence (ridx) — a Rust language server answering from a compiler-built on-disk index},
   month     = dec,
   year      = 2026,
   publisher = {Zenodo},
-  version   = {0.5.1},
-  doi       = {10.5281/zenodo.25540914},
-  url       = {https://doi.org/10.5281/zenodo.25540914},
+  version   = {0.5.2},
+  doi       = {10.5281/zenodo.25568667},
+  url       = {https://doi.org/10.5281/zenodo.25568667},
 }
 ```
 
