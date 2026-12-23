@@ -12,6 +12,7 @@
 //! (`bench/ra_fixtures.py`): these spots answered nothing, or what a `for` loop desugars to.
 
 use super::*;
+use crate::lsp::navigation::symbol_place::{macro_rank, symbol_file};
 
 /// The target of a definition asked at the `$0` of `marked` (removed), as the text it covers and its line.
 fn at(marked: &str) -> Option<String> {

@@ -15,7 +15,7 @@ use super::action_inline_callers_members::members_reachable;
 use super::action_inline_callers_qualify::{apply_paths, binding_type, cross_file_paths, line_col, narrow, CrossFilePaths};
 use super::action_parse::mask_comments_and_strings;
 use super::action_parse_items::contains_word;
-use ridx_format::{DefKind, ItemVis, WorkspaceIndex};
+use ridx_format::{item_path, DefKind, ItemVis, WorkspaceIndex};
 
 /// The function inlined where its names are not in scope: its transformed `body` and its `params` with the names
 /// they use written as paths, and the crate's name; `None` when a name cannot be written so.
@@ -92,8 +92,7 @@ fn self_type_path(ws: &WorkspaceIndex, doc: &str, file: &str, name_byte: usize, 
     let at = line_col(doc, name_byte);
     let Some(def) = ws.resolve_definitions_in(&ws.resolved_reader_file_ids(file), file, &[at]).into_iter().next().flatten() else { return Some(()) };
     let reader = def.reader_idx.and_then(|r| ws.readers().get(r))?;
-    let segs: Vec<&str> = def.path.split("::").filter(|s| !s.starts_with('<')).collect();
-    let rel: Vec<&str> = segs.iter().copied().skip_while(|s| *s == crate_name).collect();
+    let rel: Vec<&str> = item_path::to_root(def.path, crate_name).split("::").filter(|s| !s.starts_with('<')).collect();
     if rel.len() < 2 || def.kind != DefKind::AssocFn {
         return Some(());
     }
@@ -106,7 +105,7 @@ fn self_type_path(ws: &WorkspaceIndex, doc: &str, file: &str, name_byte: usize, 
     // Every segment past the first is `pub`/`pub(crate)`, or private with the destination inside its parent.
     for k in 1..owner.len() {
         let prefix = owner[..=k].join("::");
-        let vis = reader.find_definition_by_path(&prefix).or_else(|| reader.find_definition_by_path(&format!("{crate_name}::{prefix}"))).map(|d| d.item_vis())?;
+        let vis = reader.find_definition_by_path(&reader.from_root(&prefix)).map(|d| d.item_vis())?;
         match vis {
             ItemVis::Public | ItemVis::Crate => {}
             ItemVis::Private => narrow(&mut paths.within, owner[..k].join("::"))?,
@@ -118,7 +117,7 @@ fn self_type_path(ws: &WorkspaceIndex, doc: &str, file: &str, name_byte: usize, 
     let builds =
         masked.match_indices(ty).any(|(i, _)| masked[i + ty.len()..].trim_start().starts_with(['{', '(']) && (i == 0 || !masked.as_bytes()[i - 1].is_ascii_alphanumeric()));
     if builds {
-        for vis in super::action_inline_callers_members::struct_field_vis(reader, &owner.join("::")).unwrap_or_default() {
+        for vis in super::action_inline_callers_members::struct_field_vis(reader, &reader.from_root(&owner.join("::"))).unwrap_or_default() {
             match vis {
                 ItemVis::Public | ItemVis::Crate => {}
                 ItemVis::Private if owner.len() > 1 => narrow(&mut paths.within, owner[..owner.len() - 1].join("::"))?,

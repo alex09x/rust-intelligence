@@ -193,7 +193,8 @@ fn test_feature_switch_invalidates_only_affected_crates_and_records_cfgs() {
 
 #[test]
 fn test_dual_host_target_sidecars_seeded_unless_subfeature_toggled() {
-    use crate::indexer::feature_graph::{seed_unaffected_and_prune_invalidated, ResolvedFeatureGraph, ResolvedPackageNode};
+    use crate::indexer::feature_graph::{ResolvedFeatureGraph, ResolvedPackageNode};
+    use crate::indexer::seeding::seed_unaffected_and_prune_invalidated;
     use std::collections::{BTreeMap, BTreeSet};
 
     let _lock = lock_indexer_test();

@@ -127,7 +127,7 @@ fn test_a_crate_that_cannot_be_rebuilt_keeps_its_last_good_index() {
     let app = shard_defs(&second.variant_out_dir, "app").expect("app keeps its last good shard");
     assert!(app.iter().any(|d| d == "app_api"), "{app:?}");
     assert!(shard_defs(&second.variant_out_dir, "pm").is_some_and(|d| d.iter().any(|d| d == "edited")), "pm built anew");
-    assert!(!second.variant_out_dir.join(crate::indexer::feature_seed::STALE_DIR).exists(), "the set-aside shards are cleaned up");
+    assert!(!second.variant_out_dir.join(crate::indexer::last_good::STALE_DIR).exists(), "the set-aside shards are cleaned up");
 
     // Once `native` builds again, so does `app`.
     fs::remove_file(ws.join("native/fail")).unwrap();

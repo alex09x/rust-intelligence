@@ -23,6 +23,7 @@ mod definition_at;
 mod file_lookup;
 mod macro_access;
 mod name_reference;
+mod own_paths;
 mod queries;
 mod ty_access;
 mod use_access;

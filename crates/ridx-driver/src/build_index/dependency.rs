@@ -75,7 +75,7 @@ pub(super) fn build_immutable_dependency_index(tcx: TyCtxt<'_>, ctx: CrateIndexB
             "caught_panics": caught_panics,
             "sysroot_cas_key": cas_key,
         });
-        write_sidecar_metadata(&deps_dir, &crate_name, &suffix, local_stable_crate_id, &dep_info);
+        write_sidecar_metadata(&deps_dir, &crate_name, &suffix, local_stable_crate_id, dep_info);
 
         let file_size = fs::metadata(&obj_path).map(|m| m.len()).unwrap_or(0);
         eprintln!(
@@ -160,7 +160,7 @@ pub(super) fn build_immutable_dependency_index(tcx: TyCtxt<'_>, ctx: CrateIndexB
                         "caught_panics": caught_panics,
                         "sysroot_cas_key": cas_key,
                     });
-                    write_sidecar_metadata(&deps_dir, &crate_name, &suffix, local_stable_crate_id, &dep_info);
+                    write_sidecar_metadata(&deps_dir, &crate_name, &suffix, local_stable_crate_id, dep_info);
 
                     let file_size = fs::metadata(&obj_path).map(|m| m.len()).unwrap_or(0);
                     if caught_panics > 0 {

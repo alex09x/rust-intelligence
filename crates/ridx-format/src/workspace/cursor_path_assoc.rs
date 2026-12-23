@@ -191,9 +191,8 @@ impl WorkspaceIndex {
             let Some(fid) = reader.find_file_id(tf.as_ref()) else {
                 continue;
             };
-            let cname = reader.crate_name();
             for header_ty in scan_enclosing_impl_or_trait_headers(lines, line_idx) {
-                if let Some(def) = self.resolve_owner_member(file, Some(i), cname, &header_ty, ident) {
+                if let Some(def) = self.resolve_owner_member(Some(file), Some(i), &header_ty, ident) {
                     return Some(def);
                 }
             }
@@ -235,8 +234,8 @@ impl WorkspaceIndex {
                         vec![strip_generics_and_refs(owner)]
                     };
                     for raw_ty in cands {
-                        let ty = strip_generics_and_refs(raw_ty);
-                        if let Some(def) = self.resolve_owner_member(file, Some(i), cname, ty, ident) {
+                        let ty = reader.complete(strip_generics_and_refs(raw_ty));
+                        if let Some(def) = self.resolve_owner_member(None, Some(i), &ty, ident) {
                             return Some(def);
                         }
                     }
@@ -278,30 +277,38 @@ impl WorkspaceIndex {
         None
     }
 
-    fn resolve_owner_member<'a>(&'a self, file: &str, reader_idx: Option<usize>, cname: &str, ty: &str, ident: &str) -> Option<ResolvedDefinition<'a>> {
+    /// The item `ident` of the type or trait `ty`: written like this in `file`, or the complete path of one without a file.
+    fn resolve_owner_member<'a>(&'a self, file: Option<&str>, reader_idx: Option<usize>, ty: &str, ident: &str) -> Option<ResolvedDefinition<'a>> {
         if ty.is_empty() {
             return None;
         }
-        let has_cname = !cname.is_empty() && !ty.starts_with(&format!("{cname}::"));
-        let try_direct =
-            || self.find_definition_by_path(&format!("{ty}::{ident}")).or_else(|| has_cname.then(|| self.find_definition_by_path(&format!("{cname}::{ty}::{ident}"))).flatten());
-        if ty.contains("::") {
+        let reader = reader_idx.and_then(|i| self.readers.get(i));
+        // `config::Config` can be a type of a crate and of an own module of its name: the scope tells, not the path.
+        let first_name = ty.split("::").next().unwrap_or(ty);
+        let scope_tells = file.is_some() && reader.is_some_and(|r| r.writes_in_full(first_name));
+        let own_crate = reader.map(|r| r.crate_name()).filter(|cname| !crate::item_path::is_full(ty, cname));
+        let try_direct = || {
+            let in_own_crate = || own_crate.and_then(|cname| self.find_definition_by_path(&format!("{cname}::{ty}::{ident}")));
+            self.find_definition_by_path(&format!("{ty}::{ident}")).or_else(in_own_crate)
+        };
+        if ty.contains("::") && !scope_tells {
             if let Some(def) = try_direct() {
                 return Some(def);
             }
         }
-        if let Some(base) = self
-            .resolve_qualifier(file, ty)
+        if let Some(base) = file
+            .and_then(|file| self.resolve_qualifier(file, ty))
             .or_else(|| self.find_definition_by_path(ty))
-            .or_else(|| has_cname.then(|| self.find_definition_by_path(&format!("{cname}::{ty}"))).flatten())
+            .or_else(|| own_crate.and_then(|cname| self.find_definition_by_path(&format!("{cname}::{ty}"))))
         {
-            if let Some(def) = self.find_definition_by_path(&format!("{}::{ident}", base.path)) {
+            if let Some(def) = self.item_inside(&base, ident) {
                 return Some(def);
             }
-            if let Some(def) = self.find_definitions_by_owner(base.path).into_iter().find(|d| d.name == ident) {
+            let owner = self.full_path(&base);
+            if let Some(def) = self.find_definitions_by_owner(&owner).into_iter().find(|d| d.name == ident) {
                 return Some(def);
             }
-            for sup in self.resolve_deref_chain(base.path, 4) {
+            for sup in self.resolve_deref_chain_canonical(&owner, 4) {
                 if let Some(def) = self.find_definition_by_path(&format!("{sup}::{ident}")) {
                     return Some(def);
                 }
@@ -310,7 +317,7 @@ impl WorkspaceIndex {
                 return Some(def);
             }
         }
-        if !ty.contains("::") {
+        if !ty.contains("::") || scope_tells {
             if let Some(def) = try_direct() {
                 return Some(def);
             }
@@ -330,7 +337,9 @@ impl WorkspaceIndex {
         prefix: &str,
         ident: &str,
     ) -> Option<ResolvedDefinition<'a>> {
-        let mut bounds = scan_type_param_bounds(lines, line_idx, prefix);
+        let bounds = scan_type_param_bounds(lines, line_idx, prefix);
+        // The complete paths of the bounds the index has.
+        let mut recorded_bounds: Vec<String> = Vec::new();
         for i in self.reader_indices_for_file(file) {
             let reader = &self.readers[i];
             let Some(tf) = self.target_file_for_reader(i, file) else {
@@ -350,38 +359,32 @@ impl WorkspaceIndex {
             }
             if let Some((tp_def, tp_idx)) = reader.find_type_param_in_scope(tf.as_ref(), prefix, line, col) {
                 let tp_path = reader.get_str(tp_def.path_offset());
-                for b in reader.find_owners_by_def_index(tp_idx) {
-                    if b.starts_with("scope:") || b.contains('<') || tp_path.starts_with(&format!("{b}::")) {
-                        continue;
+                let mut add = |bound: &str| {
+                    let bound = reader.complete(strip_generics_and_refs(bound));
+                    if !bound.is_empty() && !recorded_bounds.iter().chain(&bounds).any(|b| *b == bound) {
+                        recorded_bounds.push(bound.into_owned());
                     }
-                    let clean = strip_generics_and_refs(b);
-                    if !clean.is_empty() && !bounds.iter().any(|x| x == clean) {
-                        bounds.push(clean.to_string());
+                };
+                for b in reader.find_owners_by_def_index(tp_idx) {
+                    if !b.starts_with("scope:") && !b.contains('<') && !tp_path.starts_with(&format!("{b}::")) {
+                        add(b);
                     }
                 }
                 if tp_def.sig_offset() != 0 {
                     let sig = reader.get_str(tp_def.sig_offset());
                     let rhs = sig.split_once(':').map_or(sig, |(_, r)| r);
-                    for part in rhs.split('+') {
-                        let clean = strip_generics_and_refs(part.trim().trim_start_matches('?'));
-                        if !clean.is_empty() && !bounds.iter().any(|x| x == clean) {
-                            bounds.push(clean.to_string());
-                        }
-                    }
+                    rhs.split('+').map(|part| part.trim().trim_start_matches('?')).filter(|part| !part.is_empty()).for_each(add);
                 }
             }
         }
         let pref = self.reader_index_for_file(file);
-        let cname = self.crate_name_for_file(file).unwrap_or("");
-        for b in &bounds {
-            if let Some(def) = self.resolve_owner_member(file, pref, cname, b, ident) {
-                return Some(def);
-            }
+        let of_bound = bounds.iter().map(|b| (Some(file), b)).chain(recorded_bounds.iter().map(|b| (None, b)));
+        if let Some(def) = of_bound.into_iter().find_map(|(file, bound)| self.resolve_owner_member(file, pref, bound, ident)) {
+            return Some(def);
         }
-        if bounds.is_empty() && prefix.len() > 1 && prefix.as_bytes()[0].is_ascii_uppercase() && is_ident_byte(prefix.as_bytes()[0]) {
-            if let Some(def) = self.resolve_owner_member(file, pref, cname, prefix, ident) {
-                return Some(def);
-            }
+        let no_bounds = bounds.is_empty() && recorded_bounds.is_empty();
+        if no_bounds && prefix.len() > 1 && prefix.as_bytes()[0].is_ascii_uppercase() && is_ident_byte(prefix.as_bytes()[0]) {
+            return self.resolve_owner_member(Some(file), pref, prefix, ident);
         }
         None
     }

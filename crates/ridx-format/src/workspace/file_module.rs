@@ -11,6 +11,8 @@
 //! File-to-crate reader mapping and canonical module path resolution.
 
 use super::WorkspaceIndex;
+use crate::format::{DefEntry, DefKind};
+use crate::item_path;
 use std::path::Path;
 
 mod candidates;
@@ -237,17 +239,34 @@ impl WorkspaceIndex {
         self.modules_of_file_in(idx, file_path).into_iter().next()
     }
 
-    /// The modules the crate of reader `idx` makes of `file_path`: the parents of its module-level items that are no
-    /// inline module of another (`a::tests` of `a`), each once, shallowest first. A file included at two depths (`a`
-    /// and `outer::b`) is both (ocr review of 5bc919ae).
+    /// The modules the crate of reader `idx` makes of `file_path`, from the crate's root. A module with no item of its own
+    /// (only `use`s, or nothing) is the one its place names, when the crate declares a module there (ocr review of
+    /// 5bc919ae).
     fn modules_of_file_in(&self, idx: usize, file_path: &str) -> Vec<String> {
-        use crate::format::DefKind;
         let reader = &self.readers[idx];
         let cname = reader.crate_name();
         let Some(fid) = self.target_file_id_for_reader(idx, file_path) else { return Vec::new() };
+        let declared = self.modules_of_items(idx, fid);
+        if !declared.is_empty() {
+            return declared.into_iter().map(str::to_string).collect();
+        }
+        let Some(place) = self.module_path_for_reader(idx, file_path) else { return Vec::new() };
+        let place = item_path::to_root(&place, cname);
+        let is_module = |d: &DefEntry| DefKind::from(d.kind) == DefKind::Mod && item_path::to_root(reader.get_str(d.path_offset()), cname) == place;
+        if place.is_empty() || reader.definitions().iter().any(is_module) {
+            vec![place.to_string()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The modules the crate of reader `idx` makes of its file `fid`, from the crate's root: the parents of the file's
+    /// module-level items that are no inline module of another (`a::tests` of `a`), each once, shallowest first. A file
+    /// included at two depths (`a` and `outer::b`) is both (ocr review of 5bc919ae).
+    fn modules_of_items(&self, idx: usize, fid: u32) -> Vec<&str> {
+        let reader = &self.readers[idx];
         let defs = reader.definitions();
-        let depth = |p: &str| p.matches("::").count() + usize::from(!p.is_empty());
-        let mut parents: Vec<String> = Vec::new();
+        let mut parents: Vec<&str> = Vec::new();
         for &(_, _, def_idx) in self.unit_match.defs_in_file_up_to(idx, fid, u32::MAX) {
             let Some(def) = defs.get(def_idx as usize) else { continue };
             let module_level = matches!(
@@ -257,36 +276,19 @@ impl WorkspaceIndex {
             if !module_level || def.is_macro_expansion() {
                 continue;
             }
-            let path = reader.get_str(def.path_offset());
-            let rel = path.strip_prefix(cname).and_then(|r| r.strip_prefix("::")).unwrap_or(path);
-            let parent = rel.rsplit_once("::").map_or("", |(p, _)| p);
-            if parent.contains(['<', ' ']) || parents.iter().any(|p| p == parent) {
-                continue;
+            let parent = item_path::to_root(reader.get_str(def.path_offset()), reader.crate_name()).rsplit_once("::").map_or("", |(p, _)| p);
+            if !parent.contains(['<', ' ']) && !parents.contains(&parent) {
+                parents.push(parent);
             }
-            parents.push(parent.to_string());
         }
-        parents.sort_by_key(|p| depth(p));
-        let mut best: Vec<String> = Vec::new();
+        parents.sort_by_key(|p| p.matches("::").count() + usize::from(!p.is_empty()));
+        let mut modules: Vec<&str> = Vec::new();
         for p in parents {
-            let inline = best.iter().any(|b| b.is_empty() || p.strip_prefix(b.as_str()).is_some_and(|r| r.starts_with("::")));
-            if !inline {
-                best.push(p);
+            if !modules.iter().any(|m| m.is_empty() || p.strip_prefix(m).is_some_and(|r| r.starts_with("::"))) {
+                modules.push(p);
             }
         }
-        if best.is_empty() {
-            // A module with no item of its own (only `use`s, or nothing): the module its place names, when the crate
-            // declares a module there (ocr review of 5bc919ae).
-            let full = self.module_path_for_reader(idx, file_path).unwrap_or_default();
-            let rel = if full == cname { Some(String::new()) } else { full.strip_prefix(cname).and_then(|r| r.strip_prefix("::")).map(str::to_string) };
-            if let Some(rel) = rel {
-                let rel_of = |p: &str| p.strip_prefix(cname).and_then(|r| r.strip_prefix("::")).unwrap_or(p).to_string();
-                let declared = rel.is_empty() || defs.iter().any(|d| DefKind::from(d.kind) == DefKind::Mod && rel_of(reader.get_str(d.path_offset())) == rel);
-                if declared {
-                    best.push(rel);
-                }
-            }
-        }
-        best
+        modules
     }
 
     /// Returns the canonical module path corresponding to `file_path` in the owning crate
@@ -300,26 +302,13 @@ impl WorkspaceIndex {
         let reader = &self.readers[idx];
         let cname = reader.crate_name();
 
-        // 1. Inspect definitions declared directly in this file; a reader that does not store
-        //    the file contributes nothing here and the path-based fallback below decides.
-        if let Some(fid) = self.target_file_id_for_reader(idx, file_path) {
-            let defs = reader.definitions();
-            for &(_, _, def_idx) in self.unit_match.defs_in_file_up_to(idx, fid, u32::MAX) {
-                let Some(def) = defs.get(def_idx as usize) else {
-                    continue;
-                };
-                let path = reader.get_str(def.path_offset());
-                let name = reader.get_str(def.name_offset());
-                let suffix = format!("::{name}");
-                if let Some(parent) = path.strip_suffix(&suffix) {
-                    if parent == cname || parent.starts_with(&format!("{cname}::")) {
-                        return Some(parent.to_string());
-                    }
-                }
-            }
+        // 1. The module of the items the file declares. A reader that does not store the file, or no such item of it,
+        //    leaves the answer to the file's place.
+        if let Some(rel) = self.target_file_id_for_reader(idx, file_path).and_then(|fid| self.modules_of_items(idx, fid).into_iter().next()) {
+            return Some(if rel.is_empty() { cname.to_string() } else { format!("{cname}::{rel}") });
         }
 
-        // 2. Fallback based on relative file path
+        // 2. The place of the file.
         let norm = file_path.replace('\\', "/");
         let p = Path::new(&norm);
         let file_stem = p.file_stem()?.to_str()?;
@@ -368,7 +357,7 @@ impl WorkspaceIndex {
                 let Some(def) = defs.get(di as usize) else {
                     continue;
                 };
-                if crate::format::DefKind::from(def.kind) != crate::format::DefKind::Mod {
+                if DefKind::from(def.kind) != DefKind::Mod {
                     continue;
                 }
                 let span = def.span();

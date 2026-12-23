@@ -63,28 +63,24 @@ impl WorkspaceIndex {
         }
         let (Some(t_idx), Some((parent, item))) = (def.reader_idx, def.path.rsplit_once("::")) else { return };
         let tr = &self.readers[t_idx];
-        let cname = tr.crate_name();
-        let local = parent.strip_prefix(&format!("{cname}::")).unwrap_or(parent);
-        let global = format!("{cname}::{local}");
-        if ![parent, local, global.as_str()].iter().any(|&p| super::decl_lookup::reader_has_def_kind_at_path(tr, p, DefKind::Trait)) {
+        let global = tr.complete(parent);
+        if !super::decl_lookup::reader_has_def_kind_at_path(tr, &tr.recorded(&global), DefKind::Trait) {
             return;
         }
         // Code a macro generates (a derive's `Clone::clone(&self.x)`) uses the item where no name of it is written.
         out_refs.retain(|r| !r.is_macro_expansion);
-        let mut traits: Vec<String> = vec![parent.to_string(), global.clone()];
-        traits.extend(super::std_map::std_path_candidates(&global));
+        let traits = super::std_map::std_path_candidates(&global);
         let mut seen: HashSet<(&str, u32, u32)> = out_refs.iter().map(|r| (r.file, r.span.start_line(), r.span.start_col())).collect();
         for (i, reader) in self.readers.iter().enumerate() {
             if self.is_reader_external(i) {
                 continue;
             }
-            let rc = reader.crate_name();
             let Some(cell) = self.unit_match.qualified_item_targets.get(i) else { continue };
             let Some(targets) = cell.get_or_init(|| reader.qualified_item_targets()).get(item) else { continue };
             let found: Vec<&RefEntry> = targets
                 .iter()
                 .map(|&off| reader.get_str(off))
-                .filter(|p| qualified_trait_item(p).is_some_and(|(t, it)| it == item && (traits.iter().any(|x| x == t) || (rc == cname && t == local))))
+                .filter(|p| qualified_trait_item(p).is_some_and(|(t, it)| it == item && super::trait_impl_refs::is_one_of(reader, t, &traits)))
                 .flat_map(|p| reader.find_references(p))
                 .collect();
             let source_root = self.source_roots.get(i).and_then(|r| r.as_deref()).or(self.workspace_root.as_deref());
@@ -94,7 +90,7 @@ impl WorkspaceIndex {
                 let file = reader.get_file(span.file_id());
                 if !r.is_macro_expansion() && seen.insert((file, span.start_line(), span.start_col())) {
                     out_refs.push(WorkspaceReference {
-                        crate_name: rc,
+                        crate_name: reader.crate_name(),
                         file,
                         span,
                         kind: DefKind::from(r.kind),

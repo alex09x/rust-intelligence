@@ -28,23 +28,13 @@ impl WorkspaceIndex {
             return None;
         }
 
-        let mut cands = std_map::std_path_candidates(raw_trait);
-        if let Some(rest) = raw_trait.strip_prefix("core::") {
-            cands.extend([format!("std::{rest}"), format!("alloc::{rest}")]);
-        } else if let Some(rest) = raw_trait.strip_prefix("alloc::") {
-            cands.extend([format!("std::{rest}"), format!("core::{rest}")]);
-        }
-        if let Some(r_idx) = def.reader_idx {
-            let def_crate = self.readers[r_idx].crate_name();
-            if !def_crate.is_empty() && !raw_trait.starts_with(&format!("{def_crate}::")) {
-                cands.push(format!("{def_crate}::{raw_trait}"));
-            }
-        }
+        let trait_path = self.complete_path(def.reader_idx, raw_trait);
+        let cands = std_map::std_path_candidates(&trait_path);
 
         let mut checked = HashSet::new();
         for idx in def.reader_idx.into_iter().chain(cands.iter().flat_map(|tp| self.readers_for_crate_fast(extract_root_crate(tp)).into_owned())).chain(0..self.readers.len()) {
             if checked.insert(idx) {
-                if let Some(res) = self.search_trait_item_decl_in_reader(idx, def, raw_trait, &cands) {
+                if let Some(res) = self.search_trait_item_decl_in_reader(idx, def, &trait_path, &cands) {
                     return Some(res);
                 }
             }
@@ -57,8 +47,8 @@ impl WorkspaceIndex {
         find_enclosing_impl_trait_at(r, r.find_file_id(def.file)?, def.start_line)
     }
 
-    fn search_trait_item_decl_in_reader<'a>(&'a self, reader_idx: usize, def: &ResolvedDefinition<'a>, raw_trait: &str, cands: &[String]) -> Option<ResolvedDefinition<'a>> {
-        let (r, cname) = (&self.readers[reader_idx], self.readers[reader_idx].crate_name());
+    fn search_trait_item_decl_in_reader<'a>(&'a self, reader_idx: usize, def: &ResolvedDefinition<'a>, trait_path: &str, cands: &[String]) -> Option<ResolvedDefinition<'a>> {
+        let r = &self.readers[reader_idx];
         let is_valid_item = |d: &DefEntry| -> bool {
             DefKind::from(d.kind) == def.kind
                 && !d.is_reexport()
@@ -73,26 +63,18 @@ impl WorkspaceIndex {
             }
         };
         for tp in cands {
-            let local_tp = tp.strip_prefix(&format!("{cname}::")).unwrap_or(tp);
-            let global_tp = format!("{cname}::{local_tp}");
-            for owner_q in [local_tp, global_tp.as_str(), tp.as_str()] {
-                r.find_definitions_by_owner(owner_q).into_iter().for_each(|d| push_unique(&mut matches, d));
-            }
-            for path_q in [format!("{local_tp}::{}", def.name), format!("{global_tp}::{}", def.name)] {
-                if let Some(d) = r.find_definition_by_path(&path_q) {
-                    push_unique(&mut matches, d);
-                }
+            let owner = r.recorded(tp);
+            r.find_definitions_by_owner(&owner).into_iter().for_each(|d| push_unique(&mut matches, d));
+            if let Some(d) = r.find_definition_by_path(&format!("{owner}::{}", def.name)) {
+                push_unique(&mut matches, d);
             }
         }
-        if matches.is_empty() && (Some(reader_idx) == def.reader_idx || cands.iter().any(|tp| extract_root_crate(tp) == cname)) {
-            let (local_raw, global_raw) =
-                (raw_trait.strip_prefix(&format!("{cname}::")).unwrap_or(raw_trait), format!("{cname}::{}", raw_trait.strip_prefix(&format!("{cname}::")).unwrap_or(raw_trait)));
+        // A path that starts with no crate, as source text can have it: the trait whose path ends like it.
+        if matches.is_empty() && Some(reader_idx) == def.reader_idx && !self.names_a_crate(extract_root_crate(trait_path)) {
             for td in r.definitions().iter().filter(|td| DefKind::from(td.kind) == DefKind::Trait) {
                 let dp = r.get_str(td.path_offset());
-                if path_matches_trait(dp, raw_trait, local_raw, &global_raw, cands) {
-                    for owner_q in [dp, dp.strip_prefix(&format!("{cname}::")).unwrap_or(dp)] {
-                        r.find_definitions_by_owner(owner_q).into_iter().for_each(|d| push_unique(&mut matches, d));
-                    }
+                if path_matches_trait(dp, trait_path, trait_path, trait_path, cands) {
+                    r.find_definitions_by_owner(dp).into_iter().for_each(|d| push_unique(&mut matches, d));
                 }
             }
         }

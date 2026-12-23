@@ -206,7 +206,8 @@ fn test_l1_definition_modified_imports_skips_workspace_index() {
     let mut ws = SyntheticWorkspaceFixture::new().unwrap();
     ws.add_crate("pkg_mod_imports", "0.1.0").unwrap();
 
-    let (_, ids) = ws.add_source_file_with_defs("pkg_mod_imports", "src/models.rs", "pub struct «RemoteItem»;\n", DefKind::Struct).unwrap();
+    let models = ("src/models.rs", "pub struct «RemoteItem»;\n", "pkg_mod_imports::models");
+    let (_, ids) = ws.add_source_file_with_prefix_defs("pkg_mod_imports", models.0, models.1, models.2, DefKind::Struct).unwrap();
 
     let caller_code = "mod models;\npub fn run() { let _ = models::«RemoteItem»; }\n";
     ws.add_refs_to_def("pkg_mod_imports", "src/lib.rs", caller_code, ids[0]).unwrap();
@@ -237,9 +238,16 @@ fn test_l1_definition_modified_imports_skips_workspace_index() {
     let res = handle_definition(&make_pos_req(&lib_uri, 2, 32), Some(&index), &overlay_mgr, &mut conv);
     assert_eq!(res["uri"], models_uri, "an unrelated import keeps the index answer");
 
-    // 3. An import of that very name may change what it resolves to: the index is skipped.
-    let shadowing = "use external_crate::RemoteItem;\nmod models;\npub fn run() { let _ = models::RemoteItem; }\n";
-    overlay_mgr.update(lib_str, 3, shadowing.to_string());
+    // 3. So does an import of that very name for a path that does not start with it.
+    let qualified = "use external_crate::RemoteItem;\nmod models;\npub fn run() { let _ = models::RemoteItem; }\n";
+    overlay_mgr.update(lib_str, 3, qualified.to_string());
     let res = handle_definition(&make_pos_req(&lib_uri, 2, 32), Some(&index), &overlay_mgr, &mut conv);
+    assert_eq!(res["uri"], models_uri, "`models::` says which one it is");
+    assert_range(&res["range"], 0, 11, 0, 21);
+
+    // 4. The name alone is the imported one, which the index does not have.
+    let shadowing = "use external_crate::RemoteItem;\nmod models;\npub fn run() { let _ = RemoteItem; }\n";
+    overlay_mgr.update(lib_str, 4, shadowing.to_string());
+    let res = handle_definition(&make_pos_req(&lib_uri, 2, 24), Some(&index), &overlay_mgr, &mut conv);
     assert_eq!(res, Value::Null);
 }

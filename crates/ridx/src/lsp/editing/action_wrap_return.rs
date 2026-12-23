@@ -74,11 +74,11 @@ fn fn_at(tree: &SyntaxTree<'_>, offset: usize) -> Option<(NodeId, NodeId)> {
 pub(crate) fn wrap_edits(doc: &str, offset: usize, wrap: Wrap, edition_2018: bool, called: &dyn Fn(usize, &str) -> bool) -> Option<Vec<(Range<usize>, String)>> {
     let tree = ridx_syntax::parse(doc);
     let (f, name) = fn_at(&tree, offset)?;
-    // `::core` is the crate from 2018 on, unless the file makes a `core` of its own, by any spelling, or names a crate
-    // in the extern prelude itself (`extern crate self as r#core`: review of 03933e37).
+    // `::core` is the crate from 2018 on, beside a module `core` too, unless the file names a crate in the extern prelude
+    // itself (`extern crate self as r#core`: review of 03933e37).
     let toks: Vec<_> = tree.tokens.iter().filter(|t| !t.is_trivia()).collect();
     let extern_crate = toks.windows(2).any(|w| w[0].text(doc) == "extern" && w[1].text(doc) == "crate");
-    if !edition_2018 || extern_crate || tree.descendants(tree.root()).any(|d| tree.kind(d) == K::Name && ridx_syntax::sema_fn::norm_ident(tree.text(d)) == "core") {
+    if !edition_2018 || extern_crate {
         return None;
     }
     // An attribute may change what the function is or must return (`#[test]`, a proc macro), and `main` must return
@@ -150,19 +150,26 @@ pub fn wrap_return_actions(doc: &str, uri: &str, range: &Value, doc_version: Opt
     // Named in another file of the workspace, by the index (this one's text was read already), or in another open
     // buffer, whose unsaved calls the index may not have yet (review of 63f24322); a definition the index does not have
     // is not known to be unused.
-    let called = |name_start: usize, name: &str| {
+    let is_called = |name_start: usize, name: &str| {
         let line = doc[..name_start].matches('\n').count();
         let char_col = doc[starts[line]..name_start].chars().count();
         let in_buffer = ov.open_file_paths().into_iter().filter(|k| ridx_format::canonicalize_best_effort(std::path::Path::new(k)) != canonical).any(|k| {
             ov.get(&k)
                 .is_some_and(|o| ridx_syntax::lex(&o.text).iter().any(|t| matches!(t.kind, T::Ident | T::RawIdent) && ridx_syntax::sema_fn::norm_ident(t.text(&o.text)) == name))
         });
+        if in_buffer {
+            return true;
+        }
         let Some(def) = ws.find_definition_at(&file, line as u32 + 1, char_col as u32 + 1) else { return true };
-        // Every edge the shards store, a macro's expansion in any file too (review of b854363f: a closed file's
-        // `call!()` expanding to `f()`).
-        let stored = super::safe_delete_edges::raw_edges(ws, &canonical, line as u32 + 1, char_col as u32 + 1, def.path);
-        in_buffer || !stored.is_ok_and(|s| s.is_empty()) || ws.find_references(def.path).iter().any(|r| ridx_format::canonicalize_best_effort(&r.resolved_path()) != canonical)
+        // The path names its crate: another one may have a function at `util::load` too. Then every edge the shards
+        // store, a macro's expansion in any file too (review of b854363f: a closed file's `call!()` expanding to `f()`).
+        let path = ws.full_path(&def);
+        ws.find_references(&path).iter().any(|r| ridx_format::canonicalize_best_effort(&r.resolved_path()) != canonical)
+            || !super::safe_delete_edges::raw_edges(ws, &canonical, line as u32 + 1, char_col as u32 + 1, &path).is_ok_and(|stored| stored.is_empty())
     };
+    // Both actions wrap the same function, and to know its callers every edge of the index may have to be read.
+    let known = std::cell::OnceCell::new();
+    let called = |name_start: usize, name: &str| *known.get_or_init(|| is_called(name_start, name));
     // `::core` is the sysroot crate only where no crate root of the package names another `core` (`extern crate self as
     // r#core` in `lib.rs` holds for its modules too: review of b854363f): no `extern crate` in any of them.
     let extern_crate = |text: &str| {

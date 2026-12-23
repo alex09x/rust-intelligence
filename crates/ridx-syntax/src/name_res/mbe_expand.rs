@@ -331,6 +331,10 @@ fn transcribe_seq(tpl: &[TplElem], binds: &Bindings<'_>, crate_prefix: &str, out
         match elem {
             TplElem::Raw(s) => out.push_str(s),
             TplElem::CrateKw => {
+                // Another crate, from the root: where the macro is called, a module may have the crate's name.
+                if crate_prefix != "crate" {
+                    out.push_str("::");
+                }
                 out.push_str(crate_prefix);
                 out.push(' ');
             }

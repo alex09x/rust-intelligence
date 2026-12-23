@@ -161,7 +161,8 @@ rust-analyzer), `generate_impl`, `generate_new`, `generate_single_field_struct_f
 `make_usual_string`, `promote_local_to_const`, `remove_hash`, `replace_qualified_name_with_use`,
 `wrap_return_type_in_option`, `wrap_return_type_in_result`; ridx's own: `organize_imports`, `prefix_with_underscore`,
 `remove_unnecessary_mut`. An action is never asked for by its place in the list. Where ridx offers an assist in fewer places than
-rust-analyzer, it is where the result would not compile: `inline_local_variable` inlines a binding used once, as
+rust-analyzer, it is where the result would not compile: `auto_import` takes a name rustc does not find in scope and offers
+the items of that name which the crate can import there, by a path that can be written there; `inline_local_variable` inlines a binding used once, as
 a value copied where it goes (an argument, a `let` by value, a returned, tupled, cast or arithmetic operand, a
 block's value; not a scrutinee a `ref` pattern borrows, a comparison, a receiver or a borrow, through parentheses
 too), outside a loop, a closure or an `async` block, in a function with no `use` and no name beyond ASCII, with
@@ -304,6 +305,12 @@ does the same. The variable works for every command.
   Cargo. A diagnostic pull with `minVersion` needs the libraries too: the server then starts that run itself, and
   the pull waits for it. With `RIDX_REINDEX_ON_SAVE=0` the server starts no runs, so the pull ends with
   `reason: "timeout"` until you run `ridx index`. **available since 0.5.2**
+- `ridx index --builder mitts` builds with [Mitts](https://mittsbuild.com) in place of Cargo, and so does every run with
+  `RIDX_INDEX_BUILDER=mitts` in its environment, those the server starts included. A SCIP file written either way is
+  identical. Mitts deletes the files of a build when it ends, so ridx copies what the index needs later to
+  `target/ridx_cargo/<id>/ridx-kept/`: the files the build scripts wrote, and the libraries. A workspace has an index
+  for each set of features and other build options. The generated files stay for all of them, and the libraries for the
+  two built last. **available**, and the copies are kept since 0.5.2
 - One build at a time per index: a run takes the exclusive lock `target/ridx/.index.lock` and another run
   waits for it. Several `ridx lsp` processes may read the same index at once; each keeps only its own
   session's buffers. **available**
@@ -325,7 +332,9 @@ these set or replaced by ridx:
   `CARGO_TARGET_DIR` (`target/ridx_cargo/<id>`, replacing the caller's), `RUSTC_WRAPPER` = `ridx-driver` and
   `RUSTC_WORKSPACE_WRAPPER` empty (the other way round when `RIDX_NO_DEPS` is set: only workspace crates go
   through the driver), `LD_LIBRARY_PATH` and `DYLD_FALLBACK_LIBRARY_PATH` (replaced by the toolchain's library
-  directory, when it is found), and `RUSTUP_TOOLCHAIN` = the driver's toolchain unless the caller set one;
+  directory, when it is found), and `RUSTUP_TOOLCHAIN` = the driver's toolchain unless the caller set one.
+  With Mitts also `RIDX_KEEP_DIR`, `RIDX_KEEP_RUN` and `RIDX_GIVEN_ENV`, a list of hashes of the variables Mitts was
+  started with;
 - a crate compiled directly after a save (no Cargo): the variables Cargo set for it in the last build, plus
   `RIDX_OUT_DIR`, `RIDX_CACHE_DIR`, `RIDX_WORKSPACE_ROOT`, `RIDX_TARGET_KINDS_FILE` (when the variant has
   one), `RIDX_CARGO_LOCK_HASH`, `RIDX_UNIT_ENV` (the names of those variables), `RUSTC_BOOTSTRAP=1` and the
@@ -342,6 +351,9 @@ The variables Cargo set for a crate are those it documents for crates (`OUT_DIR`
 those of the `[env]` table of its configuration, and those the package's build script set with
 `cargo::rustc-env`. The index records them, with `CARGO_HOME` and `CARGO_TARGET_DIR`, for the two kinds of
 compile that run without Cargo, and it records nothing else of the environment.
+
+Mitts leaves no file that says which variables a build script set. With it the index records those that are new or have
+another value than when Mitts was started, without the ones meant for the build itself (`PATH`, `RUSTC` and the like).
 
 A caller that wants a sandbox starts `ridx` in it with a scrubbed environment.
 

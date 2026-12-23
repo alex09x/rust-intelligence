@@ -204,8 +204,7 @@ impl WorkspaceIndex {
                                     if let Some((sib_p, _)) = dp.rsplit_once("::") {
                                         let sib_short = sib_p.rsplit("::").next().unwrap_or(sib_p);
                                         if sib_short != trait_short && !sib_p.starts_with('<') {
-                                            let sib_local = sib_p.strip_prefix(&format!("{}::", r.crate_name())).unwrap_or(sib_p);
-                                            self.expand_trait_qualified_refs(def, item_name, sib_local, sib_local, sib_p, &[sib_short.to_string()], seen_locs, out_refs);
+                                            self.expand_trait_qualified_refs(def, item_name, &[r.complete(sib_p).into_owned()], seen_locs, out_refs);
                                         }
                                     }
                                 }
@@ -230,10 +229,8 @@ impl WorkspaceIndex {
                 WorkspaceReference { crate_name, file, span, kind, is_write: false, is_macro_expansion, source_root, unit_key }
             };
         let target_crate = def.reader_idx.map(|ri| self.readers[ri].crate_name()).unwrap_or_else(|| super::qualified_path::extract_root_crate(def.path));
-        let local_path = def.path.strip_prefix(&format!("{target_crate}::")).unwrap_or(def.path);
-        let global_path = format!("{target_crate}::{local_path}");
-        let (local_prefix, global_prefix, name_colon, name_chars) =
-            (format!("{local_path}::"), format!("{global_path}::"), format!("{}::", def.name), def.name.chars().count() as u32);
+        let global_path = self.complete_path(def.reader_idx, def.path);
+        let (name_colon, name_chars) = (format!("{}::", def.name), def.name.chars().count() as u32);
 
         let mut child_tails: HashSet<String> = HashSet::new();
         let def_readers = self.readers_for_crate_fast(target_crate);
@@ -246,7 +243,8 @@ impl WorkspaceIndex {
         };
         for &ri in &owner_scan_readers {
             let Some(r) = self.readers.get(ri) else { continue };
-            for d in r.find_definitions_by_owner(local_path).into_iter().chain(r.find_definitions_by_owner(&global_path)) {
+            let own_path = r.recorded(&global_path);
+            for d in r.find_definitions_by_owner(&own_path) {
                 if DefKind::from(d.kind) != DefKind::Field {
                     let name = r.get_str(d.name_offset());
                     if !name.is_empty() && !name.contains("::") {
@@ -256,8 +254,8 @@ impl WorkspaceIndex {
             }
             if child_tails.is_empty() && def.kind == DefKind::Mod {
                 for d in r.definitions() {
-                    let dp = r.get_str(d.path_offset());
-                    if let Some(tail) = dp.strip_prefix(&local_prefix).or_else(|| dp.strip_prefix(&global_prefix)).filter(|t| !t.is_empty() && !t.contains("::")) {
+                    let tail = r.get_str(d.path_offset()).strip_prefix(&*own_path).and_then(|rest| rest.strip_prefix("::"));
+                    if let Some(tail) = tail.filter(|t| !t.is_empty() && !t.contains("::")) {
                         child_tails.insert(tail.to_string());
                     }
                 }
@@ -270,7 +268,6 @@ impl WorkspaceIndex {
         }
 
         if !child_tails.is_empty() {
-            let cand_pairs: Vec<(String, String)> = child_tails.iter().map(|t| (format!("{global_path}::{t}"), format!("{local_path}::{t}"))).collect();
             let source_readers: Vec<usize> = def.reader_idx.map_or_else(|| def_readers.into_owned(), |ri| vec![ri]);
             let reader_indices: Vec<usize> = match single_reader_only {
                 Some(ri) => vec![ri],
@@ -284,8 +281,10 @@ impl WorkspaceIndex {
                 }
                 let source_root = self.source_roots.get(i).and_then(|r| r.as_deref()).or(self.workspace_root.as_deref());
                 let unit_key = self.unit_keys.get(i).and_then(|u| u.as_deref());
-                for (g_cand, l_cand) in &cand_pairs {
-                    for r in reader.find_references(g_cand).into_iter().chain(same_crate.then(|| reader.find_references(l_cand)).into_iter().flatten()) {
+                let own_path = reader.recorded(&global_path);
+                let own_path = (own_path != global_path).then_some(&own_path);
+                for path in child_tails.iter().flat_map(|tail| own_path.into_iter().chain([&global_path]).map(move |path| format!("{path}::{tail}"))) {
+                    for r in reader.find_references(&path) {
                         if r.is_macro_expansion() {
                             continue;
                         }
@@ -334,7 +333,7 @@ impl WorkspaceIndex {
                             d.span().file_id() == fid
                                 && DefKind::from(d.kind) == DefKind::Enum
                                 && r.get_str(d.name_offset()) == def.name
-                                && r.get_str(d.path_offset()).strip_prefix(&format!("{cname}::")).unwrap_or_else(|| r.get_str(d.path_offset())) != local_path
+                                && r.complete(r.get_str(d.path_offset())) != global_path
                         })
                     });
                 let has_owner_colon = has_cfg

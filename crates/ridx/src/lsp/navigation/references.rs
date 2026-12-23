@@ -261,11 +261,23 @@ pub fn handle_document_highlight(msg: &Value, workspace: Option<&WorkspaceIndex>
                 let doc_text = overlay_opt.map(|o| o.text.clone()).or_else(|| std::fs::read_to_string(&file).ok());
                 if let Some(ref text) = doc_text {
                     let target_crate = loc_refs.target_reader_idx.and_then(|i| ws.readers().get(i)).map_or("", |r| r.crate_name());
+                    let target_full = ws.complete_path(loc_refs.target_reader_idx, loc_refs.target_path);
+                    let names_another = |line: u32, col: u32| {
+                        let named = ws.find_definition_at(&file, line, col).filter(|d| d.name == loc_refs.target_symbol);
+                        named.is_some_and(|d| {
+                            // An item of a crate without a shard can be known by its path only.
+                            if d.start_line == 0 || loc_refs.target_line == 0 {
+                                return ws.full_path(&d) != target_full;
+                            }
+                            (d.start_line, d.start_col) != (loc_refs.target_line, loc_refs.target_col) || d.resolved_path() != decl_path
+                        })
+                    };
                     super::highlight_ext::augment_resolved_highlights(
                         &file,
                         text,
                         (loc_refs.target_symbol, loc_refs.target_path, target_crate),
                         loc_refs.target_kind,
+                        &names_another,
                         conv,
                         &mut highlights,
                     );

@@ -17,6 +17,8 @@ pub enum RenameRefusal {
     EmptySymbol,
     /// Target symbol belongs to an external dependency or sysroot crate.
     ExternalSymbol { name: String },
+    /// Target is a crate of the workspace: its name is written in `Cargo.toml`.
+    CrateName { name: String },
     /// Target symbol is the `fn main` entrypoint of a Cargo `bin`, `example`, or `harness = false` target.
     CargoMainEntrypoint { target_kind: String, target_name: String },
     /// Target symbol is an associated item of an external trait.
@@ -39,6 +41,7 @@ impl RenameRefusal {
         match self {
             Self::EmptySymbol => "No renameable symbol found at this position".to_string(),
             Self::ExternalSymbol { name } => format!("Cannot rename external symbol '{name}'"),
+            Self::CrateName { name } => format!("Cannot rename crate '{name}': its name comes from Cargo.toml"),
             Self::CargoMainEntrypoint { target_kind, target_name } => {
                 format!("Cannot rename Cargo {target_kind} entrypoint function 'main' in target '{target_name}'")
             }

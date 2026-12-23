@@ -9,18 +9,20 @@
  */
 
 //! rust-analyzer's `Add explicit type`: on `let name = …` with no annotation, writes the type the inlay hint shows
-//! (`let rule: Flat = Flat(10);`). Offered only where the written type surely names the same thing: every name in it
-//! is a primitive, a prelude type, or declared or imported at the file's own level; default type parameters are left
-//! out as rust-analyzer leaves them (`HashSet<String>`, not `HashSet<String, RandomState>`).
+//! (`let rule: Flat = Flat(10);`), whole. Offered only where the written type surely names the same thing: every name in
+//! it is a primitive, a prelude type, or declared or imported at the file's own level, and stands for the item that is in
+//! the type; default type parameters are left out as rust-analyzer leaves them (`HashSet<String>`, not
+//! `HashSet<String, RandomState>`).
 
+use crate::live::NameTarget;
+use crate::lsp::intelligence::inlay::{binding_type_complete, type_label};
+use crate::lsp::navigation::live_db_for;
 use crate::overlay::OverlayManager;
-use ridx_format::WorkspaceIndex;
+use ridx_format::{ResolvedDefinition, WorkspaceIndex};
 use serde_json::{json, Value};
 
 const PRIMITIVES: &[&str] = &["bool", "char", "str", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f32", "f64", "Self"];
 const PRELUDE: &[&str] = &["String", "Vec", "Option", "Result", "Box", "Some", "None", "Ok", "Err"];
-/// Default type parameters a written type leaves out.
-const DEFAULT_PARAMS: &[&str] = &[", RandomState>", ", std::hash::RandomState>", ", Global>", ", std::alloc::Global>"];
 
 /// The `Add explicit type` action at the cursor of an empty `range` on a `let` without a type, with its edit.
 pub fn explicit_type_action(doc: &str, uri: &str, range: &Value, doc_version: Option<i32>, ws: &WorkspaceIndex, ov: &OverlayManager) -> Option<Value> {
@@ -35,23 +37,15 @@ pub fn explicit_type_action(doc: &str, uri: &str, range: &Value, doc_version: Op
     }
     let msg = json!({ "params": { "textDocument": { "uri": uri }, "range": { "start": { "line": line0, "character": 0 }, "end": { "line": line0 + 1, "character": 0 } } } });
     let hints = crate::lsp::intelligence::hints::handle_inlay_hint(&msg, Some(ws), ov).ok()?;
-    let hint = hints.as_array()?.iter().find(|h| h["kind"] == 1 && h["position"]["line"] == line0 && h["position"]["character"] == name_end as u64)?;
-    let label = match &hint["label"] {
-        Value::String(s) => s.clone(),
-        Value::Array(parts) => parts.iter().filter_map(|p| p["value"].as_str()).collect(),
-        _ => return None,
-    };
-    let mut ty = label.strip_prefix(':')?.trim().to_string();
-    // The hint cuts a long type with `…`; the action writes it whole, as rust-analyzer does.
-    if ty.contains('…') {
-        let name_start = line[..name_end].rfind(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(0, |i| i + 1);
-        let file = crate::lsp::protocol::uri_to_path(uri);
-        ty = crate::lsp::intelligence::inlay::binding_type_full(ws, ov, &file, line0 + 1, name_start as u32 + 1, name_end as u32 + 1)?;
+    if !hints.as_array()?.iter().any(|h| h["kind"] == 1 && h["position"]["line"] == line0 && h["position"]["character"] == name_end as u64) {
+        return None;
     }
-    for d in DEFAULT_PARAMS {
-        ty = ty.replace(d, ">");
-    }
-    if !nameable(&ty, doc, line0 as usize) {
+    let file = crate::lsp::protocol::uri_to_path(uri);
+    let name_start = line[..name_end].rfind(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(0, |i| i + 1);
+    let complete = binding_type_complete(ws, ov, &file, line0 + 1, name_start as u32 + 1)?;
+    let ty = type_label::full_type(&complete)?;
+    let at = doc.split_inclusive('\n').take(line0 as usize).map(str::len).sum::<usize>() + name_end;
+    if !nameable(&ty, doc, line0 as usize) || !names_the_items(&ty, &complete, ws, ov, (&file, at)) {
         return None;
     }
     let edit = json!({ "range": { "start": { "line": line0, "character": name_end }, "end": { "line": line0, "character": name_end } }, "newText": format!(": {ty}") });
@@ -110,6 +104,49 @@ fn nameable(ty: &str, doc: &str, line0: usize) -> bool {
             || declared_or_imported(doc, w)
             || imported_around(doc, line0, w)
     })
+}
+
+/// Whether the names of `ty`, written after the name of a binding that ends at the byte `at` of `file`, stand there for the
+/// items of the type, which `complete` has with their complete paths. Beside a `Config` of its own a file cannot write
+/// `Config` for `config::Config`, nor `Result<String, VarError>` below `type Result<T> = …`.
+fn names_the_items(ty: &str, complete: &str, ws: &WorkspaceIndex, ov: &OverlayManager, (file, at): (&str, usize)) -> bool {
+    let written = format!(": {ty}");
+    let names: Vec<(u32, Vec<&str>)> =
+        words(&written).map(|(at, name)| (at as u32, words(complete).map(|(_, path)| path).filter(|p| p.ends_with(&format!("::{name}"))).collect())).collect();
+    let places: Vec<u32> = names.iter().map(|&(at, _)| at).collect();
+    let targets = live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).name_targets_if_written(ws, file, at as u32, &written, &places, Some(ov));
+    // What the resolution of names does not tell, the text of the file has told.
+    let known = names.iter().zip(targets.unwrap_or_default()).filter_map(|((_, paths), target)| Some((paths, target?)));
+    known.into_iter().all(|(paths, target)| paths.iter().all(|path| is_the_item(&target, path, ws)))
+}
+
+/// The names and paths of a type, each with its byte.
+fn words(ty: &str) -> impl Iterator<Item = (usize, &str)> {
+    let is_part = |c: char| c.is_alphanumeric() || c == '_' || c == ':';
+    ty.split(move |c| !is_part(c)).map(move |word| (word.as_ptr() as usize - ty.as_ptr() as usize, word)).filter(|(_, word)| word.contains(|c: char| c != ':'))
+}
+
+/// Whether `target` is the item with the complete path `path`.
+fn is_the_item(target: &NameTarget, path: &str, ws: &WorkspaceIndex) -> bool {
+    let recorded = ws.find_definition_by_path(path);
+    let Some(def) = target.indexed.and_then(|(idx, number)| ws.definition_by_number(idx, number)) else {
+        return recorded.is_none(); // typed since the index was built, both of them
+    };
+    let place = |d: &ResolvedDefinition<'_>| (d.file.to_string(), d.start_line, d.start_col);
+    let full = ws.full_path(&def);
+    match recorded {
+        Some(recorded) => full == path || place(&recorded) == place(&def),
+        // The index has no item at a path through a private module of another crate: the crate decides.
+        None => family_of(&full) == family_of(path),
+    }
+}
+
+/// The crate a complete path starts with; the crates of the standard library are one, as each re-exports from the others.
+fn family_of(path: &str) -> &str {
+    match path.split("::").next().unwrap_or(path) {
+        "core" | "alloc" => "std",
+        krate => krate,
+    }
 }
 
 /// Whether a `use` in a block enclosing line `line0` of `doc` (a `mod tests`, a function) brings `name` in: in Zed,

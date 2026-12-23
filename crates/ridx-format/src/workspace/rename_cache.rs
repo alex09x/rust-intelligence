@@ -72,8 +72,7 @@ fn extract_root_owner_key(reader_crate: &str, def_path: &str, enclosing_impl_tra
         let short = base_parent.rsplit("::").next().unwrap_or(base_parent);
         return Some(format!("trait:{short}"));
     }
-    let local_p = base_parent.strip_prefix(&format!("{reader_crate}::")).unwrap_or(base_parent);
-    Some(format!("inherent:{reader_crate}::{local_p}"))
+    Some(format!("inherent:{}", crate::item_path::full(base_parent, reader_crate)))
 }
 
 fn collect_declared_submodules(root_rs: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -194,8 +193,8 @@ impl RenameWorkspaceCache {
                 let (tp1, tp2) = (reader.get_str(r1.target_path_offset()), reader.get_str(r2.target_path_offset()));
                 let (Some(s1), Some(s2)) = (tp1.rsplit("::").next(), tp2.rsplit("::").next()) else { continue };
                 if s1 == s2 && !s1.is_empty() {
-                    let c1 = super::navigation::rename_check::canonicalize_symbol_path(ws, cname, tp1);
-                    let c2 = super::navigation::rename_check::canonicalize_symbol_path(ws, cname, tp2);
+                    let c1 = super::navigation::rename_check::canonicalize_symbol_path(reader, tp1);
+                    let c2 = super::navigation::rename_check::canonicalize_symbol_path(reader, tp2);
                     if c1 != c2 && !super::navigation::rename_check::same_trait_assoc_family(tp1, tp2) {
                         dual_bound_short_names.insert(s1.to_string());
                     }
@@ -264,7 +263,7 @@ impl RenameWorkspaceCache {
                         if let Some((parent, _)) = dp.rsplit_once("::") {
                             let clean_p = parent.split('<').next().unwrap_or(parent).trim();
                             if let Some((mod_path, _)) = clean_p.rsplit_once("::") {
-                                let local_mod = mod_path.strip_prefix(&format!("{cname}::")).unwrap_or(mod_path);
+                                let local_mod = crate::item_path::to_root(mod_path, cname);
                                 if !local_mod.is_empty() {
                                     mod_owner_sets.entry((local_mod.to_string(), name.to_string())).or_default().insert(root_key.clone());
                                     if let Some((_, last_seg)) = local_mod.rsplit_once("::") {

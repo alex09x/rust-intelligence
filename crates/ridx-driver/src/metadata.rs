@@ -14,9 +14,9 @@ pub(crate) fn is_immutable_package(manifest_dir: &Path) -> bool {
     is_immutable_package_dir(manifest_dir) || built_as_non_local_package(std::env::args(), std::env::var_os("CARGO_PRIMARY_PACKAGE").is_some())
 }
 
-/// A package unpacked into Cargo's registry or git checkouts.
+/// A package Cargo or Mitts unpacked. Mitts caps the lints of its library, and not those of its build script.
 pub(crate) fn is_immutable_package_dir(manifest_dir: &Path) -> bool {
-    is_immutable_package_with_home(manifest_dir, std::env::var("CARGO_HOME").ok().as_deref().map(Path::new))
+    ridx_format::in_source_cache(manifest_dir)
 }
 
 /// Cargo caps lints only for packages that are not local (registry, git, or a source cache a build tool
@@ -24,17 +24,6 @@ pub(crate) fn is_immutable_package_dir(manifest_dir: &Path) -> bool {
 /// compilation is a dependency's, wherever its sources were unpacked.
 pub(crate) fn built_as_non_local_package(compiler_args: impl IntoIterator<Item = String>, primary_package: bool) -> bool {
     !primary_package && compiler_args.into_iter().any(|a| a == "--cap-lints" || a.starts_with("--cap-lints="))
-}
-
-pub(crate) fn is_immutable_package_with_home(manifest_dir: &Path, cargo_home: Option<&Path>) -> bool {
-    if let Some(ch) = cargo_home {
-        if manifest_dir.starts_with(ch.join("registry")) || manifest_dir.starts_with(ch.join("git")) {
-            return true;
-        }
-    }
-    // One separator: a Windows path can mix them.
-    let s = manifest_dir.to_string_lossy().replace('\\', "/");
-    s.contains("/.cargo/registry/") || s.contains("/.cargo/git/")
 }
 
 /// The source files this crate itself was compiled from (canonical paths): the local crate's files in the source map,
@@ -141,8 +130,12 @@ fn write_json_atomic(deps_dir: &Path, filename: &str, content: &str, overwrite: 
     }
 }
 
-pub(crate) fn write_sidecar_metadata(deps_dir: &Path, crate_name: &str, suffix: &str, stable_crate_id: u64, dep_info: &serde_json::Value) {
-    let content = serde_json::to_string_pretty(dep_info).unwrap_or_default();
+pub(crate) fn write_sidecar_metadata(deps_dir: &Path, crate_name: &str, suffix: &str, stable_crate_id: u64, mut dep_info: serde_json::Value) {
+    // A builder that names a unit otherwise in each run leaves it several records: `ridx index` tells the last by this.
+    if let Ok(run) = std::env::var(ridx_format::KEEP_RUN_ENV) {
+        dep_info["run"] = run.into();
+    }
+    let content = serde_json::to_string_pretty(&dep_info).unwrap_or_default();
     // 1. By crate name + suffix (e.g. syn-3d995041387dd824.json or serde.json)
     write_json_atomic(deps_dir, &format!("{crate_name}{suffix}.json"), &content, true);
     // 2. By crate name + stable crate id (e.g. syn_a1b2c3d4e5f60718.json)

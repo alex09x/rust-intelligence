@@ -17,12 +17,15 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use ridx_format::{DefKind, WorkspaceIndex};
+use ridx_syntax::name_res::FileId;
 
 use crate::overlay::OverlayManager;
 
 use super::query_dot::query_dot_candidates;
+use super::query_level::{query_items_beside, query_module_level, query_use_start, ModuleLevel};
+use super::query_name::{query_names_at, NameTarget};
 use super::query_path::query_path_candidates;
-use super::query_state::LiveEngine;
+use super::query_state::{parse_unsaved, LiveEngine};
 use super::query_ty_fmt::query_type_at;
 
 /// Whether `line` is only a top-level import (`use …`, `pub use …`, `pub(in a::b) use …`), up to its `;` or open
@@ -235,6 +238,72 @@ impl LiveDb {
             return Vec::new();
         };
         query_path_candidates(ws, engine, r_idx, fid, &canon, env_salt, byte_offset)
+    }
+
+    /// What the name at `byte_offset` stands for (any part of a path, of a `use` item or of a macro call), by name
+    /// resolution over the text as it is now.
+    pub fn name_target(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, byte_offset: u32, overlays: Option<&OverlayManager>) -> Option<NameTarget> {
+        self.name_targets(ws, file, &[byte_offset], overlays)?.pop()?
+    }
+
+    /// [`Self::name_target`] for several names of one file, all as the unit that compiles the first one sees them.
+    pub fn name_targets(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, byte_offsets: &[u32], overlays: Option<&OverlayManager>) -> Option<Vec<Option<NameTarget>>> {
+        let (r_idx, fid, canon) = self.activate(ws, file.as_ref(), *byte_offsets.first()?, overlays)?;
+        let engine = self.engine.as_mut()?;
+        let parsed = engine.parsed.clone()?;
+        let targets = query_names_at(ws, engine, r_idx, fid, &canon, &parsed, byte_offsets);
+        // The def map is kept over edits inside function bodies, which move what follows them.
+        if targets.iter().flatten().any(|t| t.place.is_some()) && engine.drop_moved_def_map(r_idx, &self.manual_overlays, overlays) {
+            engine.activate_unit_and_def_map(ws, r_idx, fid, &canon, &self.manual_overlays, overlays)?;
+            return Some(query_names_at(ws, engine, r_idx, fid, &canon, &parsed, byte_offsets));
+        }
+        Some(targets)
+    }
+
+    /// What the names at the bytes `names` of `new` would stand for, were `new` written at `byte_offset` of the file.
+    pub fn name_targets_if_written(
+        &mut self,
+        ws: &WorkspaceIndex,
+        file: impl AsRef<Path>,
+        byte_offset: u32,
+        new: &str,
+        names: &[u32],
+        overlays: Option<&OverlayManager>,
+    ) -> Option<Vec<Option<NameTarget>>> {
+        let (r_idx, fid, canon) = self.activate(ws, file.as_ref(), byte_offset, overlays)?;
+        let engine = self.engine.as_mut()?;
+        let (before, after) = engine.parsed.as_ref()?.src.split_at_checked(byte_offset as usize)?;
+        let edited = parse_unsaved(fid, [before, new, after].concat());
+        let names: Vec<u32> = names.iter().map(|at| byte_offset + at).collect();
+        Some(query_names_at(ws, engine, r_idx, fid, &canon, &edited, &names))
+    }
+
+    /// The names that the module around `byte_offset` has already, for a `use` to be written there.
+    pub fn module_level(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, byte_offset: u32, overlays: Option<&OverlayManager>) -> Option<ModuleLevel> {
+        let (r_idx, fid, _) = self.activate(ws, file.as_ref(), byte_offset, overlays)?;
+        query_module_level(ws, self.engine.as_ref()?, r_idx, fid, byte_offset)
+    }
+
+    /// The path and kind of each item called `name` of the file's other modules that the one around `byte_offset` can see.
+    pub fn items_beside(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, byte_offset: u32, name: &str, overlays: Option<&OverlayManager>) -> Option<Vec<(String, DefKind)>> {
+        let (r_idx, fid, _) = self.activate(ws, file.as_ref(), byte_offset, overlays)?;
+        query_items_beside(self.engine.as_ref()?, r_idx, fid, byte_offset, name)
+    }
+
+    /// The module or type `name` of the module around `byte_offset`, where a path of a `use` written there can start.
+    pub fn use_start(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, byte_offset: u32, name: &str, overlays: Option<&OverlayManager>) -> Option<NameTarget> {
+        let (r_idx, fid, canon) = self.activate(ws, file.as_ref(), byte_offset, overlays)?;
+        query_use_start(ws, self.engine.as_ref()?, r_idx, (fid, &canon), byte_offset, name)
+    }
+
+    /// Reads `file` and gets the unit ready that compiles its byte `byte_offset`: the number of the unit, and the file's.
+    fn activate(&mut self, ws: &WorkspaceIndex, file: &Path, byte_offset: u32, overlays: Option<&OverlayManager>) -> Option<(usize, FileId, PathBuf)> {
+        self.sync_engine(ws);
+        let engine = self.engine.as_mut()?;
+        let (file_unit, fid, canon) = engine.locate_and_parse_file(ws, file, &self.manual_overlays, overlays)?;
+        let r_idx = engine.unit_for_cursor(ws, file_unit, &canon, byte_offset);
+        engine.activate_unit_and_def_map(ws, r_idx, fid, &canon, &self.manual_overlays, overlays)?;
+        Some((r_idx, fid, canon))
     }
 
     /// Number of currently cached per-function inference entries (for diagnostics and tests).

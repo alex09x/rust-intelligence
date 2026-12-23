@@ -12,7 +12,7 @@
 //! trait declaration and modules to their `mod name;`, delegates standard definitions to `handle_definition`, and supports
 //! declaration tokens inside multi-line raw string test fixtures.
 
-use super::{handle_definition, is_def_valid_in_overlay};
+use super::{handle_definition, place};
 use crate::lsp::protocol::{path_to_uri, uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
 use ridx_format::{DefKind, ResolvedDefinition, WorkspaceIndex};
@@ -48,32 +48,14 @@ pub fn handle_declaration(msg: &Value, workspace: Option<&WorkspaceIndex>, overl
         if query_line > 0 {
             if let Some(def) = ws.find_definition_at(&file, query_line, query_col) {
                 // A module is declared by its `mod name;`, and defined by the file that names.
-                let declared = ws.find_trait_item_declaration(&def).or_else(|| (def.kind == DefKind::Mod && is_named_there(&def, overlay_mgr, conv)).then_some(def));
-                if let Some(trait_decl) = declared {
-                    let resolved_path = super::type_definition_parse::on_disk(trait_decl.resolved_path());
-                    let path_str = resolved_path.to_str().unwrap_or(trait_decl.file);
-                    let target_uri = path_to_uri(path_str);
-                    let (start_line, end_line, start_char, end_char) = if let Some(target_ov) = overlay_mgr.get(path_str).filter(|o| o.is_dirty()) {
-                        match (target_ov.map_compiled_to_live(trait_decl.start_line, trait_decl.start_col), target_ov.map_compiled_to_live(trait_decl.end_line, trait_decl.end_col))
-                        {
-                            (Some(s), Some(e)) if is_def_valid_in_overlay(target_ov, trait_decl.name, s.0, e.0) => {
-                                (s.0, e.0, target_ov.char_col_to_utf16_col(s.0, s.1), target_ov.char_col_to_utf16_col(e.0, e.1))
-                            }
-                            _ => (0, 0, 0, 0),
-                        }
-                    } else {
-                        let sc = conv.char_col_to_utf16_col(path_str, trait_decl.start_line, trait_decl.start_col);
-                        let ec = conv.char_col_to_utf16_col(path_str, trait_decl.end_line, trait_decl.end_col);
-                        (trait_decl.start_line, trait_decl.end_line, sc, ec)
-                    };
-                    if start_line > 0 {
-                        return json!({
-                            "uri": target_uri,
-                            "range": {
-                                "start": { "line": start_line.saturating_sub(1), "character": start_char },
-                                "end": { "line": end_line.saturating_sub(1), "character": end_char }
-                            }
-                        });
+                let declared = ws
+                    .find_trait_item_declaration(&def)
+                    .or_else(|| (def.kind == DefKind::Mod && !ws.is_crate_root(&def) && is_named_there(&def, overlay_mgr, conv)).then_some(def));
+                if let Some(d) = declared {
+                    let path = super::type_definition_parse::on_disk(d.resolved_path());
+                    let path = path.to_str().unwrap_or(d.file);
+                    if let Some(v) = place::of_name(ws, path, d.name, (d.start_line, d.start_col), (d.end_line, d.end_col), overlay_mgr, conv) {
+                        return v;
                     }
                 }
             }
@@ -82,7 +64,7 @@ pub fn handle_declaration(msg: &Value, workspace: Option<&WorkspaceIndex>, overl
 
     // A method added to a trait impl since the last index: its declaration is still the trait's, which its definition
     // is not (review of PR #37).
-    if let Some(v) = super::syntactic::trait_member_declaration(&file, overlay_opt, line_0based, utf16_col_0based, workspace, conv) {
+    if let Some(v) = super::syntactic::trait_member_declaration(&file, overlay_mgr, line_0based, utf16_col_0based, workspace, conv) {
         return v;
     }
     let res = handle_definition(msg, workspace, overlay_mgr, conv);

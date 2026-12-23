@@ -59,7 +59,7 @@ impl Target {
     pub(crate) fn absolute(&self, from: Option<&str>) -> Option<String> {
         let (krate, dep) = self.krate.as_ref()?;
         let krate = krate.as_str();
-        let rel = if *dep { self.path.strip_prefix(krate)?.strip_prefix("::")? } else { self.path.as_str() };
+        let rel = if *dep { self.path.strip_prefix(krate)?.strip_prefix("::")? } else { ridx_format::item_path::to_root(&self.path, krate) };
         Some(if from.map(|f| f.replace('-', "_")).as_deref() == Some(krate) { format!("crate::{rel}") } else { format!("::{krate}::{rel}") })
     }
 }

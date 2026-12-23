@@ -31,15 +31,13 @@ fn is_type_def_gid(db: &RidxV5ItemDb<'_>, dm: &CrateDefMap, raw_def: GlobalDefId
         return false;
     }
     if raw_def.krate == CrateId::LOCAL_OVERLAY {
-        return dm.items.iter().find(|it| it.file.is_some() && (it.index_def == raw_def || (0x8000_0000 | it.id.0) == raw_def.index || it.id.0 == raw_def.index)).is_some_and(
-            |it| {
-                if is_param_zero {
-                    it.kind == IK::Trait
-                } else {
-                    matches!(it.kind, IK::Struct | IK::Enum | IK::Union | IK::Trait | IK::TypeAlias)
-                }
-            },
-        );
+        return super::query_name::item_numbered(dm, raw_def).is_some_and(|it| {
+            if is_param_zero {
+                it.kind == IK::Trait
+            } else {
+                matches!(it.kind, IK::Struct | IK::Enum | IK::Union | IK::Trait | IK::TypeAlias)
+            }
+        });
     }
     let def = db.canonical_def(raw_def);
     if !def.is_some() || def.index == CRATE_ROOT_DEF_IDX || (def.index & (IMPL_SYNTH_BIT | PROC_MACRO_SYNTH_BIT)) != 0 {

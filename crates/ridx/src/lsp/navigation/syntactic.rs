@@ -14,6 +14,8 @@
 //! Before these, a keyword asked the index, which answered with what `for` desugars to (`IntoIterator::into_iter`,
 //! `Some`) for any spot in a loop's body.
 
+use super::symbol_place::Asked;
+use crate::overlay::OverlayManager;
 use ridx_syntax::{parse, SyntaxKind as K, SyntaxTree, TokenKind as T};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -50,17 +52,6 @@ fn type_name(tree: &SyntaxTree, ty: ridx_syntax::NodeId) -> Option<Range<usize>>
         }
     }
     last
-}
-
-/// The 1-based line and character column the index knows byte `offset` of the live `text` by: mapped onto the
-/// compiled text when the buffer was edited since (review of 2bca7861: a line added above an `impl` shifted it).
-fn index_position(text: &str, overlay: Option<&crate::overlay::DocumentOverlay>, offset: usize) -> Option<(u32, u32)> {
-    let line = position(text, offset).0 + 1;
-    let col = text[..offset].rsplit('\n').next().map_or(0, |s| s.chars().count()) as u32 + 1;
-    match overlay.filter(|o| o.is_dirty()) {
-        Some(o) => o.map_live_to_compiled(line, col),
-        None => Some((line, col)),
-    }
 }
 
 /// The type children of an `impl` header: `[trait, self type]` with `for`, else `[self type]`.
@@ -219,14 +210,14 @@ fn impl_member(tree: &SyntaxTree, node: ridx_syntax::NodeId, name: &str, with_fn
 /// included, for a declaration the index cannot answer (an item added since the last index): review of PR #37.
 pub(crate) fn trait_member_declaration(
     file: &str,
-    overlay: Option<&crate::overlay::DocumentOverlay>,
+    overlays: &OverlayManager,
     line: u32,
     character: u32,
     ws: Option<&ridx_format::WorkspaceIndex>,
     conv: &mut crate::lsp::protocol::PositionConverter,
 ) -> Option<serde_json::Value> {
     let disk;
-    let text = match overlay {
+    let text = match overlays.get(file) {
         Some(o) => o.text.as_str(),
         None => {
             disk = std::fs::read_to_string(file).ok()?;
@@ -239,7 +230,7 @@ pub(crate) fn trait_member_declaration(
     let node = tree.covering(tree.tokens[i].start as usize);
     let name = tree.tokens[i].text(text).trim_start_matches("r#");
     match impl_member(&tree, node, name, true)?? {
-        Target::Member { anchor, member, kinds } => member_location(file, text, overlay, anchor, &member, kinds, ws?, conv),
+        Target::Member { anchor, member, kinds } => Asked { file, text, overlays, ws: ws? }.member_place(anchor, &member, kinds, conv),
         _ => None,
     }
 }
@@ -320,7 +311,7 @@ pub(crate) fn module_file(file: &Path, name: &str) -> Option<PathBuf> {
 /// the other steps decide.
 pub(crate) fn answer(
     file: &str,
-    overlay: Option<&crate::overlay::DocumentOverlay>,
+    overlays: &OverlayManager,
     line: u32,
     character: u32,
     ws: Option<&ridx_format::WorkspaceIndex>,
@@ -329,7 +320,7 @@ pub(crate) fn answer(
     use crate::lsp::protocol::path_to_uri;
     use serde_json::{json, Value};
     let disk;
-    let text = match overlay {
+    let text = match overlays.get(file) {
         Some(o) => o.text.as_str(),
         None => {
             disk = std::fs::read_to_string(file).ok()?;
@@ -342,36 +333,9 @@ pub(crate) fn answer(
         Target::Here(r) => Some(loc(path_to_uri(file), position(text, r.start), position(text, r.end))),
         Target::File(p) => Some(loc(path_to_uri(&p.to_string_lossy()), (0, 0), (0, 0))),
         Target::Nothing => Some(Value::Null),
-        Target::Member { anchor, member, kinds } => member_location(file, text, overlay, anchor, &member, kinds, ws?, conv),
+        Target::Member { anchor, member, kinds } => Asked { file, text, overlays, ws: ws? }.member_place(anchor, &member, kinds, conv),
         Target::Macro { name, use_sites, qualifier } => {
-            use ridx_format::DefKind;
-            let ws = ws?;
-            let mut at = |path: &str, sl: u32, sc: u32, el: u32, ec: u32| {
-                let (s, e) = (conv.char_col_to_utf16_col(path, sl, sc), conv.char_col_to_utf16_col(path, el, ec));
-                loc(path_to_uri(path), (sl.saturating_sub(1), s), (el.saturating_sub(1), e))
-            };
-            // The macro the index resolves the call to (the driver records a call of a non-std bang macro, and a
-            // qualified path resolves through the index), then the one a `use` of the file imports.
-            let sites = std::iter::once(offset).chain(use_sites);
-            for site in sites {
-                let resolved = index_position(text, overlay, site).and_then(|(l, c)| ws.find_definition_at(file, l, c)).filter(|d| d.kind == DefKind::Macro && d.name == name);
-                if let Some(def) = resolved {
-                    let ps = super::type_definition_parse::on_disk(def.resolved_path()).to_string_lossy().into_owned();
-                    return Some(at(&ps, def.start_line, def.start_col, def.end_line, def.end_col));
-                }
-            }
-            // Else a `macro_rules!` of that name the index holds: of the crate the call's path names, else the
-            // workspace's own before a dependency's.
-            let mut syms: Vec<_> = ws.search_symbols(&name).into_iter().filter(|s| s.kind == DefKind::Macro && s.name == name).collect();
-            let own = |s: &ridx_format::workspace::WorkspaceSymbol| ws.workspace_root().is_some_and(|r| symbol_file(s).starts_with(r));
-            match qualifier.as_deref().map(|q| q.trim_start_matches("::").split("::").next().unwrap_or("")) {
-                Some("crate" | "self" | "super" | "$crate") => syms.retain(own),
-                Some(krate) => syms.retain(|s| s.crate_name.replace('-', "_") == krate),
-                None => syms.sort_by_key(|s| macro_rank(own(s), s.crate_name)),
-            }
-            let s = syms.first()?;
-            let ps = symbol_file(s).to_string_lossy().into_owned();
-            Some(at(&ps, s.span.start_line(), s.span.start_col(), s.span.end_line(), s.span.end_col()))
+            Asked { file, text, overlays, ws: ws? }.macro_place(&name, std::iter::once(offset).chain(use_sites), qualifier.as_deref(), conv)
         }
     }
 }
@@ -394,76 +358,6 @@ pub(crate) fn self_type(file: &str, text: &str, line: u32, character: u32) -> Op
     }?;
     let (s, e) = (position(text, r.start), position(text, r.end));
     Some(serde_json::json!({ "uri": crate::lsp::protocol::path_to_uri(file), "range": { "start": { "line": s.0, "character": s.1 }, "end": { "line": e.0, "character": e.1 } } }))
-}
-
-/// The order of the macros of a name an unqualified call may mean, with no `use` of it: the workspace's own, then the
-/// standard library's (its macros are in every crate's prelude), then a dependency's. In Zed on BTCR `println!` went
-/// to `anstream`'s, a dependency's macro of the same name the code never imports.
-fn macro_rank(own: bool, crate_name: &str) -> u8 {
-    match (own, crate_name) {
-        (true, _) => 0,
-        (_, "std" | "core" | "alloc") => 1,
-        _ => 2,
-    }
-}
-
-/// The file on disk of a symbol the index holds. A symbol of the standard library is recorded relative to the
-/// sysroot's sources (`library/core/src/macros/mod.rs`), which a symbol search joins to the workspace's root: in Zed
-/// on BTCR `include!` went to `BTCR/library/core/…`, no file.
-fn symbol_file(s: &ridx_format::workspace::WorkspaceSymbol) -> PathBuf {
-    let relative = Path::new(s.file);
-    let path = if relative.is_relative() && relative.starts_with("library/") { relative.to_path_buf() } else { s.resolved_path() };
-    super::type_definition_parse::on_disk(path)
-}
-
-/// The location of `member` of what the name at byte `anchor` of `file` resolves to in the index: a field of a struct
-/// or variant, an item of a trait.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn member_location(
-    file: &str,
-    text: &str,
-    overlay: Option<&crate::overlay::DocumentOverlay>,
-    anchor: usize,
-    member: &str,
-    kinds: &[ridx_format::DefKind],
-    ws: &ridx_format::WorkspaceIndex,
-    conv: &mut crate::lsp::protocol::PositionConverter,
-) -> Option<serde_json::Value> {
-    let (line, char_col) = index_position(text, overlay, anchor)?;
-    let owner = ws.find_definition_at(file, line, char_col)?;
-    let full = format!("{}::{member}", owner.path);
-    let same_path = |p: &str| p == full || p.ends_with(&format!("::{full}")) || full.ends_with(&format!("::{p}"));
-    let sym = ws.search_symbols(member).into_iter().find(|s| s.name == member && kinds.contains(&s.kind) && same_path(s.path))?;
-    let p = symbol_file(&sym);
-    let ps = p.to_string_lossy().into_owned();
-    let (sl, el) = (sym.span.start_line(), sym.span.end_line());
-    let (sc, ec) = (conv.char_col_to_utf16_col(&ps, sl, sym.span.start_col()), conv.char_col_to_utf16_col(&ps, el, sym.span.end_col()));
-    Some(
-        serde_json::json!({ "uri": crate::lsp::protocol::path_to_uri(&ps), "range": { "start": { "line": sl.saturating_sub(1), "character": sc }, "end": { "line": el.saturating_sub(1), "character": ec } } }),
-    )
-}
-
-/// `found`, the definition answer at the request's position, with the field when the name there is a shorthand field
-/// (`Foo { x }` names both the field and the binding, and rust-analyzer gives both; the binding came alone).
-pub(crate) fn with_shorthand_field(
-    found: serde_json::Value,
-    msg: &serde_json::Value,
-    ws: Option<&ridx_format::WorkspaceIndex>,
-    overlay_mgr: &crate::overlay::OverlayManager,
-    conv: &mut crate::lsp::protocol::PositionConverter,
-) -> serde_json::Value {
-    let file = crate::lsp::protocol::uri_to_path(msg["params"]["textDocument"]["uri"].as_str().unwrap_or(""));
-    let (line, character) = (msg["params"]["position"]["line"].as_u64().unwrap_or(0) as u32, msg["params"]["position"]["character"].as_u64().unwrap_or(0) as u32);
-    let field = ws.and_then(|ws| {
-        let text = overlay_mgr.get(&file).map(|o| o.text.clone()).or_else(|| std::fs::read_to_string(&file).ok())?;
-        let (anchor, name) = shorthand(&text, byte_offset(&text, line, character)?)?;
-        member_location(&file, &text, overlay_mgr.get(&file), anchor, &name, &[ridx_format::DefKind::Field], ws, conv)
-    });
-    match field {
-        Some(f) if f != found && !found.is_null() => serde_json::json!([f, found]),
-        Some(f) => f,
-        None => found,
-    }
 }
 
 /// The location of the binding a pattern introduces at LSP position (`line`, `character`) of `file` (`text`).

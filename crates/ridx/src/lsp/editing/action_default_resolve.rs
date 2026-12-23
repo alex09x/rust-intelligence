@@ -28,7 +28,7 @@ pub struct ResolvedTraitSource {
     pub generics: Vec<GenericDecl>,
     pub body_open: usize,
     pub body_close: usize,
-    /// The trait's path in the index, when the index resolved it: its compiled members are `<def_path>::<name>`.
+    /// The trait's complete path, when the index resolved it: its compiled members are `<def_path>::<name>`.
     pub def_path: Option<String>,
     /// The file holding the trait, when the index resolved it.
     pub file: Option<String>,
@@ -156,7 +156,7 @@ fn trait_from_index(
         generics,
         body_open: bo,
         body_close: bc,
-        def_path: Some(refs.target_path.to_string()),
+        def_path: Some(ws.complete_path(refs.target_reader_idx, refs.target_path).into_owned()),
         file: Some(path_str.to_string()),
     })
 }

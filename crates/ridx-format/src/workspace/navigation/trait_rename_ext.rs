@@ -12,7 +12,7 @@
 //! associated type projections (`Self::Assoc`, `T::Assoc`, `<T as Trait>::Assoc`),
 //! and associated type equality/bound bindings (`Trait<Assoc = ...>`, `Trait<Assoc: ...>`).
 
-use super::trait_impl_refs::{path_matches_trait, reader_path_matches_trait, strip_generics};
+use super::trait_impl_refs::{is_one_of, path_matches_trait, strip_generics};
 use super::*;
 use crate::workspace::cursor_path::{is_ident_byte, is_in_string_or_comment, strip_generics_and_refs};
 use crate::workspace::cursor_path_assoc::{scan_enclosing_impl_or_trait_headers, scan_type_param_bounds};
@@ -91,15 +91,11 @@ fn extract_qualified_as_trait<'a>(lines: &[&'a str], line_idx: usize, close_gt_b
 }
 
 impl WorkspaceIndex {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn expand_trait_qualified_refs<'a>(
         &'a self,
         def: &ResolvedDefinition<'a>,
         item_name: &'a str,
-        raw_parent: &str,
-        local_trait: &str,
-        global_trait: &str,
-        std_cands: &[String],
+        traits: &[String],
         seen_locs: &mut HashSet<(String, u32, u32)>,
         out_refs: &mut Vec<WorkspaceReference<'a>>,
     ) {
@@ -118,14 +114,8 @@ impl WorkspaceIndex {
             let Some(prefix) = tp.strip_suffix(item_name).and_then(|p| p.strip_suffix("::")) else {
                 continue;
             };
-            let matches_tr = if let Some(impl_tr) = super::qualified_path::extract_impl_trait(tp) {
-                reader_path_matches_trait(reader, impl_tr, raw_parent, local_trait, global_trait, std_cands)
-            } else if !prefix.starts_with('<') && !prefix.contains("<impl ") {
-                reader_path_matches_trait(reader, prefix, raw_parent, local_trait, global_trait, std_cands)
-            } else {
-                false
-            };
-            if matches_tr {
+            let named_trait = super::qualified_path::extract_impl_trait(tp).or((!prefix.starts_with('<') && !prefix.contains("<impl ")).then_some(prefix));
+            if named_trait.is_some_and(|tr| is_one_of(reader, strip_generics(tr), traits)) {
                 let span = r.span();
                 let file = reader.get_file(span.file_id());
                 if seen_locs.insert((file.to_string(), span.start_line(), span.start_col())) {
@@ -161,7 +151,7 @@ impl WorkspaceIndex {
     ) {
         let trait_short = local_trait.rsplit("::").next().unwrap_or(local_trait);
         let mut all_cands: Vec<String> = std_cands.to_vec();
-        let trait_def_file = self.find_definition_by_path(global_trait).or_else(|| self.find_definition_by_path(local_trait)).map(|d| d.file);
+        let trait_def_file = self.find_definition_by_path(global_trait).map(|d| d.file);
         for f in [Some(def.file), trait_def_file].into_iter().flatten() {
             if let Some(def_content) = self.read_source_file(f) {
                 for ln in def_content.lines() {
@@ -217,35 +207,25 @@ impl WorkspaceIndex {
             if !scanned_files.insert(file) {
                 continue;
             }
-            let r_crate = reader.crate_name();
+            let target = reader.recorded(global_trait);
             let other_traits: Vec<&str> = reader
                 .definitions()
                 .iter()
                 .filter(|d| DefKind::from(d.kind) == DefKind::Trait && reader.get_str(d.name_offset()) == trait_short)
                 .map(|d| reader.get_str(d.path_offset()))
-                .filter(|&dp| {
-                    let dp_local = dp.strip_prefix(&format!("{r_crate}::")).unwrap_or(dp);
-                    dp_local != local_trait && dp != global_trait && dp != raw_parent
-                })
+                .filter(|&dp| dp != target)
                 .collect();
             if !other_traits.is_empty() {
                 let file_refs = reader.references_in_file(fid);
+                let uses = |tr: &str| {
+                    file_refs.iter().any(|r| {
+                        let rest = reader.get_str(r.target_path_offset()).strip_prefix(tr);
+                        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+                    })
+                };
                 let uses_other = reader.definitions().iter().any(|d| d.span().file_id() == fid && other_traits.contains(&reader.get_str(d.path_offset())))
-                    || file_refs.iter().any(|r| {
-                        let tp = reader.get_str(r.target_path_offset());
-                        let tp_local = tp.strip_prefix(&format!("{r_crate}::")).unwrap_or(tp);
-                        other_traits.iter().any(|&ot| {
-                            let ot_local = ot.strip_prefix(&format!("{r_crate}::")).unwrap_or(ot);
-                            tp_local == ot_local || tp_local.starts_with(&format!("{ot_local}::"))
-                        })
-                    });
-                let uses_target = file == def.file
-                    || file_refs.iter().any(|r| {
-                        let tp = reader.get_str(r.target_path_offset());
-                        let tp_local = tp.strip_prefix(&format!("{r_crate}::")).unwrap_or(tp);
-                        tp_local == local_trait || tp == global_trait || tp_local.starts_with(&format!("{local_trait}::"))
-                    });
-                if uses_other && !uses_target {
+                    || other_traits.iter().any(|ot| uses(ot));
+                if uses_other && file != def.file && !uses(&target) {
                     continue;
                 }
             }
@@ -301,11 +281,9 @@ impl WorkspaceIndex {
                             matches_target = rdef.kind == DefKind::AssocTy
                                 && rdef.name == item_name
                                 && (rdef.path == def.path
-                                    || rdef.path == format!("{local_trait}::{item_name}")
-                                    || rdef.path == format!("{global_trait}::{item_name}")
-                                    || rdef.path.ends_with(&format!("::{local_trait}::{item_name}"))
+                                    || self.complete_path(rdef.reader_idx, rdef.path) == format!("{global_trait}::{item_name}")
                                     || super::qualified_path::extract_impl_trait(rdef.path)
-                                        .is_some_and(|tr| path_matches_trait(tr, raw_parent, local_trait, global_trait, std_cands)));
+                                        .is_some_and(|tr| path_matches_trait(&self.complete_path(rdef.reader_idx, tr), raw_parent, local_trait, global_trait, std_cands)));
                         }
                     }
                     if matches_target && seen_locs.insert((file.to_string(), line_1based, col_1based)) {

@@ -9,15 +9,18 @@
  */
 
 //! Hover on code the index has not compiled yet (a line just typed or pasted, before the reindex): the name under
-//! the cursor is resolved the way completion resolves it — a method through its receiver's inferred type, a path
-//! from a crate root through the index, a bare name through the one item of that name in the file's crate — and
-//! shown as the index's hover for that definition.
+//! the cursor is resolved over the text as it is now, a method through its receiver's inferred type, and shown as the
+//! index's hover for that definition. A name that has no answer there is looked up in the index by its spelling: a path
+//! from a crate root, a bare name when the file's crate has one item so named.
 
 use super::hover::{format_hover_full, HoverCursor};
+use super::hover_binding::binding_hover;
+use super::inlay::binding_type_complete;
+use crate::lsp::navigation::unsaved_name::UnsavedName;
 use crate::lsp::protocol::PositionConverter;
-use crate::overlay::{DocumentOverlay, OverlayManager};
+use crate::overlay::{DocumentOverlay, OverlayDefinition, OverlayManager};
 use ridx_format::{DefKind, ResolvedDefinition, WorkspaceHover, WorkspaceIndex};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
@@ -52,12 +55,43 @@ pub(super) fn hover_unindexed(
     }
     let name: String = text[s..e].iter().collect();
     let def = if s > 0 && text[s - 1] == '.' && (s < 2 || text[s - 2] != '.') {
-        method_def(ws, file, overlay.filter(|_| edited)?, line, e as u32 + 1, &name, overlay_mgr)
+        method_def(ws, file, overlay.filter(|_| edited)?, line, e as u32 + 1, &name, overlay_mgr)?
     } else {
-        path_def(ws, file, &text[..s], &name, edited)
-    }?;
+        match UnsavedName::at(ws, overlay_mgr, conv, file, line, s as u32 + 1) {
+            Some(UnsavedName { def: Some(def), .. }) => def,
+            Some(UnsavedName { place: Some(at), .. }) => return new_declaration_hover(ws, overlay_mgr, at.file.to_str()?, at.line, at.col),
+            _ => path_def(ws, file, &text[..s], &name, edited).filter(|d| !text[e..].starts_with(&[':', ':']) || ridx_format::is_type_or_module(d.kind))?,
+        }
+    };
     let hover = WorkspaceHover { definition: Some(def), inferred_type: None };
     Some(format_hover_full(&hover, Some(ws), Some(overlay_mgr), Some(conv), Some(file), HoverCursor::default()))
+}
+
+/// The hover of what only the open buffer of `file` has: an item's declaration as it is written there, a binding with the
+/// type inferred for it.
+pub(super) fn declaration_hover(ws: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, file: &str, def: &OverlayDefinition) -> Value {
+    if let Some(typed) = ws.filter(|_| def.kind == DefKind::Local).and_then(|ws| new_binding_hover(ws, overlay_mgr, file, def)) {
+        return typed;
+    }
+    let declaration = def.signature.clone().unwrap_or_else(|| format!("{} {}", def.kind.as_str(), def.name));
+    json!({ "contents": { "kind": "markdown", "value": format!("```rust\n{declaration}\n```") } })
+}
+
+/// The hover of the binding `def` of an open buffer: `let engine: Engine`.
+fn new_binding_hover(ws: &WorkspaceIndex, overlay_mgr: &OverlayManager, file: &str, def: &OverlayDefinition) -> Option<Value> {
+    let ty = binding_type_complete(ws, overlay_mgr, file, def.start_line, def.start_col).filter(|ty| !ty.contains("{unknown}"))?;
+    binding_hover(&overlay_mgr.get(file)?.text, def.start_line.checked_sub(1)?, def.start_col, &ty, &|_, _| None)
+}
+
+/// The hover of what the open buffer of `file` declares at 1-based `line`/`col`: an item, a binding, or by its line what
+/// the buffer keeps no record of (an enum variant).
+fn new_declaration_hover(ws: &WorkspaceIndex, overlay_mgr: &OverlayManager, file: &str, line: u32, col: u32) -> Option<Value> {
+    if let Some(def) = overlay_mgr.find_definition_at(file, line, col) {
+        return Some(declaration_hover(Some(ws), overlay_mgr, file, &def));
+    }
+    let text = overlay_mgr.get(file)?.text.lines().nth(line.checked_sub(1)? as usize)?;
+    let declaration = text.trim().trim_end_matches(['{', ',', ';']).trim_end();
+    Some(json!({ "contents": { "kind": "markdown", "value": format!("```rust\n{declaration}\n```") } }))
 }
 
 /// The method `name` of the receiver before the `.`, from the receiver's inferred type.
@@ -112,12 +146,12 @@ fn path_def<'a>(ws: &'a WorkspaceIndex, file: &str, before: &[char], name: &str,
         let only = found.next()?;
         return found.next().is_none().then(|| ws.find_definition_by_path(only.path)).flatten();
     }
-    let path = format!("{}::{name}", segs.join("::"));
-    match segs[0].as_str() {
-        "std" | "core" | "alloc" => ws.find_definition_by_path(&path),
-        "crate" => ws.find_definition_by_path(path.trim_start_matches("crate::")),
-        // A dependency's path, as `use order_book_rs::ExchangeName` writes it.
-        first if ws.readers().iter().any(|r| r.crate_name() == first) => ws.find_definition_by_path(&path),
-        _ => None,
+    // A path from a crate, as a `use` writes it, or from a module of the file that has the name of one.
+    let first = segs[0].as_str();
+    let is_crate = matches!(first, "std" | "core" | "alloc" | "crate") || ws.readers().iter().any(|r| r.crate_name() == first);
+    if is_crate {
+        ws.resolve_qualifier(file, &format!("{}::{name}", segs.join("::")))
+    } else {
+        None
     }
 }

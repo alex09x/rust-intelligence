@@ -56,6 +56,13 @@ impl LineMap {
         Self::project(baseline_line, self.prefix, self.suffix, self.baseline_len, self.live_len, &self.mid_to_live)
     }
 
+    /// Live line of a baseline line; of one the edit changed, the line that is as far below the nearest unchanged one
+    /// above it.
+    pub fn near_live(&self, baseline_line: u32) -> u32 {
+        let known = (1..=baseline_line).rev().find_map(|line| Some((line, self.to_live(line)?)));
+        known.map_or(baseline_line, |(line, live)| live + (baseline_line - line))
+    }
+
     /// Baseline line (1-based) of a live line, `None` when the line is new or changed.
     pub fn to_baseline(&self, live_line: u32) -> Option<u32> {
         Self::project(live_line, self.prefix, self.suffix, self.live_len, self.baseline_len, &self.mid_to_baseline)

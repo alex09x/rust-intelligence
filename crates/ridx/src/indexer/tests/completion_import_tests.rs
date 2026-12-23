@@ -71,7 +71,7 @@ pub mod unrelated { pub enum Shade { Incorrect } }
 }
 
 /// `(label, import)` of each item: the `use` its additional edit writes, if any.
-fn offered(items: &[Value]) -> Vec<(String, Option<String>)> {
+pub(super) fn offered(items: &[Value]) -> Vec<(String, Option<String>)> {
     items
         .iter()
         .map(|i| {
@@ -165,6 +165,66 @@ fn test_name_completion_imports_only_what_a_use_reaches() {
     assert!(items.iter().all(|(l, u)| l != "tool_only" || u.is_none()), "from main.rs: {items:?}");
     let items = in_file(&lib, app, "tool_on");
     assert!(items.iter().all(|(l, u)| l != "tool_only" || u.is_none()), "from the library: {items:?}");
+}
+
+/// A file names the crates it links, its tests those of `[dev-dependencies]` too. An import from any other crate of the
+/// index does not compile.
+#[test]
+fn imports_come_from_the_crates_a_file_links() {
+    let _lock = lock_indexer_test();
+    let Some(driver) = find_driver_binary() else { return };
+    let dir = new_test_dir("ridx_completion_linked");
+    let (ws, cas) = (dir.0.join("ws"), dir.0.join("cas"));
+    write(&ws, "Cargo.toml", "[workspace]\nmembers = [\"gadgets\", \"user\", \"bare\", \"tested\", \"renamed\"]\nresolver = \"2\"\n");
+    let on_gadgets = "gadgets = { path = \"../gadgets\" }\n";
+    let crates = [
+        // The path of the item for others comes from a glob, and `__private` is there for the macros of the crate.
+        (
+            "gadgets",
+            String::new(),
+            "mod inner {\n    pub mod shapes {\n        pub struct Gadget;\n        pub struct Gear;\n    }\n}\npub use inner::shapes::*;\npub mod parts {\n    pub use crate::inner::shapes::*;\n}\n/// At the root it hides that of the globs.\npub struct Gear;\npub mod __private {\n    pub struct GadgetForMacros;\n}\n",
+        ),
+        ("user", format!("[dependencies]\n{on_gadgets}"), "pub fn make() -> gadgets::Gadget {\n    gadgets::Gadget\n}\n"),
+        ("bare", String::new(), "pub fn nothing() {}\n"),
+        (
+            "tested",
+            format!("[dev-dependencies]\n{on_gadgets}"),
+            "pub fn plain() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn runs() {\n        let _ = gadgets::Gadget;\n    }\n}\n",
+        ),
+        ("renamed", "[dependencies]\ngadgets1 = { package = \"gadgets\", path = \"../gadgets\" }\n".to_string(), "pub fn make() -> gadgets1::Gadget {\n    gadgets1::Gadget\n}\n"),
+    ];
+    for (name, dependencies, text) in &crates {
+        write(&ws, &format!("{name}/Cargo.toml"), &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n{dependencies}"));
+        write(&ws, &format!("{name}/src/lib.rs"), text);
+    }
+    // A binary without std beside a library that has it.
+    let part = "pub fn go() {\n    user::make();\n}\n";
+    write(&ws, "user/src/main.rs", "#![no_std]\nmod part;\nfn main() {\n    part::go();\n}\n");
+    write(&ws, "user/src/part.rs", part);
+    try_run_indexing(index_opts(&ws, &cas, &driver)).expect("index");
+    let mut server = Server::start(&ws);
+    let mut typed_in = |file: &str, text: &str, name: &str| {
+        let text = format!("{text}fn typed() {{ let _ = {name}");
+        let uri = server.open_with(&ws.join(file), &text);
+        offered(&server.completion(&uri, text.lines().count() as u32 - 1, text.lines().last().unwrap().len() as u32))
+    };
+    let hash_map = ("HashMap".to_string(), Some("use std::collections::HashMap;".to_string()));
+    assert!(typed_in("user/src/lib.rs", crates[1].2, "HashMa").contains(&hash_map));
+    assert_eq!(typed_in("user/src/part.rs", part, "HashMa"), []);
+    let mut typed = |krate: usize, name: &str| typed_in(&format!("{}/src/lib.rs", crates[krate].0), crates[krate].2, name);
+    let import = vec![("Gadget".to_string(), Some("use gadgets::Gadget;".to_string()))];
+    assert_eq!(typed(1, "Gadge"), import);
+    assert_eq!(typed(2, "Gadge"), []);
+    assert_eq!(typed(3, "Gadge"), import);
+    // By the name the package has for the crate.
+    assert_eq!(typed(4, "Gadge"), [("Gadget".to_string(), Some("use gadgets1::Gadget;".to_string()))]);
+    let mut gears = typed(4, "Gea");
+    gears.sort();
+    assert_eq!(gears, ["use gadgets1::Gear;", "use gadgets1::parts::Gear;"].map(|import| ("Gear".to_string(), Some(import.to_string()))));
+
+    // The prelude of each edition exports `Vec`, which is one name to complete.
+    let vec = typed(1, "Ve");
+    assert_eq!(vec.iter().filter(|(label, import)| label == "Vec" && import.is_none()).count(), 1, "{vec:?}");
 }
 
 /// Completion right after `self.` (`self.|total += amount;`) offers the fields and methods, in an indexed file opened

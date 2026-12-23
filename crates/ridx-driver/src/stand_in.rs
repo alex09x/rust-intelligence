@@ -27,7 +27,7 @@ use ridx_format::STAND_IN_PREFIX as PREFIX;
 
 /// Compiles a stand-in for the dependency `args` failed to build; `None` when it is not a dependency library
 /// or the stand-in did not compile either (the original failure stands).
-pub(crate) fn compile(args: &[String], manifest_dir: Option<&Path>) -> Option<Result<(), ()>> {
+pub(crate) fn compile(args: &[String], manifest_dir: Option<&Path>, keep: Option<&super::keep::Keep>) -> Option<Result<(), ()>> {
     let plan = plan(args, manifest_dir, std::env::var_os("CARGO_PRIMARY_PACKAGE").is_some())?;
     fs::create_dir_all(plan.source.parent()?).ok()?;
     let note = format!("// ridx: stand-in for `{}`, which did not compile; its dependents are indexed without it.\n", plan.crate_name);
@@ -40,6 +40,9 @@ pub(crate) fn compile(args: &[String], manifest_dir: Option<&Path>) -> Option<Re
     if super::run_with_callbacks(&plan.args, &mut super::NoopCallbacks).is_err() {
         let _ = fs::remove_file(&plan.source);
         return None;
+    }
+    if let Some(keep) = keep {
+        keep.stand_in(&plan.source);
     }
     eprintln!("warning: ridx: `{}` did not compile; its dependents are indexed against an empty stand-in", plan.crate_name);
     Some(Ok(()))
@@ -82,17 +85,17 @@ pub(crate) fn plan(args: &[String], manifest_dir: Option<&Path>, primary_package
 }
 
 /// The value of a flag given as `--flag value` or `--flag=value`.
-fn value_of<'a>(args: &'a [String], flag: &'a str) -> Option<&'a str> {
+pub(crate) fn value_of<'a>(args: &'a [String], flag: &'a str) -> Option<&'a str> {
     values_of(args, flag).next()
 }
 
-fn values_of<'a>(args: &'a [String], flag: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+pub(crate) fn values_of<'a>(args: &'a [String], flag: &'a str) -> impl Iterator<Item = &'a str> + 'a {
     let prefix = format!("{flag}=");
     args.iter().enumerate().filter_map(move |(i, a)| if a == flag { args.get(i + 1).map(String::as_str) } else { a.strip_prefix(prefix.as_str()) })
 }
 
 /// The values of `-C`, in each of its spellings.
-fn codegen_values(args: &[String]) -> impl Iterator<Item = &str> {
+pub(crate) fn codegen_values(args: &[String]) -> impl Iterator<Item = &str> {
     args.iter().enumerate().filter_map(move |(i, a)| match a.as_str() {
         "-C" | "--codegen" => args.get(i + 1).map(String::as_str),
         _ => a.strip_prefix("-C").or_else(|| a.strip_prefix("--codegen=")),

@@ -320,10 +320,9 @@ fn reindex_off() -> bool {
     std::env::var("RIDX_REINDEX_ON_SAVE").is_ok_and(|v| v == "0")
 }
 
-/// Whether `path` lies in sources the toolchain or Cargo's caches hold, not the user's.
+/// Whether `path` lies in sources the toolchain or the caches of Cargo and Mitts hold, not the user's.
 pub fn is_cached_source(path: &Path) -> bool {
-    let s = path.to_string_lossy().replace('\\', "/");
-    [".cargo/registry/", ".cargo/git/", ".rustup/toolchains/"].iter().any(|c| s.contains(c))
+    path.to_string_lossy().replace('\\', "/").contains(".rustup/toolchains/") || ridx_format::in_source_cache(path)
 }
 
 /// This server's own executable when it is `ridx` (a test binary runs no indexing).

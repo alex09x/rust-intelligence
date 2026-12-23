@@ -13,7 +13,8 @@
 //! `Cargo.toml`, 47 of tokio's 160 packages were checked again and the reindex took 45-60 s on a large workspace).
 
 use super::*;
-use crate::indexer::feature_graph::{seed_unaffected_and_prune_invalidated, ResolvedFeatureGraph, ResolvedPackageNode};
+use crate::indexer::feature_graph::{ResolvedFeatureGraph, ResolvedPackageNode};
+use crate::indexer::seeding::seed_unaffected_and_prune_invalidated;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -181,6 +182,27 @@ fn test_a_package_checked_again_prunes_only_its_own_fingerprints() {
     assert!(build.join("regex/0123456789abcdef/out").exists());
     assert!(build.join("regex-syntax/0123456789abcdef/fingerprint").exists());
     assert!(fp.join("regex-syntax-fedcba9876543210").exists(), "another package whose name starts the same keeps its fingerprint");
+}
+
+/// Cargo names the units otherwise than Mitts. A crate taken over from an index of Mitts was in the index twice.
+#[test]
+fn test_a_package_mitts_indexed_is_checked_again() {
+    let _lock = lock_indexer_test();
+    let w = ws("ridx_seed_of_mitts", &[("of-mitts", "1.0.0"), ("of-cargo", "1.0.0")]);
+    let record = w.prev.join(".deps/of-mitts.json");
+    let mut of_mitts: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    of_mitts["run"] = "1-2".into();
+    fs::write(&record, of_mitts.to_string()).unwrap();
+    let g = graph(["of-mitts", "of-cargo"].map(|pkg| node(pkg, "1.0.0", &src(&w, pkg, "1.0.0"), &[])).to_vec());
+    let fp = w.cargo_tgt.join("debug/.fingerprint/of-mitts-0123456789abcdef");
+    // For another variant, and for the one Mitts made.
+    for variant in [&w.cur, &w.prev] {
+        fs::create_dir_all(&fp).unwrap();
+        let s = seed_unaffected_and_prune_invalidated(&g, &w.base_out, variant, Some(&w.prev), &w.cargo_tgt, "dev", None);
+        assert!(s.invalidated_pkg_ids.iter().eq(["of-mitts"]) && s.seeded_pkg_ids.iter().eq(["of-cargo"]), "{s:?}");
+        assert!(!fp.exists() && !variant.join(".deps/of-mitts.json").exists());
+    }
+    assert!(w.prev.join(crate::indexer::last_good::STALE_DIR).join(".deps/of-mitts.json").is_file(), "a package that does not build now keeps its index");
 }
 
 #[test]

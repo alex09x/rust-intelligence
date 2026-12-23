@@ -14,7 +14,8 @@
 //! shard the old driver kept through the last edit stayed, with go to definition pointing at the old lines.
 
 use super::*;
-use crate::indexer::feature_graph::{seed_unaffected_and_prune_invalidated, ResolvedFeatureGraph, ResolvedPackageNode};
+use crate::indexer::feature_graph::{ResolvedFeatureGraph, ResolvedPackageNode};
+use crate::indexer::seeding::seed_unaffected_and_prune_invalidated;
 use std::collections::{BTreeMap, BTreeSet};
 
 const TGT: &str = "x86_64-unknown-linux-gnu";

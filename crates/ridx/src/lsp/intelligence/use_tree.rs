@@ -14,7 +14,8 @@
 
 use crate::lsp::editing::action_parse::mask_comments_and_strings;
 
-/// One path a use tree imports: the name it is known by (`None` for a glob or `as _`), and its full path.
+/// One path a use tree imports: the name it is known by (`None` for a glob or `as _`), and its full path. A path written
+/// from `::` on keeps it: `::config::load` starts at the crate `config`, whatever else has this name in the file.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Leaf {
     pub(crate) path: String,
@@ -49,7 +50,10 @@ fn tokens(tree: &str) -> Vec<String> {
 fn parse(t: &[String], i: &mut usize, prefix: &[String], out: &mut Vec<Leaf>) {
     let mut segs = prefix.to_vec();
     if t.get(*i).is_some_and(|x| x == "::") {
-        *i += 1; // `::std::…`
+        *i += 1;
+        if segs.is_empty() {
+            segs.push(String::new()); // `::std::…`
+        }
     }
     while let Some(tok) = t.get(*i) {
         match tok.as_str() {
@@ -111,7 +115,12 @@ pub(crate) fn use_leaves(tree: &str) -> Vec<Leaf> {
 /// The byte range of the module level at `cursor` in `doc`: the body of the innermost inline module around it, else
 /// the whole file.
 pub(crate) fn level_at(doc: &str, cursor: usize) -> (usize, usize) {
-    super::completion_import::inline_mod_ranges(doc).into_iter().filter(|&(s, e)| s < cursor && cursor <= e).min_by_key(|&(s, e)| e - s).map_or((0, doc.len()), |(s, e)| (s + 1, e))
+    level_in(&super::completion_import::inline_mod_ranges(doc), doc.len(), cursor)
+}
+
+/// [`level_at`] for a text of `len` bytes with the inline modules `modules`.
+pub(crate) fn level_in(modules: &[(usize, usize)], len: usize, cursor: usize) -> (usize, usize) {
+    modules.iter().filter(|&&(s, e)| s < cursor && cursor <= e).min_by_key(|&&(s, e)| e - s).map_or((0, len), |&(s, e)| (s + 1, e))
 }
 
 /// The `use` declarations of the level `doc[start..end]`, in order: the byte where each ends (after its `;`) and its
@@ -124,16 +133,44 @@ pub(crate) fn level_uses(doc: &str, (start, end): (usize, usize)) -> Vec<(usize,
         match b[p] {
             b'{' => depth += 1,
             b'}' => depth -= 1,
-            b'u' if depth == 0
-                && masked[p..].starts_with("use")
-                && (p == 0 || !(b[p - 1].is_ascii_alphanumeric() || b[p - 1] == b'_'))
-                && b.get(p + 3).is_some_and(u8::is_ascii_whitespace) =>
-            {
+            b'u' if depth == 0 && starts_a_use(b, p) => {
                 let Some(semi) = masked[p..end].find(';') else { break };
                 // The masked text: a comment inside a multi-line `use { … }` names nothing.
                 out.push((p + semi + 1, masked[p + 3..p + semi].to_string()));
                 p += semi + 1;
                 continue;
+            }
+            _ => {}
+        }
+        p += 1;
+    }
+    out
+}
+
+/// Whether the keyword `use` starts at byte `p` of the masked text `b`.
+fn starts_a_use(b: &[u8], p: usize) -> bool {
+    b[p..].starts_with(b"use") && (p == 0 || !(b[p - 1].is_ascii_alphanumeric() || b[p - 1] == b'_')) && b.get(p + 3).is_some_and(u8::is_ascii_whitespace)
+}
+
+/// The paths by which a `use` inside braces (a function's body, an inline module) brings in `name`, each with the bytes
+/// of these braces: from there to their end the name alone means that. `masked` has no comments and strings.
+pub(crate) fn imports_in_braces(masked: &str, name: &str) -> Vec<(String, std::ops::Range<usize>)> {
+    let b = masked.as_bytes();
+    let (mut out, mut open, mut p) = (Vec::new(), Vec::<(usize, Vec<String>)>::new(), 0);
+    while p < b.len() {
+        match b[p] {
+            b'{' => open.push((p, Vec::new())),
+            b'}' => {
+                if let Some((start, paths)) = open.pop() {
+                    out.extend(paths.into_iter().map(|path| (path, start..p)));
+                }
+            }
+            b'u' if starts_a_use(b, p) => {
+                let Some(semi) = masked[p..].find(';') else { break };
+                if let Some((_, paths)) = open.last_mut() {
+                    paths.extend(use_leaves(&masked[p + 3..p + semi]).into_iter().filter(|leaf| leaf.name.as_deref() == Some(name)).map(|leaf| leaf.path));
+                }
+                p += semi;
             }
             _ => {}
         }
@@ -173,7 +210,11 @@ mod tests {
         assert_eq!(names(" a::Trait as _"), [None]);
         let glob = use_leaves(" super::*");
         assert_eq!(glob, [Leaf { path: "super".into(), name: None, glob: true }]);
-        assert_eq!(names(" ::std::fmt::Write"), [Some("Write".into())]);
+        let paths = |tree: &str| use_leaves(tree).into_iter().map(|l| (l.path, l.name.unwrap_or_default())).collect::<Vec<_>>();
+        let pair = |path: &str, name: &str| (path.to_string(), name.to_string());
+        assert_eq!(paths(" ::std::fmt::Write"), [pair("::std::fmt::Write", "Write")]);
+        assert_eq!(paths(" ::{config::{self, load as read}, std::fs}"), [pair("::config", "config"), pair("::config::load", "read"), pair("::std::fs", "fs")]);
+        assert_eq!(paths(" {::config::load, config::Kind}"), [pair("::config::load", "load"), pair("config::Kind", "Kind")]);
     }
 
     #[test]
@@ -189,6 +230,10 @@ mod tests {
         assert!(level_imports(doc, tests, "Flat"));
         assert!(level_globs_super(doc, tests));
         assert!(!level_imports(doc, tests, "Unix"));
+        let in_braces = |name: &str| imports_in_braces(&mask_comments_and_strings(doc), name).into_iter().map(|(path, at)| (path, doc[at].to_string())).collect::<Vec<_>>();
+        assert_eq!(in_braces("InFn"), [("a::InFn".to_string(), "{ use a::InFn; ".to_string())]);
+        assert!(in_braces("Flat")[0].1.starts_with("{\n    use super::*;"));
+        assert_eq!((in_braces("Unix"), in_braces("Commented")), (vec![], vec![]), "the file's own level has no braces");
         let commented = "use a::{\n    B,\n    // Foo was here\n    C,\n};\n";
         assert!(level_imports(commented, (0, commented.len()), "C"));
         assert!(!level_imports(commented, (0, commented.len()), "Foo"), "a comment in a use tree names nothing");

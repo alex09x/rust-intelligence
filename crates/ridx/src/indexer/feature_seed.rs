@@ -11,13 +11,11 @@
 //! Sidecar invariance checks and selective Cargo `.fingerprint` pruning for feature switches.
 
 use super::feature_graph::{ResolvedFeatureGraph, ResolvedPackageNode};
+use super::last_good::{pick_sidecars, set_aside};
 use super::replace_file::Staged;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-
-/// The subdirectory of a variant holding, during a run, the shards of the crates that run rebuilds.
-pub(crate) const STALE_DIR: &str = ".stale";
 
 /// Hashes (normalized, raw) of the source files read while seeding, so that a file tracked by many sidecars is read
 /// once a run: every example of a package like Bevy's root has its own sidecar, 1,391 of them tracking 741,678 files.
@@ -189,27 +187,10 @@ pub(super) fn prune_invalidated_artifacts(
     }
 
     if variant_out_dir.join("variant_manifest.json").is_file() {
-        // The invalidated sidecars move aside to `STALE_DIR`, not away: a crate that then fails to build takes them
-        // back (`settle_after_check`) instead of dropping out of the index. Their shards stay in place until a rebuilt
-        // unit supersedes them, so the manifest a running server reads keeps naming files that exist.
-        let stale = variant_out_dir.join(STALE_DIR);
-        let _ = fs::create_dir_all(stale.join(".deps"));
-        let ddir = variant_out_dir.join(".deps");
-        if let Ok(entries) = fs::read_dir(&ddir) {
-            for entry in entries.flatten() {
-                let sp = entry.path();
-                if sp.extension().and_then(|s| s.to_str()) != Some("json") {
-                    continue;
-                }
-                let Ok(bytes) = fs::read(&sp) else { continue };
-                let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else { continue };
-                let Some(sr) = val.get("source_root").and_then(|v| v.as_str()) else { continue };
-                let canon_sr = Path::new(sr).canonicalize().unwrap_or_else(|_| PathBuf::from(sr));
-                if inv_roots.contains(&canon_sr) && fs::rename(&sp, stale.join(".deps").join(entry.file_name())).is_err() {
-                    let _ = fs::remove_file(&sp);
-                }
-            }
-        }
+        let invalidated = pick_sidecars(variant_out_dir, |val| {
+            val["source_root"].as_str().is_some_and(|root| inv_roots.contains(&Path::new(root).canonicalize().unwrap_or_else(|_| PathBuf::from(root))))
+        });
+        set_aside(variant_out_dir, &invalidated);
     }
 
     let cargo_prof = if profile_name == "release" { "release" } else { "debug" };
@@ -299,7 +280,7 @@ pub(super) fn is_fingerprint_of(entry: &str, prefix: &str) -> bool {
 /// One line in the index log: how many packages a new variant took from earlier ones and how many Cargo checks again,
 /// with the reasons of the first few; `RIDX_SEED_LOG=1` lists every one. A run that checks everything again shows why
 /// (prod-code #2101: every dependency checked again on each reindex).
-pub(super) fn report_seeding(s: &super::feature_graph::SeedSummary) {
+pub(super) fn report_seeding(s: &super::seeding::SeedSummary) {
     if s.seeded_pkg_ids.is_empty() && s.invalidated_pkg_ids.is_empty() {
         return;
     }

@@ -22,6 +22,7 @@ mod impls;
 mod import_groups;
 mod lang_items;
 mod macro_defs;
+mod names_like_the_crate;
 mod notes;
 mod self_variant_paths;
 mod supertrait_and_impl_links;
@@ -274,18 +275,6 @@ pub fn compute<T: Greeter>(p: &Point, g: &T) -> i32 {
     let _ = run_driver_with_env(args, DriverEnv::for_test(&out_dir));
 
     let _ = fs::remove_dir_all(&temp_dir);
-}
-
-#[test]
-fn test_is_immutable_package() {
-    assert!(is_immutable_package_with_home(Path::new("/home/user/.cargo/registry/src/github.com-1ecc6299db9ec823/foo-0.1.0"), None));
-    assert!(is_immutable_package_with_home(Path::new("/home/user/.cargo/git/checkouts/bar-12345/abc"), None));
-    assert!(!is_immutable_package_with_home(Path::new("/home/user/project/my_crate"), None));
-
-    let custom_cargo = Path::new("/custom/cargo");
-    assert!(is_immutable_package_with_home(Path::new("/custom/cargo/registry/foo"), Some(custom_cargo)));
-    assert!(is_immutable_package_with_home(Path::new("/custom/cargo/git/foo"), Some(custom_cargo)));
-    assert!(!is_immutable_package_with_home(Path::new("/custom/cargo/other/foo"), Some(custom_cargo)));
 }
 
 #[test]

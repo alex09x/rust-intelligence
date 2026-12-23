@@ -174,7 +174,7 @@ pub(super) fn resolve_qualified_path_fallback(
             let kind = DefKind::from(r.kind);
             if matches!(kind, Struct | StructCtor | Enum | Union | Trait | TyAlias) {
                 let mut locs = Vec::new();
-                resolve_path_with_alias_expansion(ws, file_readers, file, target_path, true, 0, &mut locs, conv);
+                resolve_path_with_alias_expansion(ws, file_readers, file, &c.reader.complete(target_path), true, 0, &mut locs, conv);
                 collect_following_generic_args(ws, file_readers, ctx, (file, (line, span.end_col().saturating_sub(1)), line_str), &mut locs, conv);
                 if let Some(loc) = finalize_locations(locs) {
                     return Some(loc);
@@ -185,7 +185,7 @@ pub(super) fn resolve_qualified_path_fallback(
                     let mut comps = Vec::new();
                     collect_type_components(parent_path, &mut comps);
                     for comp in comps {
-                        resolve_path_with_alias_expansion(ws, file_readers, file, &comp, true, 0, &mut locs, conv);
+                        resolve_path_with_alias_expansion(ws, file_readers, file, &c.reader.complete(&comp), true, 0, &mut locs, conv);
                     }
                     if kind == AssocTy && qual_path.starts_with("Self::") {
                         resolve_self_into_locs(ws, file_readers, ctx, file, line, true, &mut locs, conv);
@@ -237,7 +237,7 @@ fn resolve_typaram_assoc_projection(
                 let after = &ty_str[start + needle_prefix.len()..];
                 if let Some(end) = after.find(&needle_suffix) {
                     let trait_path = &after[..end];
-                    resolve_path_with_alias_expansion(ws, file_readers, file, trait_path, true, 0, &mut locs, conv);
+                    resolve_path_with_alias_expansion(ws, file_readers, file, &c.reader.complete(trait_path), true, 0, &mut locs, conv);
                 }
             }
         }

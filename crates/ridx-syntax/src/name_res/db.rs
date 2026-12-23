@@ -101,6 +101,22 @@ impl GlobalDefId {
     pub const fn is_overlay(self) -> bool {
         self.krate.0 == CrateId::LOCAL_OVERLAY.0 && self.index != u32::MAX
     }
+
+    /// The number of a module that only the text of its crate has: the index has none for it.
+    #[inline]
+    pub const fn of_new_module(module: ModuleId) -> Self {
+        Self::new(CrateId::LOCAL_OVERLAY, 0xC000_0000 | module.0)
+    }
+
+    /// The module [`Self::of_new_module`] numbered.
+    #[inline]
+    pub const fn new_module(self) -> Option<ModuleId> {
+        if self.is_overlay() && self.index >> 28 == 0xC {
+            Some(ModuleId(self.index & 0x0FFF_FFFF))
+        } else {
+            None
+        }
+    }
 }
 
 impl Default for GlobalDefId {

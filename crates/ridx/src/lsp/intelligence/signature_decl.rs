@@ -20,6 +20,42 @@ pub(crate) fn opens_declaration(chars: &[char], name_start: usize) -> bool {
     header_declares(&item_header(&code, code.len()), false) || in_enum_variant_list(&code, code.len())
 }
 
+/// Whether a `{` after the name starting at `name_start` opens the body of an `if`, `while`, `match` or `for`, where no
+/// struct literal can stand: `if outcome == Outcome::Failed {`.
+pub(crate) fn opens_body(chars: &[char], name_start: usize) -> bool {
+    let code = blank_comments_and_literals(&chars[..name_start.min(chars.len())]);
+    let in_word = |c: char| c.is_alphanumeric() || c == '_';
+    let (mut depth, mut assigned, mut i) = (0usize, false, code.len());
+    while i > 0 {
+        i -= 1;
+        let before = if i > 0 { code[i - 1] } else { ' ' };
+        match code[i] {
+            ')' | ']' => depth += 1,
+            '(' | '[' if depth > 0 => depth -= 1,
+            _ if depth > 0 => {}
+            // The start of the expression: a statement, an argument, the arm of a `match`.
+            ';' | ',' | '{' | '}' | '(' | '[' => return false,
+            '>' if before == '=' => return false,
+            '=' if !matches!(before, '=' | '!' | '<' | '>') && code.get(i + 1) != Some(&'=') => assigned = true,
+            c if in_word(c) => {
+                let end = i + 1;
+                while i > 0 && in_word(code[i - 1]) {
+                    i -= 1;
+                }
+                let is_raw = i > 0 && code[i - 1] == '#';
+                match code[i..end].iter().collect::<String>().as_str() {
+                    "if" | "while" | "match" | "in" if !is_raw => return true,
+                    // A pattern: `if let User {`.
+                    "let" if !is_raw && !assigned => return false,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Whether the `r` at `i` starts a token, alone or after a `b`/`c` prefix (review of 29944322: `br"C:\"` was lexed as
 /// an ordinary string, whose `\"` did not close it).
 fn raw_prefix_starts_token(chars: &[char], i: usize) -> bool {
@@ -185,7 +221,37 @@ fn in_enum_variant_list(chars: &[char], name_start: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::opens_declaration;
+    use super::{opens_body, opens_declaration};
+
+    #[test]
+    fn a_body_is_told_from_a_struct_literal() {
+        let body = |before: &str| opens_body(&before.chars().collect::<Vec<_>>(), before.chars().count());
+        for b in [
+            "if outcome == Outcome::",
+            "fn t() { if a != b && c <= ",
+            "while x < limit::",
+            "match state.",
+            "for part in ",
+            "if let Some(x) = next() && x == ",
+            "match x { A => if y == ",
+            "if all(|x| { x; true }, [1, 2]) && y == ",
+        ] {
+            assert!(body(b), "a body: {b:?}");
+        }
+        for l in [
+            "let user = ",
+            "fn t() -> User { if a { b(); }\n    ",
+            "if let ",
+            "while let Some(",
+            "add(if a { 1 } else { 2 }, ",
+            "if users.contains(&",
+            "match x { A if y == B => ",
+            "// if it is set\n    return ",
+            "f(r#if, 1); r#match = ",
+        ] {
+            assert!(!body(l), "a literal or pattern: {l:?}");
+        }
+    }
 
     /// `before` is the text up to the name the delimiter follows.
     fn decl(before: &str) -> bool {

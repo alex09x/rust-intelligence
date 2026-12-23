@@ -98,6 +98,10 @@ impl<'a, 's> FileResolver<'a, 's> {
         if count == 0 {
             return None;
         }
+        // `config::` with no name typed after it yet: the path goes on from `config`, a module or a type.
+        if count < 16 && self.st.src[self.st.range(path_node).end..].trim_start().starts_with("::") {
+            count += 1;
+        }
         self.resolve_raw_path(path_node, leading_colon2, &stack_segs[..count], ctx)
     }
 

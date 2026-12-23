@@ -10,14 +10,14 @@
 
 //! Project declarative item expansions onto the invocation. Never run a proc
 //! macro or build script. Nested calls share the outer file's expansion budget.
-use super::surface::{conditional, Surface};
+use super::surface::{conditional, module_names, Surface};
 use crate::lsp::intelligence::use_tree;
 use ridx_format::WorkspaceIndex;
 use ridx_syntax::{
     name_res::{mbe_expand::map_span_range, MacroRulesDef},
     parse, NodeId, SyntaxKind as K, SyntaxTree,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
 type Rules = HashMap<(PathBuf, String), Option<String>>;
@@ -96,6 +96,8 @@ struct Scope<'b> {
     definitions: HashMap<String, Option<MacroRulesDef>>,
     changes: &'b Rules,
     imports: HashMap<String, Option<String>>,
+    /// The modules of the file: `config::name!` is not a macro of a crate `config` where one has this name.
+    modules: BTreeSet<String>,
     budget: usize,
     calls: usize,
     depth: u32,
@@ -122,6 +124,11 @@ impl Scope<'_> {
                 let qualified = match self.imports.get(name) {
                     Some(p) => p.as_deref()?,
                     None => name,
+                };
+                let qualified = match qualified.strip_prefix("::") {
+                    Some(from_a_crate) => from_a_crate,
+                    None if qualified.split("::").next().is_some_and(|first| self.modules.contains(first)) => return None,
+                    None => qualified,
                 };
                 let mut body = exported(ws, file, qualified)?;
                 if !self.changes.is_empty() {
@@ -204,7 +211,7 @@ fn read_with(t: &SyntaxTree<'_>, uses: bool, ws: &WorkspaceIndex, file: &str, ch
     if !t.src.contains('!') {
         return result;
     }
-    let mut scope = Scope { definitions: HashMap::new(), imports: HashMap::new(), changes, budget: 512 * 1024, calls: 128, depth: 0 };
+    let mut scope = Scope { definitions: HashMap::new(), imports: HashMap::new(), modules: module_names(t), changes, budget: 512 * 1024, calls: 128, depth: 0 };
     for node in t.children(t.root()).filter(|&n| t.kind(n) == K::Use && !conditional(t, n)) {
         let text = t.text(node);
         let Some((_, tree)) = text.split_once("use") else { continue };

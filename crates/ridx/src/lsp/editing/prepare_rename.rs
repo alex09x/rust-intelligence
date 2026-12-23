@@ -187,10 +187,11 @@ pub fn handle_prepare_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
                 };
                 super::rename_unindexed::check_unindexed_target_ambiguity(ws, &def).map_err(|r| LspError::request_failed(r.prepare_message()))?;
                 let target_name = def.name.rsplit("::").next().unwrap_or(def.name);
+                // The word under the cursor when it is the name: the line may have the same word earlier with another meaning.
                 let ident_col = cur_line
                     .and_then(|s| {
-                        find_declaration_ident_col(s, target_name, def.kind)
-                            .or_else(|| super::rename_special::extract_full_ident_around_col(s, col_1based).and_then(|(c, tok)| (tok == target_name).then_some(c)))
+                        let under_cursor = super::rename_special::extract_full_ident_around_col(s, col_1based);
+                        under_cursor.and_then(|(c, tok)| (tok == target_name).then_some(c)).or_else(|| find_declaration_ident_col(s, target_name, def.kind))
                     })
                     .unwrap_or(col_1based);
                 let sc = if let Some(ov) = overlay_opt {

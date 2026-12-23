@@ -13,7 +13,7 @@
 use std::collections::{HashMap, HashSet};
 
 use memmap2::Mmap;
-use ridx_format::{DefKind, IndexReader, ItemVis, WorkspaceIndex};
+use ridx_format::{item_path, DefKind, IndexReader, ItemVis, WorkspaceIndex};
 use ridx_syntax::name_res::FileId;
 
 use super::meta::{CorpusSourceDb, ReaderMeta};
@@ -96,18 +96,14 @@ impl ShardTables {
     }
 }
 
+/// The path of an item from the root of its crate, and whether it is the root itself.
 #[inline]
-fn shard_rel_path<'a>(raw_p: &'a str, meta: &ReaderMeta, cname_prefix: &str, def_id_raw: u32) -> (&'a str, bool) {
-    if meta.is_sysroot {
-        if raw_p == meta.crate_name || raw_p.is_empty() {
-            ("", true)
-        } else {
-            (raw_p.strip_prefix(cname_prefix).unwrap_or(raw_p), false)
-        }
-    } else if raw_p.is_empty() || def_id_raw == 0 {
+fn shard_rel_path<'a>(raw_p: &'a str, meta: &ReaderMeta, def_id_raw: u32) -> (&'a str, bool) {
+    let from_root = item_path::to_root(raw_p, &meta.crate_name);
+    if from_root.is_empty() || (def_id_raw == 0 && !meta.is_sysroot) {
         ("", true)
     } else {
-        (raw_p, false)
+        (from_root, false)
     }
 }
 
@@ -183,7 +179,7 @@ pub fn build_shard_tables(r_idx: usize, reader: &IndexReader<Mmap>, meta: &Reade
         }
         if matches!(dk, DefKind::Mod | DefKind::Enum | DefKind::Trait) {
             let raw_p = reader.get_str(d.path_offset());
-            let (rel_p, is_root) = shard_rel_path(raw_p, meta, &cname_prefix, d.def_id());
+            let (rel_p, is_root) = shard_rel_path(raw_p, meta, d.def_id());
             match dk {
                 DefKind::Mod => {
                     if is_root {
@@ -247,7 +243,7 @@ pub fn build_shard_tables(r_idx: usize, reader: &IndexReader<Mmap>, meta: &Reade
         }
         let didx = i as u32;
         let raw_p = reader.get_str(d.path_offset());
-        let (rel_p, is_root) = shard_rel_path(raw_p, meta, &cname_prefix, d.def_id());
+        let (rel_p, is_root) = shard_rel_path(raw_p, meta, d.def_id());
         if is_root {
             continue;
         }

@@ -160,6 +160,8 @@ impl<'a, 's> FileResolver<'a, 's> {
                         idx = after_c2;
                         continue;
                     }
+                    // `config::` with no name after it: the path goes on from `config`, a module or a type.
+                    slen = (slen + 1).min(16);
                 }
             }
             break;

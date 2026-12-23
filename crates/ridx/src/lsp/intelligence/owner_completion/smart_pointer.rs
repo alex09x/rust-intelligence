@@ -66,7 +66,7 @@ fn is_concrete_non_trait_target(ws: &WorkspaceIndex, crate_name: &str, reader: &
         .find_definition_by_path(target)
         .map(|d| DefKind::from(d.kind))
         .or_else(|| ws.find_definition_by_path(target).map(|d| d.kind))
-        .or_else(|| ws.find_definition_by_path(&format!("{crate_name}::{target}")).map(|d| d.kind));
+        .or_else(|| ws.find_definition_by_path(&ridx_format::item_path::full(target, crate_name)).map(|d| d.kind));
     // Only a nominal type is a concrete target: not a type parameter (`Res<T>` derefs to its `T`), nor a derive
     // macro sharing a trait's name (`SystemParam`).
     kind_opt.is_some_and(|k| matches!(k, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::TyAlias))
@@ -112,7 +112,7 @@ fn collect_indexed_generic_deref_wrappers(ws: &WorkspaceIndex) -> Arc<HashSet<St
                 continue;
             }
             wrappers.insert(src.to_string());
-            wrappers.insert(format!("{cname}::{src}"));
+            wrappers.insert(ridx_format::item_path::full(src, cname).into_owned());
             let short = src.rsplit("::").next().unwrap_or(src);
             if !short.is_empty() {
                 wrappers.insert(short.to_string());
@@ -294,6 +294,7 @@ mod tests {
             trimmed_before: "",
             overlay_text: None,
             is_dirty: false,
+            named: Default::default(),
         };
         let mut file_traits = None;
         let (owners, _) = expand_dot_owners(&ws, &ctx, "QuantumLatch<'a, quantum_crate::TelemetryCore>", "QuantumLatch", &mut file_traits);

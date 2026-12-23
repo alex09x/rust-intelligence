@@ -4,7 +4,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
-## [0.5.2] - 2026-12-22
+## [0.5.2] - 2026-12-23
 
 ### Added
 
@@ -16,12 +16,33 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - A crate that reads a variable of its build script with `env!` no longer counts as broken after each save. The crates that depend on it kept their last index, and a diagnostic pull reported that the variable is not defined. The same goes for `CARGO` and for the variables of the `[env]` table in `.cargo/config.toml` (#100).
 - The index records the variables Cargo set for a crate and nothing else of the environment. It used to record every variable that starts with `CARGO_`.
 - After a save, `ridx index` prints the errors of the compiler as text. It printed the messages meant for Cargo, one line of JSON each.
-- Deleting `target/ridx_cargo` or `target/ridx-direct` to free the disk no longer costs references. A save compiled the changed crate without its libraries and published the result, so everything the crate used from other crates was gone from the index, and a diagnostic pull reported those libraries as missing. The next run now builds them again, and a pull has the server start that run and waits for it (#104).
+- Deleting `target/ridx_cargo` or `target/ridx-direct` to free the disk no longer costs references. A save compiled the changed crate without its libraries and published the result, so everything the crate used from other crates was gone from the index, and a diagnostic pull reported those libraries as missing. The next run now builds them again, and a pull has the server start that run and waits for it (#104). The same goes for a library that was built anew since (`found possibly newer version of crate`).
+- A crate that uses another one of the workspace under a different name (`core_base = { package = "base", … }`) is compiled again after an edit of that crate. It was left out, and a function just added to `base` was an error in it (`cannot find function`). Find references on the name of the crate lists these uses too.
 - The module or enum before the braces of an import (`a` in `use a::{B, C}`, `b` in `use crate::a::b::{C, D}`) is now a use of it. Find references left these places out, so renaming the module kept its old name there and the project stopped compiling. Go to definition on `a` in `use a::{B, C}` stayed where it was.
 - Go to declaration on a module name leads to its `mod name;`. It opened the module's file, as go to definition does.
 - `self` at the head of a path is the module it is written in. In a file with `use std::fmt::{self}` it led to `std::fmt`.
 - Find references on `crate` lists its uses, and tells a library from a binary of the same name.
+- A module, function or macro named like its own crate, or like another crate it is compiled with (`mod core;`, `mod time;`), is told from that crate. In a crate `config` with a module `config`, the two shared one list of references. Highlights and Rename took one for the other, and `config::load` for `config::config::load`. Go to Definition on the name of a crate leads to its root, and Rename refuses it, because the name comes from `Cargo.toml` (#106).
+- Uses of `tokio::time`, `tokio::net`, `tokio::process::Command` and other items with the path of a standard one no longer count as uses of `std::time`, `std::net` and `std::process::Command`.
+- `output.status` and `range.start` lead to the field. They led to a method, or to a field of another struct, that has this name in the same file of the standard library.
+- The number of references in a hover is that of Find References for `crate`, for a method in an `impl` outside the module of its type, and for a trait method called from other crates. A local variable no longer counts as a use of an item with its name.
+- Completion takes imports only from crates the crate of the file depends on, and by a path that can be written there: `use regex::Regex;`, not a path into a private or `__private` module. A crate goes by the name the package has for it (`use serde1::Serialize;` for `serde1 = { package = "serde", … }`). Completion offers no second item of a name the module already has. What the prelude brings is listed once and without a `use`. Which names these are depends on the edition of the crate and on `#![no_std]`.
+- Completion no longer mixes the members of two types with the same path in different crates.
+- After `crate::`, completion lists what a private `use inner::*;` at the root of the crate brings in.
+- In unsaved text, `fmt::` after `use std::fmt::{self};` leads somewhere again. It has not since 0.3.29. Go to Definition, Go to Type Definition, hover and signature help know the names declared since the last save, and hover and signature help read declarations and docs at the lines their file has now, also when that is another open file.
+- "Replace qualified path with use" writes the import into the module of the cursor, below the license comment and the docs of the file. "Add explicit type" is offered only where the name means that type.
+- The quick fix "Import `X`" for a name the compiler does not find offers only imports that compile, and writes them into the module that misses the name, below the license, docs and attributes of the file. It took the path as the index has it, often without `crate::` or through a private module, and wrote it on the first line. An import that completion adds no longer lands inside an attribute of several lines.
+- "Wrap return type" and Safe Delete could hold the server for minutes in a large workspace. They now look up the callers in the index, and no longer take the callers of another crate's function with the same path for theirs.
+- Links in the docs of a hover lead to the right page for names from the prelude, for primitive types and their methods, and for a trait with a derive macro of the same name.
+- Signature help stays closed in the body of `if x == A::B { … }`, and a struct literal shows the fields of its own struct.
 - In a folder opened through a symbolic link, answers name files by the path the client opened. They had the real path, so an editor opened a second copy of a file.
+- An index built with Mitts (`ridx index --builder mitts`) works after the build is over. Mitts deletes the files of a build when it ends. Go to Definition led to generated files that did not exist, a workspace with build scripts was checked as a whole after each save, and a diagnostic pull of unsaved text answered `pathsUntold`. ridx now keeps the generated files and the libraries under `target/ridx_cargo` (#102).
+- A run with Mitts no longer leaves a crate in the index twice. Mitts and Cargo name crates differently, and Mitts gives some a new name in each run, but the entries under the old names stayed. After three runs with each builder the index of a small workspace had 165,599 references, and a new index has 74,218. The build scripts of dependencies no longer count as crates of the workspace.
+- `ridx index` no longer runs the full check each time in a workspace that has no package at its root and depends on a package outside its folder. The run after a save was a full check too.
+- A target with `required-features` names the crates it uses. `ridx scip` wrote the symbols of other crates without a version there, so they did not match the same symbols in other files.
+- The code of a library behind a feature that a program of its package requires is in the index. It was there only for a program with the name of the library, and a save with an unclosed bracket in it took it out. Go to definition from another program into that code led nowhere after a save.
+- A target with `required-features` that did not compile when the index was made gets into the index with the save that mends it. It stayed out until the next full check.
+- A save that changes what a library offers also updates the examples, tests and benchmarks of its package that have `required-features`. They lost their uses of the library. Such a save runs the full check.
 - A new integration test gets the edition of its package also when the directory the server started in no longer exists. It got the edition of another target.
 
 The index records more than before, so the first run after the update builds it anew.

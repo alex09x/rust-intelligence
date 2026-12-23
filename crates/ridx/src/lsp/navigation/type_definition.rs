@@ -23,7 +23,7 @@ use super::type_definition_walk::{
 use crate::lsp::protocol::{uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
 use memmap2::Mmap;
-use ridx_format::{DefKind, IndexReader, RefEntry, TypeEntry, WorkspaceIndex};
+use ridx_format::{DefKind, IndexReader, RefEntry, ResolvedDefinition, TypeEntry, WorkspaceIndex};
 use serde_json::Value;
 
 const PRIMITIVES: &[&str] = &[
@@ -40,6 +40,9 @@ pub(super) struct FileReaderCtx<'a> {
     pub inner_ref: Option<&'a RefEntry>,
     pub inner_type: Option<&'a TypeEntry>,
 }
+
+/// A type and the item it belongs to, with the reader whose shard writes them.
+pub(super) type WrittenType<'a> = (&'a IndexReader<Mmap>, (&'a str, Option<&'a str>));
 
 /// Resolves `textDocument/typeDefinition` at the requested cursor position via indexed lookups, each location in the
 /// coordinates of the text open in its file.
@@ -116,10 +119,11 @@ fn type_definition_at(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_m
         return Value::Null;
     }
 
-    let type_entry = extract_type_entry(&ctx);
+    let written = extract_type_entry(&ctx);
+    let type_entry = written.map(|(_, entry)| entry);
     let mut tried_def_at = false;
 
-    if let Some((ty_name, owner_opt)) = type_entry {
+    if let Some(written) = written {
         if should_prefer_def_at(&ctx, pos, &line_str) {
             tried_def_at = true;
             // A location dropped by the open buffer's lines is no answer: the next lookup is tried (ocr review of 6c69ca79).
@@ -129,9 +133,7 @@ fn type_definition_at(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_m
                 return loc;
             }
         }
-        if let Some(loc) =
-            resolve_walked_type_entry(ws, &file_readers, &ctx, (&file, pos), ty_name, owner_opt, conv).map(|l| in_open_buffers(l, overlay_mgr)).filter(|l| !l.is_null())
-        {
+        if let Some(loc) = resolve_walked_type_entry(ws, &file_readers, &ctx, (&file, pos), written, conv).map(|l| in_open_buffers(l, overlay_mgr)).filter(|l| !l.is_null()) {
             return loc;
         }
     }
@@ -211,7 +213,8 @@ fn inner_ref_at(ws: &WorkspaceIndex, idx: usize, file_id: u32, line: u32, col: u
     ws.readers()[idx].find_innermost_ref_at_file_id(file_id, line, col).filter(|r| ws.definition_inside_reference_at(idx, file_id, line, col, r).is_none())
 }
 
-fn extract_type_entry<'a>(ctx: &[FileReaderCtx<'a>]) -> Option<(&'a str, Option<&'a str>)> {
+/// The type at the cursor.
+fn extract_type_entry<'a>(ctx: &[FileReaderCtx<'a>]) -> Option<WrittenType<'a>> {
     ctx.iter()
         .filter_map(|c| {
             let entry = c.inner_type?;
@@ -219,7 +222,7 @@ fn extract_type_entry<'a>(ctx: &[FileReaderCtx<'a>]) -> Option<(&'a str, Option<
             let owner_offset = entry.owner_path_offset();
             let owner = (owner_offset != 0).then(|| c.reader.get_str(owner_offset)).filter(|s| !s.is_empty());
             let key = (ty_name == "()", entry.span().approximate_size());
-            Some((key, (ty_name, owner)))
+            Some((key, (c.reader, (ty_name, owner))))
         })
         .min_by_key(|(key, _)| *key)
         .map(|(_, val)| val)
@@ -236,6 +239,8 @@ fn resolve_from_definition_at(
     if is_use_statement_line(line_str) {
         return None;
     }
+    // `path`, taken from the one `def` has in its shard, as other crates write it.
+    let complete = |def: &ResolvedDefinition<'_>, path: &str| ws.complete_path(def.reader_idx, path).into_owned();
     let mut needs_cross = false;
     for c in ctx {
         let Some(resolved) = ws.find_def_at_in_reader(c.idx, c.file_id, line, col, c.inner_ref) else {
@@ -250,7 +255,7 @@ fn resolve_from_definition_at(
                 return None;
             }
             let mut locs = Vec::new();
-            resolve_path_with_alias_expansion(ws, file_readers, file, enum_path, true, 0, &mut locs, conv);
+            resolve_path_with_alias_expansion(ws, file_readers, file, &complete(&resolved, enum_path), true, 0, &mut locs, conv);
             collect_following_generic_args(ws, file_readers, ctx, (file, (line, col), line_str), &mut locs, conv);
             return finalize_locations(locs);
         }
@@ -269,7 +274,7 @@ fn resolve_from_definition_at(
             let mut comps = Vec::new();
             collect_type_components(trait_path, &mut comps);
             for comp in comps {
-                resolve_path_with_alias_expansion(ws, file_readers, file, &comp, true, 0, &mut locs, conv);
+                resolve_path_with_alias_expansion(ws, file_readers, file, &complete(&resolved, &comp), true, 0, &mut locs, conv);
             }
             if let Some(qual_id) = extract_qualifier_ident(line_str, col) {
                 if qual_id == "Self" {
@@ -290,7 +295,7 @@ fn resolve_from_definition_at(
         if resolved.kind == DefKind::AssocConst && type_entry.is_none_or(|(ty, _)| ty == "()") {
             let (owner_path, _) = resolved.path.rsplit_once("::")?;
             let mut locs = Vec::new();
-            resolve_path_with_alias_expansion(ws, file_readers, file, owner_path, true, 0, &mut locs, conv);
+            resolve_path_with_alias_expansion(ws, file_readers, file, &complete(&resolved, owner_path), true, 0, &mut locs, conv);
             return finalize_locations(locs);
         }
         if !is_type_def_kind(resolved.kind) && resolved.kind != DefKind::Use {
@@ -307,7 +312,7 @@ fn resolve_from_definition_at(
                 return None;
             }
             let mut locs = Vec::new();
-            resolve_path_with_alias_expansion(ws, file_readers, file, resolved.path, true, 0, &mut locs, conv);
+            resolve_path_with_alias_expansion(ws, file_readers, file, &complete(&resolved, resolved.path), true, 0, &mut locs, conv);
             if locs.is_empty() && resolved.file != "external" && !resolved.is_reexport {
                 let coords = (resolved.start_line, resolved.start_col, resolved.end_line, resolved.end_col);
                 let resolved_path = resolve_reader_file(ws, c.idx, resolved.file);
@@ -326,13 +331,13 @@ fn resolve_from_definition_at(
             if matches!(def.kind, DefKind::Variant | DefKind::VariantCtor) {
                 let (enum_path, _) = def.path.rsplit_once("::")?;
                 let mut locs = Vec::new();
-                resolve_path_with_alias_expansion(ws, file_readers, file, enum_path, true, 0, &mut locs, conv);
+                resolve_path_with_alias_expansion(ws, file_readers, file, &complete(&def, enum_path), true, 0, &mut locs, conv);
                 collect_following_generic_args(ws, file_readers, ctx, (file, (line, col), line_str), &mut locs, conv);
                 return finalize_locations(locs);
             }
             if is_type_def_kind(def.kind) && !is_primitive_or_builtin(def.name) {
                 let mut locs = Vec::new();
-                resolve_path_with_alias_expansion(ws, file_readers, file, def.path, true, 0, &mut locs, conv);
+                resolve_path_with_alias_expansion(ws, file_readers, file, &complete(&def, def.path), true, 0, &mut locs, conv);
                 if locs.is_empty() && def.file != "external" && !def.is_reexport {
                     let coords = (def.start_line, def.start_col, def.end_line, def.end_col);
                     push_unique_locs(&mut locs, format_location(&def.resolved_path(), def.file, coords, conv));

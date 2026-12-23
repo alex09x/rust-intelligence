@@ -176,13 +176,15 @@ where
 /// a target, so a same-named item must be kept apart: a qualified token (`tokio_util::sync`, `io::Stderr::new`)
 /// counts only when its qualifier is the target's parent module (or `crate`/`self`/`super`), and `Self` only inside
 /// an `impl` whose header type the index already resolved to the target (not `impl … for Stderr` naming tokio's
-/// own `Stderr` beside `std::io::Stderr`).
+/// own `Stderr` beside `std::io::Stderr`). What the index does know stays: `names_another` tells whether it resolved
+/// the word at a line and column to another item, as the module `config` of the crate `config` in `config::config`.
 /// `target` is the target's name, its crate-relative path and its crate's name (the parent of a top-level item).
 pub(crate) fn augment_resolved_highlights(
     file: &str,
     text: &str,
     (target_symbol, target_path, target_crate): (&str, &str, &str),
     target_kind: DefKind,
+    names_another: &dyn Fn(u32, u32) -> bool,
     conv: &mut PositionConverter,
     highlights: &mut Vec<Value>,
 ) {
@@ -196,10 +198,12 @@ pub(crate) fn augment_resolved_highlights(
     let resolved: HashSet<(u64, u64)> =
         highlights.iter().map(|h| (h["range"]["start"]["line"].as_u64().unwrap_or(0), h["range"]["start"]["character"].as_u64().unwrap_or(0))).collect();
     let parent = target_path.rsplit("::").nth(1).unwrap_or(target_crate);
+    // A crate has no parent: its name behind a qualifier is an item.
+    let is_crate = target_kind == DefKind::Mod && target_path == target_crate;
     let qualifier_fits = |prefix: &str| {
         let Some(p) = prefix.trim_end().strip_suffix("::") else { return true };
         let q = &p[p.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').len()..];
-        q.is_empty() || q == parent || matches!(q, "crate" | "self" | "super" | "Self")
+        q.is_empty() || (!is_crate && (q == parent || matches!(q, "crate" | "self" | "super" | "Self")))
     };
 
     let mut impl_header_pending = false;
@@ -288,12 +292,12 @@ pub(crate) fn augment_resolved_highlights(
             let s_trim = suffix.trim_start();
             let shaped =
                 (s_trim.starts_with("::") && !p_trim.ends_with('.')) || (p_trim.ends_with("::") && !s_trim.starts_with('(')) || p_trim.split_whitespace().last() == Some("mod");
-            if shaped && qualifier_fits(prefix) {
+            if shaped && qualifier_fits(prefix) && !names_another(line_1based, sc) {
                 push_hl(file, line_1based, sc, ec, 1, conv, highlights);
             }
         } else if is_type_like {
             if (tok == "Self" && impl_brace_depth > 0 && nested_bodies.is_empty() && !nested_pending)
-                || (tok == target_symbol && suffix.trim_start().starts_with("::") && qualifier_fits(prefix))
+                || (tok == target_symbol && suffix.trim_start().starts_with("::") && qualifier_fits(prefix) && !names_another(line_1based, sc))
             {
                 push_hl(file, line_1based, sc, ec, 1, conv, highlights);
             }

@@ -102,6 +102,27 @@ fn test_no_parentheses_where_a_call_follows_or_in_use_items() {
 }
 
 #[test]
+fn a_use_item_is_known_wherever_it_stands() {
+    let inside = |text: &str| in_use_item(&crate::lsp::editing::action_parse::mask_comments_and_strings(&text.replace('|', "")), text.find('|').unwrap());
+    // The first item of a block or of a module, and after another one on its line.
+    assert!(inside("mod tests {\n    use super::lo|ad;\n}"));
+    assert!(inside("fn f() {\n    if a {\n    } else {\n        use std::i|o::BufRead;\n    }\n}"));
+    assert!(inside("mod a { use std::f|s; }"));
+    assert!(inside("fn f() {}\n#[cfg(test)]\npub(in crate::a) use std::f|s;"));
+    // Inside its groups, after a group that ended, and around a comment.
+    assert!(inside("use std::{\n    fs::{self, File},\n    io::{Read, Wr|ite},\n};"));
+    assert!(inside("use std::{\n    // The files; (all of them).\n    fs::{File, r#mod},\n    i|o,\n};"));
+    assert!(inside("use std::{\n    /* The files; /* (all of them)\n    */ and more. */ fs::{File, r#mod},\n    i|o,\n};"));
+    // Past its end, in a body, and where the word is something else.
+    assert!(!inside("use std::fs;\nlo|ad();"));
+    assert!(!inside("use std::fs;\nfn f() {\n    lo|ad"));
+    assert!(!inside("// use it\nfn f() {\n    lo|ad"));
+    assert!(!inside("fn f<'a>(x: &'a u8) -> impl Sized + use<'a> {\n    lo|ad"));
+    assert!(!inside("fn f() {\n    // We use std::f|s\n"));
+    assert!(!inside("struct S {\n    reuse: u8,\n    in_use: a::B|,\n"));
+}
+
+#[test]
 fn test_without_snippet_support_calls_get_no_parentheses() {
     with_snippets(false);
     let items = run("    s.l|", json!([{ "label": "len", "kind": 2, "detail": "fn(&self) -> usize" }, { "label": "push", "kind": 2, "detail": "fn(&mut self, T)" }]), None);

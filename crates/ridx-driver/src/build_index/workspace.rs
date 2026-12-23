@@ -227,5 +227,5 @@ fn publish_workspace_sidecar(
         "caught_panics": caught_panics,
         "sysroot_cas_key": cas_key,
     });
-    write_sidecar_metadata(deps_dir, crate_name, suffix, local_stable_crate_id, &dep_info);
+    write_sidecar_metadata(deps_dir, crate_name, suffix, local_stable_crate_id, dep_info);
 }

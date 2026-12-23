@@ -28,7 +28,7 @@ impl<'tcx> HirVisitor<'tcx> {
 
         match res {
             Res::Def(kind, def_id) => {
-                let target_path = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(self.tcx.def_path_str(def_id)));
+                let target_path = item_path(self.tcx, def_id);
                 if !self.first_reference(&file, s_line, s_col, &target_path) {
                     return;
                 }
@@ -311,7 +311,7 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
                     // In a crate with errors a type that failed is `{type error}`: left out, not a type to show.
                     if let Some(ty) = typeck.expr_ty_opt(expr).filter(|t| !rustc_middle::ty::TypeVisitableExt::references_error(t)) {
                         let owner_path = resolve_owner_from_ty(self.tcx, ty, self.current_param_env());
-                        let type_name = sanitize_type_name(&ty.to_string());
+                        let type_name = text(self.tcx, ty);
                         if matches!(expr.kind, hir::ExprKind::MethodCall(..)) && type_name.contains("{closure") {
                             self.note_anonymous_type(expr.span, ty);
                         }
@@ -331,7 +331,7 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
                         if let Some((file, s_line, s_col, e_line, e_col, _)) = resolve_span_coords(self.tcx, pat.span, self.package_root.as_deref()) {
                             let ty = typeck.pat_ty(pat);
                             let owner_path = resolve_owner_from_ty(self.tcx, ty, self.current_param_env());
-                            let type_name = sanitize_type_name(&ty.to_string());
+                            let type_name = text(self.tcx, ty);
                             if type_name.contains("{closure") {
                                 self.note_anonymous_type(pat.span, ty);
                             }

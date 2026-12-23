@@ -203,7 +203,7 @@ fn test_code_action_auto_import_from_workspace_symbol() {
     let actions = res.as_array().unwrap();
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0]["kind"], "quickfix");
-    assert_eq!(actions[0]["title"], "Import `test_edit::add_values`");
+    assert_eq!(actions[0]["title"], "Import `crate::add_values`");
 }
 
 #[test]

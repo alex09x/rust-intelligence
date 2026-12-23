@@ -21,6 +21,7 @@ pub(crate) mod uses;
 
 use std::collections::HashMap;
 
+use crate::item_path::{compiler_path, item_path};
 use ridx_format::{FloatTyWidth, FnAbiKind, IndexWriter, IntTyWidth, RawGenericArg, RawTy, RawTyDef, TyDefId, TyId, TyMutability, UintTyWidth, LIFETIME_ELIDED, LIFETIME_STATIC};
 use rustc_middle::ty::consts::ConstExt;
 use rustc_middle::ty::{self, FloatTy, IntTy, Mutability, Ty, TyCtxt, TyKind, UintTy};
@@ -57,13 +58,16 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
         if let Some(&cached) = self.def_cache.get(&did) {
             return cached;
         }
-        let raw_path = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(self.tcx.def_path_str(did)));
-        let path = if did.is_local() && !raw_path.is_empty() && !raw_path.starts_with('<') {
-            format!("{}::{raw_path}", self.tcx.crate_name(did.krate))
-        } else if raw_path.is_empty() {
+        // Here the name of the crate stands in front of every path, whatever the item is called.
+        let from_root = compiler_path(self.tcx, did);
+        let path = if from_root.is_empty() {
             self.tcx.crate_name(did.krate).to_string()
+        } else if from_root.starts_with('<') {
+            item_path(self.tcx, did)
+        } else if did.is_local() {
+            format!("{}::{from_root}", self.tcx.crate_name(did.krate))
         } else {
-            raw_path
+            from_root
         };
         let id = if did.krate == self.local_cnum {
             let lookup_did = if matches!(self.tcx.def_kind(did), rustc_hir::def::DefKind::Ctor(..)) { self.tcx.parent(did) } else { did };

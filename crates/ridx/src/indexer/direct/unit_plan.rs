@@ -23,11 +23,17 @@ use std::process::Command;
 /// A target of a workspace package: package name, crate name, crate root.
 pub(crate) type Key = (String, String, PathBuf);
 
-/// The units Cargo plans for a target, and the workspace libraries they take an `--extern` for.
+/// The units Cargo plans for a target, the workspace libraries they take an `--extern` for, and the features each has.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Planned {
     pub(crate) count: usize,
     pub(crate) externs: BTreeSet<String>,
+    pub(crate) features: BTreeSet<BTreeSet<String>>,
+}
+
+/// The names in the JSON array `list`.
+pub(super) fn names_in(list: &Value) -> BTreeSet<String> {
+    list.as_array().into_iter().flatten().filter_map(|name| name.as_str().map(str::to_string)).collect()
 }
 
 /// The plan of `cargo check --workspace --all-targets` with `selection`; `None` when Cargo does not give one.
@@ -63,6 +69,7 @@ pub(crate) fn from_graph(graph: &Value, metadata: &Value) -> HashMap<Key, Planne
         let (Some(name), Some(src)) = (unit["target"]["name"].as_str(), unit["target"]["src_path"].as_str()) else { continue };
         let entry = plan.entry((names.get(id).copied().unwrap_or_default().to_string(), name.replace('-', "_"), canonical(Path::new(src)))).or_default();
         entry.count += 1;
+        entry.features.insert(names_in(&unit["features"]));
         for dep in unit["dependencies"].as_array().into_iter().flatten() {
             let Some(d) = dep["index"].as_u64().and_then(|i| units.get(i as usize)) else { continue };
             if d["pkg_id"].as_str().is_some_and(|id| members.contains(id)) && is_lib(d) {

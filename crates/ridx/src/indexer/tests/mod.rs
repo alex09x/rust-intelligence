@@ -68,6 +68,11 @@ impl Drop for CwdGuard {
     }
 }
 
+/// Whether tests can index with `builder` here.
+pub(crate) fn is_installed(builder: super::IndexBuilder) -> bool {
+    std::process::Command::new(builder.as_str()).arg("--version").output().is_ok()
+}
+
 pub(crate) struct TestDir(pub PathBuf);
 impl Drop for TestDir {
     fn drop(&mut self) {
@@ -88,6 +93,7 @@ pub mod builder_tests;
 pub mod cargo_tests;
 pub mod check_coverage_tests;
 pub mod completion_import_tests;
+pub mod crate_and_module_tests;
 pub mod desugared_ref_tests;
 pub mod direct_tests;
 pub mod driver_tests;
@@ -105,12 +111,19 @@ pub mod library_symbol_tests;
 pub mod lost_libraries_tests;
 pub mod lsp_server;
 pub mod macro_call_tests;
+pub mod missing_name_tests;
+pub mod mitts_index_tests;
+pub mod path_answers_tests;
 pub mod path_module_tests;
 pub mod pipeline_tests;
+pub mod required_features_tests;
+pub mod root_names_tests;
 pub mod seed_replace_tests;
 pub mod session_cache_tests;
 pub mod shard_tests;
 pub mod snapshot_tests;
+pub mod std_name_tests;
 pub mod unit_env_tests;
+pub mod unsaved_text_tests;
 pub mod variant_lock_tests;
 pub mod variant_tests;

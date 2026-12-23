@@ -80,6 +80,13 @@ fn a_use_of_a_variant_is_not_taken_for_the_struct_of_the_same_name() {
 }
 
 #[test]
+fn a_use_of_a_field_is_not_taken_for_the_item_of_the_same_name() {
+    let (_dir, ws, _root) = workspace_of_kind("a::Ty::Foo", 5, DefKind::Field);
+    let def = ws.find_definition_at("src/use.rs", 3, 6).unwrap();
+    assert_eq!((def.path, def.kind, def.start_line), ("a::Ty::Foo", DefKind::Field, 5));
+}
+
+#[test]
 fn the_definition_of_a_variant_use_is_rooted_in_the_unit_that_holds_it() {
     let (_dir, ws, root) = workspace("a::Ty::Foo", 5);
     let def = ws.find_definition_at("src/use.rs", 3, 6).unwrap();
