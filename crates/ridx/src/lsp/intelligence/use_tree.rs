@@ -187,9 +187,9 @@ pub(crate) fn imports_in_braces(masked: &str, name: &str) -> Vec<(String, std::o
     out
 }
 
-/// The names the `use`s of `level` bring into it, by whatever path.
-pub(crate) fn level_names(doc: &str, level: (usize, usize)) -> std::collections::HashSet<String> {
-    level_uses(doc, level).iter().flat_map(|(_, tree)| use_leaves(tree)).filter_map(|l| l.name).collect()
+/// The paths the `use`s of `level` import, each with the name it brings in (globs aside), in order.
+pub(crate) fn level_leaves(doc: &str, level: (usize, usize)) -> Vec<Leaf> {
+    level_uses(doc, level).iter().flat_map(|(_, tree)| use_leaves(tree)).collect()
 }
 
 /// Whether the `use`s of `level` bring a name `name` into it, by whatever path.

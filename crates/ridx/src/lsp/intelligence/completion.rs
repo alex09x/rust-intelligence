@@ -234,7 +234,7 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
         let cursor_byte = overlay_opt.map_or(0, |o| o.line_char_col_to_byte(line_1based, col_1based));
         let level = crate::lsp::navigation::live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).module_level(ws, &file, cursor_byte as u32, Some(overlay_mgr));
         let mut import_cache = super::completion_import::ImportCache::for_file(ws, &file, level);
-        let imported_here = super::completion_import::ImportedAt::new(doc_text, cursor_byte).with_parent_of(ws, &file);
+        let imported_here = super::completion_import::ImportedAt::new(doc_text, cursor_byte).with_parent_of(ws, &file).with_targets(ws, current_crate);
         let use_place = overlay_opt.and_then(|o| super::use_place::UsePlace::at(&o.text, cursor_byte));
         let mut seen_imports = HashSet::new();
 
@@ -250,8 +250,8 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
                 continue;
             }
             let is_same_module = is_same_file || is_symbol_in_current_module(&file, s.file);
-            // A name from elsewhere comes with its `use`, by a path that surely reaches it; a name the file already
-            // imports (by whatever path) is offered as it is, without a second, clashing import.
+            // A name from elsewhere comes with its `use`, by a path that surely reaches it; the item a `use` of the file
+            // names is offered as it is, without a second, clashing import. Another item of that name is no candidate.
             let import_path = if is_same_module || imported_here.sees(&s, current_crate) {
                 None
             } else if import_cache.is_name_taken(s.name, s.kind) {
