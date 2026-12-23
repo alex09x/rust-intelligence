@@ -173,7 +173,7 @@ impl Code<'_> {
     /// which can be words of its own. `outside`: the bracket around it does.
     fn holds_words(&self, i: usize, outside: bool) -> bool {
         let is_name = |back: usize| i.checked_sub(back).is_some_and(|i| matches!(self.tokens[i].kind, TokenKind::Ident | TokenKind::RawIdent));
-        if self.at(i, -1) == "!" && is_name(2) && self.touches_next(i - 2) {
+        if self.at(i, -1) == "!" && is_name(2) && self.at(i, -2) != "yield" {
             return !TAKE_CODE.contains(&self.at(i, -2));
         }
         let attribute = self.at(i, 0) == "[" && (self.at(i, -1) == "#" || (self.at(i, -1) == "!" && self.at(i, -2) == "#"));
@@ -206,7 +206,7 @@ impl Code<'_> {
             return true;
         }
         match next {
-            "" | "," | ")" | "]" | "}" | ";" | "=" | ">" | "." | "+" | "-" | "*" | "/" | "%" | "&" | "^" | "!" | "@" => true,
+            "" | "," | ")" | "[" | "]" | "}" | ";" | "=" | ">" | "." | "+" | "-" | "*" | "/" | "%" | "&" | "^" | "!" | "@" => true,
             ":" => self.at(i, 2) != ":",
             "as" | "in" | "if" | "else" | "where" => true,
             "(" | "<" | "?" => word != "dyn",
@@ -246,6 +246,7 @@ mod tests {
             ("let a = gen { made: 1 }; go(gen { made, .. }, gen {}, gen { ..a })", "let a = r#gen { made: 1 }; go(r#gen { made, .. }, r#gen {}, r#gen { ..a })"),
             ("impl old::Go for gen { fn go() -> gen { 1 } }", "impl old::Go for r#gen { fn go() -> r#gen { 1 } }"),
             ("match go() { _ => gen { made: 1 } }", "match go() { _ => r#gen { made: 1 } }"),
+            ("vec ! [gen]; gen[0] + try[gen]", "vec ! [r#gen]; r#gen[0] + r#try[r#gen]"),
         ] {
             assert_eq!(spelled(code, || 2024), in_2024);
             assert_eq!(spelled(in_2024, || 2024), in_2024, "twice is once");
@@ -266,6 +267,7 @@ mod tests {
             "match go() { _ => gen { yield 1; } }",
             "// gen, async\n\"old::gen::make {gen}\" /* try */ 'gen: loop { break 'gen }",
             "#[builder(async, try)]\n#![go(gen)]\nselect! { async, (gen) => 1 }\nmacro_rules! list { ($gen:ident, async) => { $gen } }",
+            "select ! { gen }",
         ] {
             assert_eq!(spelled(code, || 2024), code);
         }

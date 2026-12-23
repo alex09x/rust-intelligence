@@ -15,6 +15,7 @@ use super::{Hint, SourceMap, TypeSpan};
 use crate::lsp::editing::action_parse::ends_with_keyword;
 use ridx_format::raw_names;
 use ridx_syntax::sema_fn::norm_ident;
+use std::ops::Range;
 
 /// Type hints for the bindings in `masked` (comments and strings blanked) on lines `lines` (0-based, inclusive);
 /// `live_type` names the type of a binding (its byte range) the index has none for.
@@ -213,36 +214,16 @@ fn closure_params(text: &str) -> Vec<(usize, usize)> {
 /// The binding identifiers in the pattern `text[s..e]`: lowercase names that are not keywords, not paths, not
 /// constructors or struct field labels.
 fn binding_idents(text: &str, s: usize, e: usize) -> Vec<(usize, usize)> {
-    let b = text.as_bytes();
-    let mut out = Vec::new();
-    let mut i = s;
-    while i < e {
-        let c = b[i];
-        if c.is_ascii_alphabetic() || c == b'_' {
-            let start = i;
-            if text[i..e].starts_with("r#") && raw_names::is_raw_at(text, i + 2) {
-                i += 2;
-            }
-            while i < e && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
-                i += 1;
-            }
-            let word = &text[start..i];
-            let prev = text[s..start].trim_end();
-            let next = text[i..e].trim_start();
-            let is_keyword = matches!(word, "mut" | "ref" | "box" | "in" | "if" | "let" | "_" | "true" | "false" | "self" | "Self" | "crate" | "super");
-            let is_path = prev.ends_with("::") || prev.ends_with('.') || prev.ends_with('\'') || next.starts_with("::");
-            let is_ctor = next.starts_with('(') || next.starts_with('{') || next.starts_with('!');
-            let is_label = next.starts_with(':') && !next.starts_with("::");
-            let upper = norm_ident(word).as_bytes()[0].is_ascii_uppercase();
-            let numeric_suffix = start > 0 && b[start - 1].is_ascii_digit();
-            if !(is_keyword || is_path || is_ctor || is_label || upper || numeric_suffix) {
-                out.push((start, i));
-            }
-        } else {
-            i += 1;
-        }
-    }
-    out
+    let pattern = &text[s..e];
+    let is_binding = |name: &Range<usize>| {
+        let (prev, word, next) = (pattern[..name.start].trim_end(), &pattern[name.clone()], pattern[name.end..].trim_start());
+        let is_keyword = matches!(word, "mut" | "ref" | "box" | "in" | "if" | "let" | "_" | "true" | "false" | "self" | "Self" | "crate" | "super");
+        let is_path = prev.ends_with("::") || prev.ends_with(['.', '\'']) || next.starts_with("::");
+        let is_ctor = next.starts_with(['(', '{', '!']);
+        let is_label = next.starts_with(':') && !next.starts_with("::");
+        !(is_keyword || is_path || is_ctor || is_label || norm_ident(word).starts_with(char::is_uppercase))
+    };
+    raw_names::tokens(pattern).filter(is_binding).map(|name| (s + name.start, s + name.end)).collect()
 }
 
 #[cfg(test)]
@@ -264,5 +245,7 @@ mod tests {
         let t = "let r#type = f(); c(|r#match, r| r);";
         assert_eq!(binding_idents(t, 0, 12).iter().map(|&(s, e)| &t[s..e]).collect::<Vec<_>>(), ["r#type"]);
         assert_eq!(closure_params(t).iter().flat_map(|&(s, e)| binding_idents(t, s, e)).map(|(s, e)| &t[s..e]).collect::<Vec<_>>(), ["r#match", "r"]);
+        let t = "(r#été, caf\u{e9}, 1u8, &'a b, É, r#É)";
+        assert_eq!(binding_idents(t, 0, t.len()).iter().map(|&(s, e)| &t[s..e]).collect::<Vec<_>>(), ["r#été", "café", "b"]);
     }
 }

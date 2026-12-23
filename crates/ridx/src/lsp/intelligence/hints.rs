@@ -37,11 +37,16 @@ pub fn handle_inline_value(msg: &Value, overlay_mgr: Option<&crate::overlay::Ove
     };
 
     let mut values = Vec::new();
-    let utf16 = |text: &str| text.encode_utf16().count();
     for (l, line) in doc_text.lines().enumerate().take(el + 1).skip(sl) {
+        // Counted on from the name before: a generated line can be megabytes long.
+        let (mut counted, mut column) = (0, 0);
+        let mut column_of = |at: usize| {
+            column += line[counted..at].encode_utf16().count();
+            counted = at;
+            column
+        };
         for name in raw_names::tokens(line).filter(|name| !is_keyword_of_file(&line[name.clone()], &file)) {
-            let start = utf16(&line[..name.start]);
-            let end = start + utf16(&line[name.clone()]);
+            let (start, end) = (column_of(name.start), column_of(name.end));
             values.push(json!({
                 "range": { "start": { "line": l, "character": start }, "end": { "line": l, "character": end } },
                 // A debugger knows the variable `r#type` as `type`.
