@@ -171,6 +171,9 @@ pub fn run_lsp_server_stream<R: BufRead + Send + 'static, W: Write>(mut reader: 
         if session_loop::step(&session, &finished, &reindexing, &mut multi_root, &mut overlay_mgr, &lifecycle.flycheck, &mut touched) && !lifecycle.is_shutdown() {
             dispatch::refresh_after_load(&mut writer, &mut lifecycle, true)?;
         }
+        if !lifecycle.is_shutdown() {
+            session_loop::restore_libraries(&session, &lifecycle.reindex);
+        }
         presentation::session_diag::publish_session_files(&touched, &lifecycle, &overlay_mgr, &mut writer)?;
         if !finished.is_empty() {
             dispatch::load_finished_index(&mut writer, &mut lifecycle, &mut multi_root, &mut overlay_mgr, &finished)?;
