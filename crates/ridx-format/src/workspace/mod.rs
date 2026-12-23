@@ -20,6 +20,7 @@ mod definition_at;
 mod discover;
 mod exports;
 pub mod file_module;
+mod linked;
 pub mod manifest;
 pub mod navigation;
 mod notes;
@@ -79,6 +80,7 @@ mod variant_definition_tests;
 
 pub(crate) use discover::collect_ridx_files;
 pub use exports::Exports;
+pub use linked::LinkedCrates;
 pub use manifest::*;
 pub use path_index::PathIndex;
 pub use prelude::is_prelude_trait;

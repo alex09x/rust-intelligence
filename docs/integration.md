@@ -310,8 +310,7 @@ does the same. The variable works for every command.
   identical. Mitts deletes the files of a build when it ends, so ridx copies what the index needs later to
   `target/ridx_cargo/<id>/ridx-kept/`: the files the build scripts wrote, and the libraries. A workspace has an index
   for each set of features and other build options. The generated files stay for all of them, and the libraries for the
-  two built last. In an older one the first change is compiled by Mitts again. **available**, and the copies are kept
-  since 0.5.2
+  two built last. **available**, and the copies are kept since 0.5.2
 - One build at a time per index: a run takes the exclusive lock `target/ridx/.index.lock` and another run
   waits for it. Several `ridx lsp` processes may read the same index at once; each keeps only its own
   session's buffers. **available**

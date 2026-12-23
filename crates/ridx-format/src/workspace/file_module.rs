@@ -13,7 +13,6 @@
 use super::WorkspaceIndex;
 use crate::format::{DefEntry, DefKind};
 use crate::item_path;
-use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 mod candidates;
@@ -202,16 +201,6 @@ impl WorkspaceIndex {
         let idx = self.reader_index_for_file(file_path)?;
         let names = self.reader_extern_units.get(idx).filter(|m| !m.is_empty())?;
         Some(names.keys().map(String::as_str).collect())
-    }
-
-    /// The names under which any unit that compiles `file_path` links other crates: for the tests in it, those of the
-    /// dev-dependencies too. `None` when no unit of the index is known to link any, or none compiles the file.
-    pub fn crates_linked_from(&self, file_path: &str) -> Option<HashSet<&str>> {
-        let units = self.reader_indices_for_file(file_path);
-        if units.is_empty() || self.reader_extern_units.iter().all(HashMap::is_empty) {
-            return None;
-        }
-        Some(units.into_iter().filter_map(|idx| self.reader_extern_units.get(idx)).flat_map(HashMap::keys).map(String::as_str).collect())
     }
 
     /// The crate-relative module `file_path` is (`flags::complete::fish`, `""` for the crate root), read from the

@@ -13,7 +13,7 @@
 
 use super::manifest::WorkspaceReference;
 use super::WorkspaceIndex;
-use crate::format::{DefEntry, DefKind, ItemVis, TyDefId, UseOwner, UsePrimTy};
+use crate::format::{DefEntry, DefKind, ItemVis, TyDefId, UseOwner};
 use crate::item_path;
 use crate::reader::ResolvedDefinition;
 use crate::ty_arena::UseView;
@@ -48,15 +48,6 @@ impl Namespace {
             DefKind::Macro => Self::Macros,
             kind if is_type_or_module(kind) || kind == DefKind::Variant => Self::Types,
             _ => Self::Values,
-        }
-    }
-
-    /// Whether `import` brings in a name of this namespace.
-    pub(super) fn is_in(self, import: &UseView<'_>) -> bool {
-        match self {
-            Self::Types => import.type_def.is_some() || import.prim_ty != UsePrimTy::None,
-            Self::Values => import.value_def.is_some(),
-            Self::Macros => import.macro_def.is_some(),
         }
     }
 }

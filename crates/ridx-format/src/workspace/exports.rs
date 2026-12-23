@@ -13,19 +13,18 @@
 
 use super::root_items::Namespace;
 use super::WorkspaceIndex;
-use crate::format::{DefEntry, DefKind, ItemVis, UseOwner};
-use crate::item_path;
+use crate::format::{DefKind, ItemVis, UseOwner};
 use crate::reader::IndexReader;
 use std::collections::{HashMap, VecDeque};
 
-/// Where the other crates find the items of one crate. The keys are paths as its shard writes them.
+/// Where the other crates find the items of one crate.
 #[derive(Debug, Default)]
 pub struct Exports {
-    /// The shortest path that a module, or an enum, has the items it declares at: its own, or that of a module with a
-    /// glob of it.
+    /// The shortest path of a module, or an enum, by its path as the shard writes it.
     modules: HashMap<String, String>,
-    /// The shortest path of an item that a `pub use` names, under its own name.
-    items: HashMap<String, String>,
+    /// The shortest path at which a `pub use` has an item under its own name, by the number of the definition. For a glob
+    /// the compiler lists the names it brings in, without those hidden by an item of the module.
+    items: HashMap<u32, String>,
 }
 
 impl WorkspaceIndex {
@@ -40,17 +39,16 @@ impl Exports {
     fn of<B: AsRef<[u8]>>(reader: &IndexReader<B>) -> Self {
         let krate = reader.crate_name();
         let defs = reader.definitions();
+        // `__private` and the like are `pub` for the macros of the crate only.
+        let is_for_others = |name: &str, vis: ItemVis| vis == ItemVis::Public && !name.starts_with("__");
         let mut pub_modules = HashMap::<&str, Vec<(u32, &str)>>::new();
         for (number, def) in (0..).zip(defs) {
             let path = reader.get_str(def.path_offset());
-            // `__private` and the like are `pub` for the macros of the crate only.
-            let is_named_by_others = def.item_vis() == ItemVis::Public && !name_of(path).starts_with("__");
-            if DefKind::from(def.kind) == DefKind::Mod && is_named_by_others && !path.is_empty() && path != krate {
+            if DefKind::from(def.kind) == DefKind::Mod && is_for_others(name_of(path), def.item_vis()) && !path.is_empty() && path != krate {
                 pub_modules.entry(module_of(path, krate)).or_default().push((number, path));
             }
         }
         let mut exports = Self::default();
-        // A module that a glob exports has its items at the path of the glob's module, so it goes before the longer ones.
         let mut next = VecDeque::from([(UseOwner::CrateRoot, "", krate.to_string())]);
         while let Some((owner, module, exported)) = next.pop_front() {
             if exports.modules.contains_key(module) {
@@ -59,22 +57,21 @@ impl Exports {
             for &(number, path) in pub_modules.get(module).into_iter().flatten() {
                 next.push_back((UseOwner::Def(number), path, format!("{exported}::{}", name_of(path))));
             }
-            for import in reader.uses_for_owner(owner).filter(|import| import.vis == ItemVis::Public && !import.is_underscore() && !import.name.starts_with("__")) {
-                for target in [import.type_def, import.value_def, import.macro_def].into_iter().flatten() {
-                    let Some(number) = reader.ty_arena().def(target).and_then(|target| target.local_def_idx) else { continue };
+            for import in reader.uses_for_owner(owner).filter(|import| is_for_others(import.name, import.vis) && !import.is_glob() && !import.is_underscore()) {
+                for (space, target) in [(Namespace::Types, import.type_def), (Namespace::Values, import.value_def), (Namespace::Macros, import.macro_def)] {
+                    let Some(number) = target.and_then(|target| reader.ty_arena().def(target)?.local_def_idx) else { continue };
                     let Some(def) = defs.get(number as usize) else { continue };
-                    let path = reader.get_str(def.path_offset());
-                    let holds_items = matches!(DefKind::from(def.kind), DefKind::Mod | DefKind::Enum);
-                    if import.is_glob() {
-                        next.push_front((UseOwner::Def(number), path, exported.clone()));
+                    let (path, kind) = (reader.get_str(def.path_offset()), DefKind::from(def.kind));
+                    // The constructor of a struct has a name where the struct itself is hidden.
+                    if Namespace::of(kind) != space {
                         continue;
                     }
                     let at = format!("{exported}::{}", import.name);
-                    if holds_items {
+                    if matches!(kind, DefKind::Mod | DefKind::Enum) {
                         next.push_back((UseOwner::Def(number), path, at.clone()));
                     }
                     if import.name == name_of(path) {
-                        exports.items.entry(path.to_string()).or_insert(at);
+                        exports.items.entry(number).or_insert(at);
                     }
                 }
             }
@@ -87,25 +84,13 @@ impl Exports {
     /// when the item is not `pub`, or no module exports it.
     pub fn path_of<B: AsRef<[u8]>>(&self, reader: &IndexReader<B>, path: &str, kind: DefKind) -> Option<String> {
         let krate = reader.crate_name();
-        reader.definitions_at_path(path).find(|(_, def)| DefKind::from(def.kind) == kind && def.item_vis() == ItemVis::Public)?;
+        let (number, _) = reader.definitions_at_path(path).find(|(_, def)| DefKind::from(def.kind) == kind && def.item_vis() == ItemVis::Public)?;
         // `#[macro_export]` puts a macro at the root, whatever module it is written in.
         if kind == DefKind::Macro {
             return Some(format!("{krate}::{}", name_of(path)));
         }
         let declared = self.modules.get(module_of(path, krate)).map(|module| format!("{module}::{}", name_of(path)));
-        // What a module with a glob names itself hides the item of that name the glob brings in, when both are types or both
-        // are values. A struct can be both.
-        let space = Namespace::of(kind);
-        let hides = |(number, def): (u32, &DefEntry)| match DefKind::from(def.kind) {
-            DefKind::Use => reader.uses_iter().any(|import| import.def_index == Some(number) && space.is_in(&import)),
-            DefKind::Struct if space == Namespace::Values => true,
-            declared => Namespace::of(declared) == space,
-        };
-        let declared = declared.filter(|at| {
-            let there = reader.from_root(item_path::to_root(at, krate));
-            there == path || !reader.definitions_at_path(&there).any(hides)
-        });
-        [self.items.get(path).cloned(), declared].into_iter().flatten().min_by_key(|at| at.matches("::").count())
+        [declared, self.items.get(&number).cloned()].into_iter().flatten().min_by_key(|at| at.matches("::").count())
     }
 }
 
@@ -124,8 +109,11 @@ mod tests {
     use crate::reader::cursor_precedence_tests::def;
     use crate::writer::{IndexWriter, RawDefinition};
     use crate::{RawTyDef, RawUse, UsePrimTy, USE_FLAG_GLOB, USE_FLAG_REEXPORT};
+    use DefKind::{Enum, Fn, Mod, Struct};
+    use ItemVis::{Private, Public};
 
-    /// `owner` is the path of a module, `target` that of an item; a `use` of the name `*` is a glob.
+    /// `owner` is the path of a module, `target` that of an item; a `use` of the name `*` is a glob. The names it brings in
+    /// follow it, as the compiler lists them.
     struct Import(&'static str, &'static str, &'static str);
 
     fn shard(krate: &str, items: &[(&str, DefKind, ItemVis)], imports: &[Import]) -> IndexReader<Vec<u8>> {
@@ -135,16 +123,17 @@ mod tests {
         }
         let number = |path: &str| items.iter().position(|item| item.0 == path).unwrap() as u32;
         for Import(owner, name, target) in imports {
-            let is_value = Namespace::of(items[number(target) as usize].1) == Namespace::Values;
+            let kind = items[number(target) as usize].1;
             let target = writer.intern_ty_def(RawTyDef::Local { path: target, local_def_idx: number(target) });
             writer.add_use(RawUse {
                 owner: if owner.is_empty() { UseOwner::CrateRoot } else { UseOwner::Def(number(owner)) },
-                def_index: items.iter().position(|item| item.0 == *name && item.1 == DefKind::Use).map(|number| number as u32),
+                def_index: None,
                 name,
-                type_def: (!is_value).then_some(target),
-                value_def: is_value.then_some(target),
+                type_def: (kind != Fn).then_some(target),
+                // A unit struct has a constructor of its name.
+                value_def: matches!(kind, Fn | Struct).then_some(target),
                 macro_def: None,
-                vis: ItemVis::Public,
+                vis: Public,
                 flags: if *name == "*" { USE_FLAG_REEXPORT | USE_FLAG_GLOB } else { USE_FLAG_REEXPORT },
                 prim_ty: UsePrimTy::None,
             });
@@ -154,10 +143,15 @@ mod tests {
         IndexReader::from_buffer(bytes.into_inner()).unwrap()
     }
 
+    fn assert_paths(krate: &IndexReader<Vec<u8>>, expected: &[(&str, DefKind, Option<&str>)]) {
+        let exports = Exports::of(krate);
+        for &(item, kind, exported) in expected {
+            assert_eq!(exports.path_of(krate, item, kind).as_deref(), exported, "{item}");
+        }
+    }
+
     #[test]
     fn an_item_is_found_through_the_globs_and_modules_that_export_it() {
-        use DefKind::{Mod, Struct};
-        use ItemVis::{Private, Public};
         // The layout of `regex`: a private module of the crate's name holds everything, and only globs export it.
         let items = [
             ("", Mod, Public),
@@ -167,8 +161,6 @@ mod tests {
             ("regex::regex::bytes::Regex", Struct, Public),
             ("regex::regex::string", Mod, Public),
             ("regex::regex::string::Regex", Struct, Public),
-            ("regex::regex::string::Error", Struct, Public),
-            ("Error", Struct, Public),
             ("hidden", Mod, Private),
             ("hidden::Named", Struct, Public),
             ("hidden::Renamed", Struct, Public),
@@ -183,21 +175,20 @@ mod tests {
         ];
         let imports = [
             Import("__private", "*", "hidden"),
+            Import("__private", "Unseen", "hidden::Unseen"),
             Import("", "__rt", "hidden"),
             Import("bytes", "*", "regex::regex::bytes"),
+            Import("bytes", "Regex", "regex::regex::bytes::Regex"),
             Import("", "*", "regex::regex::string"),
+            Import("", "Regex", "regex::regex::string::Regex"),
             Import("", "Named", "hidden::Named"),
             Import("bytes", "Named", "hidden::Named"),
             Import("", "Other", "hidden::Renamed"),
             Import("", "outer", "inner"),
         ];
-        let regex = shard("regex", &items, &imports);
-        let exports = Exports::of(&regex);
-        for (item, kind, exported) in [
+        let expected = [
             ("regex::regex::bytes::Regex", Struct, Some("regex::bytes::Regex")),
             ("regex::regex::string::Regex", Struct, Some("regex::Regex")),
-            ("regex::regex::string::Error", Struct, None),
-            ("Error", Struct, Some("regex::Error")),
             ("hidden::Named", Struct, Some("regex::Named")),
             ("hidden::Renamed", Struct, None),
             ("hidden::Unseen", Struct, None),
@@ -206,52 +197,45 @@ mod tests {
             ("inner::exported", DefKind::Macro, Some("regex::exported")),
             ("hidden", Mod, None),
             ("__private::ForMacros", Struct, None),
-        ] {
-            assert_eq!(exports.path_of(&regex, item, kind).as_deref(), exported, "{item}");
-        }
+        ];
+        assert_paths(&shard("regex", &items, &imports), &expected);
     }
 
+    /// `Row` and `deep` of `api` had the path of the root, which has others of these names.
     #[test]
-    fn a_name_of_the_module_hides_only_what_can_have_that_name_no_more() {
-        use DefKind::{Fn, Mod, Struct, Use};
-        use ItemVis::{Private, Public};
+    fn an_item_that_the_module_of_a_glob_hides_has_its_longer_path() {
         let items = [
             ("", Mod, Public),
-            ("api", Mod, Private),
+            ("api", Mod, Public),
+            ("api::Row", Struct, Public),
             ("api::Both", Struct, Public),
-            ("Both", Fn, Public),
-            ("api::parse", Fn, Public),
-            ("parse", Mod, Public),
-            ("api::Row", Fn, Public),
+            ("api::Shown", Struct, Public),
+            ("api::deep", Mod, Public),
+            ("api::deep::Item", Struct, Public),
+            ("api::Kind", Enum, Public),
             ("Row", Struct, Public),
-            ("other", Mod, Private),
-            ("other::Item", Struct, Public),
-            ("api::Item", Struct, Public),
-            ("api::item", Fn, Public),
-            ("Item", Use, Private),
-            ("item", Use, Private),
+            ("Both", Fn, Public),
+            ("deep", Mod, Public),
+            ("prelude", Mod, Public),
         ];
-        let krate = shard("app", &items, &[Import("", "*", "api"), Import("", "Item", "other::Item"), Import("", "item", "other::Item")]);
-        let exports = Exports::of(&krate);
-        for (item, kind, exported) in [
+        let imports =
+            [Import("", "*", "api"), Import("", "Both", "api::Both"), Import("", "Shown", "api::Shown"), Import("", "Kind", "api::Kind"), Import("prelude", "Row", "api::Row")];
+        let expected = [
+            ("api::Row", Struct, Some("app::api::Row")),
+            ("Row", Struct, Some("app::Row")),
             ("api::Both", Struct, Some("app::Both")),
             ("Both", Fn, Some("app::Both")),
-            ("api::parse", Fn, Some("app::parse")),
-            ("api::Row", Fn, None),
-            // A `use` hides what the glob has too, but a type hides no function.
-            ("api::Item", Struct, None),
-            ("api::item", Fn, Some("app::item")),
-        ] {
-            assert_eq!(exports.path_of(&krate, item, kind).as_deref(), exported, "{item}");
-        }
+            ("api::Shown", Struct, Some("app::Shown")),
+            ("api::deep::Item", Struct, Some("app::api::deep::Item")),
+            ("api::deep", Mod, Some("app::api::deep")),
+            ("api::Kind", Enum, Some("app::Kind")),
+        ];
+        assert_paths(&shard("app", &items, &imports), &expected);
     }
 
     #[test]
     fn a_private_module_does_not_go_by_the_path_of_the_function_of_its_name() {
-        let items = [("", DefKind::Mod, ItemVis::Public), ("tokens", DefKind::Mod, ItemVis::Private), ("tokens", DefKind::Fn, ItemVis::Public)];
-        let krate = shard("app", &items, &[]);
-        let exports = Exports::of(&krate);
-        assert_eq!(exports.path_of(&krate, "tokens", DefKind::Fn).as_deref(), Some("app::tokens"));
-        assert_eq!(exports.path_of(&krate, "tokens", DefKind::Mod), None);
+        let items = [("", Mod, Public), ("tokens", Mod, Private), ("tokens", Fn, Public)];
+        assert_paths(&shard("app", &items, &[]), &[("tokens", Fn, Some("app::tokens")), ("tokens", Mod, None)]);
     }
 }

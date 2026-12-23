@@ -22,7 +22,7 @@ use ridx_syntax::name_res::FileId;
 use crate::overlay::OverlayManager;
 
 use super::query_dot::query_dot_candidates;
-use super::query_level::{query_module_level, query_use_start, ModuleLevel};
+use super::query_level::{query_items_beside, query_module_level, query_use_start, ModuleLevel};
 use super::query_name::{query_names_at, NameTarget};
 use super::query_path::query_path_candidates;
 use super::query_state::{parse_unsaved, LiveEngine};
@@ -282,6 +282,12 @@ impl LiveDb {
     pub fn module_level(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, byte_offset: u32, overlays: Option<&OverlayManager>) -> Option<ModuleLevel> {
         let (r_idx, fid, _) = self.activate(ws, file.as_ref(), byte_offset, overlays)?;
         query_module_level(ws, self.engine.as_ref()?, r_idx, fid, byte_offset)
+    }
+
+    /// The path and kind of each item called `name` of the file's other modules that the one around `byte_offset` can see.
+    pub fn items_beside(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, byte_offset: u32, name: &str, overlays: Option<&OverlayManager>) -> Option<Vec<(String, DefKind)>> {
+        let (r_idx, fid, _) = self.activate(ws, file.as_ref(), byte_offset, overlays)?;
+        query_items_beside(self.engine.as_ref()?, r_idx, fid, byte_offset, name)
     }
 
     /// The module or type `name` of the module around `byte_offset`, where a path of a `use` written there can start.

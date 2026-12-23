@@ -14,9 +14,11 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use ridx_format::{is_type_or_module, DefKind, WorkspaceIndex};
-use ridx_syntax::name_res::{BindingOrigin, FileId, GlobalDefId, ModuleId, ModuleTree};
+use ridx_syntax::name_res::per_ns::{compute_vis_mod, is_descendant_or_eq};
+use ridx_syntax::name_res::{extract_visibility, BindingOrigin, FileId, GlobalDefId, ModuleId, ModuleTree};
 use ridx_syntax::{SyntaxKind, SyntaxTree};
 
+use super::query_loc::map_item_kind_to_def_kind;
 use super::query_name::{declared, NameTarget};
 use super::query_state::LiveEngine;
 use super::v5_db::RidxV5ItemDb;
@@ -98,6 +100,53 @@ pub(super) fn query_use_start(ws: &WorkspaceIndex, engine: &LiveEngine, r_idx: u
     };
     let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
     wins.then(|| declared(&db, dm, canon, parsed, &st, found.def, found.local)).flatten()
+}
+
+/// The items called `name` that the file `fid` declares in other modules than the one around the byte `at`, which can see
+/// them: the path of each from the root of the crate, and its kind.
+pub(super) fn query_items_beside(engine: &LiveEngine, r_idx: usize, fid: FileId, at: u32, name: &str) -> Option<Vec<(String, DefKind)>> {
+    let parsed = engine.parsed.as_ref()?;
+    let (snap, mod_tree, dm) = engine.active_def_map(r_idx)?;
+    let (st, mod_tree) = (parsed.tree(), mod_tree.unwrap_or(&snap.mod_tree));
+    let here = module_around(&st, mod_tree, fid, at)?;
+    let of_file = mod_tree.modules_for_file(fid).next()?;
+    let mut items = Vec::new();
+    let mut modules = vec![(of_file, st.root(), mod_tree.crate_path(of_file).to_string())];
+    while let Some((module, body, path)) = modules.pop() {
+        for item in st.children(body) {
+            let Some((kind, declared)) = kind_of_item(st.kind(item)).zip(st.child(item, SyntaxKind::Name).map(|n| st.text(n))) else { continue };
+            // By the text: a module read from the index has `pub(in a::b)` for `pub(crate)`.
+            let (vis, within) = extract_visibility(&st, item);
+            if !is_descendant_or_eq(mod_tree, here, compute_vis_mod(mod_tree, module, vis, within).1) {
+                continue;
+            }
+            // One that a `#[cfg]` leaves out is not in the scope.
+            let compiled = dm.scope(module).get(declared);
+            let is_compiled = [compiled.types, compiled.values].into_iter().flatten().any(|b| map_item_kind_to_def_kind(b.kind) == kind);
+            if declared == name && module != here && is_compiled {
+                items.push((format!("{path}::{name}"), kind));
+            }
+            let inner = st.child(item, SyntaxKind::ItemList).filter(|_| kind == DefKind::Mod);
+            modules.extend(inner.and_then(|inner| Some((mod_tree.find_child(module, declared)?, inner, format!("{path}::{declared}")))));
+        }
+    }
+    Some(items)
+}
+
+/// What an item of a module is, when a `use` can bring it in by its path.
+fn kind_of_item(kind: SyntaxKind) -> Option<DefKind> {
+    Some(match kind {
+        SyntaxKind::Module => DefKind::Mod,
+        SyntaxKind::Struct => DefKind::Struct,
+        SyntaxKind::Enum => DefKind::Enum,
+        SyntaxKind::Union => DefKind::Union,
+        SyntaxKind::Trait => DefKind::Trait,
+        SyntaxKind::TypeAlias => DefKind::TyAlias,
+        SyntaxKind::Fn => DefKind::Fn,
+        SyntaxKind::Const => DefKind::Const,
+        SyntaxKind::Static => DefKind::Static,
+        _ => return None,
+    })
 }
 
 /// The module that the byte `at` of the file `fid` is in: the file's own, or an inline one. By the names of the modules, as

@@ -60,6 +60,16 @@ mod inner {
     struct Own;
     impl Show for Own {}
     fn typed(_: Shown) {}
+    fn of_the_file(_: Beside, _: Kept) {
+        above();
+    }
+}
+
+fn above() {}
+
+mod beside {
+    pub(super) struct Beside;
+    struct Kept;
 }
 ";
 
@@ -78,7 +88,7 @@ fn an_import_offered_for_a_missing_name_compiles() {
     let dir = new_test_dir("ridx_missing_name");
     let ws = dir.0.canonicalize().unwrap().join("ws");
     write(&ws, "Cargo.toml", "[workspace]\nmembers = [\"native\", \"app\"]\nresolver = \"2\"\n");
-    for (name, dependencies, text) in [("native", "", NATIVE), ("app", "native = { path = \"../native\" }\n", APP)] {
+    for (name, dependencies, text) in [("native", "", NATIVE), ("app", "native1 = { package = \"native\", path = \"../native\" }\n", APP)] {
         write(&ws, &format!("{name}/Cargo.toml"), &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n{dependencies}"));
         write(&ws, &format!("{name}/src/lib.rs"), text);
     }
@@ -114,8 +124,9 @@ fn an_import_offered_for_a_missing_name_compiles() {
         }
     }
     titles.sort();
-    let expected = ["crate::util::helper", "native::shown::Show", "native::shown::Shown", "native::shown::get_ready", "native::sized", "std::collections::HashMap"];
-    assert_eq!(titles, expected.map(|path| format!("Import `{path}`")), "{missing:#?}");
+    let of_crate = ["crate::above", "crate::beside::Beside", "crate::util::helper"];
+    let of_others = ["native1::shown::Show", "native1::shown::Shown", "native1::shown::get_ready", "native1::sized", "std::collections::HashMap"];
+    assert_eq!(titles, [&of_crate[..], &of_others].concat().iter().map(|path| format!("Import `{path}`")).collect::<Vec<_>>(), "{missing:#?}");
 
     // Below the attribute of the file, and in the module that misses the name.
     lines.sort();
@@ -124,5 +135,7 @@ fn an_import_offered_for_a_missing_name_compiles() {
         let at = text.split_inclusive('\n').take(*line).map(str::len).sum();
         text.insert_str(at, import);
     }
-    assert_eq!(errors(&text), Vec::<Value>::new(), "{text}");
+    // Nothing brings in the one that is private to its module.
+    let left: Vec<Value> = errors(&text).iter().map(|error| error["message"].clone()).collect();
+    assert_eq!(left, ["cannot find type `Kept` in this scope"], "{text}");
 }

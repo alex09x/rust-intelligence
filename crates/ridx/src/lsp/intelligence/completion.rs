@@ -243,7 +243,7 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
             // imports (by whatever path) is offered as it is, without a second, clashing import.
             let import_path = if is_same_module || imported_here.sees(&s, current_crate) {
                 None
-            } else if import_cache.is_name_taken(&s) {
+            } else if import_cache.is_name_taken(s.name, s.kind) {
                 continue;
             } else {
                 match super::completion_import::import_path(&s, current_crate, &file, ws, &mut import_cache) {
@@ -308,7 +308,7 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
         };
         if let Some((text, cursor)) = doc {
             let path = std::path::Path::new(&file);
-            items.extend(super::completion_keywords::keyword_items(text, cursor, type_position, || super::package_roots::is_crate_root(path)));
+            items.extend(super::completion_keywords::keyword_items(text, cursor, type_position, || super::package_roots::is_crate_root(workspace, path)));
         }
     }
 

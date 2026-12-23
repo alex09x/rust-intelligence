@@ -10,7 +10,7 @@
 
 //! The path by which a `use` reaches an item of the standard library.
 
-use super::package_roots::is_no_std;
+use super::package_roots::has_std;
 use crate::lsp::editing::public_path::public_path;
 use crate::lsp::navigation::type_definition_parse::sysroot_rust_src;
 use ridx_format::{StdNames, WorkspaceIndex, WorkspaceSymbol};
@@ -27,12 +27,7 @@ pub(super) struct StdImports<'a> {
 
 impl<'a> StdImports<'a> {
     pub(super) fn for_file(ws: &'a WorkspaceIndex, file: &str) -> Self {
-        Self {
-            names: ws.std_names(),
-            library: sysroot_rust_src().map(|src| src.join("library")),
-            has_std: !is_no_std(ws, file) || ws.declares_extern_crate(file, "std"),
-            has_alloc: ws.declares_extern_crate(file, "alloc"),
-        }
+        Self { names: ws.std_names(), library: sysroot_rust_src().map(|src| src.join("library")), has_std: has_std(ws, file), has_alloc: ws.declares_extern_crate(file, "alloc") }
     }
 
     /// The path a `use` of `s`, the item at `full`, writes: through std, which has all that is stable in core and alloc,

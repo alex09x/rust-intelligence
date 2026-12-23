@@ -134,7 +134,7 @@ fn is_docs_of_file(comment: &str) -> bool {
 }
 
 /// How many of `tokens` the attribute at their start takes, and whether it is an inner one (`#![…]`).
-fn attribute(tokens: &[Token]) -> Option<(usize, bool)> {
+pub(super) fn attribute(tokens: &[Token]) -> Option<(usize, bool)> {
     let mut code = significant(tokens).peekable();
     code.next().filter(|&(_, kind)| kind == TokenKind::Hash)?;
     let is_inner = code.next_if(|&(_, kind)| kind == TokenKind::Bang).is_some();

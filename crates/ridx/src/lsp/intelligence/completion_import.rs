@@ -14,13 +14,14 @@
 //! with its crate), declared `pub` unless it is a std item, and no name the file already imports from elsewhere.
 
 use super::auto_import::is_prelude_symbol;
+use super::declared_vis::{visibility, Vis};
 use super::package_roots::{bin_root_of, crate_root, lib_root};
 use super::std_import::StdImports;
 use crate::live::ModuleLevel;
 use crate::lsp::editing::public_path::{crate_path, public_path};
 use crate::lsp::navigation::type_definition_parse::on_disk;
-use ridx_format::{is_type_or_module, item_path, DefKind, Exports, WorkspaceIndex, WorkspaceSymbol};
-use std::collections::{HashMap, HashSet};
+use ridx_format::{is_type_or_module, item_path, DefKind, Exports, LinkedCrates, WorkspaceIndex, WorkspaceSymbol};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// Whether a `use` can bring in `s` by its name: an item of a module, not one inside a function.
@@ -49,25 +50,26 @@ pub(super) fn import_path<'a>(s: &WorkspaceSymbol<'_>, current_crate: Option<&st
     if of_std && cache.is_in_prelude(s, &full) {
         return Some(format!("{PRELUDE}{}", s.name));
     }
-    let in_crate = Some(krate) == current_crate;
+    // What the file's package calls the crate of `s`: `serde1` for `serde1 = { package = "serde" }`.
+    let linked_as = cache.linked.as_ref().and_then(|linked| linked.name_for(s));
+    let in_crate = Some(krate) == current_crate && linked_as.is_none_or(|name| name == krate);
     // A crate of the index that the file's crate does not depend on cannot be named there.
-    if !in_crate && !std_crate(krate) && cache.linked.as_ref().is_some_and(|linked| !linked.contains(krate)) {
-        return None;
-    }
-    let def = defining_file(s);
+    let name = if in_crate || std_crate(krate) || cache.linked.is_none() { krate } else { linked_as? };
+    // On disk: a crate's source root and its file path overlap (`ws/native` + `native/src/lib.rs`).
+    let def = on_disk(s.resolved_path());
     // A binary (`src/main.rs`, a module of it, a `[[bin]]` path) shares the package's crate name, but its `crate::` is
     // the binary: an item of the package's library is reached through the library, as from another crate, and an
     // item of a binary is seen from nowhere else.
     let current_in_bin = in_crate && cache.in_bin_only(ws, current_file);
     // An item of any binary (this package's or another's) is reached from that binary only.
     let def_in_bin = cache.in_bin_only(ws, &def.to_string_lossy());
-    let key = format!("{in_crate}:{current_in_bin}:{def_in_bin}:{:?}:{full}", s.kind);
+    let key = format!("{in_crate}:{current_in_bin}:{def_in_bin}:{:?}:{name}:{full}", s.kind);
     if let Some(found) = cache.roots.get(&key) {
         return found.clone();
     }
     let via_lib = || {
         let lib = lib_root(&def)?;
-        match visibility(s) {
+        match visibility(s, &def) {
             Vis::ExportedMacro => Some(format!("{krate}::{}", s.name)),
             Vis::Pub => public_path(&lib, &full),
             _ => None,
@@ -78,7 +80,7 @@ pub(super) fn import_path<'a>(s: &WorkspaceSymbol<'_>, current_crate: Option<&st
         _ if current_in_bin && !def_in_bin => via_lib(),
         _ if def_in_bin && !current_in_bin => None,
         _ => {
-            let vis = visibility(s);
+            let vis = visibility(s, &def);
             // Within a binary its root is the file the binary starts at (`src/main.rs`, `src/bin/*`, a `[[bin]]`
             // path); it must be the binary that defines the item (a package's binaries do not see each other), and
             // from a module of a binary, whose root is not known, nothing is offered.
@@ -108,52 +110,12 @@ pub(super) fn import_path<'a>(s: &WorkspaceSymbol<'_>, current_crate: Option<&st
     // `__private` is there for the macros of its crate.
     let from_outside = !std_crate(krate) && !def_in_bin && (!in_crate || current_in_bin);
     let found = if from_outside { found.filter(|path| !path.contains("::__")).or_else(|| cache.exported(ws, s)) } else { found };
+    let found = if name == krate { found } else { found.map(|path| path.replacen(krate, name, 1)) };
     // Beside a module `config` of its own, a file names the crate `config` by `::config`.
     let is_hidden = |path: &String| path.split("::").next().is_some_and(|krate| cache.level.as_ref().is_some_and(|level| level.hides_crate(krate)));
     let found = found.map(|path| if is_hidden(&path) { format!("::{path}") } else { path });
     cache.roots.insert(key, found.clone());
     found
-}
-
-/// The file `s` is declared in, on disk (a crate's source root and its file path overlap: `ws/native` + `native/src/lib.rs`).
-fn defining_file(s: &WorkspaceSymbol<'_>) -> PathBuf {
-    on_disk(s.resolved_path())
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Vis {
-    Pub,
-    /// `pub(crate)`, `pub(super)`, `pub(in …)`.
-    Crate,
-    ExportedMacro,
-    Private,
-}
-
-/// How `s` is declared: the text before its name, attributes on its line or the lines above (`#[inline] pub fn`,
-/// `#[macro_export]`) and a `pub` alone on the line before (`pub\nfn`) taken into account.
-fn visibility(s: &WorkspaceSymbol<'_>) -> Vis {
-    let Ok(text) = std::fs::read_to_string(defining_file(s)) else { return Vis::Private };
-    let lines: Vec<&str> = text.lines().collect();
-    let at = s.span.start_line().saturating_sub(1) as usize;
-    let Some(line) = lines.get(at) else { return Vis::Private };
-    let mut head = line.split(s.name).next().unwrap_or("").trim_start();
-    while let Some(rest) = head.strip_prefix("#[") {
-        head = rest.split_once(']').map_or("", |(_, after)| after).trim_start();
-    }
-    let attrs_above = lines[..at].iter().rev().map(|l| l.trim()).take_while(|l| l.starts_with("#[") || l.starts_with("///") || *l == "pub").collect::<Vec<_>>();
-    if head.starts_with("macro_rules!") {
-        // `#[macro_export]` on the line above, or on the macro's own line before `macro_rules!`.
-        let before_macro = line.split("macro_rules!").next().unwrap_or("");
-        let exported = before_macro.contains("#[macro_export") || attrs_above.iter().any(|l| l.starts_with("#[macro_export"));
-        return if exported { Vis::ExportedMacro } else { Vis::Private };
-    }
-    if head.starts_with("pub(") {
-        Vis::Crate
-    } else if head.starts_with("pub ") || attrs_above.first() == Some(&"pub") {
-        Vis::Pub
-    } else {
-        Vis::Private
-    }
 }
 
 /// Whether the file's own `use` items already bring a name `name` into scope, by whatever path: importing another
@@ -217,7 +179,7 @@ fn module_of<'a>(s: &WorkspaceSymbol<'a>) -> &'a str {
 #[derive(Default)]
 pub(super) struct ImportCache<'a> {
     /// The crates that a path in the file typed in can start with; `None` when the index does not tell them.
-    linked: Option<HashSet<&'a str>>,
+    linked: Option<LinkedCrates<'a>>,
     /// The names of the module typed in, where the `use` goes; `None` for a file that no unit of the index has.
     level: Option<ModuleLevel>,
     std: Option<StdImports<'a>>,
@@ -233,11 +195,11 @@ impl<'a> ImportCache<'a> {
         Self { linked: ws.crates_linked_from(file), level, ..Self::default() }
     }
 
-    /// Whether the module typed in takes no `use` of `s`: it has the name for an item of its own, or uses it for a crate.
-    /// After `use config::config;` the crate `config` cannot be named there any more; a macro or function hides no crate.
-    pub(super) fn is_name_taken(&self, s: &WorkspaceSymbol<'_>) -> bool {
-        let hides_a_crate = is_type_or_module(s.kind) && self.linked.as_ref().is_some_and(|linked| linked.contains(s.name));
-        hides_a_crate || self.level.as_ref().is_some_and(|level| level.has(s.name, s.kind))
+    /// Whether the module typed in takes no `use` of an item `name`: it has the name for one of its own, or uses it for a
+    /// crate. After `use config::config;` the crate `config` cannot be named there any more; a macro or function hides none.
+    pub(super) fn is_name_taken(&self, name: &str, kind: DefKind) -> bool {
+        let hides_a_crate = is_type_or_module(kind) && self.linked.as_ref().is_some_and(|linked| linked.has(name));
+        hides_a_crate || self.level.as_ref().is_some_and(|level| level.has(name, kind))
     }
 
     /// Whether the prelude brings `s`, the item at `full`, into the module typed in.

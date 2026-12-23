@@ -175,14 +175,14 @@ fn imports_come_from_the_crates_a_file_links() {
     let Some(driver) = find_driver_binary() else { return };
     let dir = new_test_dir("ridx_completion_linked");
     let (ws, cas) = (dir.0.join("ws"), dir.0.join("cas"));
-    write(&ws, "Cargo.toml", "[workspace]\nmembers = [\"gadgets\", \"user\", \"bare\", \"tested\"]\nresolver = \"2\"\n");
+    write(&ws, "Cargo.toml", "[workspace]\nmembers = [\"gadgets\", \"user\", \"bare\", \"tested\", \"renamed\"]\nresolver = \"2\"\n");
     let on_gadgets = "gadgets = { path = \"../gadgets\" }\n";
     let crates = [
         // The path of the item for others comes from a glob, and `__private` is there for the macros of the crate.
         (
             "gadgets",
             String::new(),
-            "mod inner {\n    pub mod shapes {\n        pub struct Gadget;\n    }\n}\npub use inner::shapes::*;\npub mod __private {\n    pub struct GadgetForMacros;\n}\n",
+            "mod inner {\n    pub mod shapes {\n        pub struct Gadget;\n        pub struct Gear;\n    }\n}\npub use inner::shapes::*;\npub mod parts {\n    pub use crate::inner::shapes::*;\n}\n/// At the root it hides that of the globs.\npub struct Gear;\npub mod __private {\n    pub struct GadgetForMacros;\n}\n",
         ),
         ("user", format!("[dependencies]\n{on_gadgets}"), "pub fn make() -> gadgets::Gadget {\n    gadgets::Gadget\n}\n"),
         ("bare", String::new(), "pub fn nothing() {}\n"),
@@ -191,6 +191,7 @@ fn imports_come_from_the_crates_a_file_links() {
             format!("[dev-dependencies]\n{on_gadgets}"),
             "pub fn plain() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn runs() {\n        let _ = gadgets::Gadget;\n    }\n}\n",
         ),
+        ("renamed", "[dependencies]\ngadgets1 = { package = \"gadgets\", path = \"../gadgets\" }\n".to_string(), "pub fn make() -> gadgets1::Gadget {\n    gadgets1::Gadget\n}\n"),
     ];
     for (name, dependencies, text) in &crates {
         write(&ws, &format!("{name}/Cargo.toml"), &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n{dependencies}"));
@@ -215,6 +216,11 @@ fn imports_come_from_the_crates_a_file_links() {
     assert_eq!(typed(1, "Gadge"), import);
     assert_eq!(typed(2, "Gadge"), []);
     assert_eq!(typed(3, "Gadge"), import);
+    // By the name the package has for the crate.
+    assert_eq!(typed(4, "Gadge"), [("Gadget".to_string(), Some("use gadgets1::Gadget;".to_string()))]);
+    let mut gears = typed(4, "Gea");
+    gears.sort();
+    assert_eq!(gears, ["use gadgets1::Gear;", "use gadgets1::parts::Gear;"].map(|import| ("Gear".to_string(), Some(import.to_string()))));
 
     // The prelude of each edition exports `Vec`, which is one name to complete.
     let vec = typed(1, "Ve");

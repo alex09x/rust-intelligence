@@ -35,16 +35,22 @@ fn is_a(kind: DefKind, what: &str) -> bool {
     }
 }
 
-/// The paths a `use` at byte `cursor` of `file` can bring in the name by that rustc misses there. None for an item of the
-/// file itself: the index knows it from the text before the change that lost it.
+/// The paths a `use` at byte `cursor` of `file` can bring in the name by that rustc misses there.
 pub(crate) fn imports_for(message: &str, ws: &WorkspaceIndex, overlays: &OverlayManager, file: &str, cursor: usize) -> Vec<String> {
     let Some((what, name)) = wanted(message) else { return Vec::new() };
     let current_crate = ws.crate_name_for_file(file);
-    let level = crate::lsp::navigation::live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).module_level(ws, file, cursor as u32, Some(overlays));
+    let (level, mut beside) = {
+        let live = crate::lsp::navigation::live_db_for(ws);
+        let mut live = live.lock().unwrap_or_else(|e| e.into_inner());
+        let level = live.module_level(ws, file, cursor as u32, Some(overlays));
+        (level, live.items_beside(ws, file, cursor as u32, name, Some(overlays)).unwrap_or_default())
+    };
     let mut cache = ImportCache::for_file(ws, file, level);
-    let mut paths = Vec::new();
+    beside.retain(|(_, kind)| is_a(*kind, what) && !cache.is_name_taken(name, *kind));
+    let mut paths: Vec<String> = beside.into_iter().map(|(path, _)| path).collect();
     for s in ws.exact_symbols_by_name(name) {
-        if s.resolved_path().to_str() == Some(file) || !is_a(s.kind, what) || !is_importable(ws, &s) || cache.is_name_taken(&s) {
+        // The index has the items of the file itself as they were before the change that lost the name.
+        if s.resolved_path().to_str() == Some(file) || !is_a(s.kind, what) || !is_importable(ws, &s) || cache.is_name_taken(s.name, s.kind) {
             continue;
         }
         paths.extend(import_path(&s, current_crate, file, ws, &mut cache).filter(|path| !path.starts_with(PRELUDE)));
