@@ -12,7 +12,8 @@
 
 use super::feature_graph::{ResolvedFeatureGraph, ResolvedPackageNode};
 use super::feature_seed::{copy_seeded_group, propagate_invalidation, prune_invalidated_artifacts, sidecar_matches_node, variant_node_feature_state, SourceHashes};
-use super::last_good::{run_of, set_aside};
+use super::last_good::{pick_sidecars, run_of, set_aside};
+use super::orchestrate::variant_has_shards;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,18 @@ pub struct SeedSummary {
     pub reasons: BTreeMap<String, String>,
     /// Packages of the graph no earlier variant indexed, neither seeded nor invalidated: Cargo builds them if it needs to.
     pub left_to_cargo: usize,
+}
+
+/// Has Cargo check every package again when the graph that says which ones changed is not known (`cargo metadata` failed):
+/// for a variant without an index, or with one Mitts made, whose units Cargo would add its own to.
+pub(super) fn check_all_again(variant_out_dir: &Path, cargo_target_dir: &Path) {
+    let of_mitts = pick_sidecars(variant_out_dir, |record| run_of(record).is_some());
+    if of_mitts.is_empty() && variant_has_shards(variant_out_dir) {
+        return;
+    }
+    set_aside(variant_out_dir, &of_mitts);
+    let _ = fs::remove_dir_all(cargo_target_dir);
+    let _ = fs::create_dir_all(cargo_target_dir);
 }
 
 /// Seeds unaffected workspace shards and `.deps` sidecars into `variant_out_dir` from existing

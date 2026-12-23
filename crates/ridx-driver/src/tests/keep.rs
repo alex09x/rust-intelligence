@@ -69,6 +69,22 @@ impl Drop for Build {
     }
 }
 
+/// Mitts has the units it caches of the workspace's crates, those of `ridx index`'s pass over targets behind a feature, in
+/// a store inside the target directory.
+#[test]
+fn test_what_goes_from_the_target_directory_is_kept_too() {
+    let build = Build::new("own_store");
+    let (stage, libraries) = ("w/target/debug/.mitts-store/cas/tmp/stage-1", build.path("w/target/debug/.mitts-store/cas/artifacts-meta"));
+    fs::create_dir_all(&libraries).unwrap();
+    fs::write(libraries.join("liba-1.rmeta"), "a").unwrap();
+    let (mut args, mut env, vars) = build.unit(stage, "fn made() {}\n", &["--extern", &format!("a={}", libraries.join("liba-1.rmeta").display())]);
+    let kept = build.keep.prepare(&mut args, &mut env, vars);
+    fs::remove_dir_all(build.path("w/target/debug")).unwrap();
+
+    assert_eq!(fs::read_to_string(env.build_out_dir.unwrap().join("made.rs")).unwrap(), "fn made() {}\n");
+    assert_eq!(fs::read_to_string(kept.recorded.last().unwrap().strip_prefix("a=").unwrap()).unwrap(), "a");
+}
+
 #[test]
 fn test_a_unit_is_compiled_from_files_that_stay_and_recorded_so() {
     let build = Build::new("unit");

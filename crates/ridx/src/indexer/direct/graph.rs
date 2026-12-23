@@ -10,45 +10,33 @@
 
 //! Dependency graph construction, reverse dependency discovery, and topological sorting for direct crate execution.
 
+use super::libraries::{externs, file_stem, is_lib};
 use super::WorkspaceCrateEntry;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Builds direct dependency and reverse-dependency (rdep) graphs among workspace targets.
 pub fn build_workspace_dependency_graphs(workspace_crates: &[WorkspaceCrateEntry]) -> (HashMap<String, HashSet<String>>, HashMap<String, HashSet<String>>) {
-    // Map exported crate names to their providing library target_ids
-    let mut providers_by_name: HashMap<String, HashSet<String>> = HashMap::new();
-    for (target_id, crate_name, args, ..) in workspace_crates {
-        let is_lib = !args.contains(&"--test".to_string());
-        if is_lib {
-            providers_by_name.entry(crate_name.clone()).or_default().insert(target_id.clone());
-            let norm = crate_name.replace('-', "_");
-            providers_by_name.entry(norm).or_default().insert(target_id.clone());
-        }
+    let (mut by_file, mut by_name) = (HashMap::new(), HashMap::<&str, Vec<&str>>::new());
+    for (library, name, args, ..) in workspace_crates.iter().filter(|(_, _, args, ..)| is_lib(args)) {
+        by_file.insert(file_stem(name, args), library.as_str());
+        by_name.entry(name).or_default().push(library);
     }
 
     let mut dependencies_of: HashMap<String, HashSet<String>> = HashMap::new();
     let mut rdeps_of: HashMap<String, HashSet<String>> = HashMap::new();
-
-    for (target_id, _cname, args, ..) in workspace_crates {
-        let mut deps = HashSet::new();
-        for i in 0..args.len() {
-            let ext_val = if args[i] == "--extern" && i + 1 < args.len() { Some(args[i + 1].as_str()) } else { args[i].strip_prefix("--extern=") };
-            if let Some(val) = ext_val {
-                let dep_name = val.split(['=', ':']).next().unwrap_or(val).trim();
-                let clean_name = dep_name.rsplit(':').next().unwrap_or(dep_name);
-                let clean_norm = clean_name.replace('-', "_");
-
-                if let Some(provider_ids) = providers_by_name.get(&clean_norm) {
-                    for pid in provider_ids {
-                        if pid != target_id {
-                            deps.insert(pid.clone());
-                            rdeps_of.entry(pid.clone()).or_default().insert(target_id.clone());
-                        }
-                    }
-                }
+    for (target_id, _, args, ..) in workspace_crates {
+        let deps = dependencies_of.entry(target_id.clone()).or_default();
+        for (name, file) in externs(args) {
+            // The file tells the library. A package can have several of one name, with other features, and a unit can use
+            // one under another name: such a unit was not compiled after an edit of the library. A unit kept from an
+            // earlier run names a file of that run.
+            let of_file = file.and_then(|file| by_file.get(file.file_stem()?.to_str()?)).map(std::slice::from_ref);
+            let libraries = of_file.or_else(|| by_name.get(name).map(Vec::as_slice)).unwrap_or_default();
+            for library in libraries.iter().filter(|library| *library != target_id) {
+                deps.insert(library.to_string());
+                rdeps_of.entry(library.to_string()).or_default().insert(target_id.clone());
             }
         }
-        dependencies_of.insert(target_id.clone(), deps);
     }
 
     (dependencies_of, rdeps_of)
@@ -92,6 +80,34 @@ pub fn topo_sort_crates(crates: &HashSet<String>, dependencies_of: &HashMap<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `app` was not compiled after an edit of `base`, which it has as `core_base`.
+    #[test]
+    fn test_a_unit_depends_on_the_library_whose_file_it_names() {
+        let unit = |id: &str, name: &str, args: &[&str]| -> WorkspaceCrateEntry {
+            let extra = format!("extra-filename={}", id.strip_prefix(name).unwrap());
+            let args = ["rustc", "-C", &extra].iter().chain(args).map(|arg| arg.to_string()).collect();
+            (id.into(), name.into(), args, HashMap::new(), HashMap::new(), std::path::PathBuf::new())
+        };
+        let units = [
+            unit("base-1", "base", &[]),
+            unit("base-2", "base", &["--cfg", "feature=\"cli\""]),
+            unit("base-3", "base", &["--test"]),
+            unit("app-4", "app", &["--extern", "core_base=/deps/libbase-1.rmeta", "--extern", "std"]),
+            unit("ui-5", "ui", &["--extern=priv,noprelude:base=/deps/libbase-2.rlib"]),
+            unit("kept-6", "kept", &["--extern", "base=/before/libbase-9.rmeta"]),
+        ];
+        let (dependencies, dependents) = build_workspace_dependency_graphs(&units);
+        let of = |graph: &HashMap<String, HashSet<String>>, unit: &str| {
+            let mut found: Vec<String> = graph.get(unit).into_iter().flatten().cloned().collect();
+            found.sort();
+            found.join(" ")
+        };
+        assert_eq!(of(&dependencies, "app-4"), "base-1", "under another name");
+        assert_eq!(of(&dependencies, "ui-5"), "base-2", "the one with the feature");
+        assert_eq!(of(&dependencies, "kept-6"), "base-1 base-2", "of an earlier run");
+        assert_eq!((of(&dependents, "base-1"), of(&dependents, "base-2")), ("app-4 kept-6".into(), "kept-6 ui-5".into()));
+    }
 
     #[test]
     fn test_topo_sort_order() {

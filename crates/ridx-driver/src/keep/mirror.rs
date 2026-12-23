@@ -28,7 +28,7 @@ pub(super) fn mirror(from: &Path, to: &Path, moved: &MovedPath) -> io::Result<()
 /// `from` is a directory of `root`, and `to` its place in `new_root`.
 fn mirror_within(from: &Path, to: &Path, moved: &MovedPath, root: &Path, new_root: &Path) -> io::Result<()> {
     if fs::symlink_metadata(to).is_ok_and(|there| !there.is_dir()) {
-        fs::remove_file(to)?;
+        remove(to)?;
     }
     fs::create_dir_all(to)?;
     let mut names: HashSet<OsString> = HashSet::new();
@@ -44,10 +44,7 @@ fn mirror_within(from: &Path, to: &Path, moved: &MovedPath, root: &Path, new_roo
         } else if entry.file_type()?.is_symlink() {
             // Not gone into: it may lead to a directory above.
             let target = source.canonicalize()?;
-            let target = target.strip_prefix(root).map_or(target.clone(), |inside| new_root.join(inside));
-            if !link_directory(&target, &place)? {
-                continue;
-            }
+            link_directory(&target.strip_prefix(root).map_or(target.clone(), |inside| new_root.join(inside)), &place)?;
         } else {
             mirror_within(&source, &place, moved, root, new_root)?;
         }
@@ -64,8 +61,8 @@ fn mirror_within(from: &Path, to: &Path, moved: &MovedPath, root: &Path, new_roo
 
 fn copy(source: &Path, place: &Path, len: u64, moved: &MovedPath) -> io::Result<()> {
     let there = fs::symlink_metadata(place).ok();
-    if there.as_ref().is_some_and(|there| there.is_dir()) {
-        fs::remove_dir_all(place)?;
+    if there.as_ref().is_some_and(|there| !there.is_file()) {
+        remove(place)?;
     }
     let beside = place.with_file_name(format!(".ridx-{}-{}", std::process::id(), place.file_name().unwrap_or_default().to_string_lossy()));
     if len <= READ_LIMIT {
@@ -91,26 +88,29 @@ fn copy(source: &Path, place: &Path, len: u64, moved: &MovedPath) -> io::Result<
     fs::rename(&beside, place)
 }
 
-/// Whether `place` is a link to the directory `target` now. Windows makes one for an administrator only.
-#[cfg(unix)]
-fn link_directory(target: &Path, place: &Path) -> io::Result<bool> {
+/// Makes `place` a link to the directory `target`. Windows lets only some users make one: the mirror fails for the others.
+fn link_directory(target: &Path, place: &Path) -> io::Result<()> {
     if fs::read_link(place).is_ok_and(|there| there == target) {
-        return Ok(true);
+        return Ok(());
     }
     if fs::symlink_metadata(place).is_ok() {
         remove(place)?;
     }
-    std::os::unix::fs::symlink(target, place)?;
-    Ok(true)
-}
-
-#[cfg(not(unix))]
-fn link_directory(_target: &Path, _place: &Path) -> io::Result<bool> {
-    Ok(false)
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_dir(target, place);
+    #[cfg(not(windows))]
+    let made = std::os::unix::fs::symlink(target, place);
+    made
 }
 
 fn remove(path: &Path) -> io::Result<()> {
-    if fs::symlink_metadata(path)?.is_dir() {
+    let there = fs::symlink_metadata(path)?;
+    // Windows removes a link to a directory as it does an empty directory.
+    #[cfg(windows)]
+    if std::os::windows::fs::FileTypeExt::is_symlink_dir(&there.file_type()) {
+        return fs::remove_dir(path);
+    }
+    if there.is_dir() {
         fs::remove_dir_all(path)
     } else {
         fs::remove_file(path)
@@ -197,5 +197,42 @@ mod tests {
             assert_eq!(new.join("outside").canonicalize().unwrap(), dirs.0.join("elsewhere").canonicalize().unwrap());
             assert!(fs::symlink_metadata(new.join("dangling")).is_err());
         }
+    }
+
+    /// On Windows a mirror left out the links to directories, and a crate that includes a file through one did not compile.
+    #[test]
+    fn test_a_linked_directory_is_in_the_mirror_until_something_else_is_there() {
+        let dirs = Dirs::new("linked");
+        let (old, new) = (dirs.0.join("old"), dirs.0.join("new"));
+        #[cfg(not(windows))]
+        use std::os::unix::fs::symlink as link;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_dir as link;
+        fs::create_dir(dirs.0.join("elsewhere")).unwrap();
+        fs::write(dirs.0.join("elsewhere/b.rs"), "b").unwrap();
+        fs::write(old.join("sub/a.rs"), "a").unwrap();
+        let made = link(dirs.0.join("elsewhere"), old.join("outside"));
+        // Making a link takes a right on Windows that not every user has.
+        if cfg!(windows) && made.is_err() {
+            return;
+        }
+        made.unwrap();
+        link(old.join("sub"), old.join("inside")).unwrap();
+        for _ in 0..2 {
+            dirs.mirror();
+            assert_eq!(fs::read_to_string(new.join("outside/b.rs")).unwrap(), "b");
+            assert_eq!(new.join("inside").canonicalize().unwrap(), new.join("sub").canonicalize().unwrap());
+        }
+
+        for name in ["inside", "outside"] {
+            remove(&old.join(name)).unwrap();
+        }
+        fs::create_dir(old.join("inside")).unwrap();
+        fs::write(old.join("outside"), "a file now").unwrap();
+        dirs.mirror();
+        assert_eq!(fs::read_dir(new.join("inside")).unwrap().count(), 0);
+        assert_eq!(fs::read_to_string(new.join("outside")).unwrap(), "a file now");
+        assert_eq!(fs::read_to_string(dirs.0.join("elsewhere/b.rs")).unwrap(), "b", "what the link led to is not touched");
+        assert_eq!(fs::read_to_string(new.join("sub/a.rs")).unwrap(), "a");
     }
 }

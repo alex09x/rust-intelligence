@@ -30,7 +30,7 @@ use args::{incremental_dir, sanitize_compiler_args_for_direct};
 use colored::*;
 use config::verify_build_config_unchanged;
 use graph::{build_workspace_dependency_graphs, topo_sort_crates, UnitOutcome};
-use libraries::{is_lib, lib_names};
+use libraries::{file_stem, is_lib};
 use ridx_format::WorkspaceIndex;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
@@ -208,9 +208,9 @@ pub fn try_direct_crate_indexing(
     // this one: a unit compiled now takes them from here. A dependent left uncompiled still names Cargo's (cutoff).
     let direct_libs: std::sync::Mutex<HashSet<String>> = std::sync::Mutex::new(
         crate_map
-            .iter()
-            .filter(|(_, (_, args, ..))| is_lib(args) && args::recorded_out_dir(args) == Some(direct_deps.as_path()))
-            .flat_map(|(tid, (name, _, env, ..))| lib_names(tid, name, env))
+            .values()
+            .filter(|(_, args, ..)| is_lib(args) && args::recorded_out_dir(args) == Some(direct_deps.as_path()))
+            .map(|(name, args, ..)| file_stem(name, args))
             .collect(),
     );
     let compiled = std::sync::atomic::AtomicUsize::new(0);
@@ -239,15 +239,15 @@ pub fn try_direct_crate_indexing(
             eprintln!("[ridx-direct] fallback to Cargo: '{crate_name}' was kept from the index of another configuration");
             return UnitOutcome::Failed;
         }
-        if let Some(why) = libraries::gone(crate_name, args, work_dir) {
-            eprintln!("[ridx-direct] fallback to Cargo: {why}");
-            return UnitOutcome::Failed;
-        }
         // Starting from an empty cache of the direct path's own, the first edit after a Cargo index recompiled every unit
         // from nothing (prod-code, issue #7). A Cargo run after this one finds the cache updated.
         let incr = incremental_dir(args, work_dir, &direct_incr);
-        let recompiled_crates = direct_libs.lock().unwrap().clone();
-        let sanitized_args = sanitize_compiler_args_for_direct(args, &direct_deps, incr, &recompiled_crates);
+        let recompiled = direct_libs.lock().unwrap().clone();
+        let sanitized_args = messages::in_json(sanitize_compiler_args_for_direct(args, &direct_deps, incr, &recompiled));
+        if let Some(why) = libraries::gone(crate_name, &sanitized_args, work_dir).or_else(|| libraries::outdated(crate_name, args, &recompiled, deps_dir)) {
+            eprintln!("[ridx-direct] fallback to Cargo: {why}");
+            return UnitOutcome::Failed;
+        }
         let mut cmd = Command::new(driver_bin);
         cmd.args(&sanitized_args);
         cmd.envs(crate::indexer::no_build::envs());
@@ -299,7 +299,7 @@ pub fn try_direct_crate_indexing(
         units::refresh_aliases(sidecar, aliases.get(target_id).map_or(&[], Vec::as_slice));
         compiled.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if outcome == UnitOutcome::Built && is_lib(args) {
-            direct_libs.lock().unwrap().extend(lib_names(target_id, crate_name, env_vars));
+            direct_libs.lock().unwrap().insert(file_stem(crate_name, args));
         }
         outcome
     };

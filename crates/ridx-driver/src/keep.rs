@@ -54,7 +54,7 @@ pub struct Keep {
     run: String,
     /// The variables the builder was started with (`ridx_format::describe_env`).
     given: String,
-    /// What is in here stays.
+    /// What is in here stays, apart from a store of Mitts in it.
     target_dir: PathBuf,
     workspace: Option<PathBuf>,
 }
@@ -129,7 +129,7 @@ impl Keep {
 
     /// Whether the builder deletes `path`. It names what is its own by full paths.
     fn goes(&self, path: &Path) -> bool {
-        path.is_absolute() && !is_within(path, &self.target_dir)
+        path.is_absolute() && (is_in_own_store(path) || !is_within(path, &self.target_dir))
     }
 
     /// Keeps the directory `out` a build script of `package` wrote, and returns where, and what names it now. Cargo runs
@@ -179,7 +179,13 @@ fn of_the_builder(name: &str) -> bool {
 
 /// The store Mitts shares between projects and keeps, in the versions that name it to rustc.
 fn is_shared_store(dir: &Path) -> bool {
-    dir.file_name().is_some_and(|name| name == "artifacts" || name == "artifacts-meta")
+    !is_in_own_store(dir) && dir.file_name().is_some_and(|name| name == "artifacts" || name == "artifacts-meta")
+}
+
+/// Mitts compiles a crate of the workspace whose results it caches in a store inside the target directory, and leaves
+/// neither the unit's directory there nor an earlier version of a library.
+fn is_in_own_store(path: &Path) -> bool {
+    path.components().any(|part| part.as_os_str() == ".mitts-store")
 }
 
 fn is_within(path: &Path, dir: &Path) -> bool {

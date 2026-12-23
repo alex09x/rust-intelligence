@@ -41,6 +41,8 @@ impl MovedPath {
 }
 
 /// `text` with `to` for each `from` that ends there or goes on with a file in it (`/x/out/a.rs`, never `/x/output`).
+/// What is before it does not count: a path follows a flag (`-I/x/out`), and the one that goes is absolute, in a directory of its
+/// build alone.
 fn replace_path(text: &str, from: &str, to: &str) -> Option<String> {
     let (mut done, mut rest, mut found) = (String::new(), text, false);
     while let Some(at) = rest.find(from) {
@@ -64,6 +66,7 @@ mod tests {
         let replaced = |text: &str| moved.replaced(text);
         assert_eq!(replaced("include!(\"/gone/out/a.rs\"); // \"/gone/out\"").as_deref(), Some("include!(\"/kept/x/out/a.rs\"); // \"/kept/x/out\""));
         assert_eq!(replaced("native=/gone/out").as_deref(), Some("native=/kept/x/out"));
+        assert_eq!(replaced("-I/gone/out/include -L/gone/out").as_deref(), Some("-I/kept/x/out/include -L/kept/x/out"));
         assert_eq!(replaced("/gone/output /gone/out-2 /gone/out.d"), None);
         assert_eq!(replaced("/gone/output:/gone/out").as_deref(), Some("/gone/output:/kept/x/out"));
         assert_eq!(replaced("nothing of it"), None);

@@ -72,10 +72,11 @@ fn take(from: &Path, to: &Path, wanted: &Wanted) -> io::Result<()> {
     let (all, kept) = (names(from)?, names(to).unwrap_or_default());
     let missing = all.iter().filter(|name| !kept.contains(*name) && (wanted.named.contains(*name) || (wanted.searched && is_library(name, &all))));
     let missing: Vec<&OsString> = missing.collect();
+    // For a unit that uses no crate too: `ridx index` takes a directory that is not there for libraries that are gone.
+    fs::create_dir_all(to)?;
     if missing.is_empty() {
         return Ok(());
     }
-    fs::create_dir_all(to)?;
     // The units of a run start side by side, and one of them takes a library for all.
     let _lock = super::lock(to)?;
     missing.into_iter().map(|name| (from.join(name), to.join(name))).filter(|(_, place)| !place.exists()).try_for_each(|(library, place)| link(&library, &place))
@@ -139,6 +140,12 @@ mod tests {
             let place = |from: &Path| if from == store { kept.clone() } else { panic!("{} stays", from.display()) };
             keep(args, place, |from| from != target).unwrap();
         };
+        let empty = dir.join("store/deps-2");
+        fs::create_dir_all(&empty).unwrap();
+        let mut args = ["rustc".to_string(), format!("-Ldependency={}", empty.display())];
+        super::keep(&mut args, |_| dir.join("target/kept/2"), |_| true).unwrap();
+        assert!(Path::new(args[1].strip_prefix("-Ldependency=").unwrap()).is_dir(), "of a unit that uses no crate");
+
         let mut args = given.clone();
         keep(&mut args);
 

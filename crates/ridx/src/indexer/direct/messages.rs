@@ -12,7 +12,7 @@
 //! and `ridx index` showed them as they came: lines of JSON in place of the errors.
 
 use super::libraries::not_found;
-use crate::indexer::session_report::diagnostics_of;
+use crate::indexer::session_report::{diagnostics_of, json_diagnostics};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::fs;
@@ -26,6 +26,17 @@ pub(super) struct Ran {
     pub ok: bool,
     /// What rustc says of a library it did not find (`libraries::not_found`).
     pub not_found: Option<String>,
+}
+
+/// `args` with the messages in the JSON [`run`] reads. Cargo asks for it. Mitts has them written as text, and a library
+/// rustc did not find was an error like those of the source: the unit's index lost what it takes from that library.
+pub(super) fn in_json(args: Vec<String>) -> Vec<String> {
+    let asked = args.iter().any(|arg| arg == "--error-format=json") || args.windows(2).any(|pair| pair[0] == "--error-format" && pair[1] == "json");
+    if asked {
+        args
+    } else {
+        json_diagnostics(args)
+    }
 }
 
 /// Runs `cmd` to its end and prints what it wrote to its standard error, the diagnostics as Cargo shows them, each once
@@ -87,6 +98,16 @@ mod tests {
         assert_eq!(readable(&stderr, false, &mut printed), rest, "the test harness of the library");
         let colored = readable(error.as_bytes(), true, &mut HashSet::new());
         assert!(colored.starts_with("\x1b[1m\x1b[91merror[E0308]\x1b[0m"), "{colored:?}");
+    }
+
+    #[test]
+    fn test_the_messages_are_json_whatever_the_builder_asked_for() {
+        let args = |format: &[&str]| in_json(["rustc", "lib.rs"].iter().chain(format).map(|arg| arg.to_string()).collect());
+        for cargo in [&["--error-format=json", "--json=diagnostic-rendered-ansi,artifacts"][..], &["--error-format", "json"]] {
+            assert_eq!(args(cargo)[2..], *cargo);
+        }
+        assert_eq!(args(&["--color=never"])[2..], ["--error-format=json"]);
+        assert_eq!(args(&[])[2..], ["--error-format=json"]);
     }
 
     /// The shell stands in for the driver, which Windows runs from no script.

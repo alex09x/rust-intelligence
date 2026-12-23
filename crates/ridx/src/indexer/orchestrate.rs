@@ -12,17 +12,18 @@
 
 use super::builder::{build_check_command, IndexBuilder};
 use super::check::{Check, Ended};
-use super::direct::try_direct_crate_indexing;
+use super::direct::{coverage::Selection, try_direct_crate_indexing};
 use super::driver::find_driver_binary;
 use super::last_good::settle_after_check;
 use super::manifest::{publish_manifest, ManifestParams};
+use super::required_features::SkippedTargets;
 use super::types::{IndexOptions, PublishedVariant};
 use super::variant::compute_variant_id;
 use colored::*;
 use ridx_format::WorkspaceIndex;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> {
     let path = opts.path.clone();
@@ -120,7 +121,6 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
     let cargo_cache_id = super::feature_graph::compute_shared_cargo_cache_id(profile_name, effective_target.as_deref());
     let cargo_target_dir = work_dir.join("target/ridx_cargo").join(super::no_build::scoped(&cargo_cache_id));
     let _ = fs::create_dir_all(&cargo_target_dir);
-    let check_started = std::time::SystemTime::now();
 
     eprintln!("{}", "═══════════════════════════════════════════════════════════════════════".dimmed());
     eprintln!("  {} {}", "RIDX Workspace Indexer:".bold(), work_dir.display().to_string().cyan());
@@ -168,6 +168,8 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
             return Ok(res);
         }
     }
+    // What the fast path compiled before it gave up is not of the check: a target behind a feature counted as compiled.
+    let check_started = SystemTime::now();
 
     // The source files there before Cargo starts: one that appears later (made, or moved in with its old time),
     // untracked when the check ends, may be a target the check did not see. Taken only here, so a save the fast path
@@ -219,9 +221,8 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
                 initial_lock_hash.as_deref(),
             );
             super::feature_seed::report_seeding(&seeded);
-        } else if !variant_has_shards(&variant_out_dir) {
-            let _ = fs::remove_dir_all(&cargo_target_dir);
-            let _ = fs::create_dir_all(&cargo_target_dir);
+        } else {
+            super::seeding::check_all_again(&variant_out_dir, &cargo_target_dir);
         }
     }
 
@@ -235,20 +236,22 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
 
     // Held until every target is compiled.
     let turn = super::low_memory::Turn::wait();
-    let (program, args, mut envs) =
+    let (_, args, mut envs) =
         build_check_command(&opts, builder, &manifest_path, &work_dir, &driver_bin, &variant_out_dir, &cache_dir, &cargo_target_dir, &target_kinds_file, ld_path.as_deref());
     envs.extend(turn.envs());
     envs.push((ridx_format::UNIT_ENV.to_string(), super::cargo::config_env_names(&work_dir).join(",")));
     let kept_files = super::kept_files::KeptFiles::new(builder, &cargo_target_dir, &base_out_dir, &work_dir);
     envs.extend(kept_files.envs());
 
+    let selection = Selection { features: features.as_deref(), no_default: no_default_features, all: all_features, target: target.as_deref() };
+    let left_out = SkippedTargets::of(&manifest_path, selection);
     let check = Check { builder, envs: &envs, work_dir: &work_dir, cargo_lock_hash: initial_lock_hash.as_deref(), capture: opts.capture_child_output };
     let Ended { ok, status, stderr_tail, .. } = check.run(&args)?;
     // Units rebuilt replace their earlier shards; a unit that did not build keeps the sidecars this run set aside, else
     // those of the variant active before. The crates that built are indexed even when another failed: publish them.
     kept_files.set_older_aside(&variant_out_dir);
     let stale = variant_out_dir.join(super::last_good::STALE_DIR);
-    settle_after_check(&variant_out_dir, check_started, ok, &stale, previous_variant.as_deref());
+    settle_after_check(&variant_out_dir, check_started, ok, &left_out, &stale, previous_variant.as_deref());
     let _ = fs::remove_dir_all(&stale);
     let stand_ins = super::stand_ins::active(&cargo_target_dir);
     if !stand_ins.is_empty() {
@@ -266,11 +269,10 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
         return Err(format!("{} check exited with {status}\n{stderr_tail}", builder.as_str()));
     }
 
-    if !all_features {
-        let feats: Vec<String> = features.as_deref().unwrap_or_default().split([',', ' ']).filter(|f| !f.is_empty()).map(str::to_string).collect();
-        super::required_features::index_skipped_targets(&program, &envs, &work_dir, &manifest_path, &variant_out_dir, &feats, no_default_features);
-        // Such a target got its earlier index back when the check failed, and may be here under another name now.
-        settle_after_check(&variant_out_dir, check_started, true, &stale, None);
+    if !left_out.targets.is_empty() {
+        left_out.index(&check, &manifest_path, &variant_out_dir, check_started);
+        // Such a target got its last index back above, and may be here under another name now.
+        settle_after_check(&variant_out_dir, check_started, true, &left_out, &stale, None);
     }
     drop(turn);
 
@@ -291,7 +293,6 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
     let sysroot_cas_key = super::manifest::resolve_sysroot_cas_key(&deps_dir, &manifest_file, &driver_bin, effective_target.as_deref());
     // A failed check that left every target indexed (some with errors, some with their last index) is complete too; the
     // packages it could not build go on record for the fast path, and after any other check none is.
-    let selection = super::direct::coverage::Selection { features: features.as_deref(), no_default: no_default_features, all: all_features, target: target.as_deref() };
     let not_built_here = base_out_dir.join(super::direct::coverage::NOT_BUILT_HERE);
     let _ = fs::remove_file(&not_built_here);
     super::direct::libraries::cargo_ran(&base_out_dir);
@@ -364,7 +365,7 @@ pub(crate) fn lock_index_dir(base_out_dir: &Path) -> Result<fs::File, String> {
 }
 
 /// Whether the variant directory holds any shard.
-fn variant_has_shards(dir: &Path) -> bool {
+pub(super) fn variant_has_shards(dir: &Path) -> bool {
     fs::read_dir(dir).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|x| x == "ridx"))
 }
 

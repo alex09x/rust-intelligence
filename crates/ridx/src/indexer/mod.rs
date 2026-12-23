@@ -10,6 +10,7 @@
 
 //! Cargo indexing orchestration, variant hashing, driver invocation, and manifest publishing.
 
+mod adopt;
 pub mod builder;
 pub mod cargo;
 mod check;

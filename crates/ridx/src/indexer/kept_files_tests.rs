@@ -60,7 +60,7 @@ fn test_a_unit_is_in_the_index_once_whatever_mitts_names_it() {
     };
     let settle = |run: &KeptFiles, ok: bool| {
         run.set_older_aside(&variant);
-        settle_after_check(&variant, SystemTime::UNIX_EPOCH, ok, &stale, None);
+        settle_after_check(&variant, SystemTime::UNIX_EPOCH, ok, &Default::default(), &stale, None);
         let _ = fs::remove_dir_all(&stale);
         let mut shards = names(&variant);
         shards.retain(|name| name.ends_with(".ridx"));
@@ -114,6 +114,40 @@ fn test_files_no_unit_names_go_after_a_run() {
     fs::write(variant.join(".deps/b-1.json"), "{}").unwrap();
     cargos.sweep(&variant);
     assert!(!cargos.dir.exists());
+}
+
+/// An index with other features, or of another branch's `Cargo.lock`, is taken again as it is.
+#[test]
+fn test_an_index_that_is_not_the_active_one_leads_to_its_generated_files_too() {
+    let dir = tempfile::tempdir().unwrap();
+    // A run for the variant `id`, which has a script of its own and one all of them have.
+    let index = |builder: IndexBuilder, id: &str, day: u64| {
+        let kept_files = kept(builder, dir.path(), "target/ridx");
+        let variant = dir.path().join("target/ridx/variants").join(id);
+        fs::create_dir_all(variant.join(".deps")).unwrap();
+        let made = [format!("libs/{id}"), format!("build/gen-{id}/out"), "build/gen-0/out".to_string()].map(|made| kept_files.dir.join(made));
+        let of_mitts = builder == IndexBuilder::Mitts;
+        for dir in made.iter().filter(|_| of_mitts) {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(variant.join(".deps/app-1.json"), if of_mitts { json!(made.map(|dir| dir.display().to_string())).to_string() } else { "{}".to_string() }).unwrap();
+        kept_files.sweep(&variant);
+        if let Ok(list) = fs::File::options().write(true).open(variant.join(NEEDED)) {
+            list.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(day * 86_400)).unwrap();
+        }
+        (names(&kept_files.dir.join("build")), names(&kept_files.dir.join("libs")))
+    };
+    let has = |build: &[&str], libs: &[&str]| (build.iter().map(ToString::to_string).collect::<Vec<_>>(), libs.iter().map(ToString::to_string).collect::<Vec<_>>());
+    assert_eq!(index(IndexBuilder::Mitts, "a", 1), has(&["gen-0", "gen-a"], &["a"]));
+    assert_eq!(index(IndexBuilder::Mitts, "b", 2), has(&["gen-0", "gen-a", "gen-b"], &["a", "b"]));
+    assert_eq!(index(IndexBuilder::Mitts, "b", 3), has(&["gen-0", "gen-a", "gen-b"], &["a", "b"]), "again");
+    assert_eq!(index(IndexBuilder::Mitts, "c", 4), has(&["gen-0", "gen-a", "gen-b", "gen-c"], &["b", "c"]), "the libraries of the two latest");
+
+    // Once Cargo made it, an index needs none, and one that is gone needs none either.
+    assert_eq!(index(IndexBuilder::Cargo, "c", 5), has(&["gen-0", "gen-a", "gen-b"], &["b"]));
+    fs::remove_dir_all(dir.path().join("target/ridx/variants/a")).unwrap();
+    assert_eq!(index(IndexBuilder::Cargo, "b", 6), has(&[], &[]));
+    assert!(!kept(IndexBuilder::Cargo, dir.path(), "target/ridx").dir.exists());
 }
 
 /// `ridx index` tells of the crates standing in from the files the driver left; with Mitts it leaves them here.

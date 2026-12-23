@@ -16,13 +16,21 @@
 use super::builder::IndexBuilder;
 use super::last_good::{pick_sidecars, run_of, set_aside};
 use ridx_format::{describe_env, env_name, GIVEN_ENV, KEEP_DIR_ENV, KEEP_DIR_NAME, KEEP_RUN_ENV, STAND_IN_PREFIX};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The directory files are kept in for one index.
+/// Where the libraries are in the directory of kept files.
+const LIBS: &str = "libs";
+/// The file in a variant that lists the kept files its records name.
+const NEEDED: &str = "kept_files.txt";
+/// How many indexes have the libraries of their units, which can take hundreds of megabytes. An older one is as good, and
+/// has the builder run at the first change.
+const WITH_LIBRARIES: usize = 2;
+
+/// The directory files are kept in for the indexes of one workspace.
 pub(super) struct KeptFiles {
     dir: PathBuf,
     /// This run, when it is one of Mitts. Cargo deletes nothing, and needs nothing kept.
@@ -30,8 +38,8 @@ pub(super) struct KeptFiles {
 }
 
 impl KeptFiles {
-    /// The one of the index in `base_out_dir`. `cargo_target_dir` serves other indexes of `work_dir` too, and one does not
-    /// know what another needs.
+    /// The one of the indexes in `base_out_dir`. `cargo_target_dir` serves those in other directories too, and no run knows
+    /// of them.
     pub(super) fn new(builder: IndexBuilder, cargo_target_dir: &Path, base_out_dir: &Path, work_dir: &Path) -> Self {
         let own = work_dir.join("target/ridx");
         let name = if base_out_dir == own.canonicalize().unwrap_or(own) {
@@ -77,30 +85,57 @@ impl KeptFiles {
         }
     }
 
-    /// Deletes the libraries and generated files no record of `variant_out_dir`, the index as published now, names. A unit
-    /// that did not build now has its record, and its libraries, from an earlier run.
+    /// Deletes the libraries and generated files no index needs: neither the one in `variant_out_dir`, as published now, nor
+    /// those beside it, of the same workspace with other features or another `Cargo.lock`, which are taken again as they are
+    /// when the workspace is as it was for them.
     pub(super) fn sweep(&self, variant_out_dir: &Path) {
         if !self.dir.is_dir() {
             return;
         }
-        let name = self.dir.file_name().unwrap_or_default().to_string_lossy();
-        let mut named: HashSet<PathBuf> = HashSet::new();
-        for sidecar in files(&variant_out_dir.join(".deps")) {
-            let Ok(record) = fs::read_to_string(&sidecar) else { continue };
-            // Each mention goes on with `libs/<run>` or `build/<package>`. JSON writes the separator of Windows twice.
-            let mentions = record.split(&*name).skip(1);
-            named.extend(mentions.map(|rest| rest.split(['/', '\\', '"']).filter(|part| !part.is_empty()).take(2).collect::<PathBuf>()));
+        let mut needed = self.named_in(variant_out_dir);
+        let _ = if needed.is_empty() {
+            fs::remove_file(variant_out_dir.join(NEEDED))
+        } else {
+            let list: BTreeSet<String> = needed.iter().map(|path| format!("{}\n", self.dir.join(path).display())).collect();
+            fs::write(variant_out_dir.join(NEEDED), String::from_iter(list))
+        };
+        for (newer, others) in (1..).zip(self.needed_beside(variant_out_dir)) {
+            needed.extend(others.into_iter().filter(|path| newer < WITH_LIBRARIES || !path.starts_with(LIBS)));
         }
-        for part in ["libs", "build"] {
+        for part in [LIBS, "build"] {
             for dir in files(&self.dir.join(part)) {
-                if !named.contains(&Path::new(part).join(dir.file_name().unwrap_or_default())) {
+                if !needed.contains(&Path::new(part).join(dir.file_name().unwrap_or_default())) {
                     let _ = fs::remove_dir_all(dir);
                 }
             }
         }
-        if self.run.is_none() && named.is_empty() {
+        if self.run.is_none() && needed.is_empty() {
             let _ = fs::remove_dir_all(&self.dir);
         }
+    }
+
+    /// What the records in `variant_out_dir` name, as `libs/<run>` and `build/<package>`. A unit that did not build now has its
+    /// record, and its libraries, from an earlier run.
+    fn named_in(&self, variant_out_dir: &Path) -> HashSet<PathBuf> {
+        let name = self.dir.file_name().unwrap_or_default().to_string_lossy();
+        let mut named = HashSet::new();
+        for sidecar in files(&variant_out_dir.join(".deps")) {
+            let Ok(record) = fs::read_to_string(&sidecar) else { continue };
+            // JSON writes the separator of Windows twice.
+            let mentions = record.split(&*name).skip(1);
+            named.extend(mentions.map(|rest| rest.split(['/', '\\', '"']).filter(|part| !part.is_empty()).take(2).collect::<PathBuf>()));
+        }
+        named
+    }
+
+    /// What each of the indexes beside `variant_out_dir` named when a run published it, the latest first.
+    fn needed_beside(&self, variant_out_dir: &Path) -> Vec<HashSet<PathBuf>> {
+        let variants = variant_out_dir.parent().into_iter().flat_map(files).filter(|dir| dir != variant_out_dir);
+        let lists = variants.map(|dir| dir.join(NEEDED)).filter_map(|list| Some((fs::metadata(&list).ok()?.modified().ok()?, fs::read_to_string(&list).ok()?)));
+        let of_here = |list: String| list.lines().filter_map(|path| Some(Path::new(path).strip_prefix(&self.dir).ok()?.to_path_buf())).collect::<HashSet<_>>();
+        let mut needed: Vec<_> = lists.map(|(written, list)| (written, of_here(list))).filter(|(_, list)| !list.is_empty()).collect();
+        needed.sort_by_key(|(written, _)| std::cmp::Reverse(*written));
+        needed.into_iter().map(|(_, list)| list).collect()
     }
 }
 
