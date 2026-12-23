@@ -84,7 +84,8 @@ impl super::WorkspaceIndex {
             return false;
         }
         let shards = discover_sysroot_shards_for_key_in(base_cache, cas_key);
-        if shards.is_empty() {
+        // `core` is written last: without it the others are being made.
+        if !shards.first().is_some_and(|first| first.ends_with("core.ridx")) {
             static LOGGED_ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !LOGGED_ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 eprintln!("[ridx] Warning: no sysroot shards found for cas_key {:?} in cache", cas_key);
@@ -268,7 +269,13 @@ mod tests {
         assert!(ws.has_sysroot());
         assert_eq!(ws.generation, generation, "no path index built");
         assert!(!ws.push_sysroot_shards_in(&base_cache, "k"), "already there");
-        assert!(!ws.push_sysroot_shards_in(&base_cache, "missing"));
+        let mut before = super::super::WorkspaceIndex::open(&proj_dir).unwrap();
+        fs::create_dir_all(base_cache.join("being-made")).unwrap();
+        fs::copy(base_cache.join("k/core.ridx"), base_cache.join("being-made/std.ridx")).unwrap();
+        for not_there in ["missing", "being-made"] {
+            assert!(!before.push_sysroot_shards_in(&base_cache, not_there), "{not_there}");
+        }
+        assert_eq!(before.readers.len(), 1);
 
         let mut attached = super::super::WorkspaceIndex::open(&proj_dir).unwrap();
         attached.attach_sysroot_shards_for_key_in(&base_cache, "k");

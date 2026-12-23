@@ -50,6 +50,12 @@ fn has_library(key: &str, cache_dir: &Path) -> bool {
     ridx_format::sysroot::is_whole(&library_dir(key, cache_dir))
 }
 
+/// Whether a file the published index of `manifest` takes from the cache is not there now.
+pub(crate) fn lacks_any(manifest: &[u8], cache_dir: &Path) -> bool {
+    let Ok(manifest) = serde_json::from_slice::<ridx_format::VariantManifest>(manifest) else { return false };
+    lost(&manifest.dependency_shards, cache_dir).is_some() || manifest.sysroot_cas_key.is_some_and(|key| !has_library(&key, cache_dir))
+}
+
 /// Has the driver make the index of the standard library `key` names when it is not there; whether it is then. For a target
 /// whose library is not installed, only a build that compiles it can.
 pub(super) fn make_library(key: &str, driver_bin: &Path, target: Option<&str>, cache_dir: &Path) -> bool {

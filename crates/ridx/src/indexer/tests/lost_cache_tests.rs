@@ -72,12 +72,23 @@ fn a_deleted_cache_is_made_again(builder: IndexBuilder) {
     assert!(whole[0].as_ref().is_some_and(|dep| dep.contains("lib.rs")) && whole[1].as_ref().is_some_and(|some| some.contains("option.rs")), "{whole:?}");
     assert_eq!(made.len(), 4, "the dependency and three libraries: {:?}", files(&cas));
 
+    let hours_ago = |hours: u64| SystemTime::now() - Duration::from_secs(hours * 60 * 60);
+    let set = |file: &Path, hours: u64| {
+        let times = fs::FileTimes::new().set_accessed(hours_ago(hours)).set_modified(hours_ago(hours));
+        fs::OpenOptions::new().write(true).open(file).unwrap().set_times(times).unwrap();
+    };
     // One file of the library alone, too.
     let std = made.iter().find_map(|(_, file)| file.ends_with("std.ridx").then(|| file.strip_prefix(&cas).unwrap().to_str().unwrap())).unwrap();
     for lost in ["objects", "sysroot", "", std] {
         let before = generation();
         let path = cas.join(lost);
-        if path.is_file() { fs::remove_file(path) } else { fs::remove_dir_all(path) }.unwrap();
+        if path.is_file() { fs::remove_file(&path) } else { fs::remove_dir_all(&path) }.unwrap();
+        // What another driver writes now, and what one left that was stopped.
+        let unfinished = ["core.ridx.tmp.1", "core.ridx.tmp.2"].map(|name| path.with_file_name(name));
+        if lost == std {
+            unfinished.iter().for_each(|file| fs::write(file, "").unwrap());
+            set(&unfinished[1], 2);
+        }
         if lost.starts_with("sysroot") {
             // A driver that cannot make it leaves the index as it is, and the next run tries again.
             let left = published();
@@ -88,6 +99,7 @@ fn a_deleted_cache_is_made_again(builder: IndexBuilder) {
         }
         assert_eq!(defined(&run()), whole, "{lost}");
         assert!(in_cache() == made, "{lost}: {:?}", files(&cas));
+        assert_eq!(unfinished.map(|file| file.is_file()), [lost == std, false], "{lost}");
         assert!(generation() > before, "a server loads it: {lost}");
         // And that settles it: nothing is published the next time.
         let after = published();
@@ -97,11 +109,6 @@ fn a_deleted_cache_is_made_again(builder: IndexBuilder) {
 
     // The files count as read when a run uses the index, though the system noted no read for long: when that was last
     // noted a day ago, or before the index was published.
-    let hours_ago = |hours: u64| SystemTime::now() - Duration::from_secs(hours * 60 * 60);
-    let set = |file: &Path, hours: u64| {
-        let times = fs::FileTimes::new().set_accessed(hours_ago(hours)).set_modified(hours_ago(hours));
-        fs::OpenOptions::new().write(true).open(file).unwrap().set_times(times).unwrap();
-    };
     for (noted, published) in [(25, 30), (3, 2)] {
         made.iter().for_each(|(_, file)| set(file, 40 * 24));
         set(&variant.join(USED), noted);

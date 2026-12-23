@@ -31,7 +31,7 @@ pub mod session;
 pub mod session_report;
 mod session_units;
 pub mod shards;
-mod shared_cache;
+pub(crate) mod shared_cache;
 pub mod source_snapshots;
 pub mod stand_ins;
 pub mod types;

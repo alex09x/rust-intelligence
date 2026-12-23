@@ -56,19 +56,15 @@ pub fn ensure_sysroot_indexed<'tcx>(tcx: TyCtxt<'tcx>, sysroot_src: Option<&Path
         return Vec::new();
     }
 
-    // Clean up orphaned temporary files from crashed processes
-    if let Ok(entries) = fs::read_dir(&cache_dir) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                if name.contains(".ridx.tmp.") {
-                    let _ = fs::remove_file(&p);
-                }
-            }
-        }
-    }
+    // Clean up orphaned temporary files from crashed processes. One that runs now has written its own a moment ago.
+    let is_orphan = |file: &fs::DirEntry| {
+        let is_old = || file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|since| since.as_secs() > 60 * 60));
+        file.file_name().to_string_lossy().contains(".ridx.tmp.") && is_old()
+    };
+    fs::read_dir(&cache_dir).into_iter().flatten().flatten().filter(is_orphan).for_each(|file| drop(fs::remove_file(file.path())));
 
-    let shards = ["core", "alloc", "std"].map(|name| (name, cache_dir.join(format!("{name}.ridx"))));
+    // `core` last: an index opened meanwhile takes none of them without it.
+    let shards = ["std", "alloc", "core"].map(|name| (name, cache_dir.join(format!("{name}.ridx"))));
     if shards.iter().all(|(_, shard)| shard.is_file()) && ridx_format::sysroot::is_whole(&cache_dir) {
         return Vec::new();
     }
@@ -76,7 +72,7 @@ pub fn ensure_sysroot_indexed<'tcx>(tcx: TyCtxt<'tcx>, sysroot_src: Option<&Path
     let mut results = Vec::new();
     for (crate_name, shard) in shards.iter().filter(|(_, shard)| !shard.is_file()) {
         let Some((mut writer, mut stats)) = extract_sysroot_crate(tcx, crate_name, sysroot_src) else { continue };
-        if write_whole(shard, |file| writer.write_to(file)).is_err() {
+        if write_whole(shard, |file| writer.write_to(file)).is_err() && !shard.is_file() {
             return results;
         }
         stats.index_bytes = fs::metadata(shard).map(|m| m.len() as usize).unwrap_or(0);
