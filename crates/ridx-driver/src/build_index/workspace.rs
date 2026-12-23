@@ -40,7 +40,8 @@ pub(super) fn build_workspace_crate_index(tcx: TyCtxt<'_>, ctx: CrateIndexBuildC
     let file_hashes = collect_file_hashes(tcx, None, manifest_dir.as_deref());
     let snapshot = format!("{:016x}", ridx_format::compute_source_snapshot_digest(&file_hashes));
     // The index of a compile that ended in errors is not taken again for the same text: what stopped the compiler may not
-    // be in the text (a library whose file was gone, a variable that was not set).
+    // be in the text (a library whose file was gone, a variable that was not set). One written without errors stays when
+    // the same text has some.
     let generation = if tcx.dcx().has_errors_excluding_lint_errors().is_some() { format!("{snapshot}-errors") } else { snapshot.clone() };
     let cargo_lock_hash = crate::cfg_extract::resolve_workspace_cargo_lock_hash(manifest_dir.as_deref());
 

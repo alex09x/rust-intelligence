@@ -78,7 +78,8 @@ pub(crate) fn asked_for_cargo(base_out_dir: &Path) -> Option<String> {
     fs::read_to_string(base_out_dir.join(GONE)).ok()
 }
 
-/// Cargo's check of the index in `base_out_dir` ended.
+/// Cargo's check of the index in `base_out_dir` ended, with errors or not: a crate with errors has no library to give, and
+/// the edit that fixes it finds the ones its dependents need gone.
 pub(crate) fn cargo_ran(base_out_dir: &Path) {
     let _ = fs::remove_file(base_out_dir.join(GONE));
 }
