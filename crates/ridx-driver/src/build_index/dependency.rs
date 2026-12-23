@@ -32,19 +32,10 @@ pub(super) fn build_immutable_dependency_index(tcx: TyCtxt<'_>, ctx: CrateIndexB
     } = ctx;
     let obj_path = ridx_format::cache_object_path(cache_dir, &unit_key);
 
-    let is_valid_cache = if obj_path.is_file() {
-        if let Ok(reader) = ridx_format::IndexReader::open(&obj_path) {
-            reader.header().version == ridx_format::CURRENT_FORMAT_VERSION && reader.unit_key() == unit_key
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-
-    if is_valid_cache {
+    let is_valid = |reader: &ridx_format::IndexReader<_>| reader.header().version == ridx_format::CURRENT_FORMAT_VERSION && reader.unit_key() == unit_key;
+    if let Some(reader) = ridx_format::IndexReader::open(&obj_path).ok().filter(is_valid) {
+        ridx_format::note_cache_use(&obj_path);
         let (generation, file_hashes, target_triple, enabled_features) = {
-            let reader = ridx_format::IndexReader::open(&obj_path).unwrap();
             let gen = reader.generation().to_string();
             let embedded = reader.embedded_file_hashes();
             let target_triple = reader.target_triple().to_string();

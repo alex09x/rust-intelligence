@@ -201,8 +201,11 @@ fn publish_workspace_sidecar(
     cargo_lock_hash: Option<&str>,
 ) {
     let cas_key = sysroot::compute_sysroot_cas_key(tcx);
-    let sysroot_src = sysroot::discover_rust_src_path(tcx);
-    sysroot::ensure_sysroot_indexed(tcx, sysroot_src.as_deref());
+    // The index of an installed one is made alone (`sysroot::alone`): it names types as the crate sees them that is compiled,
+    // and in one made here for all workspaces `ExitCode` was `test::ExitCode` when a test came first.
+    if !sysroot::is_installed(tcx) {
+        sysroot::ensure_sysroot_indexed(tcx, sysroot::discover_rust_src_path(tcx).as_deref());
+    }
 
     let target_kind = determine_target_kind(compiler_args);
     let dep_info = serde_json::json!({

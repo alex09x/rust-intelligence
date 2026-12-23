@@ -89,6 +89,20 @@ fn test_an_index_on_disk_is_pending_until_it_is_checked() {
         assert!(Reindexer::manifest_to_check(&r.roots, root).is_none(), "a run after it is no check");
     }
 
+    // A file of the shared cache is gone. The run of another server may make it, and this check finds nothing to do.
+    let lacking = |names: &str| {
+        let manifest = format!(
+            "{{\"version\": \"2.0\", \"format_version\": 5, \"generation\": 1, \"active_variant_id\": \"dev\", \"variant_dir\": \"variants/dev\", \"profile\": \"dev\"{names}}}"
+        );
+        std::fs::write(root.join(MANIFEST), manifest).unwrap();
+        let r = Reindexer::new();
+        r.record_start(root).unwrap();
+        Reindexer::manifest_to_check(&r.roots, root).is_none()
+    };
+    assert!(!lacking(""));
+    assert!(lacking(", \"sysroot_cas_key\": \"no-such-key\""));
+    assert!(lacking(", \"dependency_shards\": [{\"name\": \"dep\", \"version\": \"1.0.0\", \"unit_key\": \"no-such-unit\", \"object_path\": \"/none.ridx\"}]"));
+
     // A file saved while the check runs is read by the run after it, which loads its index as any other.
     let r = Reindexer::new();
     let id = r.record_start(root).unwrap();

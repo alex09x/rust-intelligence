@@ -205,6 +205,22 @@ fn test_a_package_mitts_indexed_is_checked_again() {
     assert!(w.prev.join(crate::indexer::last_good::STALE_DIR).join(".deps/of-mitts.json").is_file(), "a package that does not build now keeps its index");
 }
 
+/// The shared cache was deleted. With other features the package is compiled again with its file there too.
+#[test]
+fn test_a_package_whose_file_is_gone_is_told_from_one_with_other_features() {
+    let _lock = lock_indexer_test();
+    let w = ws("ridx_seed_gone", &[("same", "1.0.0"), ("other-features", "1.0.0"), ("other-version", "1.0.0")]);
+    let mut nodes = [("same", "1.0.0"), ("other-features", "1.0.0"), ("other-version", "2.0.0")].map(|(pkg, version)| node(pkg, version, &src(&w, pkg, "1.0.0"), &[]));
+    nodes[1].enabled_features = vec!["more".into()];
+    for pkg in ["same", "other-features", "other-version"] {
+        fs::remove_file(w.base_out.parent().unwrap().join(format!("{pkg}.ridx"))).unwrap();
+    }
+    let s = seed_unaffected_and_prune_invalidated(&graph(nodes.to_vec()), &w.base_out, &w.cur, Some(&w.prev), &w.cargo_tgt, "dev", None);
+    let gone: Vec<_> = s.reasons.iter().filter(|(_, why)| why.contains("gone from the shared cache")).map(|(pkg, _)| pkg.as_str()).collect();
+    assert_eq!(gone, ["same"], "{s:?}");
+    assert_eq!(s.invalidated_pkg_ids.len(), 3, "{s:?}");
+}
+
 #[test]
 fn test_fingerprint_entries_match_the_package_name_exactly() {
     use crate::indexer::feature_seed::is_fingerprint_of;

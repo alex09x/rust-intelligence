@@ -88,6 +88,10 @@ pub fn try_direct_crate_indexing(
         eprintln!("[ridx-direct] fallback to Cargo: {why}");
         return None;
     }
+    if let Some(gone) = super::shared_cache::lost(&dep_shards, cache_dir) {
+        eprintln!("[ridx-direct] fallback to Cargo: the index of '{}' is gone from the shared cache", gone.name);
+        return None;
+    }
     let waiting = waiting::Waiting::read(variant_out_dir);
     if let Some(file) = waiting.changed() {
         eprintln!("[ridx-direct] fallback to Cargo: {} changed, and only targets that did not compile have it", file.display());
@@ -142,6 +146,7 @@ pub fn try_direct_crate_indexing(
     // the whole tree changed after a rescan, and on BTCR each such report cost a full `cargo check` (~70 s, rustc and
     // ridx-driver at 1.5–3 GB) that rebuilt the same index.
     if modified_files.is_empty() && active_variant == variant_rel_dir {
+        super::shared_cache::restore_library(base_out_dir, driver_bin, cache_dir);
         eprintln!("  {} index is up to date in {:.1} ms: no source or build configuration changed", "RIDX Success:".green().bold(), start.elapsed().as_secs_f64() * 1000.0);
         return Some(PublishedVariant { base_out_dir: base_out_dir.to_path_buf(), variant_out_dir: variant_out_dir.to_path_buf(), variant_id: variant_id.to_string() });
     }
@@ -332,6 +337,9 @@ pub fn try_direct_crate_indexing(
     // The variant's name holds the target built for: it is the one of its last run.
     let target = opts.target.clone().or_else(|| previous.as_ref()?.target.clone());
     let sysroot_cas_key = super::manifest::resolve_sysroot_cas_key(&deps_dir, &manifest_file, driver_bin, target.as_deref());
+    if let Some(key) = &sysroot_cas_key {
+        super::shared_cache::make_library(key, driver_bin, target.as_deref(), cache_dir);
+    }
     let prev_crate_features = previous.map(|m| m.crate_features).unwrap_or_default();
 
     let params = ManifestParams {

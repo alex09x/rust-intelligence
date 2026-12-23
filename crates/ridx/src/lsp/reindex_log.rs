@@ -26,6 +26,8 @@ pub(crate) fn index_command(exe: &Path, root: &Path) -> Command {
         .args(published_options(root))
         .envs(crate::indexer::no_build::envs())
         .envs(crate::indexer::low_memory::envs())
+        // The server does it, once it has the index.
+        .env("RIDX_CLEAN", "0")
         .env("CARGO_TERM_PROGRESS_WHEN", "always")
         // Cargo asks for a width with `always`; the counts fit in any.
         .env("CARGO_TERM_PROGRESS_WIDTH", "100")

@@ -311,6 +311,16 @@ does the same. The variable works for every command.
   `target/ridx_cargo/<id>/ridx-kept/`: the files the build scripts wrote, and the libraries. A workspace has an index
   for each set of features and other build options. The generated files stay for all of them, and the libraries for the
   two built last. **available**, and the copies are kept since 0.5.2
+- What nothing uses any more is deleted once a day, after a run. In the workspace that is an index of another
+  `Cargo.lock`, set of features or compiler, and a build directory in `target/ridx_cargo/`, both after 7 days without
+  a run that used them (the build directories stay when `--out-dir` puts the index elsewhere). In the shared cache it
+  is a file no index was built with or opened for 30 days, those of older formats (`ridx/v3` beside `ridx/v5`)
+  included. The first run of the new version starts the count for what is there. `RIDX_CLEAN=0` keeps everything.
+  `target/ridx-flycheck/`, the directory of the check on save, is left alone like any build directory of Cargo. **next
+  release**
+- The shared cache can be deleted by hand at any time. The next `ridx index`, which the server also starts by itself,
+  makes the files its index needs again. **next release**. With versions up to 0.5.2 the index stays without its
+  dependencies and without the standard library, so delete `target/ridx/` too
 - One build at a time per index: a run takes the exclusive lock `target/ridx/.index.lock` and another run
   waits for it. Several `ridx lsp` processes may read the same index at once; each keeps only its own
   session's buffers. **available**

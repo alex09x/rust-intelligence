@@ -9,8 +9,8 @@
  */
 
 use std::fs::{self, File};
-use std::io::BufWriter;
-use std::path::Path;
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
 
 use rustc_middle::ty::TyCtxt;
 
@@ -43,67 +43,59 @@ pub fn compute_sysroot_cas_key(tcx: TyCtxt<'_>) -> String {
     compute_sysroot_cas_key_str(Some(ver), &tcx.sess.opts.target_triple.to_string())
 }
 
+/// The directory of the shared cache with the sysroot index `cas_key` names.
+pub fn sysroot_dir(cas_key: &str) -> PathBuf {
+    ridx_format::resolve_cache_dir().join("sysroot").join(cas_key)
+}
+
 /// Ensures sysroot shards (`core.ridx`, `alloc.ridx`, `std.ridx`) are indexed and cached
-/// in `~/.cache/ridx/v3/sysroot/<cas_key>/`. Uses atomic rename into CAS cache directory.
+/// in `sysroot/<cas_key>/` of the shared cache. Uses atomic rename into CAS cache directory.
 pub fn ensure_sysroot_indexed<'tcx>(tcx: TyCtxt<'tcx>, sysroot_src: Option<&Path>) -> Vec<(String, SysrootExtractStats)> {
-    let cas_key = compute_sysroot_cas_key(tcx);
-    let cache_dir = ridx_format::resolve_cache_dir().join("sysroot").join(&cas_key);
-    let _ = fs::create_dir_all(&cache_dir);
-
-    // Clean up orphaned temporary files from crashed processes
-    if let Ok(entries) = fs::read_dir(&cache_dir) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                if name.contains(".ridx.tmp.") {
-                    let _ = fs::remove_file(&p);
-                }
-            }
-        }
-    }
-
-    let crates_to_index = ["core", "alloc", "std"];
-    let mut all_exist = true;
-    for c in &crates_to_index {
-        let p = cache_dir.join(format!("{c}.ridx"));
-        if !p.is_file() {
-            all_exist = false;
-            break;
-        }
-    }
-
-    if all_exist {
+    let cache_dir = sysroot_dir(&compute_sysroot_cas_key(tcx));
+    if fs::create_dir_all(&cache_dir).is_err() {
         return Vec::new();
     }
 
-    // Atomic process-safe indexing
-    let mut results = Vec::new();
-    let pid = std::process::id();
+    // Clean up orphaned temporary files from crashed processes. One that runs now has written its own a moment ago.
+    let is_orphan = |file: &fs::DirEntry| {
+        let is_old = || file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|since| since.as_secs() > 60 * 60));
+        file.file_name().to_string_lossy().contains(".ridx.tmp.") && is_old()
+    };
+    fs::read_dir(&cache_dir).into_iter().flatten().flatten().filter(is_orphan).for_each(|file| drop(fs::remove_file(file.path())));
 
-    for crate_name in crates_to_index {
-        let target_path = cache_dir.join(format!("{crate_name}.ridx"));
-        if target_path.is_file() {
-            continue;
-        }
-
-        if let Some((mut writer, mut stats)) = extract_sysroot_crate(tcx, crate_name, sysroot_src) {
-            let tmp_path = cache_dir.join(format!("{crate_name}.ridx.tmp.{pid}"));
-            if let Ok(file) = File::create(&tmp_path) {
-                let mut buf_writer = BufWriter::new(file);
-                if writer.write_to(&mut buf_writer).is_ok() {
-                    drop(buf_writer);
-                    if fs::rename(&tmp_path, &target_path).is_ok() {
-                        stats.index_bytes = fs::metadata(&target_path).map(|m| m.len() as usize).unwrap_or(0);
-                        results.push((crate_name.to_string(), stats));
-                    } else {
-                        let _ = fs::remove_file(&tmp_path);
-                    }
-                } else {
-                    let _ = fs::remove_file(&tmp_path);
-                }
-            }
-        }
+    // `core` last: an index opened meanwhile takes none of them without it.
+    let shards = ["std", "alloc", "core"].map(|name| (name, cache_dir.join(format!("{name}.ridx"))));
+    if shards.iter().all(|(_, shard)| shard.is_file()) && ridx_format::sysroot::is_whole(&cache_dir) {
+        return Vec::new();
     }
 
+    let mut results = Vec::new();
+    for (crate_name, shard) in shards.iter().filter(|(_, shard)| !shard.is_file()) {
+        let Some((mut writer, mut stats)) = extract_sysroot_crate(tcx, crate_name, sysroot_src) else { continue };
+        if write_whole(shard, |file| writer.write_to(file)).is_err() && !shard.is_file() {
+            return results;
+        }
+        stats.index_bytes = fs::metadata(shard).map(|m| m.len() as usize).unwrap_or(0);
+        results.push((crate_name.to_string(), stats));
+    }
+    if !results.is_empty() || !ridx_format::sysroot::is_whole(&cache_dir) {
+        let parts = shards.iter().filter(|(_, shard)| shard.is_file()).map(|(name, _)| format!("{name}.ridx\n")).collect::<String>();
+        let _ = write_whole(&cache_dir.join(ridx_format::sysroot::PARTS), |file| file.write_all(parts.as_bytes()));
+    }
     results
+}
+
+/// Writes `file` in one step, while others may read it or write the same.
+fn write_whole(file: &Path, write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>) -> io::Result<()> {
+    let tmp = file.with_extension(format!("ridx.tmp.{}", std::process::id()));
+    let written = File::create(&tmp).and_then(|out| {
+        let mut out = BufWriter::new(out);
+        write(&mut out)?;
+        out.into_inner().map(drop).map_err(io::IntoInnerError::into_error)
+    });
+    let written = written.and_then(|()| fs::rename(&tmp, file));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
 }

@@ -9,7 +9,8 @@
  */
 
 //! What a server does with the index it finds on disk: takes it as current only once it compared it with the files
-//! (issue #93), and has the libraries it was compiled against built again when they are gone.
+//! (issue #93), has the libraries it was compiled against built again when they are gone, and deletes the indexes of other
+//! states of the workspace that nothing used for long.
 
 use ridx::indexer::{find_driver_binary, try_run_indexing, IndexBuilder, IndexOptions};
 use serde_json::{json, Value};
@@ -180,4 +181,50 @@ fn test_a_diagnostic_request_has_libraries_that_are_gone_built_again() {
     let log = std::fs::read_to_string(root.join("target/ridx/reindex.log")).unwrap_or_default();
     assert_eq!(codes, ["E0308"], "{answer} after {:?}: {log}", asked.elapsed());
     assert!(root.join("target/ridx_cargo").is_dir(), "{log}");
+}
+
+/// An index stayed for each `Cargo.lock`, set of features and compiler a workspace ever had: 37 of them, and 5 GB, in the
+/// one of ridx itself. The command deletes the unused ones at its end, the server when it has the index of a run.
+#[test]
+fn test_an_unused_index_goes_after_a_run() {
+    if find_driver_binary().is_none() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let (root, cache) = (dir.join("w"), dir.join("cache"));
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"w\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+    std::fs::write(root.join("src/lib.rs"), "pub fn first() -> u32 {\n    1\n}\n").unwrap();
+    let index = |clean: &str| {
+        let mut run = Command::new(env!("CARGO_BIN_EXE_ridx"));
+        let out = run.args(["index", "--builder", "cargo"]).arg(&root).env("RIDX_CACHE_DIR", &cache).env("RIDX_CLEAN", clean).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{said}");
+        said
+    };
+    index("");
+    let unused = root.join("target/ridx/variants/dev-00000000000000aa");
+    let leave = || {
+        std::fs::create_dir_all(&unused).unwrap();
+        let used = std::fs::File::create(unused.join("last_used")).unwrap();
+        used.set_modified(std::time::SystemTime::now() - Duration::from_secs(8 * 24 * 60 * 60)).unwrap();
+        // Looked through today already, by the run before.
+        std::fs::remove_file(root.join("target/ridx/last_cleaned")).unwrap();
+    };
+
+    leave();
+    assert!(!index("0").contains("deleted") && unused.is_dir());
+    assert!(index("").contains("deleted 1 index not used for 7 days"));
+    assert!(!unused.exists());
+
+    leave();
+    let mut server = Server::start(&root, &cache);
+    server.settled();
+    let started = Instant::now();
+    while unused.exists() {
+        assert!(started.elapsed() < Duration::from_secs(60), "the server leaves it");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(root.join("target/ridx/last_cleaned").is_file());
 }

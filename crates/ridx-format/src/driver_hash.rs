@@ -22,15 +22,7 @@ type DriverHashCache = HashMap<PathBuf, (u64, Option<SystemTime>, u64)>;
 static DRIVER_HASH_CACHE: RwLock<Option<DriverHashCache>> = RwLock::new(None);
 
 fn disk_cache_path(explicit_cache_dir: Option<&Path>) -> PathBuf {
-    if let Some(cd) = explicit_cache_dir {
-        cd.join("driver_hash.cache")
-    } else if let Ok(cd) = std::env::var("RIDX_CACHE_DIR") {
-        PathBuf::from(cd).join("driver_hash.cache")
-    } else if let Ok(home) = std::env::var("HOME") {
-        PathBuf::from(home).join(".cache").join("ridx").join("v3").join("driver_hash.cache")
-    } else {
-        std::env::temp_dir().join("ridx").join("v3").join("driver_hash.cache")
-    }
+    explicit_cache_dir.map_or_else(crate::format::resolve_cache_dir, Path::to_path_buf).join("driver_hash.cache")
 }
 
 fn file_sig(meta: &fs::Metadata) -> (u64, u64, u64) {

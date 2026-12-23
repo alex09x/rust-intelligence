@@ -77,10 +77,12 @@ impl Reindexer {
         self.chosen_elsewhere.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(root)
     }
 
-    /// The manifest the start check of `root` compares its index under; `None` for any other run.
+    /// The manifest the start check of `root` compares its index under; `None` for any other run, and when the shared cache
+    /// lacks a file: the index loaded here has it not, and the check may find it made by the run of another server.
     pub(super) fn manifest_to_check(roots: &Mutex<HashMap<PathBuf, RootState>>, root: &Path) -> Option<Vec<u8>> {
         let checking = roots.lock().unwrap_or_else(|e| e.into_inner()).get(root).is_some_and(|st| st.start_check);
-        checking.then(|| std::fs::read(root.join(MANIFEST)).ok()).flatten()
+        let manifest = checking.then(|| std::fs::read(root.join(MANIFEST)).ok()).flatten();
+        manifest.filter(|manifest| !crate::indexer::shared_cache::lacks_any(manifest, &ridx_format::resolve_cache_dir()))
     }
 
     /// The roots `initialize` queued (the client's folders lifted to their workspaces, or the one of the current

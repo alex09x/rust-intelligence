@@ -74,12 +74,7 @@ fn driver(dir: &Path, name: &str, extra: &str) -> PathBuf {
     let script = format!(
         "#!/bin/sh\n{extra}\necho \"$CARGO_CRATE_NAME $*\" >> \"$RIDX_OUT_DIR/calls\"\ncp \"$RIDX_BUFFERS\" \"$RIDX_OUT_DIR/seen.json\"\nprintf NEW > \"$RIDX_OUT_DIR/$CARGO_CRATE_NAME-1.ridx\"\nprintf meta > \"$RIDX_OUT_DIR/../../direct/deps/lib$CARGO_CRATE_NAME.rmeta\"\nprintf '{{\"rewritten\":1%s}}' \"$OWN_JSON\" > \"$RIDX_OUT_DIR/.deps/$CARGO_CRATE_NAME-1.json\"\n"
     );
-    fs::write(&path, script).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    crate::indexer::tests::write_script(&path, &script);
     path
 }
 

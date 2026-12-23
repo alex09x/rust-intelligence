@@ -49,7 +49,7 @@ pub fn cmd_scip(options: IndexOptions, no_index: bool, output: PathBuf) {
     let ws = ws.unwrap_or_else(|e| fail(format!("no index of {}: {e}", root.display())));
     let exporting = Instant::now();
     let done = export(&ws, &root, &output).unwrap_or_else(|e| fail(format!("cannot write {}: {e}", output.display())));
-    let dir = published.map(|p| p.base_out_dir).or_else(|| ws.workspace_root().map(|r| r.join("target/ridx")));
+    let dir = published.as_ref().map(|p| p.base_out_dir.clone()).or_else(|| ws.workspace_root().map(|r| r.join("target/ridx")));
     if dir.is_some_and(|d| is_partial(&d)) {
         eprintln!("  warning: part of the workspace did not compile; the file has the crates that built, and the others as this configuration last built them");
     }
@@ -68,6 +68,9 @@ pub fn cmd_scip(options: IndexOptions, no_index: bool, output: PathBuf) {
         done.bytes / 1024,
         exporting.elapsed().as_secs_f64()
     );
+    if let Some(published) = &published {
+        crate::indexer::unused::clean_after(published);
+    }
 }
 
 #[cfg(test)]

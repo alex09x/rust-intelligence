@@ -113,6 +113,30 @@ pub fn cache_object_path(cache_dir: &std::path::Path, unit_key: &str) -> std::pa
     cache_dir.join("objects").join(prefix).join(format!("{}.ridx", unit_key))
 }
 
+/// Notes that `file` of the shared cache is used now, as the time it was last read. A file not used for long is deleted, and
+/// not every system keeps that time.
+pub fn note_cache_use(file: &std::path::Path) {
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true);
+    #[cfg(windows)]
+    {
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+        std::os::windows::fs::OpenOptionsExt::access_mode(&mut open, FILE_WRITE_ATTRIBUTES);
+    }
+    let now = std::fs::FileTimes::new().set_accessed(std::time::SystemTime::now());
+    let _ = open.open(file).and_then(|file| file.set_times(now));
+}
+
+/// When `file` of the shared cache, opened now, was written. That it is used is noted once a day, if the system did not.
+pub(crate) fn modified_of_opened(file: &std::path::Path) -> Option<std::time::SystemTime> {
+    const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+    let of_file = std::fs::metadata(file).ok()?;
+    if of_file.accessed().is_ok_and(|read| read.elapsed().is_ok_and(|since| since > DAY)) {
+        note_cache_use(file);
+    }
+    of_file.modified().ok()
+}
+
 /// Joins a base root directory with a relative path, resolving any overlapping path prefix.
 ///
 /// For instance, if `root` is `/workspace/crates/app` and `rel` is `crates/app/src/lib.rs`,

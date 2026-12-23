@@ -169,6 +169,8 @@ fn test_a_crate_stands_in_until_the_next_run() {
 
 #[test]
 fn test_the_driver_is_told_what_the_builder_was_started_with() {
+    // Others change the environment.
+    let _lock = crate::indexer::tests::lock_indexer_test();
     let vars = |vars: &[(&str, &str)]| vars.iter().map(|(name, value)| (OsString::from(name), OsString::from(value))).collect::<Vec<_>>();
     let set = vec![("SET".into(), Some("1".into())), ("OWN".into(), Some("2".into())), ("GONE".into(), None)];
     assert_eq!(overlaid(vars(&[("OWN", "1"), ("GONE", "1"), ("LEFT", "1")]), set), vars(&[("LEFT", "1"), ("SET", "1"), ("OWN", "2")]));

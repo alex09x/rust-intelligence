@@ -16,6 +16,14 @@ use std::path::{Path, PathBuf};
 
 use crate::reader::IndexReader;
 
+/// In the directory of a sysroot index: names its shards, one a line, and is written after them.
+pub const PARTS: &str = "parts";
+
+/// Whether the sysroot index in `dir` is there with each of its shards: a target without an operating system has no `std`.
+pub fn is_whole(dir: &Path) -> bool {
+    fs::read_to_string(dir.join(PARTS)).is_ok_and(|parts| !parts.is_empty() && parts.lines().all(|part| dir.join(part).is_file()))
+}
+
 /// Discovers cached sysroot shard paths (`core.ridx`, `alloc.ridx`, `std.ridx`) for a specific CAS key
 /// inside the global cache directory `~/.cache/ridx/v3/sysroot/<cas_key>/`.
 pub fn discover_sysroot_shards_for_key(cas_key: &str) -> Vec<PathBuf> {
@@ -76,7 +84,8 @@ impl super::WorkspaceIndex {
             return false;
         }
         let shards = discover_sysroot_shards_for_key_in(base_cache, cas_key);
-        if shards.is_empty() {
+        // `core` is written last: without it the others are being made.
+        if !shards.first().is_some_and(|first| first.ends_with("core.ridx")) {
             static LOGGED_ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !LOGGED_ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 eprintln!("[ridx] Warning: no sysroot shards found for cas_key {:?} in cache", cas_key);
@@ -103,7 +112,7 @@ impl super::WorkspaceIndex {
     fn push_shard_paths(&mut self, shards: &[PathBuf]) {
         for sys_path in shards {
             if let Ok(reader) = IndexReader::open(sys_path) {
-                let mtime = fs::metadata(sys_path).and_then(|m| m.modified()).ok();
+                let mtime = crate::format::modified_of_opened(sys_path);
                 let ukey = (!reader.unit_key().is_empty()).then(|| reader.unit_key().to_string());
                 let gen = if !reader.generation().is_empty() { Some(reader.generation().to_string()) } else { None };
                 self.readers.push(reader);
@@ -176,6 +185,65 @@ mod tests {
         let _ = fs::remove_dir_all(&temp_dir);
     }
 
+    /// A shard deleted alone was missed by nothing: the others were there.
+    #[test]
+    fn test_a_sysroot_index_is_there_with_each_of_its_shards() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| fs::write(dir.path().join(name), text).unwrap();
+        write("core.ridx", "");
+        assert!(!is_whole(dir.path()), "not written to the end");
+        write(PARTS, "");
+        assert!(!is_whole(dir.path()), "of nothing");
+        write(PARTS, "core.ridx\nalloc.ridx\n");
+        assert!(!is_whole(dir.path()), "one is gone");
+        write("alloc.ridx", "");
+        assert!(is_whole(dir.path()), "a target without `std`");
+        assert!(!is_whole(&dir.path().join("none")));
+    }
+
+    /// Not every system notes when a file was read, and one not read for long is deleted from the shared cache.
+    #[test]
+    fn test_an_open_index_uses_the_files_it_has_from_the_shared_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |file: &Path, name: &str| {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let mut writer = IndexWriter::new(name, "1.0.0");
+            writer.set_unit_key(name);
+            writer.write_to(&mut fs::File::create(file).unwrap()).unwrap();
+        };
+        let (cache, ws) = (dir.path().join("cache"), dir.path().join("ws"));
+        let of_dep = crate::format::cache_object_path(&cache, "dep");
+        let of_core = cache.join("sysroot/k/core.ridx");
+        write(&ws.join("app.ridx"), "app");
+        write(&of_dep, "dep");
+        write(&of_core, "core");
+        const DAY: u64 = 24 * 60 * 60;
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(40 * DAY);
+        let not_used = |file: &Path| fs::File::options().write(true).open(file).unwrap().set_times(fs::FileTimes::new().set_accessed(long_ago).set_modified(long_ago)).unwrap();
+        let is_used = |file: &Path| {
+            let of_file = fs::metadata(file).unwrap();
+            assert!(of_file.modified().unwrap().elapsed().unwrap().as_secs() > 39 * DAY, "{file:?}");
+            of_file.accessed().unwrap().elapsed().unwrap().as_secs() < DAY
+        };
+        // The system may note an open, and does not note this.
+        not_used(&of_dep);
+        assert!(!is_used(&of_dep));
+        assert_eq!(crate::format::modified_of_opened(&of_dep), fs::metadata(&of_dep).unwrap().modified().ok());
+        assert!(is_used(&of_dep));
+        [&of_dep, &of_core].into_iter().for_each(|file| not_used(file));
+        let manifest = serde_json::json!({
+            "version": "2.0", "format_version": crate::CURRENT_FORMAT_VERSION, "extractor_version": crate::EXTRACTOR_VERSION, "generation": 1,
+            "active_variant_id": "", "variant_dir": "", "profile": "dev",
+            "dependency_shards": [{"name": "dep", "version": "1.0.0", "unit_key": "dep", "object_path": of_dep, "is_dependency": true}],
+        });
+        fs::write(ws.join("variant_manifest.json"), manifest.to_string()).unwrap();
+
+        let mut index = super::super::WorkspaceIndex::open_with_cache_dir(&ws, &cache).unwrap();
+        index.attach_sysroot_shards_for_key_in(&cache.join("sysroot"), "k");
+        assert_eq!(index.readers.len(), 3);
+        assert!(is_used(&of_dep) && is_used(&of_core));
+    }
+
     /// An open adds the sysroot shards without building the path index, which it builds once after, or not at all for
     /// `stats_at`; attaching them to an open index builds it again (review of PR #28).
     #[test]
@@ -201,7 +269,13 @@ mod tests {
         assert!(ws.has_sysroot());
         assert_eq!(ws.generation, generation, "no path index built");
         assert!(!ws.push_sysroot_shards_in(&base_cache, "k"), "already there");
-        assert!(!ws.push_sysroot_shards_in(&base_cache, "missing"));
+        let mut before = super::super::WorkspaceIndex::open(&proj_dir).unwrap();
+        fs::create_dir_all(base_cache.join("being-made")).unwrap();
+        fs::copy(base_cache.join("k/core.ridx"), base_cache.join("being-made/std.ridx")).unwrap();
+        for not_there in ["missing", "being-made"] {
+            assert!(!before.push_sysroot_shards_in(&base_cache, not_there), "{not_there}");
+        }
+        assert_eq!(before.readers.len(), 1);
 
         let mut attached = super::super::WorkspaceIndex::open(&proj_dir).unwrap();
         attached.attach_sysroot_shards_for_key_in(&base_cache, "k");

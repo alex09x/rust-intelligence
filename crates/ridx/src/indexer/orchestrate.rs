@@ -26,6 +26,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
 pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> {
+    let cache_dir = opts.cache_dir.clone().unwrap_or_else(ridx_format::resolve_cache_dir);
+    let published = run(opts, &cache_dir)?;
+    super::unused::note_use(&published.base_out_dir, &published.variant_out_dir, &cache_dir);
+    Ok(published)
+}
+
+fn run(opts: IndexOptions, cache_dir: &Path) -> Result<PublishedVariant, String> {
     let path = opts.path.clone();
     let out_dir_opt = opts.out_dir_opt.clone();
     let package = opts.package.clone();
@@ -121,6 +128,12 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
     let cargo_cache_id = super::feature_graph::compute_shared_cargo_cache_id(profile_name, effective_target.as_deref());
     let cargo_target_dir = work_dir.join("target/ridx_cargo").join(super::no_build::scoped(&cargo_cache_id));
     let _ = fs::create_dir_all(&cargo_target_dir);
+    // Before this run takes anything from it: another run may look now for what nothing used. The index another state had
+    // until now is used for the last time.
+    if let Some(active) = &active_before {
+        super::unused::note_use(&base_out_dir, active, cache_dir);
+    }
+    super::unused::note_use_of(&cargo_target_dir);
 
     eprintln!("{}", "═══════════════════════════════════════════════════════════════════════".dimmed());
     eprintln!("  {} {}", "RIDX Workspace Indexer:".bold(), work_dir.display().to_string().cyan());
@@ -143,7 +156,6 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
     if let Some(ref tgt) = target {
         eprintln!("  Target Triple  : {}", tgt.cyan());
     }
-    let cache_dir = opts.cache_dir.clone().unwrap_or_else(ridx_format::resolve_cache_dir);
     let _ = fs::create_dir_all(cache_dir.join("objects"));
 
     let ld_path = super::cargo::compute_sysroot_ld_path();
@@ -157,7 +169,7 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
             &work_dir,
             &manifest_path,
             &driver_bin,
-            &cache_dir,
+            cache_dir,
             ld_path.as_deref(),
             &variant_id,
             &variant_rel_dir,
@@ -237,7 +249,7 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
     // Held until every target is compiled.
     let turn = super::low_memory::Turn::wait();
     let (_, args, mut envs) =
-        build_check_command(&opts, builder, &manifest_path, &work_dir, &driver_bin, &variant_out_dir, &cache_dir, &cargo_target_dir, &target_kinds_file, ld_path.as_deref());
+        build_check_command(&opts, builder, &manifest_path, &work_dir, &driver_bin, &variant_out_dir, cache_dir, &cargo_target_dir, &target_kinds_file, ld_path.as_deref());
     envs.extend(turn.envs());
     envs.push((ridx_format::UNIT_ENV.to_string(), super::cargo::config_env_names(&work_dir).join(",")));
     let kept_files = super::kept_files::KeptFiles::new(builder, &cargo_target_dir, &base_out_dir, &work_dir);
@@ -275,6 +287,7 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
         settle_after_check(&variant_out_dir, check_started, true, &left_out, &stale, None);
     }
     drop(turn);
+    super::shared_cache::forget_lost(&variant_out_dir, cache_dir);
 
     let elapsed = start.elapsed();
 
@@ -291,6 +304,9 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
     let crate_features = feature_graph.as_ref().map(|fg| &fg.crate_features).unwrap_or(&empty_features);
 
     let sysroot_cas_key = super::manifest::resolve_sysroot_cas_key(&deps_dir, &manifest_file, &driver_bin, effective_target.as_deref());
+    if let Some(key) = &sysroot_cas_key {
+        super::shared_cache::make_library(key, &driver_bin, effective_target.as_deref(), cache_dir);
+    }
     // A failed check that left every target indexed (some with errors, some with their last index) is complete too; the
     // packages it could not build go on record for the fast path, and after any other check none is.
     let not_built_here = base_out_dir.join(super::direct::coverage::NOT_BUILT_HERE);
