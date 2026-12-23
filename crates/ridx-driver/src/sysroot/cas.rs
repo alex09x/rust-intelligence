@@ -62,7 +62,8 @@ pub fn ensure_sysroot_indexed<'tcx>(tcx: TyCtxt<'tcx>, sysroot_src: Option<&Path
         }
     }
 
-    let crates_to_index = ["core", "alloc", "std"];
+    // `core` last: where it is, the others were written.
+    let crates_to_index = ["std", "alloc", "core"];
     let mut all_exist = true;
     for c in &crates_to_index {
         let p = cache_dir.join(format!("{c}.ridx"));

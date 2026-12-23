@@ -95,10 +95,9 @@ pub(crate) fn clean(base_out_dir: &Path, cache_dir: &Path) -> Deleted {
     if std::env::var("RIDX_CLEAN").is_ok_and(|v| v == "0") {
         return deleted;
     }
-    if begin_day(base_out_dir).is_some() {
-        // Beside an index that is where it is by default. One elsewhere may be in the directory of another workspace.
-        let builds = base_out_dir.ends_with("target/ridx").then(|| base_out_dir.with_file_name("ridx_cargo"));
-        put_aside(base_out_dir, builds.as_deref(), &mut deleted);
+    // Beside an index that is where it is by default. One elsewhere may be in the directory of another workspace.
+    let builds = base_out_dir.ends_with("target/ridx").then(|| base_out_dir.with_file_name("ridx_cargo"));
+    if put_aside(base_out_dir, builds.as_deref(), &mut deleted).is_some() {
         deleted.bytes = builds.iter().map(PathBuf::as_path).chain([base_out_dir]).map(|dir| delete(&dir.join(ASIDE))).sum();
     }
     if let Some(first) = begin_day(cache_dir) {
@@ -117,12 +116,16 @@ pub(crate) fn clean_after(published: &PublishedVariant) {
     }
 }
 
+fn is_done_today(dir: &Path) -> bool {
+    written(&dir.join(LOOKED_THROUGH)).is_some_and(|done| days_since(done) == 0)
+}
+
 /// The first time `dir` was looked through, which may be now, when it was not yet today: that counts as done.
 fn begin_day(dir: &Path) -> Option<SystemTime> {
-    let file = dir.join(LOOKED_THROUGH);
-    if written(&file).is_some_and(|done| days_since(done) == 0) {
+    if is_done_today(dir) {
         return None;
     }
+    let file = dir.join(LOOKED_THROUGH);
     let first = fs::read_to_string(&file).ok().and_then(|text| Some(UNIX_EPOCH + Duration::from_secs(text.trim().parse().ok()?)));
     let first = first.unwrap_or_else(SystemTime::now);
     let text = first.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs()).to_string();
@@ -132,9 +135,13 @@ fn begin_day(dir: &Path) -> Option<SystemTime> {
 /// Puts the unused indexes in `base_out_dir` and the unused directories in `builds` aside, and counts them. One an older
 /// version left has no use noted, and is used now for the last time.
 fn put_aside(base_out_dir: &Path, builds: Option<&Path>, deleted: &mut Deleted) -> Option<()> {
-    // A run that goes now may take any of them.
+    if is_done_today(base_out_dir) {
+        return None;
+    }
+    // A run that goes now may take any of them, and it is done after a later one.
     let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(base_out_dir.join(".index.lock"));
     let _lock = lock.ok().filter(|file| file.try_lock().is_ok())?;
+    begin_day(base_out_dir)?;
     let active = base_out_dir.join(super::direct::published_variant(base_out_dir)?.0);
     let is_unused = |dir: &PathBuf| match written(&dir.join(USED)) {
         Some(noted) => days_since(noted) >= IN_WORKSPACE,
@@ -144,7 +151,7 @@ fn put_aside(base_out_dir: &Path, builds: Option<&Path>, deleted: &mut Deleted) 
         }
     };
     let move_all = |from: &Path, to: PathBuf| {
-        let unused = files(from).filter(|dir| is_ours(dir) && *dir != active && is_unused(dir));
+        let unused = directories(from).filter(|dir| is_ours(dir) && *dir != active && is_unused(dir));
         unused.filter(|dir| fs::create_dir_all(&to).is_ok() && fs::rename(dir, to.join(dir.file_name().unwrap_or_default())).is_ok()).count()
     };
     deleted.indexes = move_all(&base_out_dir.join("variants"), base_out_dir.join(ASIDE));
@@ -152,12 +159,11 @@ fn put_aside(base_out_dir: &Path, builds: Option<&Path>, deleted: &mut Deleted) 
     Some(())
 }
 
-/// Whether `dir` is a directory, no link to one, with a name an index or a build directory has: `dev-0123456789abcdef`.
+/// Whether `dir` has a name an index or a build directory has: `dev-0123456789abcdef`.
 fn is_ours(dir: &Path) -> bool {
     let name = dir.file_name().unwrap_or_default().to_string_lossy();
     let name = name.strip_prefix(ridx_format::NO_BUILD_DIR_PREFIX).unwrap_or(&name);
-    let is_named = ["dev-", "release-"].iter().any(|profile| name.strip_prefix(profile).is_some_and(is_hash));
-    is_named && fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+    ["dev-", "release-"].iter().any(|profile| name.strip_prefix(profile).is_some_and(is_hash))
 }
 
 fn is_hash(text: &str) -> bool {
@@ -168,7 +174,7 @@ fn is_hash(text: &str) -> bool {
 fn older_caches(cache_dir: &Path) -> Vec<PathBuf> {
     let format = |dir: &Path| dir.file_name()?.to_str()?.strip_prefix('v')?.parse::<u32>().ok();
     let Some((parent, current)) = cache_dir.parent().filter(|parent| parent.ends_with("ridx")).zip(format(cache_dir)) else { return Vec::new() };
-    files(parent).filter(|dir| format(dir).is_some_and(|format| format < current)).collect()
+    directories(parent).filter(|dir| format(dir).is_some_and(|format| format < current)).collect()
 }
 
 /// Whether `file` was neither written nor read for long. `first` is when that was first asked of the cache: which files the
@@ -183,14 +189,16 @@ fn is_unused(file: &Path, first: SystemTime) -> bool {
 /// index of a standard library, which is one in several files.
 fn clean_cache(dir: &Path, first: SystemTime, deleted: &mut Deleted) {
     let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    for of_prefix in files(&dir.join("objects")).filter(|dir| name(dir).len() == 2) {
+    for of_prefix in directories(&dir.join("objects")).filter(|dir| name(dir).len() == 2) {
         let of_dependency = |file: &PathBuf| name(file).starts_with(&name(&of_prefix)) && (name(file).ends_with(".ridx") || name(file).contains(".tmp."));
         files(&of_prefix).filter(|file| of_dependency(file) && is_unused(file, first)).for_each(|file| deleted.delete_cached(&file));
     }
-    for library in files(&dir.join("sysroot")).filter(|dir| is_hash(&name(dir))) {
+    for library in directories(&dir.join("sysroot")).filter(|dir| is_hash(&name(dir))) {
         let parts: Vec<PathBuf> = files(&library).collect();
         // One that has none yet is being made.
         if !parts.is_empty() && parts.iter().all(|part| is_unused(part, first)) {
+            // Where `core` is, the others count as there.
+            deleted.delete_cached(&library.join("core.ridx"));
             clean_below(&library, first, deleted);
         }
     }
@@ -229,6 +237,11 @@ fn delete(dir: &Path) -> u64 {
 
 fn files(dir: &Path) -> impl Iterator<Item = PathBuf> {
     fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path())
+}
+
+/// The directories in `dir`, without the links to one.
+fn directories(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    files(dir).filter(|path| fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()))
 }
 
 #[cfg(test)]

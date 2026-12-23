@@ -76,7 +76,6 @@ fn test_an_index_and_a_build_not_used_for_a_week_go() {
     let run = lock_index_dir(&base).unwrap();
     assert_eq!(clean(&base, &cache), Deleted::default());
     drop(run);
-    a_day_later(&base, 1);
     let off = EnvGuard::set("RIDX_CLEAN", "0");
     assert_eq!(clean(&base, &cache), Deleted::default());
     drop(off);
@@ -114,8 +113,13 @@ fn test_a_cached_file_not_used_for_a_month_goes() {
     }
     file(&dir.0.join("ridx/v3/driver_hash.cache"), 40, 40);
     file(&dir.0.join("ridx/v4/objects/cd/cd00000000000001.ridx"), 40, 40);
-    for left in ["ridx/v6/objects/ab/ab00000000000001.ridx", "ridx/v/a", "ridx/notes/a", "v4/a"] {
+    for left in ["ridx/v6/objects/ab/ab00000000000001.ridx", "ridx/v/a", "ridx/notes/a", "v4/v4.ridx"] {
         file(&dir.0.join(left), 40, 40);
+    }
+    // A link leads to what is not of the cache.
+    #[cfg(unix)]
+    for link in ["ridx/v2", "ridx/v5/objects/v4", "ridx/v5/sysroot/00000000000000cc"] {
+        std::os::unix::fs::symlink(dir.0.join("v4"), dir.0.join(link)).unwrap();
     }
 
     // What a workspace took before this version is not known.
@@ -128,6 +132,6 @@ fn test_a_cached_file_not_used_for_a_month_goes() {
     assert_eq!(deleted.told().unwrap(), "deleted 7 files of the shared cache not used for 30 days (0.0 MB)");
     assert!(unused.iter().all(|name| !objects.join(name).exists()) && of_others.iter().all(|name| objects.join(name).is_file()));
     assert!(!gone.exists() && names(&kept) == ["alloc.ridx", "core.ridx", "std.ridx"]);
-    assert_eq!(names(&dir.0.join("ridx")), ["notes", "v", "v5", "v6"]);
-    assert_eq!(names(&dir.0), ["ridx", "v4"]);
+    assert_eq!(names(&dir.0.join("ridx")), if cfg!(unix) { vec!["notes", "v", "v2", "v5", "v6"] } else { vec!["notes", "v", "v5", "v6"] });
+    assert_eq!(names(&dir.0.join("v4")), ["v4.ridx"]);
 }

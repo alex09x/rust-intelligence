@@ -337,7 +337,9 @@ pub fn try_direct_crate_indexing(
     // The variant's name holds the target built for: it is the one of its last run.
     let target = opts.target.clone().or_else(|| previous.as_ref()?.target.clone());
     let sysroot_cas_key = super::manifest::resolve_sysroot_cas_key(&deps_dir, &manifest_file, driver_bin, target.as_deref());
-    let sysroot_cas_key = super::shared_cache::with_library(sysroot_cas_key, driver_bin, target.as_deref(), cache_dir);
+    if let Some(key) = &sysroot_cas_key {
+        super::shared_cache::make_library(key, driver_bin, target.as_deref(), cache_dir);
+    }
     let prev_crate_features = previous.map(|m| m.crate_features).unwrap_or_default();
 
     let params = ManifestParams {

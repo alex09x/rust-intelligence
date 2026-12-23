@@ -45,12 +45,15 @@ pub(super) fn library_dir(key: &str, cache_dir: &Path) -> PathBuf {
     cache_dir.join("sysroot").join(key)
 }
 
-/// `key`, when the index of the standard library it names is there: the driver makes it now if it is not. A target whose
-/// library is not installed has none.
-pub(super) fn with_library(key: Option<String>, driver_bin: &Path, target: Option<&str>, cache_dir: &Path) -> Option<String> {
-    let is_there = |key: &String| library_dir(key, cache_dir).join("core.ridx").is_file();
-    let key = key?;
-    if !is_there(&key) {
+/// Whether the index of the standard library `key` names is there: the driver writes `core` last.
+fn has_library(key: &str, cache_dir: &Path) -> bool {
+    library_dir(key, cache_dir).join("core.ridx").is_file()
+}
+
+/// Has the driver make the index of the standard library `key` names when it is not there; whether it is then. For a target
+/// whose library is not installed, only a build that compiles it can.
+pub(super) fn make_library(key: &str, driver_bin: &Path, target: Option<&str>, cache_dir: &Path) -> bool {
+    if !has_library(key, cache_dir) {
         let _turn = super::low_memory::Turn::wait();
         let mut cmd = Command::new(driver_bin);
         // The last one as in a build: it decides which `cfg`s there are.
@@ -61,7 +64,7 @@ pub(super) fn with_library(key: Option<String>, driver_bin: &Path, target: Optio
         }
         let _ = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
-    is_there(&key).then_some(key)
+    has_library(key, cache_dir)
 }
 
 /// Makes the index of the standard library that the published index in `base_out_dir` names again when it is gone, and
@@ -69,8 +72,8 @@ pub(super) fn with_library(key: Option<String>, driver_bin: &Path, target: Optio
 pub(super) fn restore_library(base_out_dir: &Path, driver_bin: &Path, cache_dir: &Path) {
     let path = base_out_dir.join("ridx_manifest.json");
     let Some(mut manifest) = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return };
-    let Some(key) = manifest["sysroot_cas_key"].as_str().filter(|key| !library_dir(key, cache_dir).join("core.ridx").is_file()).map(str::to_string) else { return };
-    if with_library(Some(key), driver_bin, manifest["target"].as_str(), cache_dir).is_none() {
+    let Some(key) = manifest["sysroot_cas_key"].as_str().filter(|key| !has_library(key, cache_dir)) else { return };
+    if !make_library(key, driver_bin, manifest["target"].as_str(), cache_dir) {
         // The next run tries again.
         eprintln!("  Std index      : is gone from the shared cache, and the driver could not make it again");
         return;

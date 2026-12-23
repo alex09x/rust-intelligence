@@ -304,7 +304,9 @@ fn run(opts: IndexOptions, cache_dir: &Path) -> Result<PublishedVariant, String>
     let crate_features = feature_graph.as_ref().map(|fg| &fg.crate_features).unwrap_or(&empty_features);
 
     let sysroot_cas_key = super::manifest::resolve_sysroot_cas_key(&deps_dir, &manifest_file, &driver_bin, effective_target.as_deref());
-    let sysroot_cas_key = super::shared_cache::with_library(sysroot_cas_key, &driver_bin, effective_target.as_deref(), cache_dir);
+    if let Some(key) = &sysroot_cas_key {
+        super::shared_cache::make_library(key, &driver_bin, effective_target.as_deref(), cache_dir);
+    }
     // A failed check that left every target indexed (some with errors, some with their last index) is complete too; the
     // packages it could not build go on record for the fast path, and after any other check none is.
     let not_built_here = base_out_dir.join(super::direct::coverage::NOT_BUILT_HERE);
