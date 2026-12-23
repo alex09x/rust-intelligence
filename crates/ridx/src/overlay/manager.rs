@@ -241,14 +241,13 @@ impl OverlayManager {
                 .then_with(|| sa.start_col.cmp(&sb.start_col))
         });
 
-        let suffix_rs = format!("/{normalized_prefix}.rs");
-        let suffix_mod = format!("/{normalized_prefix}/mod.rs");
-        let rel_rs = format!("{normalized_prefix}.rs");
-        let rel_mod = format!("{normalized_prefix}/mod.rs");
-        let dir_seg = format!("/{normalized_prefix}/");
+        let (rel_rs, rel_mod) = (format!("{normalized_prefix}.rs"), format!("{normalized_prefix}/mod.rs"));
+        let (suffix_rs, suffix_mod, dir_seg) = (format!("/{rel_rs}"), format!("/{rel_mod}"), format!("/{normalized_prefix}/"));
         for (file_path, sym) in candidates {
             let p = file_path.replace(std::path::MAIN_SEPARATOR, "/");
-            if p.ends_with(&suffix_rs) || p.ends_with(&suffix_mod) || p == rel_rs || p == rel_mod || p.contains(&dir_seg) {
+            // Modules are below `src`: a crate's own directory above it says nothing of a module of that name.
+            let below_src = p.rfind("/src/").map_or(p.as_str(), |at| &p[at + "/src".len()..]);
+            if below_src.ends_with(&suffix_rs) || below_src.ends_with(&suffix_mod) || p == rel_rs || p == rel_mod || below_src.contains(&dir_seg) {
                 return Some(sym.to_definition(file_path));
             }
         }

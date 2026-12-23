@@ -283,8 +283,8 @@ fn test_find_type_param_in_scope_and_owners() {
     assert_eq!(tp_def.start_col, 8);
     assert_eq!(tp_def.signature, Some("tp_crate::MyTrait"));
 
-    let owners = ws.find_owners_of_definition(&tp_def);
-    assert!(owners.contains(&"tp_crate::MyTrait"));
+    // Its bound and the function that declares it, both by their complete paths.
+    assert_eq!(ws.find_owners_of_definition(&tp_def), ["tp_crate::MyTrait", "tp_crate::foo"]);
 
     // Query cursor outside foo at line 35
     let tp_outside = ws.find_type_param_in_scope("src/lib.rs", "F", 35, 10);

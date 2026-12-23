@@ -37,7 +37,7 @@ make!(Record, width, first, second);"#;
         assert_eq!(def["range"]["start"], json!({"line":6,"character":target.lines().last().unwrap().find(name).unwrap()}), "{name}");
     }
     assert!(query(&f, client, "width", "hover")["contents"]["value"].as_str().unwrap().contains("u64"));
-    let list = query(&f, client, "second", "completion");
+    let list = query(&f, client, "width", "completion");
     for expected in ["width", "first", "second"] {
         assert!(list.as_array().unwrap().iter().any(|item| item["label"] == expected), "{expected}");
     }

@@ -13,9 +13,11 @@
 use super::super::error::LspResult;
 use super::super::protocol::{uri_to_path, PositionConverter};
 use super::hover::format_signature;
+use super::signature_decl::{opens_body, opens_declaration};
 use super::signature_fmt::{extract_callee_before_delim, extract_parameters_from_sig, format_resolved_def_sig};
-use crate::overlay::OverlayManager;
-use ridx_format::{DefKind, WorkspaceIndex};
+use crate::lsp::navigation::unsaved_name::UnsavedName;
+use crate::overlay::{DocumentOverlay, OverlayManager};
+use ridx_format::{item_path, DefKind, WorkspaceIndex};
 use serde_json::{json, Value};
 
 fn safe_slice(text: &str, raw_start: usize, raw_end: usize) -> &str {
@@ -130,7 +132,7 @@ pub fn handle_signature_help(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
 
     // An item's own parameter list or body (`fn total(&self, …)`, `impl<T> Trait for S<T> {`) or an enum variant's
     // fields is no call: rust-analyzer shows no signature there (in Zed, one appeared on a declaration).
-    if !is_macro && super::signature_decl::opens_declaration(&chars, name_start) {
+    if !is_macro && opens_declaration(&chars, name_start) || is_brace_literal && opens_body(&chars, name_start) {
         return Ok(Value::Null);
     }
 
@@ -145,7 +147,10 @@ pub fn handle_signature_help(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
     let mut sig_opt = None;
     // The callee's declaration, when found: its source gives the parameter names and the docs.
     let mut decl_def: Option<ridx_format::ResolvedDefinition<'_>> = None;
-    let mut overlay_decl_line: Option<u32> = None;
+    // The buffer that declares it with unsaved text, and the line there.
+    let mut buffer_decl: Option<(&DocumentOverlay, u32)> = None;
+    // Whether the callee's path was resolved: then no other function of its name is meant.
+    let mut is_known = false;
 
     if is_macro && matches!(callee_name.as_str(), "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne") {
         sig_opt = Some(format!("fn {callee_name}(left, right)"));
@@ -164,8 +169,14 @@ pub fn handle_signature_help(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
                 col_1based.saturating_sub(chars_from_cursor as u32)
             };
 
-            for probe_col in [callee_col_1based, callee_col_1based.saturating_add(1)] {
-                if let Some(def) = ws.find_definition_at(&file, callee_line_1based, probe_col) {
+            // The line the index compiled: a line of an edited buffer that it did not has no call there.
+            let compiled = match overlay_opt.filter(|o| o.is_dirty()) {
+                Some(o) if o.imports_changed_at(callee_line_1based, callee_col_1based) => None,
+                Some(o) => o.map_live_to_compiled(callee_line_1based, callee_col_1based),
+                None => Some((callee_line_1based, callee_col_1based)),
+            };
+            for (line, col) in compiled.into_iter().flat_map(|(l, c)| [(l, c), (l, c.saturating_add(1))]) {
+                if let Some(def) = ws.find_definition_at(&file, line, col) {
                     if def.name == callee_name {
                         sig_opt = format_resolved_def_sig(&def, &callee_name, is_brace_literal, ws, overlay_mgr, conv);
                         if sig_opt.is_some() {
@@ -173,6 +184,20 @@ pub fn handle_signature_help(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
                             break;
                         }
                     }
+                }
+            }
+            // The path of a call in unsaved text, or of a function that unsaved text declares.
+            let by_path = sig_opt.is_none() && !is_dot_call;
+            if let Some(found) = by_path.then(|| UnsavedName::at(ws, overlay_mgr, conv, &file, callee_line_1based, callee_col_1based)).flatten() {
+                is_known = true;
+                let place = found.place.filter(|p| p.live).and_then(|p| Some((overlay_mgr.get(p.file.to_str()?)?, p.line)));
+                if let Some((buffer, line)) = place.filter(|_| !is_brace_literal) {
+                    sig_opt = super::fn_params::signature_in(&buffer.text, line, &callee_name);
+                    buffer_decl = sig_opt.is_some().then_some((buffer, line));
+                }
+                if let Some(def) = found.def {
+                    sig_opt = sig_opt.or_else(|| format_resolved_def_sig(&def, &callee_name, is_brace_literal, ws, overlay_mgr, conv));
+                    decl_def = Some(def);
                 }
             }
         }
@@ -192,9 +217,10 @@ pub fn handle_signature_help(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
         if qual_tok_start < qual_tok_end {
             let qualifier: String = chars[qual_tok_start..qual_tok_end].iter().collect();
             if let Some(ws) = workspace {
-                let def_opt = ws.find_definition_by_path(&qualifier);
-                let target_path = def_opt.as_ref().map(|d| d.path).unwrap_or(&qualifier);
-                let method_path = format!("{target_path}::{callee_name}");
+                let owner = ws.resolve_qualifier(&file, &qualifier).or_else(|| ws.find_definition_by_path(&qualifier));
+                let krate = owner.as_ref().and_then(|d| ws.readers().get(d.reader_idx?)).map_or("", |r| r.crate_name());
+                let owner_path = owner.as_ref().map_or(qualifier.as_str().into(), |d| item_path::full(d.path, krate));
+                let method_path = format!("{owner_path}::{callee_name}");
                 if let Some(method_def) = ws.find_definition_by_path(&method_path) {
                     sig_opt = format_resolved_def_sig(&method_def, &callee_name, is_brace_literal, ws, overlay_mgr, conv);
                     decl_def = Some(method_def);
@@ -228,13 +254,13 @@ pub fn handle_signature_help(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
     }
 
     // 3. Fallback to overlay symbols
-    if sig_opt.is_none() && !is_brace_literal {
+    if sig_opt.is_none() && !is_known && !is_brace_literal {
         if let Some(overlay) = overlay_opt {
             for s in &overlay.symbols {
                 if s.name == callee_name && s.kind == DefKind::Fn {
                     if let Some(ref sig) = s.signature {
                         sig_opt = Some(format_signature(&callee_name, sig));
-                        overlay_decl_line = Some(overlay.text[..s.decl_start_byte.min(overlay.text.len())].matches('\n').count() as u32 + 1);
+                        buffer_decl = Some((overlay, overlay.text[..s.decl_start_byte.min(overlay.text.len())].matches('\n').count() as u32 + 1));
                         break;
                     }
                 }
@@ -243,7 +269,7 @@ pub fn handle_signature_help(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
     }
 
     // 4. Fallback to workspace symbol search
-    if sig_opt.is_none() {
+    if sig_opt.is_none() && !is_known {
         if let Some(ws) = workspace {
             for s in ws.search_symbols(&callee_name) {
                 if s.name != callee_name {
@@ -267,7 +293,7 @@ pub fn handle_signature_help(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
                             format_signature(&callee_name, sig)
                         });
                         if matches!(s.kind, DefKind::Fn | DefKind::AssocFn) {
-                            decl_def = ws.find_definition_by_path(s.path);
+                            decl_def = ws.find_definition_by_path(&item_path::full(s.path, s.crate_name));
                         }
                         break;
                     }
@@ -283,8 +309,12 @@ pub fn handle_signature_help(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
     // As rust-analyzer labels it: the declaration's own parameters (names included), with its docs.
     let mut documentation = None;
     if let (Some(loc), Some(ws)) = (live_decl.as_ref(), workspace) {
-        decl_def = ws.find_definition_at(loc.file.to_str().unwrap_or(""), loc.line, loc.col).filter(|d| d.name.rsplit("::").next() == Some(callee_name.as_str()));
-        if decl_def.is_none() {
+        let file = loc.file.to_str().unwrap_or("");
+        // Declared in changed text: at its own lines, which are not those of the index.
+        buffer_decl = overlay_mgr.get(file).filter(|_| loc.live).map(|o| (o, loc.line));
+        let compiled = buffer_decl.map_or(Some((loc.line, loc.col)), |(o, _)| o.map_live_to_compiled(loc.line, loc.col));
+        decl_def = compiled.and_then(|(line, col)| ws.find_definition_at(file, line, col)).filter(|d| d.name.rsplit("::").next() == Some(callee_name.as_str()));
+        if decl_def.is_none() && buffer_decl.is_none() {
             let on_disk = crate::lsp::navigation::type_definition_parse::on_disk(loc.file.clone());
             if let Some(source_sig) = std::fs::read_to_string(on_disk).ok().and_then(|t| super::fn_params::signature_in(&t, loc.line, &callee_name)) {
                 sig = source_sig;
@@ -295,14 +325,15 @@ pub fn handle_signature_help(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
         if let Some(d) = decl_def.as_ref().filter(|d| matches!(d.kind, DefKind::Fn | DefKind::AssocFn)) {
             let name = d.name.rsplit("::").next().unwrap_or(d.name);
             let decl_file = super::hover_render::def_file(d);
-            if let Some(source_sig) = std::fs::read_to_string(&decl_file).ok().and_then(|t| super::fn_params::signature_in(&t, d.start_line, name)) {
+            let on_disk = || std::fs::read_to_string(&decl_file).ok().and_then(|t| super::fn_params::signature_in(&t, d.start_line, name));
+            if let Some(source_sig) = buffer_decl.is_none().then(on_disk).flatten() {
                 sig = source_sig;
             }
-            documentation = super::hover_enrich::extract_source_doc_comment(d, workspace, Some(overlay_mgr), conv, Some(&file));
-        } else if let (Some(line), Some(overlay)) = (overlay_decl_line, overlay_opt) {
-            if let Some(source_sig) = super::fn_params::signature_in(&overlay.text, line, &callee_name) {
-                sig = source_sig;
-            }
+            let now = crate::lsp::navigation::place::as_of_now(workspace, d, Some(overlay_mgr));
+            documentation = super::hover_enrich::extract_source_doc_comment(&now, workspace, Some(overlay_mgr), conv, Some(&file));
+        }
+        if let Some(source_sig) = buffer_decl.and_then(|(buffer, line)| super::fn_params::signature_in(&buffer.text, line, &callee_name)) {
+            sig = source_sig;
         }
     }
 

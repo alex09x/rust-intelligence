@@ -19,54 +19,34 @@ pub use types::*;
 use ridx_format::{DefKind, WorkspaceIndex};
 use std::collections::HashSet;
 
-fn collect_type_owner(ws: &WorkspaceIndex, file: &str, type_name: &str, owners: &mut Vec<String>, seen: &mut HashSet<String>) {
-    if type_name.is_empty() {
-        return;
-    }
-    if let Some(def) = ws.resolve_qualifier(file, type_name) {
-        if seen.insert(def.path.to_string()) {
-            owners.push(def.path.to_string());
-        }
-    }
-    if seen.insert(type_name.to_string()) {
-        owners.push(type_name.to_string());
-    }
+/// The complete path of the type or trait `name`, written in `file`; `name` itself when the index does not have it.
+pub(crate) fn path_written_in(ws: &WorkspaceIndex, file: &str, name: &str) -> String {
+    ws.resolve_qualifier(file, name).map_or(name.into(), |def| ws.full_path(&def)).into_owned()
 }
 
-pub(crate) fn collect_trait_and_supertraits(ws: &WorkspaceIndex, file: &str, trait_name: &str, owners: &mut Vec<String>, seen: &mut HashSet<String>, depth: usize) {
-    if depth > 4 || trait_name.is_empty() {
+/// Adds the trait with the complete path `path` and its supertraits to `owners`.
+pub(crate) fn collect_trait_and_supertraits(ws: &WorkspaceIndex, path: &str, owners: &mut Vec<String>, seen: &mut HashSet<String>, depth: usize) {
+    let path = super::owner_completion::base_trait_path(path);
+    if depth > 4 || path.is_empty() || !seen.insert(path.to_string()) {
         return;
     }
-    let def_opt = ws.resolve_qualifier(file, trait_name);
-    let resolved_path = def_opt.as_ref().map(|d| d.path.to_string());
-    let target = resolved_path.as_deref().unwrap_or(trait_name);
-
-    if !seen.insert(target.to_string()) {
-        return;
-    }
-    owners.push(target.to_string());
-    if target != trait_name && seen.insert(trait_name.to_string()) {
-        owners.push(trait_name.to_string());
-    }
+    owners.push(path.to_string());
 
     // 1. Fast path: resolve supertraits from index deref graph
-    let indexed_supertraits = ws.resolve_deref_chain(target, 4);
+    let indexed_supertraits = ws.resolve_deref_chain_canonical(path, 4);
     for st in &indexed_supertraits {
-        if seen.insert(st.to_string()) {
-            owners.push(st.to_string());
+        if seen.insert(st.clone()) {
+            owners.push(st.clone());
         }
     }
 
     // 2. Fallback to lexical source parse only if no indexed supertraits found
     if indexed_supertraits.is_empty() {
-        if let Some(def) = def_opt {
-            if def.kind == DefKind::Trait {
-                let abs_file = ws.resolve_path_for_crate(ws.crate_name_for_file(file).unwrap_or(""), def.file);
-                let file_str = abs_file.to_str().unwrap_or(def.file);
-                let supertraits = super::scope_cache::get_or_resolve_trait_supertraits(file_str, def.start_line);
-                for st_clean in supertraits {
-                    collect_trait_and_supertraits(ws, file_str, &st_clean, owners, seen, depth + 1);
-                }
+        if let Some(def) = ws.find_definition_by_path(path).filter(|def| def.kind == DefKind::Trait) {
+            let abs_file = def.resolved_path();
+            let file = abs_file.to_str().unwrap_or(def.file);
+            for name in super::scope_cache::get_or_resolve_trait_supertraits(file, def.start_line) {
+                collect_trait_and_supertraits(ws, &path_written_in(ws, file, &name), owners, seen, depth + 1);
             }
         }
     }
@@ -83,14 +63,16 @@ pub fn resolve_self_owners(ws: &WorkspaceIndex, file: &str, line_1based: u32, li
     match scope {
         EnclosingScope::Impl { trait_name, type_name } => {
             if let Some(tname) = trait_name {
-                collect_trait_and_supertraits(ws, file, &tname, &mut owners, &mut seen, 0);
+                collect_trait_and_supertraits(ws, &path_written_in(ws, file, &tname), &mut owners, &mut seen, 0);
             }
-            collect_type_owner(ws, file, &type_name, &mut owners, &mut seen);
+            let path = path_written_in(ws, file, &type_name);
+            if !path.is_empty() && seen.insert(path.clone()) {
+                owners.push(path);
+            }
         }
         EnclosingScope::Trait { trait_name, supertraits } => {
-            collect_trait_and_supertraits(ws, file, &trait_name, &mut owners, &mut seen, 0);
-            for st in supertraits {
-                collect_trait_and_supertraits(ws, file, &st, &mut owners, &mut seen, 0);
+            for name in std::iter::once(&trait_name).chain(&supertraits) {
+                collect_trait_and_supertraits(ws, &path_written_in(ws, file, name), &mut owners, &mut seen, 0);
             }
         }
         EnclosingScope::Other => return None,

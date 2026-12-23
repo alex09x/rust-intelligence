@@ -27,6 +27,12 @@ fn response(out: &[u8]) -> Value {
     s.split("Content-Length: ").filter_map(|part| part.find("\r\n\r\n").and_then(|i| serde_json::from_str::<Value>(part[i + 4..].trim()).ok())).last().unwrap_or(Value::Null)
 }
 
+/// The 0-based line and character of `|` in `mark`, a part of the ASCII text `text`.
+pub(super) fn place(text: &str, mark: &str) -> (u32, u32) {
+    let at = text.find(&mark.replace('|', "")).unwrap_or_else(|| panic!("no `{mark}` in {text}")) + mark.find('|').unwrap();
+    (text[..at].matches('\n').count() as u32, (at - text[..at].rfind('\n').map_or(0, |i| i + 1)) as u32)
+}
+
 pub(super) struct Server {
     mr: MultiRootWorkspace,
     ov: OverlayManager,
@@ -83,6 +89,15 @@ impl Server {
             json!({ "method": "textDocument/codeAction", "params": { "textDocument": { "uri": uri }, "range": { "start": at, "end": at }, "context": { "diagnostics": [] } } }),
         );
         res["result"].as_array().cloned().unwrap_or_default()
+    }
+
+    /// Opens `file` with the text `text` and asks `textDocument/{method}` about the place of `|` in `mark`, a part of it.
+    pub(super) fn ask(&mut self, method: &str, file: &Path, text: &str, mark: &str) -> Value {
+        let uri = self.open_with(file, text);
+        let (line, character) = place(text, mark);
+        self.send(json!({ "method": format!("textDocument/{method}"), "params": { "textDocument": { "uri": uri }, "position": { "line": line, "character": character } } }))
+            ["result"]
+            .clone()
     }
 
     /// The completion items at `line:character`.

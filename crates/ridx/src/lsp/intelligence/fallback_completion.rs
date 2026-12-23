@@ -13,7 +13,7 @@
 use super::super::protocol::lsp_completion_kind;
 use super::owner_completion::{extract_colon_qualifier, signature_takes_receiver, OwnerCompletionContext};
 use crate::overlay::DocumentOverlay;
-use ridx_format::{DefKind, WorkspaceIndex};
+use ridx_format::{item_path, DefKind, WorkspaceIndex};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -58,7 +58,7 @@ pub fn try_fallback_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext
     let is_unresolved = if ctx.is_colon {
         let qual = extract_colon_qualifier(ctx.trimmed_before);
         let first_seg = qual.split("::").next().unwrap_or(&qual);
-        ws.resolve_qualifier(ctx.file, &qual).is_none() && !ws.has_crate(first_seg)
+        ctx.module_or_type(ws, &qual).is_none() && !ws.has_crate(first_seg)
     } else {
         false
     };
@@ -72,13 +72,13 @@ pub fn try_fallback_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext
         let rcol = ctx.line_slice[..rstart].chars().count() as u32 + 1;
         let rend_col = ctx.line_slice[..before_dot.len()].chars().count() as u32;
         let rtype = ws
-            .type_at(ctx.file, ctx.line_1based, rend_col)
-            .or_else(|| ws.type_at(ctx.file, ctx.line_1based, rcol))
-            .map(|t| t.to_string())
+            .complete_type_entry_at(ctx.file, ctx.line_1based, rend_col)
+            .or_else(|| ws.complete_type_entry_at(ctx.file, ctx.line_1based, rcol))
+            .map(|(ty, _)| ty)
             .or_else(|| {
                 ws.find_definition_at(ctx.file, ctx.line_1based, rend_col)
                     .or_else(|| ws.find_definition_at(ctx.file, ctx.line_1based, rcol))
-                    .and_then(|d| d.signature.map(|s| s.to_string()))
+                    .and_then(|d| Some(ws.complete_type(d.reader_idx, d.signature?).into_owned()))
             })
             .or_else(|| overlay_opt.and_then(|ov| ov.symbols.iter().find(|s| s.name == rname).and_then(|s| s.signature.clone())));
         let norm = rtype.as_deref().map(normalize_type).unwrap_or("");
@@ -94,7 +94,7 @@ pub fn try_fallback_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext
         if qual.is_empty() {
             return (Vec::new(), false);
         }
-        if qual.contains("::") {
+        if qual.contains("::") && ctx.named.is_none() {
             let first_seg = qual.split("::").next().unwrap_or(&qual);
             if !ws.has_crate(first_seg) && ws.resolve_qualifier(ctx.file, first_seg).is_none() {
                 // The root qualifier is not an indexed crate or resolvable module.
@@ -102,9 +102,9 @@ pub fn try_fallback_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext
                 return (Vec::new(), false);
             }
         }
-        let def_opt = ws.resolve_qualifier(ctx.file, &qual);
-        let target = def_opt.as_ref().map(|d| d.path).unwrap_or(&qual);
-        let target_first_seg = target.split("::").next().unwrap_or(target);
+        let def_opt = ctx.module_or_type(ws, &qual);
+        let target = def_opt.as_ref().map_or(qual.as_str().into(), |d| ws.full_path(d));
+        let target_first_seg = target.split("::").next().unwrap_or(&target);
         let qual_first_seg = qual.split("::").next().unwrap_or(&qual);
         let target_crate = if ws.has_crate(target_first_seg) {
             Some(target_first_seg.to_string())
@@ -156,6 +156,10 @@ pub fn try_fallback_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext
         }
 
         let name = reader.get_str(def.name_offset());
+        // An impl, an unnamed import (`{use#1}`) and the crate itself have no name to write.
+        if kind == DefKind::Impl || !name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+            return true;
+        }
         let path = reader.get_str(def.path_offset());
         let crate_name = reader.crate_name();
 
@@ -168,7 +172,7 @@ pub fn try_fallback_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext
         }
 
         if seen_names.insert(name.to_string()) {
-            let detail = if def.sig_offset() != 0 { format!("{} (in {})", reader.get_str(def.sig_offset()), crate_name) } else { format!("{crate_name}::{path}") };
+            let detail = if def.sig_offset() != 0 { format!("{} (in {})", reader.get_str(def.sig_offset()), crate_name) } else { item_path::full(path, crate_name).into_owned() };
             items.push(json!({
                 "label": name,
                 "kind": lsp_completion_kind(kind),

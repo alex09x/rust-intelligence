@@ -8,6 +8,7 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
+use crate::item_path::text;
 use rustc_middle::ty::TyCtxt;
 use rustc_span::def_id::DefId;
 use std::path::{Path, PathBuf};
@@ -58,11 +59,11 @@ pub fn is_stable_api(tcx: TyCtxt<'_>, did: DefId) -> bool {
 /// (`fn(&self, ...)`, `fn(&mut self, ...)`, `fn(self, ...)`, or `fn(...)` without self).
 pub fn format_assoc_fn_sig<'tcx>(tcx: TyCtxt<'tcx>, assoc_did: DefId) -> String {
     let fn_sig = tcx.fn_sig(assoc_did).instantiate_identity().skip_binder();
-    let ret = crate::sanitize::sanitize_type_name(&fn_sig.output().to_string());
+    let ret = text(tcx, fn_sig.output());
     let has_self = tcx.opt_associated_item(assoc_did).map(|a| a.is_method()).unwrap_or(false);
 
     if !has_self {
-        let args: Vec<String> = fn_sig.inputs().iter().map(|ty| crate::sanitize::sanitize_type_name(&ty.to_string())).collect();
+        let args: Vec<String> = fn_sig.inputs().iter().map(|ty| text(tcx, ty)).collect();
         return if ret == "()" { format!("fn({})", args.join(", ")) } else { format!("fn({}) -> {}", args.join(", "), ret) };
     }
 
@@ -80,7 +81,7 @@ pub fn format_assoc_fn_sig<'tcx>(tcx: TyCtxt<'tcx>, assoc_did: DefId) -> String 
 
     let mut args = vec![self_str.to_string()];
     for ty in rest_inputs {
-        args.push(crate::sanitize::sanitize_type_name(&ty.to_string()));
+        args.push(text(tcx, ty));
     }
 
     if ret == "()" {

@@ -25,7 +25,7 @@ pub(crate) struct MemberOrigin<'a> {
     pub trait_file: &'a str,
     pub file_ids: &'a [(usize, u32)],
     pub start: usize,
-    /// The trait's index path (`core::hash::Hash`): a name the index resolves at no position of the trait's file (a
+    /// The trait's complete path (`core::hash::Hash`): a name the index resolves at no position of the trait's file (a
     /// sysroot shard records no references) is looked up in the trait's module.
     pub trait_path: Option<&'a str>,
 }
@@ -136,7 +136,7 @@ pub(crate) fn path_for(ws: &WorkspaceIndex, def: &ridx_format::ResolvedDefinitio
         _ => def_file.to_path_buf(),
     };
     let root_file = def_path.ancestors().find(|a| a.join(root_file).is_file()).map(|a| a.join(root_file)).unwrap_or_else(|| root_file.into());
-    public_path(&root_file, &p)
+    public_path(&root_file, &p).or_else(|| ws.exports(def.reader_idx?)?.path_of(def_reader?, def.path, def.kind))
 }
 
 /// The `std`/`core`/`alloc` path `src` imports `name` from (`use std::sync::Arc;`, `use std::sync::{Arc, Mutex};`);
@@ -217,7 +217,7 @@ pub(crate) fn qualify_member_paths(
         // Defined in the trait's own module (the file declares it): the bare name there means that item, before what
         // the index guessed for a position it holds no reference at (a sysroot shard's `Ordering` is `cmp`'s).
         let bare = tok.strip_prefix("r#").unwrap_or(tok);
-        let local = trait_module.and_then(|m| ws.find_definition_by_path(&format!("{m}::{bare}")).filter(|d| d.path == format!("{m}::{bare}")));
+        let local = trait_module.map(|m| format!("{m}::{bare}")).and_then(|path| ws.find_definition_by_path(&path).filter(|d| ws.full_path(d) == path));
         let def = local.or(def);
         let Some(def) = def else {
             // Unresolved (a sysroot name the trait's file imports): the standard library path its `use` names.

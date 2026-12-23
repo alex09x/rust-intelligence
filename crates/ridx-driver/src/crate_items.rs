@@ -114,13 +114,13 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
             continue;
         };
 
-        let mut path = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(def_id)));
+        let mut path = item_path(tcx, did);
         let mut name = path.rsplit("::").next().unwrap_or(&path).to_string();
 
         let mut signature = match kind {
-            hir::def::DefKind::Fn => Some(sanitize_type_name(&tcx.fn_sig(def_id).skip_binder().to_string())),
+            hir::def::DefKind::Fn => Some(text(tcx, tcx.fn_sig(def_id).skip_binder())),
             hir::def::DefKind::AssocFn => Some(sysroot::util::format_assoc_fn_sig(tcx, def_id.to_def_id())),
-            hir::def::DefKind::Field => Some(sanitize_type_name(&tcx.type_of(def_id).skip_binder().to_string())),
+            hir::def::DefKind::Field => Some(text(tcx, tcx.type_of(def_id).skip_binder())),
             _ => None,
         };
 
@@ -133,10 +133,7 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
                         .res
                         .iter()
                         .flatten()
-                        .find_map(|r| {
-                            r.opt_def_id()
-                                .map(|target_did| rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(target_did))))
-                        })
+                        .find_map(|r| r.opt_def_id().map(|target_did| item_path(tcx, target_did)))
                         .unwrap_or_else(|| use_path.segments.iter().map(|s| s.ident.as_str()).collect::<Vec<_>>().join("::"));
 
                     if matches!(tree.kind, hir::UseKind::Glob) {
@@ -158,11 +155,7 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
                         path = format!("{path}::*");
                     } else if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_alphanumeric() || c == '_') {
                         name = trimmed.to_string();
-                        if let Some((parent, _)) = path.rsplit_once("::") {
-                            path = format!("{parent}::{name}");
-                        } else {
-                            path = name.clone();
-                        }
+                        path = child_path(tcx, path.rsplit_once("::").map_or("", |(parent, _)| parent), &name);
                     }
                 }
             }
@@ -185,8 +178,7 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
                                 if param_ty.name == param_name {
                                     let bound_did = trait_pred.trait_ref.def_id;
                                     if tcx.lang_items().sized_trait() != Some(bound_did) && !tcx.trait_is_auto(bound_did) {
-                                        let bound_path =
-                                            rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(bound_did)));
+                                        let bound_path = item_path(tcx, bound_did);
                                         if !bound_path.starts_with("core::marker::") && !bounds.contains(&bound_path) {
                                             bounds.push(bound_path);
                                         }
@@ -225,7 +217,7 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
                     // method entries (e.g. `fmt` from every `impl Display for ...`) under `Trait::`.
                 } else if parent_kind == hir::def::DefKind::Trait {
                     // Under `Trait::`, only index items declared directly in the trait definition itself.
-                    let trait_path = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(parent_did)));
+                    let trait_path = item_path(tcx, parent_did);
                     owners.push(trait_path);
                 }
                 if kind == hir::def::DefKind::AssocTy && parent_kind == hir::def::DefKind::Trait {
@@ -234,7 +226,7 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
                         if let rustc_middle::ty::ClauseKind::Trait(trait_pred) = clause.kind().skip_binder() {
                             let bound_did = trait_pred.trait_ref.def_id;
                             if tcx.lang_items().sized_trait() != Some(bound_did) && !tcx.trait_is_auto(bound_did) {
-                                let bound_path = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(bound_did)));
+                                let bound_path = item_path(tcx, bound_did);
                                 if !bound_path.starts_with("core::marker::") && !assoc_bounds.contains(&bound_path) {
                                     assoc_bounds.push(bound_path);
                                 }
@@ -249,7 +241,7 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
             hir::def::DefKind::Variant => {
                 // P3.1: Enum variants are owned by the enum type path for `Enum::Variant` completion.
                 let parent_did = tcx.parent(did);
-                let enum_path = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(parent_did)));
+                let enum_path = item_path(tcx, parent_did);
                 owners.push(enum_path);
             }
             hir::def::DefKind::Field => {
@@ -257,7 +249,7 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
                 if tcx.def_kind(parent_did) == hir::def::DefKind::Variant {
                     parent_did = tcx.parent(parent_did);
                 }
-                let struct_path = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(parent_did)));
+                let struct_path = item_path(tcx, parent_did);
                 owners.push(struct_path);
             }
             hir::def::DefKind::Fn
@@ -272,7 +264,7 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
                 // P3.1: Items declared inside a module are owned by the module path for `module::` completion.
                 if !did.is_crate_root() && tcx.def_kind(tcx.parent(did)) == hir::def::DefKind::Mod {
                     let parent_did = tcx.parent(did);
-                    let mod_path = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(parent_did)));
+                    let mod_path = item_path(tcx, parent_did);
                     owners.push(mod_path);
                 }
             }
@@ -302,7 +294,7 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
             // 2. Trait implementation link: connect type to implemented trait
             // (e.g. MyIter -> core::iter::traits::iterator::Iterator, MyType -> core::fmt::Display)
             if tcx.lang_items().sized_trait() != Some(trait_did) && !tcx.trait_is_auto(trait_did) && !tcx.associated_item_def_ids(trait_did).is_empty() {
-                let trait_path = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(trait_did)));
+                let trait_path = item_path(tcx, trait_did);
                 if !trait_path.starts_with("core::marker::") {
                     if let Some(src) = src_owner {
                         if src != trait_path {
@@ -315,12 +307,12 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
 
         // Index supertrait relationships in the autoderef chain: trait SubTrait: SuperTrait
         if kind == hir::def::DefKind::Trait {
-            let trait_path = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(did)));
+            let trait_path = item_path(tcx, did);
             for (clause, _) in tcx.explicit_super_clauses_of(did).skip_binder() {
                 if let rustc_middle::ty::ClauseKind::Trait(trait_pred) = clause.kind().skip_binder() {
                     let super_did = trait_pred.trait_ref.def_id;
                     if super_did != did && tcx.lang_items().sized_trait() != Some(super_did) && !tcx.trait_is_auto(super_did) {
-                        let super_path = rustc_middle::ty::print::with_no_visible_paths!(rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(super_did)));
+                        let super_path = item_path(tcx, super_did);
                         if !super_path.starts_with("core::marker::") {
                             visitor.writer.add_deref(trait_path.clone(), super_path);
                         }

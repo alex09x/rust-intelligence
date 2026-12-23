@@ -15,11 +15,16 @@
 use super::hover_decl::{header_end, line_start, render_adt, render_field, render_variant, short_type, skip_trivia};
 use super::hover_doc;
 use super::hover_generics::{generic_impl_header, with_impl_bounds, with_where_layout};
+use crate::lsp::protocol::PositionConverter;
 use crate::overlay::OverlayManager;
+use ridx_format::prelude::prelude_candidate_paths;
 use ridx_format::{DefKind, ResolvedDefinition, WorkspaceIndex};
 
 /// Crates whose documentation lives on doc.rust-lang.org.
 const STD_CRATES: [&str; 5] = ["std", "core", "alloc", "proc_macro", "test"];
+
+/// Where the pages of the primitive types are: the type's name and `.html` follow.
+const PRIMITIVE_PAGES: &str = "https://doc.rust-lang.org/nightly/core/primitive.";
 
 /// The file defining `d` on disk; a standard library file (`library/…`) is found in the toolchain's `rust-src`.
 pub(crate) fn def_file(d: &ResolvedDefinition<'_>) -> std::path::PathBuf {
@@ -54,10 +59,10 @@ fn without_generics(path: &str) -> String {
 /// The crate-qualified form of an index path of crate `crate_name`.
 fn qualified(path: &str, crate_name: &str) -> String {
     let path = without_generics(path);
-    if crate_name.is_empty() || path == crate_name || path.starts_with(&format!("{crate_name}::")) || STD_CRATES.iter().any(|c| path.starts_with(&format!("{c}::"))) {
+    if STD_CRATES.iter().any(|c| path.starts_with(&format!("{c}::"))) {
         path
     } else {
-        format!("{crate_name}::{path}")
+        ridx_format::item_path::full(&path, crate_name).into_owned()
     }
 }
 
@@ -76,10 +81,9 @@ fn crate_of<'a>(d: &ResolvedDefinition<'_>, ws: &'a WorkspaceIndex) -> (&'a str,
 /// The full path of `d`, the `<impl …>` segments and generic arguments dropped; for a trait impl item, the
 /// implementing type's path followed by the item name.
 fn full_path(d: &ResolvedDefinition<'_>, ws: &WorkspaceIndex) -> String {
-    let (cname, _) = crate_of(d, ws);
     let p = match split_qualified_self(d.path) {
-        Some((ty, _, item)) => format!("{}::{item}", qualified(ty, cname)),
-        None => qualified(d.path, cname),
+        Some((ty, _, item)) => format!("{}::{item}", without_generics(&ws.complete_path(d.reader_idx, ty))),
+        None => qualified(d.path, crate_of(d, ws).0),
     };
     p.split("::").filter(|s| !s.is_empty() && !s.starts_with('{') && !s.contains(' ')).collect::<Vec<_>>().join("::")
 }
@@ -186,9 +190,11 @@ fn doc_url(d: &ResolvedDefinition<'_>, ws: &WorkspaceIndex) -> Option<String> {
     match anchor {
         None => page(&segs, d.kind),
         Some(anchor) => {
+            if let Some(primitive) = primitive_of_impl(d.path) {
+                return Some(format!("{PRIMITIVE_PAGES}{primitive}.html#{anchor}.{}", d.name));
+            }
             let (name, parent) = segs.split_last()?;
-            let parent_def = ws.find_definition_by_path(&parent.join("::"));
-            let parent_kind = parent_def.as_ref().map_or(DefKind::Struct, |p| p.kind);
+            let parent_kind = ws.find_definition_by_path(&parent.join("::")).map_or(DefKind::Struct, |p| ws.trait_over_derive(p).kind);
             let anchor = if anchor == "method" && parent_kind == DefKind::Trait && is_required_method(d) { "tymethod" } else { anchor };
             Some(format!("{}#{anchor}.{name}", page(parent, parent_kind)?))
         }
@@ -212,7 +218,7 @@ fn resolve_link(d: &ResolvedDefinition<'_>, ws: &WorkspaceIndex, src: &str, targ
     }
     let link = hover_doc::link_target(target)?;
     if (link.wants_primitive || !link.path.contains("::")) && hover_doc::is_primitive(&link.path) {
-        return Some(format!("https://doc.rust-lang.org/nightly/core/primitive.{}.html", link.path));
+        return Some(format!("{PRIMITIVE_PAGES}{}.html", link.path));
     }
     let path = link.path;
     let full = full_path(d, ws);
@@ -230,6 +236,9 @@ fn resolve_link(d: &ResolvedDefinition<'_>, ws: &WorkspaceIndex, src: &str, targ
     } else if let Some(rest) = path.strip_prefix("super::") {
         candidates.push(format!("{}::{rest}", module.rsplit_once("::").map_or(krate.as_str(), |(p, _)| p)));
     } else if let Some(rest) = path.strip_prefix("Self::") {
+        if let Some(primitive) = primitive_of_impl(d.path) {
+            return primitive_item_url(&format!("{primitive}::{rest}"));
+        }
         candidates.push(format!("{module}::{rest}"));
     } else {
         let mut scope = module.as_str();
@@ -240,20 +249,49 @@ fn resolve_link(d: &ResolvedDefinition<'_>, ws: &WorkspaceIndex, src: &str, targ
                 None => break,
             }
         }
-        candidates.push(path.clone());
+        // What every module sees: the crates, and the names of the prelude, whose functions are all of `core::mem`.
+        let first = path.split("::").next().unwrap_or(&path);
+        candidates.extend(ws.has_crate(first).then(|| path.clone()));
+        candidates.extend(matches!(first, "drop" | "size_of" | "size_of_val" | "align_of" | "align_of_val").then(|| format!("core::mem::{path}")));
+        candidates.extend(prelude_candidate_paths(first).iter().map(|named| {
+            // For a variant (`Some`) the prelude's path is that of its enum.
+            let holder = named.strip_suffix(first).unwrap_or(&format!("{named}::")).to_string();
+            holder + &path
+        }));
         if let Some(imported) = imported_path(src, &path) {
             let imported = imported.strip_prefix("crate::").map_or(imported.clone(), |rest| format!("{krate}::{rest}"));
             candidates.insert(0, imported);
         }
     }
-    let find = |c: &str| ws.find_definition_by_path(c).or_else(|| ws.find_definition_by_path(c.strip_prefix(&format!("{cname}::")).unwrap_or(c)));
-    candidates.iter().find_map(|c| {
-        let found = find(c)?;
-        if link.wants_macro && found.kind != DefKind::Macro {
-            return None;
+    let found = candidates.iter().find_map(|c| {
+        let found = ws.find_definition_by_path(c)?;
+        if link.wants_macro {
+            return doc_url(&found, ws).filter(|_| found.kind == DefKind::Macro);
         }
-        doc_url(&found, ws)
-    })
+        doc_url(&ws.trait_over_derive(found), ws)
+    });
+    found.or_else(|| primitive_item_url(&path))
+}
+
+/// The documentation of an item of a primitive type (`str::as_bytes`, `slice::len`, `u32::MAX`), which no path of the
+/// index leads to.
+fn primitive_item_url(path: &str) -> Option<String> {
+    let is_primitive = |name: &str| hover_doc::is_primitive(name) || matches!(name, "slice" | "array" | "pointer" | "tuple" | "fn");
+    let (primitive, item) = path.split_once("::").filter(|(first, rest)| is_primitive(first) && !rest.contains("::"))?;
+    let anchor = if item.starts_with(|c: char| c.is_ascii_uppercase()) { "associatedconstant" } else { "method" };
+    Some(format!("{PRIMITIVE_PAGES}{primitive}.html#{anchor}.{item}"))
+}
+
+/// The primitive type whose `impl` holds the item at `path` (`str` for `core::str::<impl str>::trim`), by the name of its
+/// page.
+fn primitive_of_impl(path: &str) -> Option<&str> {
+    let (_, ty) = path.rsplit_once(">::")?.0.rsplit_once("<impl ")?;
+    match ty.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
+        // The length of an array comes after its element, which may be an array itself.
+        Some(element) => Some(if element.rsplit(']').next()?.contains(';') { "array" } else { "slice" }),
+        None if ty.starts_with('*') => Some("pointer"),
+        None => hover_doc::is_primitive(ty).then_some(ty),
+    }
 }
 
 /// The path a `use` item of `src` brings `link`'s first segment in with: `use core::ops::Index;` makes `Index::index`
@@ -294,27 +332,26 @@ fn join_url(base: &str, rel: &str) -> Option<String> {
     Some(format!("{}/{}", &origin_and_path[..host_end], segs.join("/")))
 }
 
-/// Docs of `d`; for a trait impl item without its own, the docs of the trait's item.
-fn docs_of(d: &ResolvedDefinition<'_>, ws: &WorkspaceIndex, overlay_mgr: Option<&OverlayManager>, conv: &mut crate::lsp::protocol::PositionConverter) -> Option<String> {
+/// Docs of `d` and the item they are written at: for a trait impl item without its own, the trait's item.
+fn docs_of<'a>(d: &ResolvedDefinition<'a>, ws: &'a WorkspaceIndex, overlay_mgr: Option<&OverlayManager>, conv: &mut PositionConverter) -> Option<(String, ResolvedDefinition<'a>)> {
     if let Some(doc) = super::hover_enrich::extract_source_doc_comment(d, Some(ws), overlay_mgr, conv, None) {
-        return Some(doc);
+        return Some((doc, d.clone()));
     }
     let (_, tr, item) = split_qualified_self(d.path)?;
-    let (cname, _) = crate_of(d, ws);
-    let trait_item =
-        ws.find_definition_by_path(&format!("{}::{item}", without_generics(tr))).or_else(|| ws.find_definition_by_path(&format!("{}::{item}", qualified(tr, cname))))?;
-    super::hover_enrich::extract_source_doc_comment(&trait_item, Some(ws), overlay_mgr, conv, None)
+    let trait_item = ws.find_definition_by_path(&format!("{}::{item}", without_generics(&ws.complete_path(d.reader_idx, tr))))?;
+    Some((super::hover_enrich::extract_source_doc_comment(&trait_item, Some(ws), overlay_mgr, conv, None)?, trait_item))
 }
 
-/// The hover Markdown for `d` in rust-analyzer's layout; `None` when the declaration cannot be read from source.
+/// The hover Markdown for `d` in rust-analyzer's layout; `None` when the declaration cannot be read from source, at the
+/// lines `d` names. `layout` is the note on its size to show.
 pub(crate) fn render_hover(
     d: &ResolvedDefinition<'_>,
     inferred: Option<&str>,
     call_args: Option<&str>,
-    at_definition: bool,
+    layout: Option<&str>,
     ws: &WorkspaceIndex,
     overlay_mgr: Option<&OverlayManager>,
-    conv: &mut crate::lsp::protocol::PositionConverter,
+    conv: &mut PositionConverter,
 ) -> Option<String> {
     if d.is_macro_expansion || d.start_line == 0 || d.file.is_empty() || d.file == "external" {
         return None;
@@ -328,17 +365,14 @@ pub(crate) fn render_hover(
     blocks.push(format!("```rust\n{decl}\n```"));
     let mut text = blocks.join("\n\n");
     let is_fn = matches!(d.kind, DefKind::Fn | DefKind::AssocFn);
-    let notes = [
-        call_args.filter(|_| is_fn).map(str::to_string),
-        is_fn.then(|| associated_return(&decl, inferred)).flatten(),
-        (at_definition || d.kind == DefKind::Local).then(|| ws.note_at_definition(d, ridx_format::NOTE_LAYOUT).map(str::to_string)).flatten(),
-    ];
+    let notes = [call_args.filter(|_| is_fn).map(str::to_string), is_fn.then(|| associated_return(&decl, inferred)).flatten(), layout.map(str::to_string)];
     for note in notes.into_iter().flatten() {
         text.push_str("\n\n---\n\n");
         text.push_str(&note);
     }
-    if let Some(doc) = docs_of(d, ws, overlay_mgr, conv) {
-        let rendered = hover_doc::render(&doc, &|t| resolve_link(d, ws, &src, t));
+    if let Some((doc, at)) = docs_of(d, ws, overlay_mgr, conv) {
+        let src = if at == *d { src } else { def_source(&at, overlay_mgr).unwrap_or_default() };
+        let rendered = hover_doc::render(&doc, &|t| resolve_link(&at, ws, &src, t));
         text.push_str("\n\n---\n\n");
         text.push_str(&rendered);
     }

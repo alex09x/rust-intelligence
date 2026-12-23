@@ -1,0 +1,52 @@
+/*
+ * rust-intelligence — Ultra-fast, zero-memory code intelligence for Rust
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/rust-intelligence
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
+//! What a name stands for while some open buffer has text the index did not compile: by name resolution over the
+//! buffers as they are now, not by the spelling of the name.
+
+use super::{byte_offset_from_conv_or_overlay, live_db_for, place};
+use crate::live::LiveLocation;
+use crate::lsp::protocol::PositionConverter;
+use crate::overlay::OverlayManager;
+use ridx_format::{ResolvedDefinition, WorkspaceIndex};
+use serde_json::Value;
+
+/// What a name stands for: at least one of the two is known.
+pub(crate) struct UnsavedName<'a> {
+    /// The definition the index has of it.
+    pub def: Option<ResolvedDefinition<'a>>,
+    /// Where a changed buffer declares it.
+    pub place: Option<LiveLocation>,
+}
+
+impl<'a> UnsavedName<'a> {
+    /// The name at the 1-based `line` and character column `col` of `file`. `None` while every open buffer is what the
+    /// index compiled.
+    pub(crate) fn at(ws: &'a WorkspaceIndex, overlays: &OverlayManager, conv: &mut PositionConverter, file: &str, line: u32, col: u32) -> Option<Self> {
+        if !overlays.open_file_paths().iter().any(|f| overlays.get(f).is_some_and(|o| o.is_dirty())) {
+            return None;
+        }
+        let offset = byte_offset_from_conv_or_overlay(file, line, col, overlays, conv)?;
+        if overlays.get(file).is_some_and(|o| o.opaque.iter().any(|&(a, b)| a <= offset as usize && (offset as usize) < b)) {
+            return None;
+        }
+        let target = live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).name_target(ws, file, offset, Some(overlays))?;
+        let def = target.indexed.and_then(|(reader, number)| ws.definition_by_number(reader, number));
+        (def.is_some() || target.place.is_some()).then_some(Self { def, place: target.place })
+    }
+
+    /// Where it is defined, as a location of the protocol.
+    pub(super) fn location(&self, ws: &WorkspaceIndex, overlays: &OverlayManager, conv: &mut PositionConverter) -> Option<Value> {
+        if let Some(v) = self.place.as_ref().and_then(|p| place::of_live(ws, p, overlays, conv)) {
+            return Some(v);
+        }
+        place::of_definition(ws, self.def.as_ref()?, overlays, conv)
+    }
+}

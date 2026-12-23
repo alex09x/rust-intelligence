@@ -14,7 +14,7 @@ use super::action_parse::{is_ident_byte, ParsedCursorItem};
 use super::action_parse_decl::{extract_angle_generics, next_ident_token, split_top_level_where};
 use super::action_parse_items::{contains_word, skip_balanced};
 use super::action_struct_conv_macro::macro_rules_bodies;
-use ridx_format::{DefKind, WorkspaceIndex};
+use ridx_format::{item_path, DefKind, WorkspaceIndex};
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -29,20 +29,17 @@ pub(crate) fn struct_already_has_new(doc_text: &str, masked_doc: &str, file_path
         return true;
     }
     let req_path = Path::new(file_path);
-    // This struct's own `new` (its path, with or without the crate's name), not that of a same-named struct elsewhere.
+    // This struct's own `new` by its complete path, not that of a same-named struct elsewhere.
     let mut news = HashSet::new();
     for s in ws.exact_local_symbols_by_name(struct_name) {
         if s.kind == DefKind::Struct && s.name.strip_prefix("r#").unwrap_or(s.name) == struct_name && s.resolved_path() == req_path {
             if ws.find_definition_by_path(&format!("{}::new", s.path)).is_some() {
                 return true;
             }
-            news.insert((s.crate_name.to_string(), format!("{}::new", s.path)));
-            if let Some(rel) = s.path.strip_prefix(&format!("{}::", s.crate_name)) {
-                news.insert((s.crate_name.to_string(), format!("{rel}::new")));
-            }
+            news.insert(format!("{}::new", item_path::full(s.path, s.crate_name)));
         }
     }
-    !news.is_empty() && ws.exact_local_symbols_by_name("new").iter().any(|sym| sym.name == "new" && news.contains(&(sym.crate_name.to_string(), sym.path.to_string())))
+    !news.is_empty() && ws.exact_local_symbols_by_name("new").iter().any(|sym| sym.name == "new" && news.contains(&*item_path::full(sym.path, sym.crate_name)))
 }
 
 /// `new` as a name of its own, which a macro may define: not `Box::new` nor `x.new()`, which call a constructor.

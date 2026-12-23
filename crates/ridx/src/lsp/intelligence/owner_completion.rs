@@ -12,12 +12,13 @@
 
 use super::super::protocol::lsp_completion_kind;
 use super::scope_cache::{get_or_collect_file_referenced_traits, is_profile_completion_enabled};
-use ridx_format::{DefKind, WorkspaceIndex};
+use ridx_format::{DefKind, ResolvedDefinition, WorkspaceIndex};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::Arc;
 
 mod alias;
+mod crate_root;
 mod extras;
 pub(crate) use extras::fixed_postfix_items;
 pub mod item;
@@ -28,6 +29,7 @@ mod shape;
 pub mod smart_pointer;
 pub mod trait_filter;
 pub mod ufcs;
+pub use crate_root::crate_root_items;
 use extras::collect_extension_and_blanket_items;
 pub(crate) use extras::collect_through_iter_items;
 pub use qualifier::*;
@@ -61,6 +63,18 @@ pub struct OwnerCompletionContext<'a> {
     pub trimmed_before: &'a str,
     pub overlay_text: Option<&'a str>,
     pub is_dirty: bool,
+    /// What the name before `::` stands for, when name resolution knows it.
+    pub named: Option<ResolvedDefinition<'a>>,
+}
+
+impl<'a> OwnerCompletionContext<'a> {
+    /// The module or type that the path `qual` before `::` leads to: by name resolution, else by its spelling.
+    pub fn module_or_type<'w>(&self, ws: &'w WorkspaceIndex, qual: &str) -> Option<ResolvedDefinition<'w>>
+    where
+        'a: 'w,
+    {
+        self.named.clone().or_else(|| ws.resolve_qualifier(self.file, qual))
+    }
 }
 
 fn collect_prioritized_items<const N: usize>(buckets: [Vec<Value>; N]) -> Option<Vec<Value>> {
@@ -260,17 +274,12 @@ pub fn try_owner_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_
         } else if let Some(owners) = super::generic_completion::resolve_generic_param_owners(ws, ctx.file, ctx.line_1based, ctx.line_slice, ctx.overlay_text, ctx.is_dirty, &qual) {
             owners
         } else {
-            let def_opt = ws.resolve_qualifier(ctx.file, &qual);
-            let target_owner = def_opt
+            let target_owner = ctx
+                .module_or_type(ws, &qual)
                 .as_ref()
                 .and_then(|d| {
-                    if d.is_reexport || d.kind == DefKind::Use {
-                        if let Some(sig) = d.signature {
-                            return Some(sig.to_string());
-                        }
-                        return None;
-                    }
-                    Some(d.path.to_string())
+                    let path = if d.is_reexport || d.kind == DefKind::Use { d.signature? } else { d.path };
+                    Some(ws.complete_path(d.reader_idx, path).into_owned())
                 })
                 .unwrap_or_else(|| {
                     if qual == "crate" {
@@ -297,7 +306,8 @@ pub fn try_owner_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_
                 continue;
             }
             for def in ws.find_definitions_by_owner_for_file(ctx.file, target_owner) {
-                if def.kind == DefKind::TyParam {
+                // Type parameters, impls and unnamed imports (`{use#1}`) are nothing a path can name.
+                if matches!(def.kind, DefKind::TyParam | DefKind::Impl) || !def.name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
                     continue;
                 }
                 if !super::syntax_pos::is_def_allowed_in_position(def.kind, syntax_pos) {

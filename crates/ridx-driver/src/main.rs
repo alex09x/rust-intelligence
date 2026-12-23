@@ -29,7 +29,6 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 mod sanitize;
-use sanitize::sanitize_type_name;
 
 mod owner;
 use owner::resolve_owner_from_ty;
@@ -46,6 +45,7 @@ pub(crate) mod cfg_extract;
 mod crate_items;
 pub(crate) mod expr_ty_dump;
 mod hir_visitor;
+mod item_path;
 pub(crate) mod macro_extract;
 mod metadata;
 mod no_build;
@@ -57,6 +57,7 @@ mod unit_key;
 
 use build_index::*;
 use crate_items::*;
+use item_path::{child_path, item_path, text};
 use metadata::*;
 use ridx_format::{DefKind as RDefKind, IndexWriter, RawDefinition, RawReference, RawType};
 use rustc_driver::{Callbacks, Compilation};

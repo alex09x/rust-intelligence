@@ -136,14 +136,14 @@ pub(crate) fn assoc_calls_reachable(
             ItemVis::Crate if !external && def_crate == crate_name => {}
             ItemVis::Private if !external && def_crate == crate_name => {
                 // `m::Type::f`: visible in `m` and the modules inside it.
-                let owner = member_owner(def.path.strip_prefix(&format!("{def_crate}::")).unwrap_or(def.path));
+                let owner = member_owner(ridx_format::item_path::to_root(def.path, &def_crate));
                 if !owner.is_empty() {
                     super::action_inline_callers_qualify::narrow(within, owner)?;
                 }
             }
             // `pub(super) fn f`: visible in the scope its declaration names.
             ItemVis::Restricted if !external && def_crate == crate_name => {
-                let owner = member_owner(def.path.strip_prefix(&format!("{def_crate}::")).unwrap_or(def.path));
+                let owner = member_owner(ridx_format::item_path::to_root(def.path, &def_crate));
                 let scope = restricted_scope(ws, &def, &owner)?;
                 if !scope.is_empty() {
                     super::action_inline_callers_qualify::narrow(within, scope)?;
@@ -183,7 +183,7 @@ pub(crate) fn members_reachable(body: &str, fn_src: &str, fn_file: &str, start: 
         let Some(reader) = def.reader_idx.and_then(|r| ws.readers().get(r)) else { return false };
         let def_crate = reader.crate_name().replace('-', "_");
         let vis = reader.find_definition_by_path(def.path).map(|d| d.item_vis()).unwrap_or(ItemVis::Private);
-        let owner = member_owner(def.path.strip_prefix(&format!("{def_crate}::")).unwrap_or(def.path));
+        let owner = member_owner(ridx_format::item_path::to_root(def.path, &def_crate));
         let seen = |v: ItemVis| match v {
             _ if reachable(v, &def_crate, crate_name) => true,
             ItemVis::Private if def_crate == crate_name => dest_module.is_some_and(|d| inside(d, &owner)),

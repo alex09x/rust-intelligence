@@ -60,7 +60,7 @@ fn extract_use_tree_prefix(lines: &[&str], line_idx: usize, p_start_byte: usize)
                             while k > 0 && (is_ident_byte(before_colons.as_bytes()[k - 1]) || before_colons.as_bytes()[k - 1] == b':') {
                                 k -= 1;
                             }
-                            let seg = before_colons[k..].trim_matches(':');
+                            let seg = before_colons[k..].trim_end_matches(':');
                             if !seg.is_empty() {
                                 prefixes.push(seg.to_string());
                             }
@@ -341,7 +341,9 @@ impl WorkspaceIndex {
                 return None;
             }
         }
-        let local_path = &line_str[p_start..id_end];
+        // `::config` starts at a crate. After a `>` the path only goes on: `Vec::<u8>::new`.
+        let from_crates = line_str[..p_start].strip_suffix("::").is_some_and(|before| !before.ends_with('>'));
+        let local_path = &line_str[if from_crates { p_start - 2 } else { p_start }..id_end];
         let full_qual = match &use_outer {
             Some(outer) if !outer.is_empty() => format!("{outer}::{local_path}"),
             _ => local_path.to_string(),

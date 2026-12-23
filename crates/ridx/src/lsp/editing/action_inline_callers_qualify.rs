@@ -149,7 +149,7 @@ pub(crate) fn cross_file_paths(
             // A private item of the crate root is visible in the whole crate; one deeper only in its own module and
             // the modules inside it, so every segment past the first is `pub` or `pub(crate)`, or private with the
             // destination inside its parent.
-            let rel = def.path.strip_prefix(&format!("{def_crate}::")).unwrap_or(def.path);
+            let rel = ridx_format::item_path::to_root(def.path, &def_crate);
             let segs: Vec<&str> = rel.split("::").collect();
             let mut written = rel.to_string();
             for k in 1..segs.len() {

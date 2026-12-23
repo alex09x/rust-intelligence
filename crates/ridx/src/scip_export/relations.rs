@@ -66,9 +66,7 @@ impl<'a> Collector<'a> {
         let readers = d.extern_unit.and_then(|unit| self.ws.unit_match().readers_for_unit(unit));
         let Some(&other) = readers.and_then(|r| r.first()) else { return Named { reader: None, path: d.path, definition: None } };
         let reader = &self.ws.readers()[other];
-        let inner = d.path.strip_prefix(reader.crate_name()).and_then(|p| p.strip_prefix("::")).unwrap_or(d.path);
-        let definition = reader.find_definition_by_path(inner).or_else(|| reader.find_definition_by_path(d.path));
-        Named { reader: Some(other), path: d.path, definition }
+        Named { reader: Some(other), path: d.path, definition: reader.find_definition_by_path(&reader.recorded(d.path)) }
     }
 
     /// The symbol of a definition the export has.

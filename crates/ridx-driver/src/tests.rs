@@ -22,6 +22,7 @@ mod impls;
 mod import_groups;
 mod lang_items;
 mod macro_defs;
+mod names_like_the_crate;
 mod notes;
 mod self_variant_paths;
 mod supertrait_and_impl_links;

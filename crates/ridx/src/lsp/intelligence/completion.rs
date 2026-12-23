@@ -13,7 +13,7 @@
 use super::super::error::{LspError, LspResult};
 use super::super::protocol::{lsp_completion_kind, uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
-use ridx_format::WorkspaceIndex;
+use ridx_format::{item_path, WorkspaceIndex};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -103,6 +103,7 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
         if let Some(ws) = workspace {
             // Fast path: try O(1) owner-index and autoderef lookup (<100 µs)
             let is_dirty = overlay_opt.map(|o| o.is_dirty()).unwrap_or(false);
+            let named = if is_colon { super::owner_completion::named_before_colons(ws, overlay_mgr, conv, &file, line_1based, trimmed_before) } else { None };
             let owner_ctx = super::owner_completion::OwnerCompletionContext {
                 file: &file,
                 line_1based,
@@ -113,6 +114,7 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
                 trimmed_before,
                 overlay_text: overlay_opt.map(|o| o.text.as_str()),
                 is_dirty,
+                named,
             };
             // After `.` the receiver's inferred type decides the list; the owner index answers when it cannot be inferred.
             let cursor_byte = if is_dot { crate::lsp::navigation::byte_offset_from_conv_or_overlay(&file, line_1based, col_1based, overlay_mgr, conv) } else { None };
@@ -120,6 +122,12 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
                 return Ok(json!({
                     "isIncomplete": false,
                     "items": items
+                }));
+            }
+            if let Some((root_items, is_capped)) = super::owner_completion::crate_root_items(ws, &owner_ctx) {
+                return Ok(json!({
+                    "isIncomplete": is_capped,
+                    "items": root_items
                 }));
             }
             if let Some(owner_items) = super::owner_completion::try_owner_completion(ws, &owner_ctx) {
@@ -213,7 +221,8 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
         let doc_text = overlay_opt.map(|o| o.text.as_str()).unwrap_or("");
         // The module level the name is typed at: an import goes there (`mod tests { … }` has its own).
         let cursor_byte = overlay_opt.map_or(0, |o| o.line_char_col_to_byte(line_1based, col_1based));
-        let mut import_cache = super::completion_import::ImportCache::default();
+        let level = crate::lsp::navigation::live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).module_level(ws, &file, cursor_byte as u32, Some(overlay_mgr));
+        let mut import_cache = super::completion_import::ImportCache::for_file(ws, &file, level);
         let imported_here = super::completion_import::ImportedAt::new(doc_text, cursor_byte).with_parent_of(ws, &file);
         let mut seen_imports = HashSet::new();
 
@@ -235,7 +244,7 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
             }
             // Filter out nested helpers inside functions, methods, or closures using owner kind
             if let Some((parent_path, _)) = s.path.rsplit_once("::") {
-                if let Some(parent_def) = ws.find_definition_by_path(parent_path) {
+                if let Some(parent_def) = ws.find_definition_by_path(&item_path::full(parent_path, s.crate_name)) {
                     if matches!(parent_def.kind, ridx_format::DefKind::Fn | ridx_format::DefKind::AssocFn | ridx_format::DefKind::Closure) {
                         continue;
                     }
@@ -246,6 +255,8 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
             // imports (by whatever path) is offered as it is, without a second, clashing import.
             let import_path = if is_same_module || imported_here.sees(&s, current_crate) {
                 None
+            } else if import_cache.is_name_taken(&s) {
+                continue;
             } else {
                 match super::completion_import::import_path(&s, current_crate, &file, ws, &mut import_cache) {
                     Some(p) => Some(p),
@@ -253,11 +264,16 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
                 }
             };
             let in_scope = import_path.is_none();
-            if (in_scope && seen_names.insert(s.name.to_string())) || (!in_scope && !seen_names.contains(s.name) && seen_imports.insert(import_path.clone())) {
+            // A function and a module can share a path: one `use` brings in both, and each is a name to complete. In the
+            // standard library the second is a macro that needs no `use` (`std::vec` and `vec!`, `Debug` and its derive).
+            let of_std = matches!(s.crate_name, "std" | "core" | "alloc");
+            let namespace = (!of_std).then_some((s.kind == ridx_format::DefKind::Macro, ridx_format::is_type_or_module(s.kind)));
+            if (in_scope && seen_names.insert(s.name.to_string())) || (!in_scope && !seen_names.contains(s.name) && seen_imports.insert((import_path.clone(), namespace))) {
                 let import_path = import_path.unwrap_or_default();
-                // `name_imported_at` decided: the level typed at does not import the name, so the edit goes into that
-                // level's imports without looking at the others again.
-                let auto_import_edit = if in_scope { None } else { overlay_opt.and_then(|ov| super::auto_import::insert_use_edit_at(&ov.text, cursor_byte, &import_path)) };
+                // The level typed at does not import the name, so the edit goes into that level's imports without looking
+                // at the others again.
+                let needs_use = !in_scope && !import_path.starts_with(super::completion_import::PRELUDE);
+                let auto_import_edit = overlay_opt.filter(|_| needs_use).and_then(|ov| super::auto_import::insert_use_edit_at(&ov.text, cursor_byte, &import_path));
 
                 let detail = if let Some(sig) = s.signature { sig.to_string() } else { s.path.to_string() };
 
@@ -302,14 +318,14 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
         };
         if let Some((text, cursor)) = doc {
             let path = std::path::Path::new(&file);
-            items.extend(super::completion_keywords::keyword_items(text, cursor, type_position, || super::completion_import::is_crate_root(path)));
+            items.extend(super::completion_keywords::keyword_items(text, cursor, type_position, || super::package_roots::is_crate_root(path)));
         }
     }
 
     // Among the names that come with an import, the standard library's first.
     let import_rank = |i: &Value| match i["labelDetails"]["detail"].as_str() {
         None => 0,
-        Some(d) if d.starts_with("(use std::") => 1,
+        Some(d) if d.trim_start_matches("(use ").trim_start_matches("::").starts_with("std::") => 1,
         Some(_) => 2,
     };
     items.sort_by_key(import_rank);

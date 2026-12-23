@@ -148,6 +148,7 @@ impl<'a, 's> FileResolver<'a, 's> {
         let Some(mut idx) = self.skip_attrs_and_check_cfg(toks) else {
             return;
         };
+        let first = plen;
         if plen == 0 {
             if let Some((ci, ct)) = next_sig(toks, idx) {
                 if ct.kind == T::Colon && is_colon2(toks, ci) {
@@ -158,7 +159,6 @@ impl<'a, 's> FileResolver<'a, 's> {
         }
         while let Some((ti, tok)) = next_sig(toks, idx) {
             match tok.kind {
-                T::Semi => return,
                 T::Star => {
                     if plen > 0 {
                         self.resolve_raw_path(NodeId(u32::MAX), leading_colon2, &prefix[..plen], PathCtx::Type);
@@ -222,8 +222,12 @@ impl<'a, 's> FileResolver<'a, 's> {
                     }
                     return;
                 }
-                _ => return,
+                _ => break,
             }
+        }
+        // `use a::config::` with no name after it yet: the names so far lead to a module or a type.
+        if plen > first {
+            self.resolve_raw_path(NodeId(u32::MAX), leading_colon2, &prefix[..plen], PathCtx::Type);
         }
     }
 

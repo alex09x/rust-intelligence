@@ -54,6 +54,8 @@ pub struct LiveState {
     pub valid_alias_leaf_pairs: HashSet<(String, String)>,
     pub ty_tables: V5TyTables,
     pub active_owner_def: AtomicDefCell,
+    /// The texts the def map of a crate with unsaved changes was made from.
+    pub changed_texts: HashMap<(CrateId, FileId), super::query_name::ChangedText>,
 }
 
 impl LiveState {
@@ -139,6 +141,7 @@ impl<'a> RidxV5ItemDb<'a> {
             valid_alias_leaf_pairs,
             ty_tables,
             active_owner_def: AtomicDefCell::new(GlobalDefId::NONE),
+            changed_texts: HashMap::new(),
         };
         let all: Vec<usize> = (0..n).collect();
         let mut db = Self { ws, src: SourceStore::Borrowed(src), state: LiveStateRef::Owned(Box::new(state)) };
@@ -154,7 +157,8 @@ impl<'a> RidxV5ItemDb<'a> {
             return;
         }
         let reader = &self.ws.readers()[r_idx];
-        if lookup_def_idx_by_exact_path(reader, &self.shards[r_idx], name).is_some_and(|didx| DefKind::from(reader.definitions()[didx as usize].kind) == DefKind::Macro) {
+        let at_root = reader.from_root(name);
+        if lookup_def_idx_by_exact_path(reader, &self.shards[r_idx], &at_root).is_some_and(|didx| DefKind::from(reader.definitions()[didx as usize].kind) == DefKind::Macro) {
             return;
         }
         let shard = &mut self.state.as_mut().shards[r_idx];
@@ -331,6 +335,8 @@ impl<'a> RidxV5ItemDb<'a> {
         None
     }
 
+    /// The definition of the crate of reader `r_idx` at `raw_path`: complete, or as the crate's shard writes it. What
+    /// source text has after `crate::` goes through `IndexReader::from_root` first.
     pub fn find_def_in_reader_by_path(&self, r_idx: usize, raw_path: &str) -> GlobalDefId {
         let reader = &self.ws.readers()[r_idx];
         let cname = self.metas[r_idx].crate_name.as_str();

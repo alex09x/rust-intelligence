@@ -161,28 +161,21 @@ pub fn handle_inlay_hint(msg: &Value, workspace: Option<&WorkspaceIndex>, overla
     Ok(json!(hints.iter().map(Hint::to_json).collect::<Vec<_>>()))
 }
 
-/// The whole type the index records for the binding named by 1-based chars `start..end` on 1-based `line` of `file`
-/// (in an edited buffer, the line the index compiled it at), as a hint shows it but never cut with `…`: what
-/// `Add explicit type` writes for a type too long for the hint.
-/// On a line typed or changed since the index was built, the live engine infers it, as the hint's own type is.
-pub(crate) fn binding_type_full(ws: &WorkspaceIndex, overlay_mgr: &OverlayManager, file: &str, line: u32, start: u32, end: u32) -> Option<String> {
+/// The type of the binding whose name starts at the 1-based char `col` of the 1-based `line` of `file`, with complete
+/// paths (`alloc::vec::Vec<app::Cart>`). The index records it (in an edited buffer, for the line it compiled the binding
+/// at); on a line typed or changed since it was built, the live engine infers it, as the hint's own type is.
+pub(crate) fn binding_type_complete(ws: &WorkspaceIndex, overlay_mgr: &OverlayManager, file: &str, line: u32, col: u32) -> Option<String> {
     let index_line = match overlay_mgr.get(file).filter(|o| o.is_dirty()) {
         Some(o) => match o.line_map()?.to_baseline(line) {
             Some(l) => l,
             None => {
-                let at = o.line_char_col_to_byte(line, start) as u32;
+                let at = o.line_char_col_to_byte(line, col) as u32;
                 let db = crate::lsp::navigation::live_db_for(ws);
                 let mut db = db.lock().unwrap_or_else(|e| e.into_inner());
-                return type_label::full_type(&db.type_at(ws, file, at, Some(overlay_mgr))?.display);
+                return Some(db.type_at(ws, file, at, Some(overlay_mgr))?.full_display);
             }
         },
         None => line,
     };
-    let spans: Vec<TypeSpan<'_>> = ws
-        .types_in_lines(file, index_line, index_line)
-        .into_iter()
-        .filter(|(s, e, _)| s.0 == index_line && e.0 == index_line)
-        .map(|(s, e, ty)| TypeSpan { start: (line, s.1), end: (line, e.1), ty })
-        .collect();
-    type_label::full_type(bindings::binding_type(&spans, line, start, end)?)
+    Some(ws.complete_type_entry_at(file, index_line, col)?.0)
 }

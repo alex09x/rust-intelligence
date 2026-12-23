@@ -97,10 +97,13 @@ fn live_members_follow_explicit_imports_until_the_index_catches_up() {
     assert_eq!(ask(&f, "New", "textDocument/definition", Value::Null)["uri"], path_to_uri(f.to.to_str().unwrap()));
     let hover = ask(&f, "amount", "textDocument/hover", Value::Null);
     assert!(hover["contents"]["value"].as_str().unwrap().contains("u64"));
-    let items = ask(&f, "points", "textDocument/completion", json!([{"label":"score","kind":2}]));
-    let labels: Vec<_> = items.as_array().unwrap().iter().map(|v| v["label"].as_str().unwrap()).collect();
-    assert!(labels.contains(&"points") && labels.contains(&"amount"));
-    assert!(!labels.contains(&"score") && !labels.contains(&"hidden"));
+    // A call (`v.points()`) is of a method: the field is offered where none is.
+    for (name, expected) in [("amount", vec!["amount", "points"]), ("points", vec!["points"])] {
+        let items = ask(&f, name, "textDocument/completion", json!([{"label":"score","kind":2}]));
+        let mut labels: Vec<_> = items.as_array().unwrap().iter().map(|v| v["label"].as_str().unwrap()).collect();
+        labels.sort_unstable();
+        assert_eq!(labels, expected, "{name}");
+    }
     let mut refs = json!([]);
     f.mr.moves.supplement(
         &json!({"method":"textDocument/references","params":{"textDocument":{"uri":path_to_uri(f.to.to_str().unwrap())},

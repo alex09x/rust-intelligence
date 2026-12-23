@@ -21,7 +21,9 @@ pub use parse::*;
 pub use scan::*;
 pub use types::*;
 
-use crate::lsp::intelligence::self_completion::collect_trait_and_supertraits;
+use crate::lsp::intelligence::owner_completion::{base_trait_path, push_unique};
+use crate::lsp::intelligence::self_completion::{collect_trait_and_supertraits, path_written_in};
+use ridx_format::reader::ResolvedDefinition;
 use ridx_format::{DefKind, WorkspaceIndex};
 use std::collections::HashSet;
 
@@ -41,27 +43,7 @@ pub fn resolve_generic_param_owners(
     // Fast path: try resolving generic parameter from index driver data (no disk I/O, no lexical parse)
     let param_bounds_opt: Option<Vec<String>> = if !is_dirty {
         let col = (line_slice.chars().count() + 1) as u32;
-        if let Some(def) = ws.find_type_param_in_scope(file, first_seg, line_1based, col) {
-            let mut bounds = Vec::new();
-            if let Some(sig) = def.signature {
-                for b in sig.split('+') {
-                    let trimmed = b.trim();
-                    if !trimmed.is_empty() && !bounds.contains(&trimmed.to_string()) {
-                        bounds.push(trimmed.to_string());
-                    }
-                }
-            }
-            if bounds.is_empty() {
-                for owner in ws.find_owners_of_definition(&def) {
-                    if !bounds.contains(&owner.to_string()) {
-                        bounds.push(owner.to_string());
-                    }
-                }
-            }
-            Some(bounds)
-        } else {
-            None
-        }
+        ws.find_type_param_in_scope(file, first_seg, line_1based, col).map(|def| indexed_bounds(ws, &def, ""))
     } else {
         None
     };
@@ -77,7 +59,7 @@ pub fn resolve_generic_param_owners(
             return None;
         }
         let param = generics.iter().find(|p| p.name == first_seg)?;
-        param.bounds.clone()
+        param.bounds.iter().map(|bound| path_written_in(ws, file, bound)).collect()
     };
 
     if bounds.is_empty() {
@@ -91,55 +73,35 @@ pub fn resolve_generic_param_owners(
     if remaining_segs.is_empty() {
         // Simple case: `T::` -> candidates are the trait bounds on `T`
         for bound in &bounds {
-            collect_trait_and_supertraits(ws, file, bound, &mut owners, &mut seen, 0);
+            collect_trait_and_supertraits(ws, bound, &mut owners, &mut seen, 0);
         }
     } else {
         // Multi-segment case: `T::Assoc::...`
-        let mut cur_trait_names = bounds;
+        let mut cur_traits = bounds;
         for seg in remaining_segs {
             let mut next_traits = Vec::new();
-            for tname in &cur_trait_names {
-                let def_opt = ws.resolve_qualifier(file, tname);
-                let target_path = def_opt.as_ref().map(|d| d.path).unwrap_or(tname.as_str());
-                for def in ws.find_definitions_by_owner_for_file(file, target_path) {
+            for path in &cur_traits {
+                for def in ws.find_definitions_by_owner_for_file(file, base_trait_path(path)) {
                     if def.name == seg && def.kind == DefKind::AssocTy {
                         // Inspect associated type bound: driver data signature/owners first,
                         // fallback to scope_cache parser only if missing
-                        let mut assoc_bounds = Vec::new();
-                        if let Some(sig) = def.signature {
-                            for b in sig.split('+') {
-                                let trimmed = b.trim();
-                                if !trimmed.is_empty() && !assoc_bounds.contains(&trimmed.to_string()) {
-                                    assoc_bounds.push(trimmed.to_string());
-                                }
-                            }
-                        }
+                        let mut assoc_bounds = indexed_bounds(ws, &def, path);
                         if assoc_bounds.is_empty() {
-                            for owner in ws.find_owners_of_definition(&def) {
-                                if owner != target_path && !assoc_bounds.contains(&owner.to_string()) {
-                                    assoc_bounds.push(owner.to_string());
-                                }
-                            }
+                            let written = crate::lsp::intelligence::scope_cache::get_or_resolve_assoc_bounds(def.file, def.start_line);
+                            assoc_bounds = written.iter().map(|bound| path_written_in(ws, def.file, bound)).collect();
                         }
-                        if assoc_bounds.is_empty() {
-                            assoc_bounds = crate::lsp::intelligence::scope_cache::get_or_resolve_assoc_bounds(def.file, def.start_line);
-                        }
-                        for clean_bound in assoc_bounds {
-                            if !next_traits.contains(&clean_bound) {
-                                next_traits.push(clean_bound);
-                            }
-                        }
+                        assoc_bounds.into_iter().for_each(|bound| push_unique(&mut next_traits, bound));
                     }
                 }
             }
-            cur_trait_names = next_traits;
-            if cur_trait_names.is_empty() {
+            cur_traits = next_traits;
+            if cur_traits.is_empty() {
                 break;
             }
         }
 
-        for tname in &cur_trait_names {
-            collect_trait_and_supertraits(ws, file, tname, &mut owners, &mut seen, 0);
+        for path in &cur_traits {
+            collect_trait_and_supertraits(ws, path, &mut owners, &mut seen, 0);
         }
     }
 
@@ -148,6 +110,18 @@ pub fn resolve_generic_param_owners(
     } else {
         Some(owners)
     }
+}
+
+/// The complete paths of the bounds the index has for `def`, a type parameter or an associated type of `owner`.
+fn indexed_bounds(ws: &WorkspaceIndex, def: &ResolvedDefinition<'_>, owner: &str) -> Vec<String> {
+    let mut bounds = Vec::new();
+    for bound in def.signature.unwrap_or_default().split('+') {
+        push_unique(&mut bounds, ws.complete_type(def.reader_idx, bound.trim()).into_owned());
+    }
+    if bounds.is_empty() {
+        ws.find_owners_of_definition(def).into_iter().filter(|path| path != owner).for_each(|path| push_unique(&mut bounds, path));
+    }
+    bounds
 }
 
 #[cfg(test)]

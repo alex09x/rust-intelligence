@@ -101,6 +101,8 @@ impl Moves {
         };
         let loc = location(target_path, target, decl.span.start, decl.span.end);
         match method {
+            // The trait declares what an `impl` of it defines: that place is not in this one's text.
+            "textDocument/declaration" if decl.via_trait.is_some() && !result.is_null() => {}
             "textDocument/definition" | "textDocument/declaration" => *result = loc,
             "textDocument/hover" if decl.kind == Kind::Field => {
                 let range = selected.map_or_else(|| loc["range"].clone(), |a| src.range(a.range.start, a.range.end));
@@ -150,7 +152,9 @@ impl Moves {
             !target.previous.iter().any(|d| (d.owner == owner || added && gone.contains(d.owner.as_str())) && member(d))
                 || target.api.declarations.iter().any(|d| visible(d) && member(d))
         });
-        for d in target.api.declarations.iter().filter(|d| visible(d) && d.name.starts_with(prefix)) {
+        // `value.name(…)` calls a method: a field does not fit there.
+        let fits = |d: &Decl| a.kind == Kind::Field || d.kind == Kind::Method;
+        for d in target.api.declarations.iter().filter(|d| visible(d) && fits(d) && d.name.starts_with(prefix)) {
             if let Some(item) = items.iter_mut().find(|item| item["label"].as_str().is_some_and(|label| same_label(d, label))) {
                 if !target.previous.iter().any(|old| old.owner == d.owner && old.kind == d.kind && old.name == d.name && old.via_trait == d.via_trait && old.detail == d.detail) {
                     item["detail"] = json!(target.api.detail(d, Some(a)));

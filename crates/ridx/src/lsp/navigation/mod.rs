@@ -17,10 +17,12 @@ mod impl_line;
 pub(crate) mod inactive;
 mod module_file;
 mod overlay_definition;
+pub(crate) mod place;
 pub(crate) mod primitive;
 pub mod references;
 mod references_gated;
 mod references_inactive;
+mod symbol_place;
 pub(crate) mod syntactic;
 pub mod type_definition;
 mod type_definition_index;
@@ -31,6 +33,7 @@ mod type_definition_qual;
 mod type_definition_self;
 mod type_definition_walk;
 pub(crate) mod unbuilt;
+pub(crate) mod unsaved_name;
 
 #[cfg(test)]
 pub mod tests;
@@ -48,7 +51,7 @@ use serde_json::{json, Value};
 
 pub fn handle_definition(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Value {
     let found = definition_at(msg, workspace, overlay_mgr, conv);
-    syntactic::with_shorthand_field(found, msg, workspace, overlay_mgr, conv)
+    symbol_place::with_shorthand_field(found, msg, workspace, overlay_mgr, conv)
 }
 
 fn definition_at(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Value {
@@ -65,8 +68,9 @@ fn definition_at(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &
         conv.utf16_col_to_char_col(&file, line_1based, utf16_col_0based)
     };
 
-    // 0. What the syntax answers: control-flow keywords, labels, lifetimes, `mod foo;`, macro calls.
-    if let Some(v) = syntactic::answer(&file, overlay_opt, line_0based, utf16_col_0based, workspace, conv) {
+    // 0. What the syntax answers: control-flow keywords, labels, lifetimes, `mod foo;`, macro calls. The macro may be in
+    // another open file, so it gets all the buffers.
+    if let Some(v) = syntactic::answer(&file, overlay_mgr, line_0based, utf16_col_0based, workspace, conv) {
         return v;
     }
 
@@ -113,60 +117,8 @@ fn definition_at(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &
                         return v;
                     }
                 }
-                if matches!(def.kind, DefKind::Mod | DefKind::Use | DefKind::ExternCrate) && !def.name.is_empty() {
-                    if let Some(mod_file) = module_file::resolve_backing_module_file(ws, &def, &resolved_path) {
-                        if let Some(mod_str) = mod_file.to_str() {
-                            return json!({
-                                "uri": path_to_uri(mod_str),
-                                "range": {
-                                    "start": { "line": 0, "character": 0 },
-                                    "end": { "line": 0, "character": 0 }
-                                }
-                            });
-                        }
-                    }
-                }
-                let path_str = resolved_path.to_str().unwrap_or(def.file);
-                let uri = path_to_uri(path_str);
-                let (start_line, end_line, start_char, end_char) = if let Some(target_ov) = overlay_mgr.get(path_str).filter(|o| o.is_dirty()) {
-                    let sl = target_ov.map_compiled_to_live(def.start_line, def.start_col);
-                    let el = target_ov.map_compiled_to_live(def.end_line, def.end_col);
-                    match (sl, el) {
-                        (Some(s), Some(e)) => {
-                            if !is_def_valid_in_overlay(target_ov, def.name, s.0, e.0) {
-                                (0, 0, 0, 0)
-                            } else {
-                                let sc = target_ov.char_col_to_utf16_col(s.0, s.1);
-                                let ec = target_ov.char_col_to_utf16_col(e.0, e.1);
-                                (s.0, e.0, sc, ec)
-                            }
-                        }
-                        _ => (0, 0, 0, 0),
-                    }
-                } else {
-                    // Changed on disk since it was indexed: the lines it has now; a definition on a line changed since is
-                    // not where the index saw it.
-                    let moved = ws.source_hash_for_file(path_str).and_then(|h| crate::indexer::source_snapshots::disk_line_map(path_str, h));
-                    let on_disk = |l: u32| moved.as_ref().map_or(Some(l), |m| m.to_live(l));
-                    match on_disk(def.start_line) {
-                        Some(sl) => {
-                            let (el, end_col) = on_disk(def.end_line).map_or((sl, def.start_col), |el| (el, def.end_col));
-                            let sc = conv.char_col_to_utf16_col(path_str, sl, def.start_col);
-                            let ec = conv.char_col_to_utf16_col(path_str, el, end_col);
-                            (sl, el, sc, ec)
-                        }
-                        None => (0, 0, 0, 0),
-                    }
-                };
-
-                if start_line > 0 {
-                    return json!({
-                        "uri": uri,
-                        "range": {
-                            "start": { "line": start_line.saturating_sub(1), "character": start_char },
-                            "end": { "line": end_line.saturating_sub(1), "character": end_char }
-                        }
-                    });
+                if let Some(v) = place::of_definition(ws, &def, overlay_mgr, conv) {
+                    return v;
                 }
             }
         }
@@ -213,54 +165,6 @@ fn from_unbuilt(workspace: Option<&WorkspaceIndex>, overlay_text: Option<&str>, 
     let root = workspace?.workspace_root()?;
     let text = overlay_text.map(str::to_string).or_else(|| std::fs::read_to_string(file).ok())?;
     unbuilt::definition(root, std::path::Path::new(file), &text, line_0based as usize, col_1based)
-}
-
-fn is_ident_on_line(text: &str, line_starts: &[usize], line_1based: u32, name: &str) -> bool {
-    let line_idx = line_1based.saturating_sub(1) as usize;
-    if line_idx >= line_starts.len() {
-        return false;
-    }
-    let start_byte = line_starts[line_idx];
-    if start_byte > text.len() {
-        return false;
-    }
-    let end_byte = if line_idx + 1 < line_starts.len() { line_starts[line_idx + 1].min(text.len()) } else { text.len() };
-    if start_byte > end_byte {
-        return false;
-    }
-    let line_str = &text[start_byte..end_byte];
-    for (idx, _) in line_str.match_indices(name) {
-        let before_ok = if idx == 0 {
-            true
-        } else {
-            let c = line_str[..idx].chars().next_back().unwrap();
-            !c.is_alphanumeric() && c != '_'
-        };
-        let after_idx = idx + name.len();
-        let after_ok = if after_idx >= line_str.len() {
-            true
-        } else {
-            let c = line_str[after_idx..].chars().next().unwrap();
-            !c.is_alphanumeric() && c != '_'
-        };
-        if before_ok && after_ok {
-            return true;
-        }
-    }
-    false
-}
-
-pub(super) fn is_def_valid_in_overlay(target_ov: &crate::overlay::DocumentOverlay, name: &str, start_line: u32, end_line: u32) -> bool {
-    if is_ident_on_line(&target_ov.text, &target_ov.line_starts, start_line, name) {
-        return true;
-    }
-    let max_check = std::cmp::min(start_line + 3, end_line.max(start_line));
-    for line in (start_line + 1)..=max_check {
-        if is_ident_on_line(&target_ov.text, &target_ov.line_starts, line, name) {
-            return true;
-        }
-    }
-    false
 }
 
 pub fn handle_implementation(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Value {

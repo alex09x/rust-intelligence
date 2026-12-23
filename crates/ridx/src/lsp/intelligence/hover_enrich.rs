@@ -288,8 +288,8 @@ pub(crate) fn extract_source_doc_comment(
     (!doc.is_empty()).then_some(doc)
 }
 
-/// Formats the Provenance and direct-reference Blast Radius markdown block for `d`.
-pub(crate) fn format_provenance_and_blast_radius(d: &ResolvedDefinition<'_>, ws: &WorkspaceIndex) -> Option<String> {
+/// Formats the Provenance and direct-reference Blast Radius markdown block for `d`, whose line in its file is that of `now`.
+pub(crate) fn format_provenance_and_blast_radius(now: &ResolvedDefinition<'_>, d: &ResolvedDefinition<'_>, ws: &WorkspaceIndex) -> Option<String> {
     if d.path.is_empty() || d.kind == DefKind::Local {
         return None;
     }
@@ -307,7 +307,7 @@ pub(crate) fn format_provenance_and_blast_radius(d: &ResolvedDefinition<'_>, ws:
     };
 
     let loc_part = if !d.file.is_empty() && d.file != "external" && d.start_line > 0 {
-        format!(" (`{}:{}`)", d.file, d.start_line)
+        format!(" (`{}:{}`)", d.file, now.start_line)
     } else if is_ext {
         " (external)".to_string()
     } else {

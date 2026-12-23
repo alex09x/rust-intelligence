@@ -19,6 +19,17 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - Go to declaration on a module name leads to its `mod name;`. It opened the module's file, as go to definition does.
 - `self` at the head of a path is the module it is written in. In a file with `use std::fmt::{self}` it led to `std::fmt`.
 - Find references on `crate` lists its uses, and tells a library from a binary of the same name.
+- A module, function or macro named like its own crate, or like another crate it is compiled with (`mod core;`, `mod time;`), is told from that crate. In a crate `config` with a module `config`, the two shared one list of references. Highlights and Rename took one for the other, and `config::load` for `config::config::load`. Go to Definition on the name of a crate leads to its root, and Rename refuses it, because the name comes from `Cargo.toml` (#106).
+- Uses of `tokio::time`, `tokio::net`, `tokio::process::Command` and other items with the path of a standard one no longer count as uses of `std::time`, `std::net` and `std::process::Command`.
+- `output.status` and `range.start` lead to the field. They led to a method, or to a field of another struct, that has this name in the same file of the standard library.
+- The number of references in a hover is that of Find References for `crate`, for a method in an `impl` outside the module of its type, and for a trait method called from other crates. A local variable no longer counts as a use of an item with its name.
+- Completion takes imports only from crates the crate of the file depends on, and by a path that can be written there: `use regex::Regex;`, not a path into a private or `__private` module. It offers no second item of a name the module already has. What the prelude brings is listed once and without a `use`. Which names these are depends on the edition of the crate and on `#![no_std]`.
+- Completion no longer mixes the members of two types with the same path in different crates.
+- In unsaved text, `fmt::` after `use std::fmt::{self};` leads somewhere again. It has not since 0.3.29. Go to Definition, Go to Type Definition, hover and signature help know the names declared since the last save, and a hover reads declarations and docs at the lines the file has now.
+- "Replace qualified path with use" writes the import into the module of the cursor, below the license comment and the docs of the file. "Add explicit type" is offered only where the name means that type.
+- "Wrap return type" and Safe Delete could hold the server for minutes in a large workspace. They now look up the callers in the index, and no longer take the callers of another crate's function with the same path for theirs.
+- Links in the docs of a hover lead to the right page for names from the prelude, for primitive types and their methods, and for a trait with a derive macro of the same name.
+- Signature help stays closed in the body of `if x == A::B { … }`, and a struct literal shows the fields of its own struct.
 - In a folder opened through a symbolic link, answers name files by the path the client opened. They had the real path, so an editor opened a second copy of a file.
 
 The index records more than before, so the first run after the update builds it anew.

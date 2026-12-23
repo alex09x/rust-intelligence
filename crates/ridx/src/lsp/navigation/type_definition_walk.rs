@@ -11,7 +11,7 @@
 //! Constituent type walking, `FnDef` generic argument extraction, and `TyAlias` expansion
 //! for `textDocument/typeDefinition`.
 
-use super::type_definition::{is_primitive_or_builtin, peel_type_modifiers, strip_generics, FileReaderCtx};
+use super::type_definition::{is_primitive_or_builtin, peel_type_modifiers, strip_generics, FileReaderCtx, WrittenType};
 use super::type_definition_lookup::{collect_alias_or_default_targets, collect_type_refs_in_range, format_location, lookup_type_by_path, lookup_type_hit};
 use super::type_definition_parse::{
     find_macro_template_trait_loc, find_matching_angle, find_matching_delim, find_top_level_char, following_angle_bracket_cols, is_fn_type, lookup_unstable_sysroot_type,
@@ -47,22 +47,21 @@ pub(super) fn push_unique_locs(locs: &mut Vec<Value>, val: Value) {
     }
 }
 
-/// Walks a `TypeEntry` string (`ty_name`) and its optional `owner_opt` into all constituent ADTs,
-/// traits, type parameters, and alias expansions matching `rust-analyzer`'s `hir::Type::walk`.
+/// Walks a `TypeEntry` string (`ty_name`) and its optional `owner_opt`, both written by the shard of `writer`, into all
+/// constituent ADTs, traits, type parameters, and alias expansions matching `rust-analyzer`'s `hir::Type::walk`.
 pub(super) fn resolve_walked_type_entry(
     ws: &WorkspaceIndex,
     file_readers: &[usize],
     ctx: &[FileReaderCtx<'_>],
     (file, (line, col)): (&str, (u32, u32)),
-    ty_name: &str,
-    owner_opt: Option<&str>,
+    (writer, (ty_name, owner_opt)): WrittenType<'_>,
     conv: &mut PositionConverter,
 ) -> Option<Value> {
     // Preserve unit-test synthetic unprefixed `Option<Foo>` / `Box<Foo>` / `Vec<Foo>` outer-only expectation.
     if !ty_name.contains("::") && (ty_name.starts_with("Option<") || ty_name.starts_with("Box<") || ty_name.starts_with("Vec<")) {
         let base_ty = strip_generics(peel_type_modifiers(ty_name));
         if let Some(owner_path) = owner_opt.map(|o| strip_generics(peel_type_modifiers(o))).filter(|s| !s.is_empty()) {
-            if let Some(loc) = lookup_type_by_path(ws, file_readers, file, owner_path, true, conv) {
+            if let Some(loc) = lookup_type_by_path(ws, file_readers, file, &writer.complete_type(owner_path), true, conv) {
                 return Some(loc);
             }
         }
@@ -98,16 +97,19 @@ pub(super) fn resolve_walked_type_entry(
             let base_short = base.rsplit("::").next().unwrap_or(base);
             let ob_short = ob.rsplit("::").next().unwrap_or(ob);
             if base == ob || base_short == ob_short {
-                resolve_path_with_alias_expansion(ws, file_readers, file, ob, true, 0, &mut locs, conv);
+                resolve_path_with_alias_expansion(ws, file_readers, file, &writer.complete_type(ob), true, 0, &mut locs, conv);
             }
         }
         if locs.len() == before {
-            resolve_path_with_alias_expansion(ws, file_readers, file, base, base.contains("::"), 0, &mut locs, conv);
+            let complete = writer.complete_type(base);
+            resolve_path_with_alias_expansion(ws, file_readers, file, &complete, complete.contains("::"), 0, &mut locs, conv);
         }
     }
     finalize_locations(locs)
 }
 
+/// The type at `target_path`, complete or a bare name from the text, and through an alias or a default type parameter
+/// the types it stands for.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_path_with_alias_expansion(
     ws: &WorkspaceIndex,

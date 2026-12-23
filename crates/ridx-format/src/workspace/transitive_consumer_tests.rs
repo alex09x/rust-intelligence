@@ -130,7 +130,7 @@ fn submodule_name_colliding_with_other_shard_crate_name_preserves_defining_crate
     let mut w_core = IndexWriter::new("core_lib", "0.1.0");
     w_core.set_unit_key("unit_core");
     w_core.get_or_insert_file("src/lib.rs");
-    w_core.add_definition(RawDefinition {
+    let act = RawDefinition {
         def_id: 1,
         kind: DefKind::AssocFn,
         visibility: 0,
@@ -143,7 +143,11 @@ fn submodule_name_colliding_with_other_shard_crate_name_preserves_defining_crate
         start_col: 8,
         end_line: 20,
         end_col: 11,
-    });
+    };
+    let submod =
+        RawDefinition { def_id: 2, kind: DefKind::Mod, name: "submod".to_string(), path: "submod".to_string(), signature: None, start_line: 1, end_line: 1, ..act.clone() };
+    w_core.add_definition(act);
+    w_core.add_definition(submod);
     w_core.add_reference(RawReference {
         file: "src/lib.rs".to_string(),
         start_line: 10,

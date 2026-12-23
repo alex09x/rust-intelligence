@@ -34,12 +34,14 @@ mod hover_unindexed;
 pub mod inlay;
 mod live_completion;
 pub mod owner_completion;
+mod package_roots;
 pub mod scope_cache;
 pub mod self_completion;
 mod self_members;
 pub mod signature;
 mod signature_decl;
 pub(crate) mod signature_fmt;
+mod std_import;
 pub mod syntax_pos;
 pub(crate) mod use_tree;
 

@@ -337,9 +337,9 @@ fn test_stored_edges_keep_their_target_and_whole_characters() {
     let lib = "pub fn used() {}\npub fn unused() {}\n";
     let (_d, path, index) = workspace(lib, &[("used", DefKind::Fn, 1, 8)], &[(3, 5, 0)]);
     let file = ridx_format::canonicalize_best_effort(&path);
-    assert_eq!(crate::lsp::editing::safe_delete_edges::raw_edges(&index, &file, 1, 8, "used").map(|e| e.len()), Ok(1));
+    assert_eq!(crate::lsp::editing::safe_delete_edges::raw_edges(&index, &file, 1, 8, "w::used").map(|e| e.len()), Ok(1));
     let elsewhere = path.with_file_name("other.rs");
-    assert_eq!(crate::lsp::editing::safe_delete_edges::raw_edges(&index, &elsewhere, 1, 8, "used").map(|e| e.len()), Ok(0), "its target is lib.rs");
+    assert_eq!(crate::lsp::editing::safe_delete_edges::raw_edges(&index, &elsewhere, 1, 8, "w::used").map(|e| e.len()), Ok(0), "its target is lib.rs");
     let lib = "pub fn \u{10400}() {}\n";
     let caller = "\u{feff}pub fn c() { crate::\u{10400}() }\n";
     let (_d, path, index) = workspace_with(lib, caller, &[("\u{10400}", DefKind::Fn, 1, 8)], &[(1, 21, 0)], false);

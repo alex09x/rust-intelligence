@@ -53,9 +53,7 @@ impl WorkspaceIndex {
                 for &(_, sl, d_idx) in self.unit_match.defs_in_file_up_to(i, fid, def.start_line).iter().rev().take_while(|&&(_, sl, _)| sl == def.start_line) {
                     let Some(d) = o_defs.get(d_idx as usize) else { continue };
                     if sl == def.start_line && DefKind::from(d.kind) == def.kind && other_r.get_str(d.name_offset()) == def.name {
-                        let op = other_r.get_str(d.path_offset());
-                        let ol = op.strip_prefix(&format!("{}::", other_r.crate_name())).unwrap_or(op);
-                        for r in other_r.find_references(op).into_iter().chain(other_r.find_references(ol)) {
+                        for r in other_r.find_references(other_r.get_str(d.path_offset())) {
                             let (sp, f) = (r.span(), other_r.get_file(r.span().file_id()));
                             if DefKind::from(r.kind) == def.kind
                                 && r.target_line() == def.start_line
@@ -214,8 +212,7 @@ impl WorkspaceIndex {
         out_refs: &mut Vec<WorkspaceReference<'a>>,
     ) {
         let def_crate = def.reader_idx.map(|ri| self.readers[ri].crate_name()).unwrap_or_else(|| super::qualified_path::extract_root_crate(def.path));
-        let owner_local = owner_raw.strip_prefix(&format!("{def_crate}::")).unwrap_or(owner_raw);
-        let owner_global = format!("{def_crate}::{owner_local}");
+        let owner_global = self.complete_path(def.reader_idx, owner_raw);
         let (owner_ty_pat, owner_mod_pat, dot_pat, name_chars) =
             (format!("::{owner_short}<"), format!("::{owner_short}::"), format!(".{}(", def.name), def.name.chars().count() as u32);
         let source_readers: Vec<usize> = def.reader_idx.map_or_else(|| self.readers_for_crate_fast(def_crate).into_owned(), |ri| vec![ri]);
@@ -226,7 +223,8 @@ impl WorkspaceIndex {
             }
             let sr = self.source_roots.get(i).and_then(|r| r.as_deref()).or(self.workspace_root.as_deref());
             let uk = self.unit_keys.get(i).and_then(|u| u.as_deref());
-            let mut m_fids: Vec<u32> = other_r.find_references(&owner_global).into_iter().chain(other_r.find_references(owner_local)).map(|r| r.span().file_id()).collect();
+            let owner_there = other_r.recorded(&owner_global);
+            let mut m_fids: Vec<u32> = other_r.find_references(&owner_global).into_iter().chain(other_r.find_references(&owner_there)).map(|r| r.span().file_id()).collect();
             m_fids.sort_unstable();
             m_fids.dedup();
             for m_fid in m_fids {
@@ -295,8 +293,7 @@ impl WorkspaceIndex {
             return;
         }
         let def_crate = def.reader_idx.map(|ri| self.readers[ri].crate_name()).unwrap_or_else(|| super::qualified_path::extract_root_crate(def.path));
-        let parent_local = parent_raw.strip_prefix(&format!("{def_crate}::")).unwrap_or(parent_raw);
-        let parent_global = format!("{def_crate}::{parent_local}");
+        let parent_global = self.complete_path(def.reader_idx, parent_raw);
         let source_readers: Vec<usize> = def.reader_idx.map_or_else(|| self.readers_for_crate_fast(def_crate).into_owned(), |ri| vec![ri]);
 
         for (i, reader) in self.readers.iter().enumerate().filter(|&(i, _)| !self.is_reader_external(i)) {
@@ -312,7 +309,7 @@ impl WorkspaceIndex {
             let mut cand_fids: Vec<u32> = reader
                 .find_references(&parent_global)
                 .into_iter()
-                .chain(same_crate.then(|| reader.find_references(parent_local)).into_iter().flatten())
+                .chain(reader.find_references(&reader.recorded(&parent_global)))
                 .map(|r| r.span().file_id())
                 .chain(local_spans.iter().map(|s| s.file_id()))
                 .chain(reader.find_file_id(def.file))

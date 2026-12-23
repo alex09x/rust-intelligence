@@ -51,6 +51,7 @@ const RUST_PRELUDE_PATHS: &[&str] = &[
 const PRIMITIVE_TYPES: &[&str] = &["bool", "char", "str", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f32", "f64"];
 
 pub fn is_prelude_symbol(symbol_path: &str) -> bool {
+    let symbol_path = symbol_path.trim_start_matches("::");
     if !symbol_path.contains("::") {
         return PRIMITIVE_TYPES.contains(&symbol_path);
     }
@@ -80,16 +81,18 @@ pub fn compute_auto_import_edit(doc_text: &str, symbol_path: &str) -> Option<Val
 }
 
 /// The edit inserting `use {symbol_path};` among the imports of the module level at `cursor`: the file's, or those of
-/// the inline module around it (`mod tests { … }`), after its last `use` or first in its body, at its indentation.
+/// the inline module around it (`mod tests { … }`), after its last `use` or first in its body, at its indentation. For a
+/// caller that knows the name not to be in scope there.
 pub fn insert_use_edit_at(doc_text: &str, cursor: usize, symbol_path: &str) -> Option<Value> {
     let level = super::use_tree::level_at(doc_text, cursor);
     if level.0 == 0 {
         return insert_use_edit(doc_text, symbol_path);
     }
-    if is_prelude_symbol(symbol_path) {
+    let after = super::use_tree::level_uses(doc_text, level).last().map_or(level.0, |&(end, _)| end);
+    // `mod a { fn f() {} }`: the next line is not in the module.
+    if !doc_text[after..level.1].contains('\n') {
         return None;
     }
-    let after = super::use_tree::level_uses(doc_text, level).last().map_or(level.0, |&(end, _)| end);
     let line = doc_text[..after].matches('\n').count() as u32 + 1;
     let body = &doc_text[level.0..level.1];
     let indent = body.lines().skip(1).find(|l| !l.trim().is_empty()).map_or("    ".to_string(), |l| l[..l.len() - l.trim_start().len()].to_string());
@@ -101,10 +104,7 @@ pub fn insert_use_edit_at(doc_text: &str, cursor: usize, symbol_path: &str) -> O
 
 /// The edit inserting `use {symbol_path};` among the file's imports, for a caller that already knows the file's own
 /// level does not import it (a `use` of `mod tests` does not count).
-pub fn insert_use_edit(doc_text: &str, symbol_path: &str) -> Option<Value> {
-    if is_prelude_symbol(symbol_path) {
-        return None;
-    }
+fn insert_use_edit(doc_text: &str, symbol_path: &str) -> Option<Value> {
     let insert_line = find_use_insert_line(doc_text);
     let new_text = format!("use {symbol_path};\n");
 
@@ -260,9 +260,25 @@ pub fn find_use_insert_line(doc_text: &str) -> u32 {
     let mut header_end_line = 0usize;
     let mut in_multiline_use = false;
     let mut brace_depth = 0i32;
+    // Inside `/* … */`: whether it is `/*! … */`, the docs of the file.
+    let mut comment = None::<bool>;
 
     for (idx, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
+
+        // A comment is of the header when a blank line or the docs of the file follow it (a license), else of the item
+        // below it.
+        if comment.is_some() || !in_multiline_use && trimmed.starts_with("/*") {
+            let is_docs = comment.unwrap_or(trimmed.starts_with("/*!"));
+            comment = (!trimmed.contains("*/")).then_some(is_docs);
+            if comment.is_none() && is_docs && last_use_line.is_none() {
+                header_end_line = idx + 1;
+            }
+            continue;
+        }
+        if !in_multiline_use && trimmed.starts_with("//") && !trimmed.starts_with("//!") {
+            continue;
+        }
 
         if in_multiline_use {
             last_use_line = Some(idx);
@@ -280,8 +296,8 @@ pub fn find_use_insert_line(doc_text: &str) -> u32 {
             continue;
         }
 
-        // Track header comments / inner attributes
-        if trimmed.starts_with("//!") || trimmed.starts_with("#![") || trimmed.is_empty() {
+        // Track header comments / inner attributes, the `#!/…` of a script too
+        if trimmed.starts_with("//!") || trimmed.starts_with("#!") || trimmed.is_empty() {
             if last_use_line.is_none() {
                 header_end_line = idx + 1;
             }
@@ -312,5 +328,28 @@ pub fn find_use_insert_line(doc_text: &str) -> u32 {
         (last_use + 1) as u32
     } else {
         header_end_line as u32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_use_insert_line;
+
+    #[test]
+    fn an_import_goes_below_the_license_and_the_docs_of_a_file() {
+        let license = "/*\n * A license\n\n * of four lines */\n";
+        for (text, line) in [
+            (format!("{license}\nfn main() {{}}\n"), 5),
+            (format!("// typed on top\n{license}\nuse std::fmt;\n// and\nuse std::io;\n\nfn main() {{}}\n"), 9),
+            // An import above these docs would not compile.
+            (format!("{license}\n//! Docs.\nfn main() {{}}\n"), 6),
+            (format!("{license}/*! Docs\n of the file */\nfn main() {{}}\n"), 6),
+            ("#!/usr/bin/env run\n#![allow(unused)]\nfn main() {}\n".to_string(), 2),
+            // The comment of the first item stays with it.
+            ("// Starts.\nfn main() {}\n".to_string(), 0),
+            ("use std::fmt;\n/* The start. */\nfn main() {}\n".to_string(), 1),
+        ] {
+            assert_eq!(find_use_insert_line(&text), line, "{text}");
+        }
     }
 }

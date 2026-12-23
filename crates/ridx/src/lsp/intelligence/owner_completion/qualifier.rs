@@ -10,6 +10,11 @@
 
 //! Path qualifier extraction and turbofish stripping for scoped completion.
 
+use crate::lsp::navigation::unsaved_name::UnsavedName;
+use crate::lsp::protocol::PositionConverter;
+use crate::overlay::OverlayManager;
+use ridx_format::{is_type_or_module, ResolvedDefinition, WorkspaceIndex};
+
 /// Strips turbofish generic arguments `::<...>` from a path or code line.
 ///
 /// Balanced angle brackets `<...>` immediately preceded by `::` are removed,
@@ -146,6 +151,27 @@ pub fn extract_colon_qualifier(trimmed_before: &str) -> String {
     }
 
     before_colon.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':').collect::<Vec<_>>().into_iter().rev().collect()
+}
+
+/// The module or type that the last name of the path in `trimmed_before` stands for, by name resolution over the text as
+/// it is now. Its spelling alone cannot tell a crate from a module of the same name that the scope of the cursor imports.
+pub(crate) fn named_before_colons<'a>(
+    ws: &'a WorkspaceIndex,
+    overlays: &OverlayManager,
+    conv: &mut PositionConverter,
+    file: &str,
+    line: u32,
+    trimmed_before: &str,
+) -> Option<ResolvedDefinition<'a>> {
+    let path = trimmed_before.strip_suffix("::")?.trim_end();
+    if !path.ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    let col = path.chars().count() as u32;
+    let is_dirty = overlays.get(file).is_some_and(|o| o.is_dirty());
+    let compiled = || if is_dirty { None } else { ws.indexed_callee(&ws.resolved_reader_file_ids(file), file, line, col) };
+    let named = UnsavedName::at(ws, overlays, conv, file, line, col).and_then(|name| name.def).or_else(compiled);
+    named.filter(|def| is_type_or_module(def.kind))
 }
 
 #[cfg(test)]

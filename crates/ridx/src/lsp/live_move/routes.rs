@@ -57,11 +57,11 @@ impl Source {
         let uses = self.routes.iter().filter(|i| i.public || i.leaf.glob || i.leaf.name.as_deref().is_some_and(|n| types.contains(n))).filter_map(Import::prefix);
         let qualified = types.iter().filter_map(|ty| ty.rsplit_once("::").map(|(prefix, _)| prefix));
         for prefix in qualified.chain(uses).take(32) {
-            let mut parts = prefix.split("::");
+            let mut parts = prefix.strip_prefix("::").unwrap_or(prefix).split("::");
             let Some(first) = parts.next() else { continue };
             let (base, module) = if let Some(local) = self.local_module(prefix) {
                 (self.base.clone(), local)
-            } else if self.externs.contains(first) {
+            } else if self.externs.contains(first) && self.may_start_at_a_crate(prefix) {
                 let dirs: BTreeSet<_> = ws
                     .readers()
                     .iter()

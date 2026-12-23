@@ -182,6 +182,12 @@ impl WorkspaceIndex {
         !self.readers_for_crate_fast(target_crate).is_empty()
     }
 
+    /// Whether a path written in the crate of reader `idx` can start with another crate `name`. A crate does not see
+    /// itself under its own name: there `config` is its module of that name. A program links the library named like it.
+    pub fn sees_crate(&self, idx: usize, name: &str) -> bool {
+        self.has_crate(name) && (self.readers[idx].crate_name() != name || self.reader_extern_units.get(idx).is_some_and(|units| units.contains_key(name)))
+    }
+
     /// Finds all direct references to the symbol at cursor location without expanding across
     /// trait/impl containers.
     pub fn find_direct_references_at<'a>(&'a self, file: &str, line: u32, col: u32) -> Option<LocationReferences<'a>> {
@@ -292,19 +298,9 @@ impl WorkspaceIndex {
             None => self.resolve_cursor_path_at(file, line, col).or(fallback_wide_ref).or(fallback_mod)?,
         };
         let explicit = Some((def.file, def.start_line, def.kind, def.name));
-        let mut refs = self.find_references_for_unit_with_target(def.path, def.unit_key, explicit);
+        let mut refs = if self.is_crate_root(&def) { self.uses_of_crate(&def) } else { self.find_references_for_unit_with_target(def.path, def.unit_key, explicit) };
         if refs.is_empty() && def.kind == DefKind::Local && def.name != def.path {
             refs = self.find_references_for_unit_with_target(def.name, def.unit_key, explicit);
-        }
-        // In the crate itself its root has an empty path (`crate::`, a `self::` in its own file); other crates use the name.
-        // The name of a binary's crate is that of the library beside it, when anything uses it.
-        if let Some(i) = def.reader_idx.filter(|&i| def.kind == DefKind::Mod && self.readers[i].crate_name() == def.path) {
-            if self.target_kinds.get(i).copied().flatten().is_some_and(|k| !k.is_lib()) {
-                refs.clear();
-            }
-            let key = |r: &WorkspaceReference<'a>| (r.source_root, r.file, r.span.start_line(), r.span.start_col());
-            let known: std::collections::HashSet<_> = refs.iter().map(key).collect();
-            refs.extend(self.find_references_for_unit_with_target("", def.unit_key, explicit).into_iter().filter(|r| !known.contains(&key(r))));
         }
         if refs.is_empty() && def.kind == DefKind::Macro && used_cursor_fallback {
             if let (_, Some(wide), _) = self.find_indexed_definition_candidates(file, line, col) {

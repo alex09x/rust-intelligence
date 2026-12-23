@@ -16,7 +16,7 @@
 
 use super::reference_record::{is_raw_ident_keyword, matches_reference_target, ReferenceTarget};
 use super::*;
-use crate::format::fnv1a_64;
+use crate::format::{fnv1a_64, Span};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -44,16 +44,6 @@ struct RawBlastEntry {
 #[derive(Debug, Clone, Default)]
 pub struct BlastRadiusIndex {
     counts: HashMap<u64, DirectBlastRadius>,
-}
-
-#[inline]
-fn fnv1a_64_concat(prefix: &str, sep: &str, suffix: &str) -> u64 {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for &b in prefix.as_bytes().iter().chain(sep.as_bytes()).chain(suffix.as_bytes()) {
-        hash ^= b as u64;
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash
 }
 
 #[inline]
@@ -117,19 +107,6 @@ pub(crate) fn package_key_for_file(ws: &WorkspaceIndex, reader_idx: usize, norm_
 impl BlastRadiusIndex {
     /// Builds the precomputed blast-radius table across all non-external workspace shards.
     pub fn build(ws: &WorkspaceIndex) -> Self {
-        let mut known_crates: HashSet<&str> = HashSet::with_capacity(ws.readers.len() * 2 + 8);
-        for k in ["std", "core", "alloc", "proc_macro", "test"] {
-            known_crates.insert(k);
-        }
-        for r in &ws.readers {
-            known_crates.insert(r.crate_name());
-        }
-        for ext_map in &ws.reader_extern_units {
-            for k in ext_map.keys() {
-                known_crates.insert(k.as_str());
-            }
-        }
-
         let mut file_interner: HashMap<String, u32> = HashMap::new();
         let mut pkg_interner: HashMap<String, u16> = HashMap::new();
         let mut entries: Vec<RawBlastEntry> = Vec::new();
@@ -151,11 +128,13 @@ impl BlastRadiusIndex {
                 file_map.push((g_fid, g_pid));
             }
 
-            let cname = reader.crate_name();
+            // Many references share a target: the hash of its complete path by the offset of the recorded one.
+            let mut target_hashes: HashMap<u32, u64> = HashMap::new();
             for r in reader.references() {
                 let r_kind = DefKind::from(r.kind);
                 let s = r.span();
-                if r_kind != DefKind::Macro && s.start_line() != s.end_line() {
+                // The path of a local is its bare name, which an item at the root can have too.
+                if r_kind == DefKind::Local || r_kind != DefKind::Macro && s.start_line() != s.end_line() {
                     continue;
                 }
                 let raw_target = reader.get_str(r.target_path_offset());
@@ -182,17 +161,7 @@ impl BlastRadiusIndex {
                 };
                 let loc_key = ((g_fid as u64) << 36) | (((s.start_line() as u64) & 0xFFFFF) << 16) | (((s.start_col() as u64) & 0xFF) << 8) | ((s.end_col() as u64) & 0xFF);
 
-                let has_crate_prefix = raw_target.strip_prefix(cname).and_then(|rest| rest.strip_prefix("::")).is_some();
-                let base_hash = if has_crate_prefix {
-                    fnv1a_64(raw_target.as_bytes())
-                } else {
-                    let first_seg = raw_target.split("::").next().unwrap_or(raw_target);
-                    if r.target_def_id() == u32::MAX && raw_target.contains("::") && known_crates.contains(first_seg) {
-                        fnv1a_64(raw_target.as_bytes())
-                    } else {
-                        fnv1a_64_concat(cname, "::", raw_target)
-                    }
-                };
+                let base_hash = *target_hashes.entry(r.target_path_offset()).or_insert_with(|| fnv1a_64(reader.complete(raw_target).as_bytes()));
 
                 if r_kind == DefKind::Other {
                     for k in [DefKind::Struct, DefKind::Field] {
@@ -243,19 +212,22 @@ impl WorkspaceIndex {
     /// Returns the direct-reference blast radius for `def` across workspace shards (`O(1)` via
     /// precomputed `BlastRadiusIndex`, falling back to `HashSet` scan when the index is unbuilt).
     pub fn direct_blast_radius(&self, def: &ResolvedDefinition<'_>) -> DirectBlastRadius {
+        if self.is_crate_root(def) {
+            let reader_of: HashMap<Option<&str>, usize> = (0..).zip(&self.unit_keys).map(|(i, unit)| (unit.as_deref(), i)).collect();
+            let uses = self.uses_of_crate(def).into_iter().filter(|r| !r.is_macro_expansion);
+            return self.count_uses(uses.filter_map(|r| Some((*reader_of.get(&r.unit_key)?, r.file, r.span))));
+        }
         if def.path.is_empty() || def.kind == DefKind::Local {
             return DirectBlastRadius::default();
         }
-        let target_crate = def.reader_idx.and_then(|idx| self.readers.get(idx)).map(|r| r.crate_name()).unwrap_or_else(|| def.path.split("::").next().unwrap_or(def.path));
-        let local_path = def.path.strip_prefix(&format!("{target_crate}::")).unwrap_or(def.path);
-        let global_path = format!("{target_crate}::{local_path}");
+        let global_path = self.complete_path(def.reader_idx, def.path);
         if self.path_index.is_current(self) {
             return self.path_index.blast_radius.lookup(&global_path, def.kind);
         }
 
         let disambiguate_line = def.reader_idx.is_some_and(|t| {
             let r = &self.readers[t];
-            r.has_multiple_definitions_at_path(def.path) || r.has_multiple_definitions_at_path(local_path) || r.has_multiple_definitions_at_path(&global_path)
+            r.has_multiple_definitions_at_path(&r.recorded(&global_path))
         });
 
         let ref_target = ReferenceTarget {
@@ -266,32 +238,30 @@ impl WorkspaceIndex {
             is_qualified_path: def.path.contains("::"),
         };
 
-        let mut seen_refs: HashSet<(String, u32, u32, u32)> = HashSet::new();
-        let mut files: HashSet<String> = HashSet::new();
-        let mut crates: HashSet<String> = HashSet::new();
-
+        let mut uses = Vec::new();
         for (i, reader) in self.readers.iter().enumerate() {
             if self.is_reader_external(i) {
                 continue;
             }
-            let cname = reader.crate_name();
-            let queries: &[&str] = if cname == target_crate && local_path != global_path { &[local_path, global_path.as_str()] } else { &[global_path.as_str()] };
-            for &q in queries {
-                for r in reader.find_references(q) {
-                    if !matches_reference_target(reader, r, &ref_target) {
-                        continue;
-                    }
-                    let s = r.span();
-                    let norm_f = normalize_workspace_file_key(self, i, reader.get_file(s.file_id()));
-                    if seen_refs.insert((norm_f.clone(), s.start_line(), s.start_col(), s.end_col())) {
-                        let pkg_k = package_key_for_file(self, i, &norm_f);
-                        files.insert(norm_f);
-                        crates.insert(pkg_k);
-                    }
-                }
+            let own_path = reader.recorded(&global_path);
+            for q in std::iter::once(&*global_path).chain((own_path != global_path).then_some(&*own_path)) {
+                let found = reader.find_references(q).into_iter().filter(|r| matches_reference_target(reader, r, &ref_target));
+                uses.extend(found.map(|r| (i, reader.get_file(r.span().file_id()), r.span())));
             }
         }
+        self.count_uses(uses)
+    }
 
-        DirectBlastRadius { direct_refs: seen_refs.len(), files: files.len(), crates: crates.len() }
+    /// Counts uses, `(reader, file, span)`, each place once: the units of a package are compiled from the same files.
+    fn count_uses<'a>(&self, uses: impl IntoIterator<Item = (usize, &'a str, Span)>) -> DirectBlastRadius {
+        let (mut places, mut files, mut crates) = (HashSet::new(), HashSet::new(), HashSet::new());
+        for (i, file, s) in uses {
+            let file = normalize_workspace_file_key(self, i, file);
+            if places.insert((file.clone(), s.start_line(), s.start_col(), s.end_col())) {
+                crates.insert(package_key_for_file(self, i, &file));
+                files.insert(file);
+            }
+        }
+        DirectBlastRadius { direct_refs: places.len(), files: files.len(), crates: crates.len() }
     }
 }

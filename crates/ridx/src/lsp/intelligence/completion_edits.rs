@@ -323,27 +323,26 @@ fn strip_placeholders(text: &str) -> String {
     out
 }
 
-/// Whether `offset` of `text` lies inside a `use` item: the statement it belongs to (after the last `;` or `}`)
-/// starts with `use`, optionally behind a visibility and attributes.
+/// Whether `offset` of `text` lies inside a `use` item: between it and the keyword before it stands only what a use tree
+/// can hold (`use a::{b::{c}, d`), comments aside.
 pub fn in_use_item(text: &str, offset: usize) -> bool {
-    let head = &text[..offset.min(text.len())];
-    let start = head.rfind([';', '}']).map_or(0, |i| i + 1);
-    let mut stmt = head[start..].trim_start();
-    loop {
-        if let Some(rest) = stmt.strip_prefix("//") {
-            stmt = rest.split_once('\n').map_or("", |(_, r)| r).trim_start();
-        } else if stmt.starts_with("#[") {
-            stmt = stmt.split_once(']').map_or("", |(_, r)| r).trim_start();
-        } else {
-            break;
+    let of_a_tree = |c: char| c.is_alphanumeric() || c.is_whitespace() || matches!(c, '_' | '#' | ':' | ',' | '*' | '{' | '}');
+    for line in text[..offset.min(text.len())].rsplit('\n') {
+        let line = line.split_once("//").map_or(line, |(code, _)| code);
+        let tree = line.rsplit(|c| !of_a_tree(c)).next().unwrap_or("");
+        let keyword = tree
+            .rmatch_indices("use")
+            .map(|(at, _)| (&tree[..at], &tree[at + 3..]))
+            .find(|(before, after)| (after.is_empty() || after.starts_with(char::is_whitespace)) && !before.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '#'));
+        if let Some((before, _)) = keyword {
+            let before = before.trim_end();
+            return before.is_empty() || before.ends_with(['{', '}']) || before.ends_with("pub");
+        }
+        if tree.len() < line.len() {
+            return false;
         }
     }
-    let stmt = match stmt.strip_prefix("pub") {
-        Some(rest) if rest.starts_with('(') => rest.split_once(')').map_or("", |(_, r)| r).trim_start(),
-        Some(rest) => rest.trim_start(),
-        None => stmt,
-    };
-    stmt.starts_with("use ") || stmt.starts_with("use\n")
+    false
 }
 
 #[cfg(test)]

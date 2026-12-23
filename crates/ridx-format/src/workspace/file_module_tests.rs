@@ -122,3 +122,31 @@ fn test_relative_path_anchored_to_workspace_root_beats_dependency_suffix_match()
     let target_1 = workspace.target_file_for_reader(1, "src/lib.rs");
     assert_eq!(target_1.as_deref(), Some("/workspace/src/lib.rs"), "ws_crate must resolve 'src/lib.rs' to workspace-anchored path");
 }
+
+/// A file sees the crates that its library or the tests of it link. A crate without dependencies sees none, which is
+/// not the same as an index that does not tell.
+#[test]
+fn test_the_crates_a_file_can_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let units = [("app", "lib"), ("app", "test"), ("bare", "lib")];
+    let shards = units.map(|(krate, kind)| {
+        let path = dir.path().join(format!("{krate}_{kind}.ridx"));
+        IndexWriter::new(krate, "0.1.0").write_to(&mut File::create(&path).unwrap()).unwrap();
+        path
+    });
+    let info =
+        shards.iter().zip(units).map(|(shard, (krate, kind))| (shard, Some(PathBuf::from(format!("/repo/{krate}"))), Some(format!("{krate} 0.1.0 ({kind})")), HashMap::new()));
+    let mut ws = super::routing_tests::build_mock_workspace(info.collect(), PathBuf::from("/repo"));
+    let linked = |ws: &WorkspaceIndex, file: &str| {
+        let mut names: Vec<_> = ws.crates_linked_from(file)?.into_iter().map(str::to_string).collect();
+        names.sort_unstable();
+        Some(names)
+    };
+    assert_eq!(linked(&ws, "/repo/app/src/lib.rs"), None, "no unit of the index tells what it links");
+
+    let externs = |names: &[&str]| names.iter().map(|name| (name.to_string(), format!("{name} 1.0.0 (lib)"))).collect::<HashMap<_, _>>();
+    ws.reader_extern_units = vec![externs(&["serde"]), externs(&["serde", "tempfile"]), externs(&[])];
+    assert_eq!(linked(&ws, "/repo/app/src/lib.rs"), Some(vec!["serde".to_string(), "tempfile".to_string()]));
+    assert_eq!(linked(&ws, "/repo/bare/src/lib.rs"), Some(vec![]));
+    assert_eq!(linked(&ws, "/elsewhere/src/lib.rs"), None, "a file of no unit");
+}

@@ -84,15 +84,16 @@ pub(crate) fn extract_callee_before_delim(chars: &[char], delim_pos: usize) -> O
     Some((name_start, name_end, is_macro))
 }
 
+/// The declaration whose fields a literal of `def` names, on one line: `pub struct User { name: String, }`, and `enum
+/// shapes::Shape::Square { side: u32 }` for a variant. `None` for one without named fields.
 fn extract_struct_literal_header(def: &ResolvedDefinition<'_>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Option<String> {
     if def.start_line == 0 || def.file.is_empty() || def.file == "external" {
         return None;
     }
     let resolved = def.resolved_path();
     let file_str = resolved.to_str().unwrap_or(def.file);
-    let mut parts = Vec::new();
-    let mut saw_open = false;
-    let mut brace_depth = 0i32;
+    let is_variant = def.kind == DefKind::Variant;
+    let mut text = String::new();
     for line_no in def.start_line..=(def.start_line + 30) {
         let line_opt = if let Some(ov) = overlay_mgr.get(file_str) {
             ov.text.lines().nth(line_no.saturating_sub(1) as usize).map(|s| s.to_string())
@@ -100,33 +101,28 @@ fn extract_struct_literal_header(def: &ResolvedDefinition<'_>, overlay_mgr: &Ove
             conv.get_line(file_str, line_no).map(|s| s.to_string())
         };
         let Some(raw) = line_opt else { break };
+        // Before the name of a variant its line may hold others.
+        let skipped = if is_variant && line_no == def.start_line { def.start_col.saturating_sub(1) as usize } else { 0 };
+        let raw: String = raw.chars().skip(skipped).collect();
         let clean = raw.split("//").next().unwrap_or("").trim();
-        if clean.is_empty() || clean.starts_with("#[") {
-            continue;
-        }
-        for b in clean.bytes() {
-            if b == b'{' {
-                saw_open = true;
-                brace_depth += 1;
-            } else if b == b'}' {
-                brace_depth -= 1;
-            }
-        }
-        parts.push(clean.to_string());
-        if saw_open && brace_depth <= 0 {
-            break;
+        if !clean.is_empty() && !clean.starts_with("#[") {
+            text.extend([" ", clean]);
         }
     }
-    if !saw_open {
-        return None;
-    }
-    let joined = parts.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
-    let prefix = if def.kind == DefKind::Variant && !joined.starts_with("enum ") && !joined.starts_with("struct ") {
-        format!("enum {}::{}", def.path.rsplit_once("::").map(|(p, _)| p).unwrap_or(def.name), joined)
-    } else {
-        joined
-    };
-    Some(prefix)
+    // What ends the declaration of a unit or a tuple comes before any brace.
+    let ends: &[char] = if is_variant { &['{', '(', ',', '=', '}'] } else { &['{', ';'] };
+    let open = text.find(ends).filter(|&at| text[at..].starts_with('{'))?;
+    let mut depth = 0usize;
+    let close = text[open..].char_indices().find_map(|(at, c)| {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then_some(open + at + 1)
+    });
+    let declared = text[..close.unwrap_or(text.len())].split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(if is_variant { format!("enum {}::{declared}", def.path.rsplit_once("::").map_or(def.name, |(owner, _)| owner)) } else { declared })
 }
 
 pub(crate) fn format_resolved_def_sig(
@@ -138,10 +134,14 @@ pub(crate) fn format_resolved_def_sig(
     conv: &mut PositionConverter,
 ) -> Option<String> {
     if is_brace_literal {
-        if !matches!(def.kind, DefKind::Struct | DefKind::Variant | DefKind::Union) {
-            return None;
-        }
-        return extract_struct_literal_header(def, overlay_mgr, conv).or_else(|| Some(format!("struct {} {{ }}", def.name)));
+        let (keyword, name) = match def.kind {
+            DefKind::Struct => ("struct", def.name),
+            DefKind::Union => ("union", def.name),
+            DefKind::Variant => ("enum", def.path),
+            _ => return None,
+        };
+        let now = crate::lsp::navigation::place::as_of_now(Some(ws), def, Some(overlay_mgr));
+        return extract_struct_literal_header(&now, overlay_mgr, conv).or_else(|| Some(format!("{keyword} {name} {{ }}")));
     }
     if let Some(sig) = def.signature {
         if sig.starts_with(&format!("fn {callee_name}")) || sig.starts_with(&format!("pub fn {callee_name}")) {
@@ -283,4 +283,64 @@ pub(crate) fn extract_parameters_from_sig(sig: &str, is_dot_call: bool) -> Vec<V
         }
     }
     params
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_literal_is_labelled_with_its_own_declaration_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("lib.rs");
+        let text = "\
+pub struct User<T> where T: Clone {
+    // The name.
+    pub name: T,
+}
+pub struct Unit;
+pub struct Pair(u8, u8);
+pub enum Shape { Dot, Line(u8), Square { side: u32 }, Rect { w: u32, h: u32 } }
+pub enum Outcome {
+    #[default]
+    Done,
+    Failed {
+        why: String,
+    },
+}
+pub fn after() {}
+";
+        std::fs::write(&file, text).unwrap();
+        let mut conv = PositionConverter::new();
+        let mut label = |kind: DefKind, path: &str, line: u32| {
+            let name = path.rsplit("::").next().unwrap();
+            let start_col = text.lines().nth(line as usize - 1).unwrap().find(name).unwrap() as u32 + 1;
+            let def = ResolvedDefinition {
+                name,
+                path,
+                kind,
+                signature: None,
+                file: file.to_str().unwrap(),
+                start_line: line,
+                start_col,
+                end_line: line,
+                end_col: start_col + name.len() as u32,
+                is_macro_expansion: false,
+                is_reexport: false,
+                source_root: None,
+                unit_key: None,
+                reader_idx: None,
+            };
+            extract_struct_literal_header(&def, &OverlayManager::new(), &mut conv)
+        };
+        assert_eq!(label(DefKind::Struct, "User", 1).as_deref(), Some("pub struct User<T> where T: Clone { pub name: T, }"));
+        assert_eq!(label(DefKind::Struct, "Unit", 5), None);
+        assert_eq!(label(DefKind::Struct, "Pair", 6), None);
+        assert_eq!(label(DefKind::Variant, "Shape::Dot", 7), None);
+        assert_eq!(label(DefKind::Variant, "Shape::Line", 7), None);
+        assert_eq!(label(DefKind::Variant, "Shape::Square", 7).as_deref(), Some("enum Shape::Square { side: u32 }"));
+        assert_eq!(label(DefKind::Variant, "Shape::Rect", 7).as_deref(), Some("enum Shape::Rect { w: u32, h: u32 }"));
+        assert_eq!(label(DefKind::Variant, "Outcome::Done", 10), None);
+        assert_eq!(label(DefKind::Variant, "Outcome::Failed", 11).as_deref(), Some("enum Outcome::Failed { why: String, }"));
+    }
 }

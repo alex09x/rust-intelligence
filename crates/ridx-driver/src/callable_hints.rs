@@ -36,31 +36,31 @@ impl<'tcx> HirVisitor<'tcx> {
     }
 
     pub(crate) fn note_anonymous_type(&mut self, span: Span, ty: Ty<'tcx>) {
-        let text = match *ty.kind() {
+        let label = match *ty.kind() {
             ty::Closure(_, args) => {
                 let closure = args.as_closure();
                 let sig = closure.sig().skip_binder();
                 let [input] = sig.inputs() else { return };
                 let ty::Tuple(fields) = input.kind() else { return };
-                let params = fields.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", ");
+                let params = fields.iter().map(|t| text(self.tcx, t)).collect::<Vec<_>>().join(", ");
                 let mut label = format!("impl {:?}({params})", closure.kind());
                 if !sig.output().is_unit() {
-                    label.push_str(&format!(" -> {}", sig.output()));
+                    label.push_str(&format!(" -> {}", text(self.tcx, sig.output())));
                 }
                 label
             }
             ty::Adt(adt, _) if self.tcx.crate_name(adt.did().krate).as_str() == "core" => {
-                let path = ty::print::with_no_visible_paths!(ty::print::with_no_trimmed_paths!(self.tcx.def_path_str(adt.did())));
+                let path = item_path(self.tcx, adt.did());
                 if !path.starts_with("core::iter::") {
                     return;
                 }
                 let Some(item) = self.iterator_item(ty) else { return };
-                format!("impl Iterator<Item = {item}>")
+                format!("impl Iterator<Item = {}>", text(self.tcx, item))
             }
             _ => return,
         };
         // All links of a method chain share a start. Their ends distinguish them.
-        self.add_note(span.shrink_to_hi(), NOTE_INLAY_TYPE, sanitize_type_name(&text));
+        self.add_note(span.shrink_to_hi(), NOTE_INLAY_TYPE, label);
     }
 
     fn iterator_item(&self, ty: Ty<'tcx>) -> Option<Ty<'tcx>> {

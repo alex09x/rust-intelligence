@@ -54,32 +54,15 @@ pub(super) fn path_matches_trait(candidate: &str, raw_trait: &str, local_trait: 
     false
 }
 
-pub(super) fn reader_path_matches_trait(
-    reader: &IndexReader<memmap2::Mmap>,
-    candidate: &str,
-    raw_trait: &str,
-    local_trait: &str,
-    global_trait: &str,
-    std_cands: &[String],
-) -> bool {
-    let base = strip_generics(candidate);
-    let r_crate = reader.crate_name();
-    let glob_crate = super::qualified_path::extract_root_crate(global_trait);
-    if r_crate != glob_crate
-        && !matches!(glob_crate, "core" | "alloc" | "std")
-        && !base.starts_with(&format!("{glob_crate}::"))
-        && super::decl_lookup::reader_has_def_kind_at_path(reader, base, DefKind::Trait)
-    {
-        return false;
+/// Whether `path`, written by `reader`, is that of an item with one of the `complete` paths.
+pub(super) fn is_one_of(reader: &IndexReader<memmap2::Mmap>, path: &str, complete: &[String]) -> bool {
+    let name = path.rsplit("::").next();
+    // Most paths have another name, and that costs no look into the shard.
+    let mut same_name = complete.iter().filter(|c| c.rsplit("::").next() == name).peekable();
+    same_name.peek().is_some() && {
+        let path = reader.complete(path);
+        same_name.any(|c| *c == path)
     }
-    if r_crate == glob_crate && base != local_trait && base != global_trait && base != raw_trait {
-        let base_local = base.strip_prefix(&format!("{r_crate}::")).unwrap_or(base);
-        let local_short = local_trait.rsplit("::").next().unwrap_or(local_trait);
-        if reader.definitions().iter().filter(|d| DefKind::from(d.kind) == DefKind::Trait && !d.is_reexport() && reader.get_str(d.name_offset()) == local_short).count() > 1 {
-            return local_trait.ends_with(&format!("::{base_local}")) || base_local.ends_with(&format!("::{local_trait}"));
-        }
-    }
-    path_matches_trait(base, raw_trait, local_trait, global_trait, std_cands)
 }
 
 impl WorkspaceIndex {
@@ -118,7 +101,7 @@ impl WorkspaceIndex {
                             let r = &self.readers[t_idx];
                             let sr = self.source_roots.get(t_idx).and_then(|s| s.as_deref()).or(self.workspace_root.as_deref());
                             let uk = self.unit_keys.get(t_idx).and_then(|u| u.as_deref());
-                            for t_def in r.find_definitions_by_owner(&local_trait).into_iter().chain(r.find_definitions_by_owner(&global_trait)) {
+                            for t_def in r.find_definitions_by_owner(&local_trait) {
                                 if DefKind::from(t_def.kind) == def.kind && r.get_str(t_def.name_offset()) == item_name && !t_def.is_macro_expansion() {
                                     let sp = t_def.span();
                                     let f = r.get_file(sp.file_id());
@@ -151,31 +134,31 @@ impl WorkspaceIndex {
         }
     }
 
+    /// The trait at `raw_parent`, a path of `preferred_reader`: the reader that has it, its path there and its complete path.
     pub(super) fn resolve_workspace_trait_container(&self, raw_parent: &str, preferred_reader: Option<usize>, known_trait_syntax: bool) -> Option<(Option<usize>, String, String)> {
         if raw_parent.starts_with('<') || raw_parent.ends_with('>') {
             return None;
         }
-        let base_parent = strip_generics(raw_parent);
+        let global = self.complete_path(preferred_reader, strip_generics(raw_parent));
+        let cname = super::qualified_path::extract_root_crate(&global);
+        let of_known_crate = self.names_a_crate(cname);
         let check_reader = |i: usize| -> Option<(Option<usize>, String, String)> {
             let r = &self.readers[i];
-            let cname = r.crate_name();
-            let local = base_parent.strip_prefix(&format!("{cname}::")).unwrap_or(base_parent);
-            let global = format!("{cname}::{local}");
-            let has_exact_trait = [base_parent, local, global.as_str()].iter().any(|&p| super::decl_lookup::reader_has_def_kind_at_path(r, p, DefKind::Trait));
-            if has_exact_trait {
-                return Some((Some(i), local.to_string(), global));
+            let local = r.recorded(&global);
+            if super::decl_lookup::reader_has_def_kind_at_path(r, &local, DefKind::Trait) {
+                return Some((Some(i), local.into_owned(), global.to_string()));
             }
-            if known_trait_syntax && local.contains("::") {
+            // A path that starts with no crate, as source text can have it: the trait of its name.
+            if known_trait_syntax && !of_known_crate && local.contains("::") {
                 let suffix = format!("::{local}");
-                let trait_short = local.rsplit("::").next().unwrap_or(local);
+                let trait_short = local.rsplit("::").next().unwrap_or(&local);
                 let mut single_match: Option<&str> = None;
                 let mut match_count = 0usize;
                 for d in r.definitions() {
                     if DefKind::from(d.kind) == DefKind::Trait {
                         let dp = r.get_str(d.path_offset());
                         if dp.ends_with(&suffix) {
-                            let d_local = dp.strip_prefix(&format!("{cname}::")).unwrap_or(dp);
-                            return Some((Some(i), d_local.to_string(), format!("{cname}::{d_local}")));
+                            return Some((Some(i), dp.to_string(), r.complete(dp).into_owned()));
                         }
                         if r.get_str(d.name_offset()) == trait_short {
                             single_match = Some(dp);
@@ -185,8 +168,7 @@ impl WorkspaceIndex {
                 }
                 if match_count == 1 {
                     if let Some(dp) = single_match {
-                        let d_local = dp.strip_prefix(&format!("{cname}::")).unwrap_or(dp);
-                        return Some((Some(i), d_local.to_string(), format!("{cname}::{d_local}")));
+                        return Some((Some(i), dp.to_string(), r.complete(dp).into_owned()));
                     }
                 }
             }
@@ -199,14 +181,11 @@ impl WorkspaceIndex {
             }
             if !known_trait_syntax {
                 let pr = &self.readers[pref];
-                let pc = pr.crate_name();
-                let pl = base_parent.strip_prefix(&format!("{pc}::")).unwrap_or(base_parent);
-                if [base_parent, pl].iter().any(|&p| super::decl_lookup::reader_has_non_trait_type_at_path(pr, p)) {
+                if super::decl_lookup::reader_has_non_trait_type_at_path(pr, &pr.recorded(&global)) {
                     return None;
                 }
             }
         }
-        let cname = super::qualified_path::extract_root_crate(base_parent);
         let fast_indices = self.readers_for_crate_fast(cname);
         let cand_iter: Box<dyn Iterator<Item = usize> + '_> = if !fast_indices.is_empty() { Box::new(fast_indices.iter().copied()) } else { Box::new(0..self.readers.len()) };
         for i in cand_iter.filter(|&i| Some(i) != preferred_reader && !self.is_reader_external(i)) {
@@ -214,12 +193,7 @@ impl WorkspaceIndex {
                 return Some(res);
             }
         }
-        if known_trait_syntax && base_parent.contains("::") {
-            let local = base_parent.strip_prefix(&format!("{cname}::")).unwrap_or(base_parent);
-            let global = format!("{cname}::{local}");
-            return Some((None, local.to_string(), global));
-        }
-        None
+        (known_trait_syntax && global.contains("::")).then(|| (None, item_path::to_root(&global, cname).to_string(), global.to_string()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -251,11 +225,11 @@ impl WorkspaceIndex {
             if let Some(t_idx) = trait_reader_idx.filter(|&idx| !self.is_reader_external(idx)) {
                 let r = &self.readers[t_idx];
                 if def.kind == DefKind::AssocTy {
-                    if let Some(td) = r.find_definition_by_path(local_trait).or_else(|| r.find_definition_by_path(global_trait)) {
+                    if let Some(td) = r.find_definition_by_path(local_trait) {
                         assoc_files.push((t_idx, td.span().file_id()));
                     }
                 }
-                for t_def in r.find_definitions_by_owner(local_trait).into_iter().chain(r.find_definitions_by_owner(global_trait)) {
+                for t_def in r.find_definitions_by_owner(local_trait) {
                     if DefKind::from(t_def.kind) == def.kind && r.get_str(t_def.name_offset()) == item_name && t_def.is_macro_expansion() {
                         macro_files.push((t_idx, t_def.span().file_id(), t_def.span().start_line()));
                     }
@@ -280,7 +254,7 @@ impl WorkspaceIndex {
 
             for de in reader.deref_entries() {
                 let tgt = reader.get_str(de.target_type_offset);
-                if !reader_path_matches_trait(reader, tgt, raw_parent, local_trait, global_trait, &std_cands) {
+                if !is_one_of(reader, strip_generics(tgt), &std_cands) {
                     continue;
                 }
                 let impl_owner = reader.get_str(de.source_type_offset);
@@ -292,7 +266,7 @@ impl WorkspaceIndex {
                     if let Some(impl_trait) =
                         super::qualified_path::extract_impl_trait(impl_path).or_else(|| super::decl_lookup::find_enclosing_impl_trait_for_entry(reader, impl_def))
                     {
-                        if !reader_path_matches_trait(reader, impl_trait, raw_parent, local_trait, global_trait, &std_cands) {
+                        if !is_one_of(reader, strip_generics(impl_trait), &std_cands) {
                             continue;
                         }
                     } else if has_qualified_impl_defs {
@@ -349,7 +323,7 @@ impl WorkspaceIndex {
                 else {
                     continue;
                 };
-                if !reader_path_matches_trait(reader, impl_trait, raw_parent, local_trait, global_trait, &std_cands) {
+                if !is_one_of(reader, strip_generics(impl_trait), &std_cands) {
                     continue;
                 }
                 let span = impl_def.span();
@@ -383,7 +357,7 @@ impl WorkspaceIndex {
         }
 
         if for_rename {
-            self.expand_trait_qualified_refs(def, item_name, raw_parent, local_trait, global_trait, &std_cands, seen_locs, out_refs);
+            self.expand_trait_qualified_refs(def, item_name, &std_cands, seen_locs, out_refs);
             if def.kind == DefKind::AssocTy {
                 self.expand_assoc_ty_projections(def, item_name, raw_parent, local_trait, global_trait, &std_cands, &mut assoc_files, seen_locs, out_refs);
             }

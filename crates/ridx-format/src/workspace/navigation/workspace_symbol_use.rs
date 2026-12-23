@@ -16,12 +16,7 @@ use crate::workspace::WorkspaceIndex;
 
 /// Kind of the item a `use` imports, through the path its signature records; `Use` when the index cannot tell.
 pub(super) fn import_target_kind(ws: &WorkspaceIndex, reader: &crate::reader::IndexReader<memmap2::Mmap>, target: &str) -> DefKind {
-    reader
-        .find_definition_by_path(target)
-        .map(|d| DefKind::from(d.kind))
-        .or_else(|| ws.find_definition_by_path(target).map(|d| d.kind))
-        .or_else(|| ws.find_definition_by_path(&format!("{}::{target}", reader.crate_name())).map(|d| d.kind))
-        .unwrap_or(DefKind::Use)
+    reader.find_definition_by_path(target).map(|d| DefKind::from(d.kind)).or_else(|| ws.find_definition_by_path(&reader.complete(target)).map(|d| d.kind)).unwrap_or(DefKind::Use)
 }
 
 /// Whether a private `use` (path `use_path`, importing `target`) takes an explicit visibility from the item it

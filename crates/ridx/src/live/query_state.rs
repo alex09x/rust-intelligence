@@ -33,6 +33,15 @@ const MAX_CACHED_FNS: usize = 256;
 /// Clean files whose parse trees are kept.
 const MAX_PARSED_FILES: usize = 64;
 
+/// The file `fid` with a text that is not on disk.
+pub(super) fn parse_unsaved(fid: FileId, text: String) -> CachedParsed {
+    let (text_hash, lines, st) = (fnv1a_str(&text), LineIndex::new(&text), parse(&text));
+    let mut fn_summaries = Vec::new();
+    extract_file_fn_summaries(&st, &mut fn_summaries);
+    let ridx_syntax::SyntaxTree { tokens, nodes, .. } = st;
+    CachedParsed { file: fid, text_hash, src: Arc::new(text), lines, bufs: Mutex::new((tokens, nodes)), fn_summaries, focused_span: None }
+}
+
 pub(crate) struct CachedFnInfer {
     pub fn_node: NodeId,
     pub file_res: FileNameRes,
@@ -41,10 +50,10 @@ pub(crate) struct CachedFnInfer {
     pub arena: FrozenTyArena,
 }
 
-struct CachedDirtyCrate {
+pub(super) struct CachedDirtyCrate {
     sig: u64,
     new_mod_tree: Option<ModuleTree>,
-    def_map: CrateDefMap,
+    pub(super) def_map: CrateDefMap,
 }
 
 pub(crate) struct LiveEngine {
@@ -58,7 +67,7 @@ pub(crate) struct LiveEngine {
     pub(super) snapshots: HashMap<usize, CrateSnapshot>,
     pub(crate) shared_ext_cache: ExtScopeCache,
     pub(super) clean_env_hashes: HashMap<FileId, u64>,
-    dirty_crates: HashMap<usize, CachedDirtyCrate>,
+    pub(super) dirty_crates: HashMap<usize, CachedDirtyCrate>,
     pub(super) pending_method_shards: Vec<usize>,
     pub inherent_names_by_head: HashMap<ImplTargetKey, Vec<PoolStr>>,
     pub trait_method_names: HashMap<GlobalDefId, Vec<PoolStr>>,
@@ -217,19 +226,7 @@ impl LiveEngine {
                     extract_file_fn_summaries(&parse(&self.src.files[fid.0 as usize].text), &mut tmp)
                 });
                 if self.parsed.as_ref().is_none_or(|p| p.file != fid || p.text_hash != th) {
-                    let (lines, st) = (LineIndex::new(&owned_src), parse(&owned_src));
-                    let mut fn_summaries = Vec::new();
-                    extract_file_fn_summaries(&st, &mut fn_summaries);
-                    let ridx_syntax::SyntaxTree { tokens, nodes, .. } = st;
-                    self.parsed = Some(Arc::new(CachedParsed {
-                        file: fid,
-                        text_hash: th,
-                        src: Arc::new(owned_src),
-                        lines,
-                        bufs: Mutex::new((tokens, nodes)),
-                        fn_summaries,
-                        focused_span: None,
-                    }));
+                    self.parsed = Some(Arc::new(parse_unsaved(fid, owned_src)));
                 }
             }
         }
@@ -293,6 +290,7 @@ impl LiveEngine {
             let mut ov_db = OverlaySourceDb::new(&self.src, self.src.files.len() as u32);
             let mut dfids = Vec::with_capacity(dirty_overrides.len());
             for (dfid, dtxt) in dirty_overrides {
+                self.state.changed_texts.insert((CrateId(r_idx as u32), dfid), super::query_name::ChangedText::new(&dtxt));
                 ov_db.set_file_override(dfid, dtxt);
                 dfids.push(dfid);
             }
