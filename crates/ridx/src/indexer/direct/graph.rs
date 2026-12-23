@@ -28,10 +28,14 @@ pub fn build_workspace_dependency_graphs(workspace_crates: &[WorkspaceCrateEntry
         let deps = dependencies_of.entry(target_id.clone()).or_default();
         for (name, file) in externs(args) {
             // The file tells the library. A package can have several of one name, with other features, and a unit can use
-            // one under another name: such a unit was not compiled after an edit of the library. A unit kept from an
-            // earlier run names a file of that run.
-            let of_file = file.and_then(|file| by_file.get(file.file_stem()?.to_str()?)).map(std::slice::from_ref);
-            let libraries = of_file.or_else(|| by_name.get(name).map(Vec::as_slice)).unwrap_or_default();
+            // one under another name: such a unit was not compiled after an edit of the library. On Windows the library of
+            // a macro has no `lib` before its name.
+            let file = file.and_then(|file| file.file_stem()?.to_str()).unwrap_or_default();
+            let of_file = [file, &format!("lib{file}")].into_iter().find_map(|file| by_file.get(file)).map(std::slice::from_ref);
+            // A unit kept from an earlier run names a file of that run, which still tells the crate.
+            let krate = file.split('-').next().unwrap_or_default();
+            let of_crate = || [krate.strip_prefix("lib").unwrap_or(krate), krate, name].into_iter().find_map(|name| by_name.get(name)).map(Vec::as_slice);
+            let libraries = of_file.or_else(of_crate).unwrap_or_default();
             for library in libraries.iter().filter(|library| *library != target_id) {
                 deps.insert(library.to_string());
                 rdeps_of.entry(library.to_string()).or_default().insert(target_id.clone());
@@ -96,6 +100,8 @@ mod tests {
             unit("app-4", "app", &["--extern", "core_base=/deps/libbase-1.rmeta", "--extern", "std"]),
             unit("ui-5", "ui", &["--extern=priv,noprelude:base=/deps/libbase-2.rlib"]),
             unit("kept-6", "kept", &["--extern", "base=/before/libbase-9.rmeta"]),
+            unit("old-7", "old", &["--extern", "core_base=/before/libbase-9.rmeta"]),
+            unit("win-8", "win", &["--extern", "core_base=/deps/base-2.dll"]),
         ];
         let (dependencies, dependents) = build_workspace_dependency_graphs(&units);
         let of = |graph: &HashMap<String, HashSet<String>>, unit: &str| {
@@ -106,7 +112,9 @@ mod tests {
         assert_eq!(of(&dependencies, "app-4"), "base-1", "under another name");
         assert_eq!(of(&dependencies, "ui-5"), "base-2", "the one with the feature");
         assert_eq!(of(&dependencies, "kept-6"), "base-1 base-2", "of an earlier run");
-        assert_eq!((of(&dependents, "base-1"), of(&dependents, "base-2")), ("app-4 kept-6".into(), "kept-6 ui-5".into()));
+        assert_eq!(of(&dependencies, "old-7"), "base-1 base-2", "of an earlier run, under another name");
+        assert_eq!(of(&dependencies, "win-8"), "base-2", "a macro on Windows");
+        assert_eq!((of(&dependents, "base-1"), of(&dependents, "base-2")), ("app-4 kept-6 old-7".into(), "kept-6 old-7 ui-5 win-8".into()));
     }
 
     #[test]

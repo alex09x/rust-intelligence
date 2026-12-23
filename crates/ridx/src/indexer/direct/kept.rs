@@ -11,14 +11,36 @@
 //! Units whose index was kept from another configuration: behind a crate that did not build after a manifest edit, or
 //! a target only a check with features this configuration leaves off builds.
 
+use super::coverage::canonical;
 use super::cutoff::UnitEntry;
+use super::graph::UnitOutcome;
+use crate::indexer::last_good::kept_from_elsewhere;
 use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Whether the unit's sidecar says its index was kept from another configuration.
 pub(crate) fn is_kept(sidecar: &Path) -> bool {
-    fs::read(sidecar).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).is_some_and(|j| j.get("kept_from").is_some())
+    super::units::read_record(sidecar).is_some_and(|record| kept_from_elsewhere(&record))
+}
+
+/// How the turn of the unit `target_id` ends when its index was kept: behind a crate that did not build after a manifest
+/// or lock edit, its arguments are those of another configuration, and Cargo builds it (review of PR #24). `None` for a
+/// unit to compile. `changed` are the units with an edited source.
+pub(super) fn outcome(target_id: &str, units: &HashMap<String, UnitEntry>, changed: &HashSet<String>, not_built_here: &[PathBuf]) -> Option<UnitOutcome> {
+    let (crate_name, _, env, ..) = units.get(target_id).filter(|unit| is_kept(&unit.4))?;
+    // Unless its package cannot build here: Cargo would leave it out again, and it keeps that index.
+    if env.get("CARGO_MANIFEST_DIR").is_some_and(|d| not_built_here.contains(&canonical(Path::new(d)))) {
+        eprintln!("[ridx-direct] '{crate_name}' cannot build on this platform: it keeps the index of another configuration");
+        return Some(UnitOutcome::BuiltWithErrors);
+    }
+    // Or it needs features this configuration leaves off, and only a dependency changed: Cargo's check leaves it out too
+    // (every save in the crate it uses went to Cargo, 20 to 45 s).
+    if !changed.contains(target_id) && needs_features_off_here(target_id, units) {
+        eprintln!("[ridx-direct] '{crate_name}' needs features this configuration leaves off: it keeps the index of another configuration");
+        return Some(UnitOutcome::BuiltWithErrors);
+    }
+    eprintln!("[ridx-direct] fallback to Cargo: '{crate_name}' was kept from the index of another configuration");
+    Some(UnitOutcome::Failed)
 }
 
 /// The features a unit was compiled with (`--cfg feature="…"`).
@@ -45,6 +67,7 @@ pub(crate) fn needs_features_off_here(target_id: &str, units: &HashMap<String, U
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn unit(dir: &str, features: &[&str], sidecar: &Path) -> UnitEntry {
         let args = features.iter().flat_map(|f| ["--cfg".to_string(), format!("feature=\"{f}\"")]).collect();

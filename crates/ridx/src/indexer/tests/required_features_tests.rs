@@ -57,36 +57,48 @@ struct Tool<'a> {
     driver: &'a Path,
 }
 
-const LIB: &str = "#[cfg(feature = \"cli\")]\npub mod cli;\npub fn plain() {}\n";
+const LIB: &str = "#[cfg(feature = \"cli\")]\npub mod cli;\n#[cfg(test)]\nmod unit;\npub fn plain() {}\n";
 const CLI: &str = "pub fn run() {\n    helper();\n}\nfn helper() {\n    crate::plain();\n}\n";
+const UNIT: &str = "#[test]\nfn works() {}\n";
+const MAIN: &str = "fn main() {\n    tool::cli::run();\n    tool::plain();\n}\n";
+const IT: &str = "#[test]\nfn it() {\n    tool::plain();\n}\n";
+/// The parser stops at it, and the driver has nothing to index.
+const UNCLOSED: &str = "fn more( {\n";
 
 impl<'a> Tool<'a> {
-    fn new(dir: &Path, builder: IndexBuilder, program: &'a str, driver: &'a Path) -> Self {
-        let ws = dir.canonicalize().unwrap().join(format!("{builder}-{program}"));
+    fn new(dir: &Path, name: &str, builder: IndexBuilder, program: &'a str, driver: &'a Path) -> Self {
+        let ws = dir.canonicalize().unwrap().join(format!("{builder}-{name}"));
         let manifest = "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n[features]\ncli = []\n";
         write(&ws, "Cargo.toml", &format!("{manifest}[[bin]]\nname = \"{program}\"\npath = \"src/main.rs\"\nrequired-features = [\"cli\"]\n"));
-        write(&ws, "src/main.rs", "fn main() {\n    tool::cli::run();\n    tool::plain();\n}\n");
-        write(&ws, "tests/it.rs", "#[test]\nfn it() {\n    tool::plain();\n}\n");
-        write(&ws, "src/lib.rs", LIB);
-        write(&ws, "src/cli.rs", CLI);
+        for (file, text) in [("src/main.rs", MAIN), ("tests/it.rs", IT), ("src/lib.rs", LIB), ("src/cli.rs", CLI), ("src/unit.rs", UNIT)] {
+            write(&ws, file, text);
+        }
         Self { builder, program, ws, cas: dir.join("cas"), driver }
+    }
+
+    /// The targets in the index made now (see [`targets`]), and its directory.
+    fn run(&self) -> (Vec<String>, Vec<String>, PathBuf) {
+        let options = IndexOptions { builder: Some(self.builder), ..index_opts(&self.ws, &self.cas, self.driver) };
+        let variant = try_run_indexing(options).expect("index").variant_out_dir;
+        let (all, alone) = targets(&variant);
+        (all, alone, variant)
+    }
+
+    /// `targets` with the name of the program, in the order of [`targets`].
+    fn named(&self, targets: &[&str]) -> Vec<String> {
+        let mut targets: Vec<String> = targets.iter().map(|target| target.replace("program", self.program)).collect();
+        targets.sort();
+        targets
     }
 
     /// Indexes the workspace after the edit `case` of `file`, and asks where names lead and where items are used. All its
     /// targets are to be there, `tests` among them, and those of `saved` compiled last by a save, without the builder.
     fn index(&self, case: &str, (file, text): (&str, &str), tests: &[&str], saved: &[&str]) {
         write(&self.ws, file, text);
-        let options = IndexOptions { builder: Some(self.builder), ..index_opts(&self.ws, &self.cas, self.driver) };
-        let variant = try_run_indexing(options).expect("index").variant_out_dir;
+        let (all, alone, variant) = self.run();
         let case = format!("`{}` with {}: {case}", self.program, self.builder);
-        let named = |targets: &[&str]| {
-            let mut targets: Vec<String> = targets.iter().map(|target| target.replace("program", self.program)).collect();
-            targets.sort();
-            targets
-        };
-        let (all, alone) = targets(&variant);
-        assert_eq!(all, named(&[&["program bin", "tool lib", "tool lib", "tool test"], tests].concat()), "{case}");
-        assert_eq!(alone, named(saved), "{case}");
+        assert_eq!(all, self.named(&[&["program bin", "tool lib", "tool lib", "tool test"], tests].concat()), "{case}");
+        assert_eq!(alone, self.named(saved), "{case}");
 
         let index = WorkspaceIndex::open(&variant).unwrap();
         let line = |file: &str, line: u32| fs::read_to_string(self.ws.join(file)).unwrap().lines().nth(line as usize - 1).unwrap().trim().to_string();
@@ -143,8 +155,11 @@ fn test_a_program_behind_a_feature_keeps_its_index_and_its_library() {
     let Some(driver) = find_driver_binary() else { return };
     let dir = new_test_dir("ridx_required_features_kept");
     let _env = [EnvGuard::set("MITTS_CACHE_DIR", dir.0.join("mitts")), EnvGuard::set("RUSTC_WRAPPER", "")];
-    for (builder, program) in [(IndexBuilder::Cargo, "tool"), (IndexBuilder::Cargo, "ui"), (IndexBuilder::Mitts, "tool"), (IndexBuilder::Mitts, "ui")] {
-        let tool = Tool::new(&dir.0, builder, program, &driver);
+    let runs = [(IndexBuilder::Cargo, "tool"), (IndexBuilder::Cargo, "ui"), (IndexBuilder::Mitts, "tool"), (IndexBuilder::Mitts, "ui")];
+    for (builder, program) in runs.into_iter().filter(|run| is_installed(run.0)) {
+        // Without incremental compilation Mitts names the units by their content.
+        let _incremental = if program == "ui" { EnvGuard::set("CARGO_INCREMENTAL", "0") } else { EnvGuard::remove("CARGO_INCREMENTAL") };
+        let tool = Tool::new(&dir.0, program, builder, program, &driver);
         tool.index("new", ("src/lib.rs", LIB), &["it test"], &[]);
         let all = ["program bin", "tool lib", "tool lib", "tool test", "it test"];
         tool.index("a save", ("src/lib.rs", &format!("{LIB}pub fn more() {{}}\n")), &["it test"], &all);
@@ -157,6 +172,37 @@ fn test_a_program_behind_a_feature_keeps_its_index_and_its_library() {
         tool.index("a save of what is broken", ("src/cli.rs", &format!("{broken}pub fn last() {{}}\n")), &both, &["program bin", "tool lib"]);
         tool.index("mended", ("src/cli.rs", CLI), &both, &[]);
         tool.index("a save after that", ("src/lib.rs", &format!("{LIB}pub fn again() {{}}\n")), &both, &[&all[..], &["more test"]].concat());
+        // Two files of the library with the feature are other ones than in the index it keeps.
+        write(&tool.ws, "src/lib.rs", LIB);
+        tool.index("a bracket is open", ("src/cli.rs", &format!("{CLI}{UNCLOSED}")), &both, &["program bin", "tool lib"]);
+        tool.index("a save elsewhere", ("tests/it.rs", &format!("// Moved.\n{IT}")), &both, &["it test", "program bin", "tool lib"]);
+        tool.index("the bracket is closed", ("src/cli.rs", CLI), &both, &[]);
+    }
+}
+
+/// The index was made while a target could not compile. The edit that mended it was no change of a unit of that index, and
+/// the target got none, nor did the code behind the feature that only it has.
+#[test]
+fn test_a_target_that_did_not_compile_at_first_is_indexed_when_it_does() {
+    let _lock = lock_indexer_test();
+    let Some(driver) = find_driver_binary() else { return };
+    let dir = new_test_dir("ridx_required_features_first");
+    let _env = [EnvGuard::set("MITTS_CACHE_DIR", dir.0.join("mitts")), EnvGuard::set("RUSTC_WRAPPER", "")];
+    let types = "fn more() {\n    missing();\n}\n";
+    let cases: [(&str, &str, &str, &str, &[&str]); 4] = [
+        ("types", "src/cli.rs", CLI, types, &["it test", "tool lib", "tool lib", "tool test"]),
+        ("library", "src/cli.rs", CLI, UNCLOSED, &["it test", "tool lib", "tool test"]),
+        ("program", "src/main.rs", MAIN, UNCLOSED, &["it test", "tool lib", "tool lib", "tool test"]),
+        // The library with the feature stood for the one that has the tests.
+        ("tests", "src/unit.rs", UNIT, UNCLOSED, &["it test", "program bin", "tool lib", "tool lib"]),
+    ];
+    for (builder, cases) in [(IndexBuilder::Cargo, &cases[..]), (IndexBuilder::Mitts, &cases[..2])].into_iter().filter(|run| is_installed(run.0)) {
+        for &(name, file, text, error, indexed) in cases {
+            let tool = Tool::new(&dir.0, name, builder, "ui", &driver);
+            write(&tool.ws, file, &format!("{text}{error}"));
+            assert_eq!(tool.run().0, tool.named(indexed), "{builder}: {name}");
+            tool.index(&format!("{name} mended"), (file, text), &["it test"], &[]);
+        }
     }
 }
 
@@ -168,7 +214,7 @@ fn test_an_example_behind_a_feature_sees_what_a_save_added_to_its_library() {
     let Some(driver) = find_driver_binary() else { return };
     let dir = new_test_dir("ridx_required_features_example");
     let _env = [EnvGuard::set("MITTS_CACHE_DIR", dir.0.join("mitts")), EnvGuard::set("RUSTC_WRAPPER", "")];
-    for builder in [IndexBuilder::Cargo, IndexBuilder::Mitts] {
+    for builder in [IndexBuilder::Cargo, IndexBuilder::Mitts].into_iter().filter(|builder| is_installed(*builder)) {
         let ws = dir.0.canonicalize().unwrap().join(builder.to_string());
         let manifest = "[package]\nname = \"base\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n[features]\ndemo = []\n";
         write(&ws, "Cargo.toml", &format!("{manifest}[[example]]\nname = \"show\"\nrequired-features = [\"demo\"]\n"));
@@ -179,8 +225,8 @@ fn test_an_example_behind_a_feature_sees_what_a_save_added_to_its_library() {
             let options = IndexOptions { builder: Some(builder), ..index_opts(&ws, &dir.0.join("cas"), &driver) };
             let index = WorkspaceIndex::open(&try_run_indexing(options).expect("index").variant_out_dir).unwrap();
             let found = index.find_references_at(ws.join("src/lib.rs").to_str().unwrap(), line, 8).expect("the function");
-            let uses: Vec<(&str, u32)> = found.references.iter().map(|used| (used.file, used.span.start_line())).collect();
-            assert_eq!(uses, [("examples/show.rs", 2)], "{builder}: the uses of `{used}`");
+            let uses: Vec<(String, u32)> = found.references.iter().map(|used| (used.file.replace('\\', "/"), used.span.start_line())).collect();
+            assert_eq!(uses, [("examples/show.rs".to_string(), 2)], "{builder}: the uses of `{used}`");
         }
     }
 }

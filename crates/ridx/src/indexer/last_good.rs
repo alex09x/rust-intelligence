@@ -49,12 +49,23 @@ pub(super) fn set_aside(dir: &Path, sidecars: &[PathBuf]) {
     }
 }
 
-/// The name of a crate, the kind of its target and the directory of its package.
-pub(super) type Unit = (String, String, String);
+/// What tells a unit of an index from the others.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub(super) struct Unit {
+    /// The name of the crate.
+    pub(super) name: String,
+    /// The kind of the target.
+    pub(super) kind: String,
+    /// The directory of the package.
+    pub(super) root: String,
+    /// The features of a library that the check compiles without them (see [`SkippedTargets::unit_of`]).
+    pub(super) features: Option<String>,
+}
 
 /// The unit a sidecar describes.
 pub(super) fn unit_of(j: &Value) -> Option<Unit> {
-    Some((j["name"].as_str()?.to_string(), j["target_kind"].as_str().unwrap_or_default().to_string(), j["source_root"].as_str().unwrap_or_default().to_string()))
+    let text = |field: &str| j[field].as_str().map(str::to_string);
+    Some(Unit { name: text("name")?, kind: text("target_kind").unwrap_or_default(), root: text("source_root").unwrap_or_default(), features: None })
 }
 
 pub(super) fn object_of(j: &Value) -> Option<PathBuf> {
@@ -82,14 +93,14 @@ pub(super) fn sidecars(deps: &Path, started: SystemTime) -> Vec<Sidecar> {
     out
 }
 
-fn kept_from_elsewhere(j: &Value) -> bool {
+pub(super) fn kept_from_elsewhere(j: &Value) -> bool {
     j.get("kept_from").is_some()
 }
 
 /// The object each unit rebuilt since the check started now has. A unit kept from another configuration was not rebuilt,
 /// even when this run seeded its sidecar again after the check started.
-pub(super) fn rebuilt(sidecars: &[Sidecar]) -> HashMap<Unit, PathBuf> {
-    sidecars.iter().filter(|s| s.2 && !kept_from_elsewhere(&s.1)).filter_map(|(_, j, _)| Some((unit_of(j)?, object_of(j)?))).collect()
+pub(super) fn rebuilt(sidecars: &[Sidecar], left_out: &SkippedTargets) -> HashMap<Unit, PathBuf> {
+    sidecars.iter().filter(|s| s.2 && !kept_from_elsewhere(&s.1)).filter_map(|(_, j, _)| Some((left_out.unit_of(j)?, object_of(j)?))).collect()
 }
 
 /// Settles `dir` after a check that started at `started`: superseded units go. When it failed (`!ok`), the units it did not
@@ -98,22 +109,22 @@ pub(super) fn rebuilt(sidecars: &[Sidecar]) -> HashMap<Unit, PathBuf> {
 pub(super) fn settle_after_check(dir: &Path, started: SystemTime, ok: bool, left_out: &SkippedTargets, stale: &Path, previous: Option<&Path>) {
     let deps = dir.join(".deps");
     let current = sidecars(&deps, started);
-    let rebuilt = rebuilt(&current);
+    let rebuilt = rebuilt(&current, left_out);
     let mut dropped_objects = Vec::new();
     // A sidecar of a rebuilt unit pointing elsewhere is superseded, with its shard: an older one, or one kept from
     // another configuration whatever its age. A kept one stayed beside the rebuilt unit, and the fast path, finding it
     // among the dependents of a shared crate, sent each edit of that crate to Cargo, which left it again.
     for (path, j, fresh) in &current {
-        let (Some(unit), Some(obj)) = (unit_of(j), object_of(j)) else { continue };
+        let (Some(unit), Some(obj)) = (left_out.unit_of(j), object_of(j)) else { continue };
         if (!fresh || kept_from_elsewhere(j)) && rebuilt.get(&unit).is_some_and(|now| *now != obj) {
             let _ = fs::remove_file(path);
             dropped_objects.push(obj);
         }
     }
-    let mut kept: HashSet<Unit> = current.iter().filter(|s| s.0.exists()).filter_map(|s| unit_of(&s.1)).collect();
+    let mut kept: HashSet<Unit> = current.iter().filter(|s| s.0.exists()).filter_map(|s| left_out.unit_of(&s.1)).collect();
     let missed = |unit: &Unit| !ok || left_out.have(unit);
     for (path, mut j, _) in sidecars(&stale.join(".deps"), started) {
-        let (Some(unit), Some(obj)) = (unit_of(&j), object_of(&j)) else { continue };
+        let (Some(unit), Some(obj)) = (left_out.unit_of(&j), object_of(&j)) else { continue };
         let back = deps.join(path.file_name().unwrap_or_default());
         if !missed(&unit) || rebuilt.contains_key(&unit) || !obj.is_file() || back.exists() {
             if rebuilt.get(&unit) != Some(&obj) {
@@ -131,11 +142,26 @@ pub(super) fn settle_after_check(dir: &Path, started: SystemTime, ok: bool, left
         }
     }
     if let Some(prev) = previous {
-        adopt_previous(dir, prev, |unit| missed(unit) && !kept.contains(unit));
+        adopt_previous(dir, prev, |j| left_out.unit_of(j).is_some_and(|unit| missed(&unit) && !kept.contains(&unit)));
     }
-    // A shard of this variant that no sidecar names any more goes (a dependency's object stays in the shared cache).
-    let named: HashSet<PathBuf> = sidecars(&deps, started).iter().filter_map(|s| object_of(&s.1)).collect();
-    for obj in dropped_objects {
+    delete_unnamed(dir, dropped_objects);
+}
+
+/// Deletes `sidecars` of the variant `dir`, with their shards.
+pub(super) fn delete(dir: &Path, sidecars: &[PathBuf]) {
+    let mut objects = Vec::new();
+    for sidecar in sidecars {
+        objects.extend(fs::read(sidecar).ok().and_then(|b| object_of(&serde_json::from_slice(&b).ok()?)));
+        let _ = fs::remove_file(sidecar);
+    }
+    delete_unnamed(dir, objects);
+}
+
+/// Deletes those of `objects` that are shards of the variant `dir` and that no sidecar names (a dependency's object stays in
+/// the shared cache).
+fn delete_unnamed(dir: &Path, objects: Vec<PathBuf>) {
+    let named: HashSet<PathBuf> = sidecars(&dir.join(".deps"), SystemTime::UNIX_EPOCH).iter().filter_map(|s| object_of(&s.1)).collect();
+    for obj in objects {
         if obj.parent() == Some(dir) && !named.contains(&obj) {
             let _ = fs::remove_file(obj);
         }
@@ -149,13 +175,13 @@ fn keep(j: &mut Value, from: &Path) {
 
 /// The units of `prev` that `dir` `wants`, with their sidecars: a shard of `prev` is copied into `dir`, a dependency's
 /// sidecar names its object in the shared cache as it is.
-fn adopt_previous(dir: &Path, prev: &Path, wants: impl Fn(&Unit) -> bool) {
+fn adopt_previous(dir: &Path, prev: &Path, wants: impl Fn(&Value) -> bool) {
     let deps = dir.join(".deps");
     let _ = fs::create_dir_all(&deps);
     for (path, mut j, _) in sidecars(&prev.join(".deps"), SystemTime::UNIX_EPOCH) {
-        let (Some(unit), Some(obj)) = (unit_of(&j), object_of(&j)) else { continue };
+        let Some(obj) = object_of(&j) else { continue };
         let to = deps.join(path.file_name().unwrap_or_default());
-        if !wants(&unit) || !obj.is_file() || to.exists() {
+        if !wants(&j) || !obj.is_file() || to.exists() {
             continue;
         }
         if obj.parent() == Some(prev) {

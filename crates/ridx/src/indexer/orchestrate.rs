@@ -296,7 +296,9 @@ pub fn try_run_indexing(opts: IndexOptions) -> Result<PublishedVariant, String> 
     let not_built_here = base_out_dir.join(super::direct::coverage::NOT_BUILT_HERE);
     let _ = fs::remove_file(&not_built_here);
     super::direct::libraries::cargo_ran(&base_out_dir);
-    let complete = ok || (package.is_none() && super::direct::coverage::every_target_indexed(&manifest_path, &deps_dir, &work_dir, selection, &stand_ins, &not_built_here));
+    let every_target_indexed =
+        || super::direct::coverage::every_target_indexed(&manifest_path, &deps_dir, &work_dir, selection, &stand_ins, &not_built_here, |record| left_out.have_library(record));
+    let complete = ok || (package.is_none() && every_target_indexed());
 
     publish_manifest(ManifestParams {
         variant_id: &variant_id,

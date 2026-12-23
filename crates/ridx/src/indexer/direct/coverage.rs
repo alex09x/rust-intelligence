@@ -14,7 +14,7 @@
 //! Linux-only dependency, opened on macOS) sent every save through Cargo, 20 to 40 s each, where the fast path takes
 //! about a second.
 
-use super::unit_plan::Key;
+use super::unit_plan::{names_in, Key};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -48,8 +48,17 @@ pub(crate) struct Selection<'a> {
 /// Whether each unit the check of `manifest_path`'s workspace compiles has a sidecar in `deps_dir`; the first ones
 /// without are named. `false` when the targets or the sidecars cannot be read. A target of a package that cannot build
 /// here (see [`blocked_packages`]; `stand_ins`, the crates that do not build on this platform) is not waited for, and the
-/// packages whose libraries and binaries cannot are recorded in `record` (see [`NOT_BUILT_HERE`]).
-pub(crate) fn every_target_indexed(manifest_path: &Path, deps_dir: &Path, work_dir: &Path, selection: Selection, stand_ins: &[String], record: &Path) -> bool {
+/// packages whose libraries and binaries cannot are recorded in `record` (see [`NOT_BUILT_HERE`]). `behind_features` tells
+/// the sidecar of a library that a target the check leaves out has with more features.
+pub(crate) fn every_target_indexed(
+    manifest_path: &Path,
+    deps_dir: &Path,
+    work_dir: &Path,
+    selection: Selection,
+    stand_ins: &[String],
+    record: &Path,
+    behind_features: impl Fn(&Value) -> bool,
+) -> bool {
     let output = Command::new("cargo").args(["metadata", "--format-version", "1", "--no-deps", "--manifest-path"]).arg(manifest_path).output();
     let Some(metadata) = output.ok().filter(|o| o.status.success()).and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()) else { return false };
     record_not_built_here(&metadata, stand_ins, record);
@@ -67,7 +76,12 @@ pub(crate) fn every_target_indexed(manifest_path: &Path, deps_dir: &Path, work_d
         Some(plan) => {
             let mut have: HashMap<&Key, usize> = HashMap::new();
             for (key, _, args, side) in &sidecars {
-                if side.get("kept_from").is_none() || plan.get(key).is_none_or(|p| names_all(args, &p.externs)) {
+                let planned = plan.get(key);
+                // One library more, it stood for the unit of its package's tests that was not compiled.
+                if behind_features(side) && planned.is_some_and(|p| !p.features.contains(&names_in(&side["enabled_features"]))) {
+                    continue;
+                }
+                if side.get("kept_from").is_none() || planned.is_none_or(|p| names_all(args, &p.externs)) {
                     *have.entry(key).or_default() += 1;
                 }
             }

@@ -74,6 +74,9 @@ fn copy(source: &Path, place: &Path, len: u64, moved: &MovedPath) -> io::Result<
         }
         if text.is_some() {
             fs::write(&beside, wanted)?;
+            // As a copy has them: a script can be run.
+            #[cfg(unix)]
+            fs::set_permissions(&beside, fs::metadata(source)?.permissions())?;
             return fs::rename(&beside, place);
         }
     }
@@ -174,6 +177,24 @@ mod tests {
         let mut names: Vec<String> = fs::read_dir(&new).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         names.sort();
         assert_eq!(names, ["dir", "made.rs", "sub", "table.bin"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_a_script_can_be_run_in_the_mirror() {
+        use std::os::unix::fs::PermissionsExt;
+        let dirs = Dirs::new("modes");
+        let (old, new) = (dirs.0.join("old"), dirs.0.join("new"));
+        // The text of the first has the directory, which moves.
+        for (script, text) in [("moved.sh", format!("cd {}\n", old.join("sub").display())), ("same.sh", "true\n".to_string())] {
+            fs::write(old.join(script), text).unwrap();
+            fs::set_permissions(old.join(script), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        dirs.mirror();
+        for script in ["moved.sh", "same.sh"] {
+            assert_eq!(fs::metadata(new.join(script)).unwrap().permissions().mode() & 0o777, 0o755, "{script}");
+        }
+        assert_eq!(fs::read_to_string(new.join("moved.sh")).unwrap(), format!("cd {}\n", new.join("sub").display()));
     }
 
     #[cfg(unix)]

@@ -68,6 +68,11 @@ impl Drop for CwdGuard {
     }
 }
 
+/// Whether tests can index with `builder` here.
+pub(crate) fn is_installed(builder: super::IndexBuilder) -> bool {
+    std::process::Command::new(builder.as_str()).arg("--version").output().is_ok()
+}
+
 pub(crate) struct TestDir(pub PathBuf);
 impl Drop for TestDir {
     fn drop(&mut self) {

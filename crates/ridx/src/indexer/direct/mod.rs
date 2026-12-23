@@ -23,6 +23,7 @@ pub(crate) mod unit_plan;
 pub(crate) mod units;
 pub(crate) mod untracked;
 pub(crate) mod views;
+pub(crate) mod waiting;
 
 use super::manifest::{publish_manifest, ManifestParams};
 use super::types::{IndexOptions, PublishedVariant};
@@ -87,6 +88,11 @@ pub fn try_direct_crate_indexing(
         eprintln!("[ridx-direct] fallback to Cargo: {why}");
         return None;
     }
+    let waiting = waiting::Waiting::read(variant_out_dir);
+    if let Some(file) = waiting.changed() {
+        eprintln!("[ridx-direct] fallback to Cargo: {} changed, and only targets that did not compile have it", file.display());
+        return None;
+    }
 
     // Each unit against the hashes it recorded itself: two units reading one file may have read two texts of it (a
     // unit left out behind a dependency with errors keeps the hashes of the text before).
@@ -94,9 +100,14 @@ pub fn try_direct_crate_indexing(
     let mut changed_units = HashSet::new();
     let mut all_checked_files = HashSet::new();
     let mut current: HashMap<String, Option<(u64, u64)>> = HashMap::new();
-    for (target_id, _, _, _, file_hashes, _) in &workspace_crates {
+    for (target_id, _, _, _, file_hashes, sidecar) in &workspace_crates {
+        let kept = !waiting.is_empty() && kept::is_kept(sidecar);
         for (file_str, &recorded_hash) in file_hashes {
             all_checked_files.insert(file_str.clone());
+            // Cargo could not compile the unit with this text.
+            if kept && waiting.saw(&work_dir.join(file_str)) {
+                continue;
+            }
             // An own source without a hash is a change: not read, whatever the path holds now (review of 49a03585).
             if recorded_hash == units::UNRECORDED {
                 modified_files.insert(file_str.clone());
@@ -222,22 +233,8 @@ pub fn try_direct_crate_indexing(
     // Execute direct indexing on changed targets, each once its dependencies are built, several at once.
     let compile = |target_id: &str| -> UnitOutcome {
         let Some((crate_name, args, env_vars, _, sidecar)) = crate_map.get(target_id) else { return UnitOutcome::Failed };
-        // Kept from the index of another configuration, behind a crate that did not build after a manifest or lock edit:
-        // its arguments are that configuration's, and Cargo builds it (review of PR #24).
-        if kept::is_kept(sidecar) {
-            // Unless its package cannot build here: Cargo would leave it out again, and it keeps that index.
-            if env_vars.get("CARGO_MANIFEST_DIR").is_some_and(|d| not_built_here.contains(&coverage::canonical(Path::new(d)))) {
-                eprintln!("[ridx-direct] '{crate_name}' cannot build on this platform: it keeps the index of another configuration");
-                return UnitOutcome::BuiltWithErrors;
-            }
-            // Or it needs features this configuration leaves off, and only a dependency changed: Cargo's check leaves
-            // it out too (every save in the crate it uses went to Cargo, 20 to 45 s).
-            if !initial_changed.contains(target_id) && kept::needs_features_off_here(target_id, &crate_map) {
-                eprintln!("[ridx-direct] '{crate_name}' needs features this configuration leaves off: it keeps the index of another configuration");
-                return UnitOutcome::BuiltWithErrors;
-            }
-            eprintln!("[ridx-direct] fallback to Cargo: '{crate_name}' was kept from the index of another configuration");
-            return UnitOutcome::Failed;
+        if let Some(outcome) = kept::outcome(target_id, &crate_map, &initial_changed, &not_built_here) {
+            return outcome;
         }
         // Starting from an empty cache of the direct path's own, the first edit after a Cargo index recompiled every unit
         // from nothing (prod-code, issue #7). A Cargo run after this one finds the cache updated.
@@ -275,11 +272,13 @@ pub fn try_direct_crate_indexing(
         }
         // Compared with its time after the compile, not with the clock: Linux stamps a file with a coarser clock.
         let written = || fs::metadata(sidecar).and_then(|m| m.modified()).ok();
+        let is_waited_for = waiting.are_for(env_vars.get("CARGO_MANIFEST_DIR"), sidecar);
         let (started, before) = (Instant::now(), written());
         let ran = messages::run(&mut cmd, &direct_dir.join(format!("{target_id}.stderr")), &printed);
         eprintln!("[ridx-direct] compiled {target_id} in {:.1} s", started.elapsed().as_secs_f64());
-        if let Some(why) = ran.not_found {
-            // Its index is written, without what that library gives.
+        let why = ran.not_found.or_else(|| (ran.ok && is_waited_for).then(|| "it compiles now, and a target behind features waits for it".into()));
+        if let Some(why) = why {
+            // Its index is written, in the first case without what that library gives.
             compiled.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             eprintln!("[ridx-direct] fallback to Cargo: '{crate_name}': {why}");
             return UnitOutcome::Failed;

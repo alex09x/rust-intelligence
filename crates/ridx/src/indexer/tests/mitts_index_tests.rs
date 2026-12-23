@@ -115,7 +115,7 @@ fn units(variant: &Path) -> (Vec<String>, BTreeSet<String>) {
 
 /// The driver, where Mitts is installed too.
 fn driver() -> Option<PathBuf> {
-    find_driver_binary().filter(|_| std::process::Command::new("mitts").arg("--version").output().is_ok())
+    find_driver_binary().filter(|_| is_installed(IndexBuilder::Mitts))
 }
 
 #[test]

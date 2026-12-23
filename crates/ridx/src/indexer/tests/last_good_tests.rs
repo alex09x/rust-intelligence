@@ -85,16 +85,53 @@ fn test_a_check_that_succeeded_drops_what_it_superseded() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// The bin, which has the name of the library, and a test, both behind a feature.
+fn left_out() -> SkippedTargets {
+    let features = || vec!["cli".to_string()];
+    let target = |name: &str, kind: &str| SkippedTarget {
+        root: "/ws/app".into(),
+        library: Some("app".into()),
+        kind: kind.into(),
+        name: name.into(),
+        required: features(),
+        off: features(),
+        ..SkippedTarget::default()
+    };
+    let mut left_out = SkippedTargets::default();
+    left_out.targets = vec![target("app", "bin"), target("tests", "test")];
+    left_out
+}
+
+/// The library as the bin has it went when the check compiled the one without the feature.
+#[test]
+fn test_the_library_with_the_feature_of_a_program_is_a_unit_of_its_own() {
+    let (root, started) = setup("library_behind");
+    let cur = root.join("cur");
+    let library = |at: &str, shard: &str| {
+        fs::write(cur.join(shard), b"with cli").unwrap();
+        let j = serde_json::json!({ "name": "app", "target_kind": "lib", "source_root": "/ws/app", "enabled_features": ["cli"], "object_path": cur.join(shard) });
+        fs::write(cur.join(at), j.to_string()).unwrap();
+    };
+    library(".stale/.deps/app-cli1.json", "app-cli1.ridx");
+    let settle = || settle_after_check(&cur, started, true, &left_out(), &cur.join(".stale"), None);
+    settle();
+    assert_eq!(names(&cur, ".ridx"), ["app-bin1.ridx", "app-cli1.ridx", "app-lib2.ridx"], "and not the library of before");
+    let kept: serde_json::Value = serde_json::from_slice(&fs::read(cur.join(".deps/app-cli1.json")).unwrap()).unwrap();
+    assert_eq!(kept["kept_from"], "cur", "its own check may fail");
+    // That check compiled it, under another name.
+    library(".deps/app-cli2.json", "app-cli2.ridx");
+    settle();
+    assert_eq!(names(&cur, ".ridx"), ["app-bin1.ridx", "app-cli2.ridx", "app-lib2.ridx"]);
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// The check leaves out the bin, which has the name of the library, and a test: they need features. Their own check comes
 /// next, and may fail.
 #[test]
 fn test_a_target_the_check_leaves_out_keeps_its_index() {
     let (root, started) = setup("left_out");
     let cur = root.join("cur");
-    let target = |name: &str, kind: &str| SkippedTarget { package: "app".into(), root: "/ws/app".into(), kind: kind.into(), name: name.into(), required: vec!["cli".into()] };
-    let mut left_out = SkippedTargets::default();
-    left_out.targets = vec![target("app", "bin"), target("tests", "test")];
-    settle_after_check(&cur, started, true, &left_out, &cur.join(".stale"), Some(&root.join("prev")));
+    settle_after_check(&cur, started, true, &left_out(), &cur.join(".stale"), Some(&root.join("prev")));
     assert_eq!(names(&cur, ".ridx"), ["app-bin1.ridx", "app-lib2.ridx", "tests-aa.ridx"]);
     assert_eq!(names(&cur.join(".deps"), ".json"), ["app-bin1.json", "app-lib2.json", "tests-aa.json"], "nothing else comes back");
     let from = |file: &str| serde_json::from_slice::<serde_json::Value>(&fs::read(cur.join(".deps").join(file)).unwrap()).unwrap()["kept_from"].clone();

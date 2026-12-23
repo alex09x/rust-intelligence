@@ -122,9 +122,14 @@ pub(super) fn hash_matches(now: (u64, u64), recorded: u64) -> bool {
     recorded != UNRECORDED && (now.0 == recorded || now.1 == recorded)
 }
 
+/// The sidecar at `sidecar` as it is now.
+pub(super) fn read_record(sidecar: &Path) -> Option<serde_json::Value> {
+    serde_json::from_slice(&fs::read(sidecar).ok()?).ok()
+}
+
 /// The hashes of the unit's own sources as the sidecar at `sidecar` records them now (see [`own_file_hashes`]).
 pub(super) fn recorded_own_hashes(sidecar: &Path, work_dir: &Path) -> Option<HashMap<String, u64>> {
-    let val: serde_json::Value = serde_json::from_slice(&fs::read(sidecar).ok()?).ok()?;
+    let val = read_record(sidecar)?;
     let hashes = val.get("file_hashes")?.as_object()?.iter().filter_map(|(k, v)| v.as_u64().map(|h| (k.clone(), h))).collect();
     Some(own_file_hashes(hashes, val.get("own_sources"), work_dir))
 }
