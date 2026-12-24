@@ -24,7 +24,7 @@
 use super::action_parse::{line_starts_of, mask_comments_and_strings, utf16_pos_to_byte};
 use super::action_raw_string::build_multi_edits_workspace_edit;
 use crate::live::NameTarget;
-use crate::lsp::intelligence::completion_edits::in_use_item;
+use crate::lsp::intelligence::completion_use::in_use_item;
 use crate::lsp::intelligence::use_place::UsePlace;
 use crate::lsp::intelligence::{auto_import, completion_import, use_tree};
 use crate::lsp::navigation::live_db_for;

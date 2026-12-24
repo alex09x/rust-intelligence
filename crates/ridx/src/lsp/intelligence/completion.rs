@@ -12,12 +12,15 @@
 
 use super::super::error::{LspError, LspResult};
 use super::super::protocol::{lsp_completion_kind, uri_to_path, PositionConverter};
-use super::completion_scope::NamesInScope;
+use super::completion_path::{after_dot, after_path, TypedAt};
+use super::completion_scope::{seen_as, NamesInScope};
 use super::completion_spelling::starts_with;
 use super::completion_symbols::{add_symbols, Typed};
-use crate::lsp::navigation::{byte_offset_at, byte_offset_from_conv_or_overlay, live_db_for};
+use super::completion_use::{name_in_use, InUse};
+use crate::live::NameAt;
+use crate::lsp::navigation::{byte_offset_at, live_db_for};
 use crate::overlay::OverlayManager;
-use ridx_format::{raw_names, WorkspaceIndex};
+use ridx_format::{raw_names, DefKind, WorkspaceIndex};
 use ridx_syntax::sema_fn::norm_ident;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -26,8 +29,8 @@ pub use super::completion_response::handle_completion;
 
 /// Whether an item of `kind` is marked with its declaration (for its call's arguments and its doc comment): any
 /// item, not a local binding.
-fn is_documented_kind(kind: ridx_format::DefKind) -> bool {
-    !matches!(kind, ridx_format::DefKind::Local | ridx_format::DefKind::TyParam | ridx_format::DefKind::LifetimeParam | ridx_format::DefKind::ConstParam)
+fn is_documented_kind(kind: DefKind) -> bool {
+    !matches!(kind, DefKind::Local | DefKind::TyParam | DefKind::LifetimeParam | DefKind::ConstParam)
 }
 
 /// The document before line `line` (0-based), for the statement a name is typed in. Whole, not a window of it: a
@@ -108,65 +111,37 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
     let prefix = norm_ident(typed).to_string();
 
     let trimmed_before = before_word.trim_end();
+    let on_disk = if overlay_opt.is_none() { super::scope_cache::get_or_parse_file_scopes(&file, None) } else { None };
+    let text = overlay_opt.map(|o| o.text.as_str()).or(on_disk.as_ref().map(|s| &*s.text));
+    let cursor_byte = text.and_then(|text| byte_offset_at(text, line_1based, col_1based)).unwrap_or(0) as usize;
+    // A `use` and the statement with a type can start lines above.
+    let before_name = format!("{}{before_word}", text_before_line(overlay_opt, &file, line_0based as usize));
+    let code = crate::lsp::editing::action_parse::mask_comments_and_strings(&before_name);
+    let in_use = name_in_use(&code, code.len());
+    let nothing = || json!({ "isIncomplete": false, "items": [] }).into();
     let is_dot = trimmed_before.ends_with('.') && !trimmed_before.ends_with("..");
-    let is_colon = trimmed_before.ends_with("::");
-
-    // Unified scoped completion after '.' (receiver methods) or '::' (associated items)
-    if is_dot || is_colon {
-        if let Some(ws) = workspace {
-            // Fast path: try O(1) owner-index and autoderef lookup (<100 µs)
-            let is_dirty = overlay_opt.map(|o| o.is_dirty()).unwrap_or(false);
-            let named = if is_colon { super::owner_completion::named_before_colons(ws, overlay_mgr, conv, &file, line_1based, trimmed_before) } else { Default::default() };
-            let owner_ctx = super::owner_completion::OwnerCompletionContext {
-                file: &file,
-                line_1based,
-                line_slice: &line_slice,
-                prefix: &prefix,
-                is_dot,
-                is_colon,
-                trimmed_before,
-                overlay_text: overlay_opt.map(|o| o.text.as_str()),
-                is_dirty,
-                named,
-            };
-            // After `.` the receiver's inferred type decides the list; the owner index answers when it cannot be inferred.
-            let cursor_byte = if is_dot { byte_offset_from_conv_or_overlay(&file, line_1based, col_1based, overlay_mgr, conv) } else { None };
-            if let Some(items) = cursor_byte.and_then(|off| super::live_completion::live_dot_items(ws, &owner_ctx, off, overlay_mgr)) {
-                return Ok(CompletionList { response: json!({ "isIncomplete": false, "items": items }), is_by_type: true });
-            }
-            if let Some((root_items, is_capped)) = super::owner_completion::crate_root_items(ws, &owner_ctx) {
-                return Ok(json!({
-                    "isIncomplete": is_capped,
-                    "items": root_items
-                })
-                .into());
-            }
-            if let Some(owner_items) = super::owner_completion::try_owner_completion(ws, &owner_ctx) {
-                return Ok(json!({
-                    "isIncomplete": false,
-                    "items": owner_items
-                })
-                .into());
-            }
-
-            // Fallback path: streaming symbol traversal with early-stopping and early-exit
-            let (fallback_items, is_capped) = super::fallback_completion::try_fallback_completion(ws, &owner_ctx, overlay_opt);
-            return Ok(json!({
-                "isIncomplete": is_capped,
-                "items": fallback_items
-            })
-            .into());
-        }
-        return Ok(json!({
-            "isIncomplete": false,
-            "items": []
-        })
-        .into());
+    if is_dot || trimmed_before.ends_with("::") || matches!(in_use, Some(InUse::After { .. })) {
+        let Some(ws) = workspace else { return Ok(nothing()) };
+        let typed = TypedAt {
+            file: &file,
+            overlay: overlay_opt,
+            text,
+            cursor_byte,
+            line: line_1based,
+            col: col_1based,
+            line_slice: &line_slice,
+            before: &before_name,
+            code: &code,
+            prefix: &prefix,
+        };
+        return Ok(if is_dot { after_dot(ws, &typed, trimmed_before, overlay_mgr, conv) } else { after_path(ws, &typed, trimmed_before, in_use.as_ref(), overlay_mgr, conv) });
+    }
+    if in_use == Some(InUse::Alias) {
+        return Ok(nothing());
     }
 
     // Where a type is typed, the language's own types come first; where only a type can follow, no value is offered.
-    let before_name = format!("{}{before_word}", text_before_line(overlay_opt, &file, line_0based as usize));
-    let type_ctx = super::completion_builtin::type_context(&crate::lsp::editing::action_parse::mask_comments_and_strings(&before_name));
+    let type_ctx = super::completion_builtin::type_context(&code);
     let type_position = type_ctx == super::completion_builtin::TypeContext::Certain;
     if type_ctx != super::completion_builtin::TypeContext::No {
         for item in super::completion_builtin::builtin_type_items(&prefix) {
@@ -176,14 +151,14 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
     }
 
     // The module level the name is typed at, as the engine resolves its names.
-    let on_disk = if overlay_opt.is_none() { super::scope_cache::get_or_parse_file_scopes(&file, None) } else { None };
-    let text = overlay_opt.map(|o| o.text.as_str()).or(on_disk.as_ref().map(|s| &*s.text));
-    let cursor_byte = text.and_then(|text| byte_offset_at(text, line_1based, col_1based)).unwrap_or(0) as usize;
     let level = workspace.and_then(|ws| live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).module_level(ws, &file, cursor_byte as u32, Some(overlay_mgr)));
-    let scope = workspace.and_then(|ws| NamesInScope::at(ws, &file, cursor_byte, overlay_mgr, &prefix));
+    let place = if in_use.is_some() { NameAt::StartOfUse } else { NameAt::Code };
+    let scope = workspace.and_then(|ws| NamesInScope::at(ws, &file, (cursor_byte, place), overlay_mgr, &prefix));
+    // What a path in a `use` can go on from, and a macro.
+    let starts_a_use = |kind| matches!(kind, DefKind::Mod | DefKind::Enum | DefKind::Macro);
 
     // 1. Overlay symbols: ONLY in-scope symbols, excluding nested items from other scopes
-    if let Some(overlay) = overlay_opt {
+    if let Some(overlay) = overlay_opt.filter(|_| in_use.is_none() || scope.is_none()) {
         // Find enclosing scopes containing cursor
         let active_scope_ids: HashSet<usize> = {
             let mut set = HashSet::new();
@@ -216,13 +191,19 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
             if !starts_with(&s.name, &prefix) {
                 continue;
             }
-            if type_position && super::completion_builtin::is_value_kind(s.kind) {
+            if (type_position && super::completion_builtin::is_value_kind(s.kind)) || (in_use.is_some() && !starts_a_use(s.kind)) {
+                continue;
+            }
+            // The scope has the macros that can be seen at the place.
+            let is_macro = s.kind == DefKind::Macro;
+            if is_macro && scope.is_some() {
                 continue;
             }
 
-            let is_in_scope = !hidden_in_module(s.decl_start_byte) && (s.scope_id == 0 || (active_scope_ids.contains(&s.scope_id) && s.decl_start_byte <= cursor_byte));
+            let is_above = s.decl_start_byte <= cursor_byte;
+            let is_in_scope = !hidden_in_module(s.decl_start_byte) && ((s.scope_id == 0 && !is_macro) || (active_scope_ids.contains(&s.scope_id) && is_above));
 
-            if is_in_scope && seen_names.insert(norm_ident(&s.name).to_string()) {
+            if is_in_scope && seen_names.insert(seen_as(norm_ident(&s.name), s.kind)) {
                 let mut item = json!({
                     "label": s.name,
                     "kind": lsp_completion_kind(s.kind),
@@ -244,7 +225,7 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
             items.extend(scope.items(type_position, overlay_mgr, &mut seen_names));
         }
         let typed = Typed { file: &file, text: text.unwrap_or(""), is_open: overlay_opt.is_some(), cursor_byte, prefix: &prefix, is_type: type_position };
-        is_capped = add_symbols(ws, &typed, level, scope.as_ref(), &mut seen_names, &mut items);
+        is_capped = in_use.is_none() && add_symbols(ws, &typed, level, scope.as_ref(), &mut seen_names, &mut items);
     }
 
     // The keywords the place of the name allows (`return`, `let`, `fn`, `dyn`, …), as rust-analyzer offers them. Not

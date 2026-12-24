@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 
 use super::attr::{eval_inner_attrs, eval_outer_attrs};
-use super::db::{FileId, GlobalDefId, ItemDb, ItemKind, ModuleId, SourceDb};
+use super::db::{FileId, GlobalDefId, ItemDb, ModuleId, SourceDb};
 use super::db_impls::LocalImplId;
 use super::def_collect::{assign_overlay_item_ids, CollectedCrate, Collector, LocalItemData, MacroScopeVec};
 use super::impl_collect::LocalImplArena;
@@ -42,7 +42,6 @@ impl CollectedCrate {
         dirty_files: &[FileId],
         get_tree: &mut impl FnMut(FileId) -> Option<&'t SyntaxTree<'t>>,
     ) -> SplicedCrate {
-        let mod_count = mod_tree.modules.len();
         let mut items = Vec::with_capacity(self.items.len() + 16);
         for it in &self.items {
             if dirty_files.contains(&it.file) {
@@ -80,21 +79,6 @@ impl CollectedCrate {
             }
         }
 
-        let clean_items_len = self.items.len();
-        let mut textual_macros = vec![Vec::new(); mod_count];
-        let mut pending_dirty_textual: Vec<(usize, ModuleId, &str)> = Vec::new();
-        for (midx, tlist) in self.textual_macros.iter().enumerate() {
-            for &(lid, gdef) in tlist {
-                let src_it = &self.items[lid.0 as usize];
-                if !dirty_files.contains(&src_it.file) {
-                    textual_macros[midx].push((lid, gdef));
-                } else if src_it.module.is_some() {
-                    let mname = &self.strings[src_it.name_start as usize..src_it.name_end as usize];
-                    pending_dirty_textual.push((midx, src_it.module, mname));
-                }
-            }
-        }
-
         let local_impls = copy_clean_local_impls(&self.local_impls, &self.items, dirty_files);
         let macro_bodies: Vec<(LocalItemId, u32, u32)> = self.macro_bodies.iter().copied().filter(|&(lid, _, _)| !dirty_files.contains(&self.items[lid.0 as usize].file)).collect();
 
@@ -118,7 +102,8 @@ impl CollectedCrate {
                 items,
                 strings: self.strings.clone(),
                 uses,
-                textual_macros,
+                declared: self.declared_outside_of(dirty_files, mod_tree),
+                textual_macros: Vec::new(),
                 macro_bodies,
                 local_impls,
                 scan_all_impls: self.scan_all_impls,
@@ -156,15 +141,7 @@ impl CollectedCrate {
         }
 
         assign_overlay_item_ids(&mut coll.out);
-        for (midx, src_mod, mname) in pending_dirty_textual {
-            if let Some(found) = coll.out.items[clean_items_len..]
-                .iter()
-                .rev()
-                .find(|it| it.module == src_mod && it.kind == ItemKind::Macro && &coll.out.strings[it.name_start as usize..it.name_end as usize] == mname)
-            {
-                coll.out.textual_macros[midx].push((found.id, found.index_def));
-            }
-        }
+        coll.out.find_macros_in_order(mod_tree);
         let seq = coll.out.next_overlay_seq;
         SplicedCrate { collected: coll.out, clean_use_map, next_overlay_seq: seq }
     }

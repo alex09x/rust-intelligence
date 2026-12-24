@@ -33,8 +33,12 @@ pub fn lsp_symbol_kind(kind: DefKind) -> u32 {
     }
 }
 
+/// The kind that a macro has in a completion list until its edit is made (`completion_macro`): the protocol has none for it.
+pub(crate) const MACRO_KIND: u32 = 100;
+
 pub fn lsp_completion_kind(kind: DefKind) -> u32 {
     match kind {
+        DefKind::Macro => MACRO_KIND,
         DefKind::Fn => 3,      // Function
         DefKind::AssocFn => 2, // Method
         DefKind::Struct | DefKind::StructCtor => 22,

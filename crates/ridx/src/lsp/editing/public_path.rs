@@ -44,13 +44,10 @@ fn declarations<'a>(masked: &'a str, m: &'a str) -> impl Iterator<Item = (usize,
     })
 }
 
-/// The body of the module `m` declared inline at the level of `text` (`pub mod m { … }`), between its braces.
+/// The body of the module `m` declared inline at the level of `text` (`mod m { … }`), between its braces.
 fn inline_module_body(text: &str, m: &str) -> Option<String> {
     let masked = mask_comments_and_strings(text);
-    let (_, name_end) = declarations(&masked, m).find(|&(p, name_end)| {
-        let is_pub = masked[..p].strip_suffix("pub ").is_some_and(|before| !before.ends_with(|c: char| c.is_alphanumeric() || c == '_'));
-        is_pub && at_module_level(&masked, p) && masked[name_end..].trim_start().starts_with('{')
-    })?;
+    let (_, name_end) = declarations(&masked, m).find(|&(p, name_end)| at_module_level(&masked, p) && masked[name_end..].trim_start().starts_with('{'))?;
     let open = name_end + masked[name_end..].find('{')?;
     let mut depth = 0usize;
     for (i, c) in masked[open..].char_indices() {

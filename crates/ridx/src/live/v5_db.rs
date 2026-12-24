@@ -112,26 +112,45 @@ impl<'a> RidxV5ItemDb<'a> {
         Self { ws, src: SourceStore::BorrowedMut(src), state: LiveStateRef::BorrowedMut(state), reading: None, within: None, hops: 0 }
     }
 
-    fn register_synth_macro(&mut self, r_idx: usize, name: &str) {
-        if name.is_empty() || self.shards[r_idx].synth_macro_by_name.contains_key(name) {
+    /// The function that makes the procedural macro `def`, which the index has no definition of.
+    pub(super) fn function_making(&self, def: GlobalDefId) -> Option<GlobalDefId> {
+        let is_synth = def.is_some() && def.index & (IMPL_SYNTH_BIT | PROC_MACRO_SYNTH_BIT | TY_DEF_SYNTH_BIT) == PROC_MACRO_SYNTH_BIT;
+        let functions = &self.shards.get(def.krate.0 as usize).filter(|_| is_synth)?.synth_macro_fns;
+        let function = (*functions.get((def.index & !PROC_MACRO_SYNTH_BIT) as usize)?)?;
+        Some(GlobalDefId::new(def.krate, function))
+    }
+
+    /// Adds the macro `name` to the crate of `r_idx`, made by the function `made_by` or, for want of it, one of its name.
+    fn register_synth_macro(&mut self, r_idx: usize, name: &str, made_by: Option<u32>) {
+        if let Some(&known) = self.shards[r_idx].synth_macro_by_name.get(name) {
+            // A `use` of another crate can name it before its own crate is read.
+            let function = &mut self.state.as_mut().shards[r_idx].synth_macro_fns[(known & !PROC_MACRO_SYNTH_BIT) as usize];
+            *function = function.or(made_by);
+            return;
+        }
+        if name.is_empty() {
             return;
         }
         let reader = &self.ws.readers()[r_idx];
         let at_root = reader.from_root(name);
-        if lookup_def_idx_by_exact_path(reader, &self.shards[r_idx], &at_root).is_some_and(|didx| DefKind::from(reader.definitions()[didx as usize].kind) == DefKind::Macro) {
+        let kind_of = |didx: u32| DefKind::from(reader.definitions()[didx as usize].kind);
+        let known = lookup_def_idx_by_exact_path(reader, &self.shards[r_idx], &at_root);
+        if known.is_some_and(|didx| kind_of(didx) == DefKind::Macro) {
             return;
         }
+        let made_by = made_by.or(known.filter(|&didx| kind_of(didx) == DefKind::Fn));
         let shard = &mut self.state.as_mut().shards[r_idx];
         let sym_idx = shard.synth_macros.len() as u32;
         let didx = PROC_MACRO_SYNTH_BIT | sym_idx;
         shard.synth_macros.push(name.to_string());
+        shard.synth_macro_fns.push(made_by);
         shard.synth_macro_by_name.insert(name.to_string(), didx);
         let root_key = shard.root_mod_def_idx.unwrap_or(CRATE_ROOT_DEF_IDX);
         shard.mod_children.entry(root_key).or_default().push(didx);
     }
 
     pub(crate) fn index_proc_macro_exports_for(&mut self, active: &[usize]) {
-        let mut pending: Vec<(usize, String)> = Vec::new();
+        let mut pending: Vec<(usize, String, Option<u32>)> = Vec::new();
         for &r_idx in active {
             let meta = &self.metas[r_idx];
             let may_define_proc_macros =
@@ -151,12 +170,11 @@ impl<'a> RidxV5ItemDb<'a> {
                         if !attrs.enabled {
                             continue;
                         }
-                        let pm = attrs
-                            .proc_macro_derive_name
-                            .or_else(|| attrs.is_proc_macro_fn.then(|| st.child(nid, K::Name).map(|nn| st.text(nn).trim_start_matches("r#"))).flatten());
-                        if let Some(mname) = pm {
-                            pending.push((r_idx, mname.to_string()));
-                        }
+                        let Some(name) = st.child(nid, K::Name) else { continue };
+                        let made = attrs.proc_macro_derive_name.or_else(|| attrs.is_proc_macro_fn.then(|| st.text(name).trim_start_matches("r#")));
+                        let (start, end) = (st.range(name).start as u32, st.range(name).end as u32);
+                        let function = self.shards[r_idx].span_to_def_idx.get(&(fid, start, end)).copied();
+                        pending.extend(made.map(|made| (r_idx, made.to_string(), function)));
                     }
                 }
             }
@@ -185,14 +203,14 @@ impl<'a> RidxV5ItemDb<'a> {
                     if let Some(tr_idx) = tr_opt {
                         let leaf = td.path.rsplit("::").next().unwrap_or(td.path).trim_start_matches("r#");
                         if !leaf.is_empty() {
-                            pending.push((tr_idx, leaf.to_string()));
+                            pending.push((tr_idx, leaf.to_string(), None));
                         }
                     }
                 }
             }
         }
-        for (tr_idx, name) in pending {
-            self.register_synth_macro(tr_idx, &name);
+        for (tr_idx, name, function) in pending {
+            self.register_synth_macro(tr_idx, &name, function);
         }
     }
 

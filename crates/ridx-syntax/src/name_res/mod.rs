@@ -57,6 +57,7 @@ mod impl_collect_cst;
 mod impl_resolve;
 pub mod include_eval;
 mod macro_tt_walk;
+mod macros_in_order;
 pub mod mbe_expand;
 pub mod mbe_parse;
 pub mod mem_db;

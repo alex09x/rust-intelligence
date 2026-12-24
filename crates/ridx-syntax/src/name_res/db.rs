@@ -119,6 +119,8 @@ pub struct IndexedDef<'a> {
     pub kind: ItemKind,
     pub vis: VisKind,
     pub has_value_ctor: bool,
+    /// A `macro_rules!` that is not exported: seen by its place in the text, and by no path.
+    pub is_by_place: bool,
 }
 
 /// Indexed `use` / re-export row surfaced by [`ItemDb`] (matching `v5` `UseEntry`).

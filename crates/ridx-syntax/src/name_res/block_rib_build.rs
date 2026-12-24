@@ -173,8 +173,9 @@ impl CrateSnapshot {
     ) -> Vec<Vec<(String, PerNs)>> {
         let (mod_tree, mut ribs) = (mod_tree.unwrap_or(&self.mod_tree), RibStack::new());
         let module = mod_tree.module_around(db, st, file, at).unwrap_or(ModuleId::ROOT);
-        let around = st.ancestors(st.covering(at as usize)).take_while(|&node| st.kind(node) != K::Module);
-        for block in around.filter(|&node| st.kind(node) == K::BlockExpr) {
+        let inner = st.covering(at as usize);
+        let around = std::iter::once(inner).chain(st.ancestors(inner)).take_while(|&node| st.kind(node) != K::Module);
+        for block in around.filter(|&node| st.kind(node) == K::BlockExpr && st.range(node).start < at as usize) {
             ribs.push_block_rib(map, db, mod_tree, &mut self.ext_cache.borrow_mut(), file, module, st, block);
         }
         let names = |rib: &BlockItemRib| rib.entries.iter().map(|(name, &found)| (name.as_str().to_string(), found)).collect();

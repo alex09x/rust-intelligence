@@ -56,7 +56,7 @@ impl WorkspaceIndex {
                     Some(lower) => reader.search_names_ascii(lower.as_bytes()),
                     None => reader.search_symbols(q),
                 };
-                let source_root = self.source_roots.get(i).and_then(|r| r.as_deref()).or(self.workspace_root.as_deref());
+                let source_root = self.folder_of(i);
                 let unit_key = self.unit_keys.get(i).and_then(|u| u.as_deref());
 
                 for def in defs {
@@ -103,7 +103,7 @@ impl WorkspaceIndex {
                     Some(lower) => reader.search_symbols_ascii(lower.as_bytes()),
                     None => reader.search_symbols(q),
                 };
-                let source_root = self.source_roots.get(i).and_then(|r| r.as_deref()).or(self.workspace_root.as_deref());
+                let source_root = self.folder_of(i);
                 let unit_key = self.unit_keys.get(i).and_then(|u| u.as_deref());
 
                 for def in defs {

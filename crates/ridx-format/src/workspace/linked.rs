@@ -60,7 +60,7 @@ impl WorkspaceIndex {
             for (name, unit) in names {
                 let reader = self.readers_for_unit_fast(unit).first().copied();
                 let krate = crates.get(unit).copied().or_else(|| Some(self.readers[reader?].crate_name())).unwrap_or(name);
-                let root = reader.and_then(|idx| self.source_roots.get(idx)?.as_deref().or(self.workspace_root.as_deref()));
+                let root = reader.and_then(|idx| self.folder_of(idx));
                 linked.names.insert(name);
                 linked.by_unit.entry(unit).or_insert(name);
                 let of_crate = linked.by_crate.entry(krate).or_default();

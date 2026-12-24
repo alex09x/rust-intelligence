@@ -55,6 +55,7 @@ pub(super) fn file_mod_fingerprint(st: &SyntaxTree<'_>, db: &dyn ItemDb, krate: 
     fnv_byte(&mut h, inner.no_std as u8);
     fnv_byte(&mut h, inner.no_core as u8);
     fnv_byte(&mut h, inner.no_implicit_prelude as u8);
+    fnv_byte(&mut h, inner.macro_use as u8);
     if inner.enabled {
         hash_container_mod_items(st, st.root(), db, krate, &mut h);
     }
@@ -98,6 +99,7 @@ fn hash_container_mod_items(st: &SyntaxTree<'_>, container: NodeId, db: &dyn Ite
                     eval_inner_attrs(st, il, db, krate, &mut il_in);
                     fnv_byte(h, il_in.enabled as u8);
                     fnv_byte(h, il_in.no_implicit_prelude as u8);
+                    fnv_byte(h, il_in.macro_use as u8);
                     if il_in.enabled {
                         hash_container_mod_items(st, il, db, krate, h);
                     }

@@ -312,6 +312,8 @@ pub fn try_owner_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_
                 continue;
             }
             for def in ws.find_definitions_by_owner_for_file(ctx.file, target_owner) {
+                // An import is offered as what it brings in.
+                let def = if def.kind == DefKind::Use { ws.item_of_use(&def).unwrap_or(def) } else { def };
                 // Type parameters, impls and unnamed imports (`{use#1}`) are nothing a path can name.
                 if matches!(def.kind, DefKind::TyParam | DefKind::Impl) || !def.name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
                     continue;
@@ -319,7 +321,7 @@ pub fn try_owner_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_
                 if !super::syntax_pos::is_def_allowed_in_position(def.kind, syntax_pos) {
                     continue;
                 }
-                if !starts_with(def.name, ctx.prefix) {
+                if !starts_with(def.name, ctx.prefix) || ws.is_macro_without_path(&def) {
                     continue;
                 }
 

@@ -107,7 +107,7 @@ impl WorkspaceIndex {
             span,
             signature: if def.sig_offset() != 0 { Some(index.get_str(def.sig_offset())) } else { None },
             is_macro_expansion: def.is_macro_expansion(),
-            source_root: self.source_roots.get(reader).and_then(|r| r.as_deref()).or(self.workspace_root.as_deref()),
+            source_root: self.folder_of(reader),
             unit_key: self.unit_keys.get(reader).and_then(|u| u.as_deref()),
         })
     }

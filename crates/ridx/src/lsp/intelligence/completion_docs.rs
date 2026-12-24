@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 pub(crate) fn resolve_documentation(item: &mut Value) -> bool {
     let Some((file, line)) = super::completion_edits::item_decl(item) else { return false };
     let name = item["filterText"].as_str().or_else(|| item["label"].as_str()).unwrap_or_default();
-    let name = name.rsplit('.').next().unwrap_or(name).to_string();
+    let name = name.rsplit('.').next().unwrap_or(name).trim_end_matches('!').to_string();
     let doc = std::fs::read_to_string(&file).ok().and_then(|text| {
         let line = super::fn_params::decl_line_near(&text, line, &name).unwrap_or(line);
         doc_comment_above(&text, line)

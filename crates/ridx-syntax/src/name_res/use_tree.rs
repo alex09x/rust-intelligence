@@ -66,6 +66,8 @@ pub struct FlatExternCrate {
     pub is_self: bool,
     pub is_underscore: bool,
     pub macro_use: bool,
+    /// The names in `#[macro_use(one, two)]`, as a range of the arena's segments.
+    pub(super) taken: Option<(u32, u32)>,
     pub orig_start: u32,
     pub orig_end: u32,
     pub bind_start: u32,
@@ -119,6 +121,11 @@ impl UseArena {
         &self.segs[s..s + u.seg_len as usize]
     }
 
+    /// The macros that `#[macro_use(one, two)]` names. `None` for all of the crate.
+    pub(super) fn macros_taken(&self, ec: &FlatExternCrate) -> Option<impl Iterator<Item = &str>> {
+        ec.taken.map(|(start, end)| self.segs[start as usize..end as usize].iter().map(|&name| self.str_span(name)))
+    }
+
     #[inline]
     pub fn extern_orig(&self, ec: &FlatExternCrate) -> &str {
         &self.strings[ec.orig_start as usize..ec.orig_end as usize]
@@ -166,6 +173,14 @@ impl UseArena {
         };
         let (orig_start, orig_end) = self.push_str(orig_str);
         let (bind_start, bind_end) = self.push_str(bind_str);
-        self.extern_crates.push(FlatExternCrate { module, is_self, is_underscore, macro_use: attrs.macro_use, orig_start, orig_end, bind_start, bind_end, vis, vis_mod });
+        let taken = attrs.macro_use_filter.map(|names| {
+            let start = self.segs.len() as u32;
+            for name in names {
+                let name = self.push_str(name);
+                self.segs.push(name);
+            }
+            (start, self.segs.len() as u32)
+        });
+        self.extern_crates.push(FlatExternCrate { module, is_self, is_underscore, macro_use: attrs.macro_use, taken, orig_start, orig_end, bind_start, bind_end, vis, vis_mod });
     }
 }

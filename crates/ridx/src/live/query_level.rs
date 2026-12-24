@@ -65,16 +65,17 @@ pub(super) fn query_module_level(ws: &WorkspaceIndex, engine: &LiveEngine, r_idx
     let parsed = engine.parsed.as_ref()?;
     let (snap, mod_tree, dm) = engine.active_def_map(r_idx)?;
     let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
-    let scope = dm.scope(mod_tree.unwrap_or(&snap.mod_tree).compiled_module_around(&db, parsed.tree(), fid, at)?);
+    // Code that is not compiled is in no module, but has the prelude.
+    let scope = mod_tree.unwrap_or(&snap.mod_tree).compiled_module_around(&db, parsed.tree(), fid, at).map(|module| dm.scope(module));
     let mut level = ModuleLevel::default();
-    for (name, found) in &scope.entries {
+    for (name, found) in scope.into_iter().flat_map(|scope| &scope.entries) {
         for (names, binding) in level.named.iter_mut().zip([found.types, found.values, found.macros]) {
             if binding.is_some_and(|b| b.origin == BindingOrigin::Explicit) {
                 names.insert(name.as_str().to_string());
             }
         }
     }
-    let hidden = dm.extern_prelude.iter().filter(|(name, (_, root))| scope.get(name.as_str()).types.is_some_and(|b| b.def != *root));
+    let hidden = dm.extern_prelude.iter().filter(|(name, (_, root))| scope.is_some_and(|scope| scope.get(name.as_str()).types.is_some_and(|b| b.def != *root)));
     level.hidden_crates = hidden.map(|(name, _)| name.as_str().to_string()).collect();
     let in_prelude = dm.prelude.values().flat_map(|found| [found.types, found.values, found.macros]).flatten();
     level.prelude = in_prelude.filter_map(|b| declared_at(ws, b.def)).map(str::to_string).collect();

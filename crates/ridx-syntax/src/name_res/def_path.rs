@@ -150,7 +150,7 @@ fn binding_to_container(type_b: Option<ResolvedBinding>) -> Option<Container> {
 #[allow(clippy::too_many_arguments)]
 fn lookup_in_container(map: &CrateDefMap, db: &dyn ItemDb, mod_tree: &ModuleTree, ext_cache: &mut ExtScopeCache, container: Container, seg: &str, from_mod: ModuleId) -> PerNs {
     match container {
-        Container::LocalMod(m) => map.scopes[m.0 as usize].get(seg).filter_visible(mod_tree, from_mod),
+        Container::LocalMod(m) => map.scopes[m.0 as usize].get(seg).by_path().filter_visible(mod_tree, from_mod),
         Container::ExtMod(mdef) => ext_cache.module_scope(db, mdef).get(seg),
         Container::ExtEnum(edef) => ext_cache.enum_scope(db, edef).get(seg),
         Container::LocalEnum(elid) => {
@@ -216,7 +216,7 @@ pub(super) fn apply_glob_use(map: &mut CrateDefMap, db: &dyn ItemDb, mod_tree: &
                 (&right[0], &mut left[dst_idx])
             };
             for (k, &pns) in &src_sc.entries {
-                let vis_pns = pns.filter_visible(mod_tree, u.module);
+                let vis_pns = pns.by_path().filter_visible(mod_tree, u.module);
                 if !vis_pns.is_empty() {
                     changed |= merge_entry(&mut dst_sc.entries, k, vis_pns);
                 }
@@ -304,7 +304,7 @@ pub(super) fn apply_glob_to_entries(
     match container {
         Container::LocalMod(src_m) => {
             for (k, &pns) in &map.scopes[src_m.0 as usize].entries {
-                let vis_pns = pns.filter_visible(mod_tree, from_mod);
+                let vis_pns = pns.by_path().filter_visible(mod_tree, from_mod);
                 if !vis_pns.is_empty() {
                     put(dst, k, vis_pns);
                 }

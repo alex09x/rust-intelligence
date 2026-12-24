@@ -206,7 +206,10 @@ fn imports_come_from_the_crates_a_file_links() {
     let mut typed_in = |file: &str, text: &str, name: &str| {
         let text = format!("{text}fn typed() {{ let _ = {name}");
         let uri = server.open_with(&ws.join(file), &text);
-        offered(&server.completion(&uri, text.lines().count() as u32 - 1, text.lines().last().unwrap().len() as u32))
+        let mut items = offered(&server.completion(&uri, text.lines().count() as u32 - 1, text.lines().last().unwrap().len() as u32));
+        // Not the crates themselves.
+        items.retain(|(label, _)| label.starts_with(char::is_uppercase));
+        items
     };
     let hash_map = ("HashMap".to_string(), Some("use std::collections::HashMap;".to_string()));
     assert!(typed_in("user/src/lib.rs", crates[1].2, "HashMa").contains(&hash_map));

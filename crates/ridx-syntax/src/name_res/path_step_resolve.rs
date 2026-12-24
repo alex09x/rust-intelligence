@@ -44,7 +44,7 @@ impl<'a, 's> FileResolver<'a, 's> {
             let is_last = idx + 1 == rest.len();
             if is_last && ctx == PathCtx::UseTree {
                 let opt_pns = match cur {
-                    StepState::LocalMod(m) => Some(self.map.scopes[m.0 as usize].get(seg.name).filter_visible(self.mod_tree, self.cur_mod)),
+                    StepState::LocalMod(m) => Some(self.map.scopes[m.0 as usize].get(seg.name).by_path().filter_visible(self.mod_tree, self.cur_mod)),
                     StepState::ExtMod(mdef) => Some(self.ext_cache.module_scope(self.db, mdef).get(seg.name)),
                     StepState::LocalEnum(elid, _) => Some(self.lookup_local_enum_variant(elid, seg.name)),
                     StepState::ExtEnum(edef) => Some(self.ext_cache.enum_scope(self.db, edef).get(seg.name)),
@@ -74,7 +74,7 @@ impl<'a, 's> FileResolver<'a, 's> {
     fn step_one_segment(&mut self, state: StepState, seg: &str, ns: NsMask, is_last: bool, ctx: PathCtx) -> Option<(ResTarget, Option<StepState>, GlobalDefId)> {
         match state {
             StepState::LocalMod(m) => {
-                let pns = self.map.scopes[m.0 as usize].get(seg).filter_visible(self.mod_tree, self.cur_mod);
+                let pns = self.map.scopes[m.0 as usize].get(seg).by_path().filter_visible(self.mod_tree, self.cur_mod);
                 self.finish_pns_step(pns, is_last, ctx)
             }
             StepState::ExtMod(mdef) => {

@@ -20,7 +20,7 @@ use super::ext_scope::ExtScopeCache;
 use super::ident_key::IdentKey;
 use super::mod_tree::ModuleTree;
 use super::per_ns::{compute_vis_mod, BindingOrigin, PerNs, ResolvedBinding};
-use super::use_tree::{FlatUse, FlatUseKind, PathAnchor};
+use super::use_tree::{FlatUse, FlatUseKind, PathAnchor, UseArena};
 use crate::sema_fn::norm_ident;
 
 pub(super) fn global_invariants_hold(clean: &CollectedCrate, spliced: &CollectedCrate, dirty_files: &[FileId], dirty_mod_mask: &[bool]) -> bool {
@@ -34,6 +34,8 @@ pub(super) fn global_invariants_hold(clean: &CollectedCrate, spliced: &Collected
             if a.vis != b.vis
                 || a.is_self != b.is_self
                 || a.is_underscore != b.is_underscore
+                || a.macro_use != b.macro_use
+                || !clean.uses.macros_taken(a).into_iter().flatten().eq(spliced.uses.macros_taken(b).into_iter().flatten())
                 || clean.uses.extern_orig(a) != spliced.uses.extern_orig(b)
                 || clean.uses.extern_bind(a) != spliced.uses.extern_bind(b)
             {
@@ -66,11 +68,9 @@ pub(super) fn seed_mod_children(mod_tree: &ModuleTree, idx: usize, scopes: &mut 
 }
 
 pub(super) fn seed_explicit_items(collected: &CollectedCrate, only_mask: Option<&[bool]>, scopes: &mut [ModuleScope]) {
+    let is_asked = |module: ModuleId| only_mask.is_none_or(|mask| mask[module.0 as usize]);
     for it in &collected.items {
         if !it.module.is_some() || it.parent_enum.is_some() {
-            continue;
-        }
-        if only_mask.is_some_and(|m| !m[it.module.0 as usize]) {
             continue;
         }
         let name = &collected.strings[it.name_start as usize..it.name_end as usize];
@@ -85,15 +85,19 @@ pub(super) fn seed_explicit_items(collected: &CollectedCrate, only_mask: Option<
             prim_ty: 0,
             ambiguous: false,
         };
-        let mask = it.kind.ns_mask(it.has_value_ctor);
-        scopes[it.module.0 as usize].entries.entry(IdentKey::new(name)).or_insert(PerNs::EMPTY).merge_explicit(PerNs::from_binding(b, mask));
-        if it.macro_export && !scopes.is_empty() && only_mask.is_none() {
+        // A module has its macros by their place (see [`seed_textual_macros`]), and the root those that are exported, wherever they stand.
+        if it.kind != ItemKind::Macro && is_asked(it.module) {
+            let mask = it.kind.ns_mask(it.has_value_ctor);
+            scopes[it.module.0 as usize].entries.entry(IdentKey::new(name)).or_insert(PerNs::EMPTY).merge_explicit(PerNs::from_binding(b, mask));
+        }
+        if it.macro_export && !scopes.is_empty() && is_asked(ModuleId::ROOT) {
             let exp_b = b.rebind(VisKind::Public, ModuleId::NONE, BindingOrigin::Explicit);
             scopes[ModuleId::ROOT.0 as usize].entries.entry(IdentKey::new(name)).or_insert(PerNs::EMPTY).merge_explicit(PerNs::from_binding(exp_b, NsMask::MACRO));
         }
     }
 }
 
+/// Gives the modules the macros they see by their place. Of two with one name the later hides the other.
 pub(super) fn seed_textual_macros(collected: &CollectedCrate, only_mask: Option<&[bool]>, scopes: &mut [ModuleScope]) {
     for (midx, tlist) in collected.textual_macros.iter().enumerate() {
         if only_mask.is_some_and(|m| !m[midx]) {
@@ -114,8 +118,22 @@ pub(super) fn seed_textual_macros(collected: &CollectedCrate, only_mask: Option<
                 ambiguous: false,
             };
             let slot = &mut scopes[midx].entries.entry(IdentKey::new(mname)).or_insert(PerNs::EMPTY).macros;
-            if slot.is_none() {
+            if slot.is_none_or(|known| known.origin == BindingOrigin::Prelude) {
                 *slot = Some(mb);
+            }
+        }
+    }
+}
+
+/// Adds to `prelude`, what all modules of `krate` see, the macros that its `#[macro_use] extern crate`s bring in.
+pub(super) fn add_macros_of_crates(db: &dyn ItemDb, krate: CrateId, uses: &UseArena, ext_cache: &mut ExtScopeCache, prelude: &mut HashMap<IdentKey, PerNs>) {
+    for declared in uses.extern_crates.iter().filter(|declared| declared.macro_use && !declared.is_self && declared.module == ModuleId::ROOT) {
+        let Some(root) = db.extern_crate(krate, uses.extern_orig(declared)).and_then(|of| db.crate_root_def(of)) else { continue };
+        let is_taken = |name: &str| uses.macros_taken(declared).is_none_or(|mut taken| taken.any(|known| known == name));
+        for (name, exported) in &ext_cache.module_scope(db, root).entries {
+            let made = exported.macros.filter(|_| is_taken(name.as_str())).map(|made| made.rebind(VisKind::Public, ModuleId::NONE, BindingOrigin::Prelude));
+            if made.is_some() {
+                prelude.entry(name.clone()).or_insert(PerNs::EMPTY).macros = made;
             }
         }
     }

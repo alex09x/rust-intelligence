@@ -22,7 +22,8 @@ impl<'w> RidxV5ItemDb<'w> {
         if (didx & PROC_MACRO_SYNTH_BIT) != 0 {
             let sym_idx = (didx & !PROC_MACRO_SYNTH_BIT) as usize;
             if let Some(name) = self.shards.get(r_idx).and_then(|s| s.synth_macros.get(sym_idx)) {
-                out.push(IndexedDef { id: GlobalDefId::new(CrateId(r_idx as u32), didx), name: name.as_str(), kind: ItemKind::Macro, vis: VisKind::Public, has_value_ctor: false });
+                let id = GlobalDefId::new(CrateId(r_idx as u32), didx);
+                out.push(IndexedDef { id, name: name.as_str(), kind: ItemKind::Macro, vis: VisKind::Public, has_value_ctor: false, is_by_place: false });
             }
             return;
         }
@@ -44,7 +45,12 @@ impl<'w> RidxV5ItemDb<'w> {
             kind,
             vis: if d.is_reexport() { VisKind::Public } else { map_vis(d.visibility) },
             has_value_ctor: def_has_value_ctor(reader, didx, kind),
+            is_by_place: kind == ItemKind::Macro && reader.is_macro_by_place(didx),
         });
+    }
+
+    fn push_defs<'a>(&'a self, r_idx: usize, defs: &[u32], out: &mut Vec<IndexedDef<'a>>) {
+        defs.iter().for_each(|&didx| self.push_def_idx(r_idx, didx, out));
     }
 }
 
@@ -240,15 +246,13 @@ impl<'w> ItemDb for RidxV5ItemDb<'w> {
         let Some(shard) = self.shards.get(r_idx) else {
             return;
         };
-        let key = if module_def.index == CRATE_ROOT_DEF_IDX || Some(module_def.index) == shard.root_mod_def_idx {
-            shard.root_mod_def_idx.unwrap_or(CRATE_ROOT_DEF_IDX)
-        } else {
-            module_def.index
-        };
-        if let Some(children) = shard.mod_children.get(&key) {
-            for &didx in children {
-                self.push_def_idx(r_idx, didx, out);
-            }
+        let start = out.len();
+        self.push_defs(r_idx, shard.items_of_module(module_def.index), out);
+        if !shard.is_root(module_def.index) {
+            // `#[macro_export]` gives a macro a path from the root of the crate, and none through the module it is written in.
+            let macros = &self.ws.readers()[r_idx];
+            let is_rules = |def: &IndexedDef<'_>| def.kind == ItemKind::Macro && macros.macro_def_for_def(def.id.index).is_some_and(|made| made.is_macro_rules());
+            out[start..].iter_mut().for_each(|def| def.is_by_place |= is_rules(def));
         }
     }
 
@@ -258,9 +262,7 @@ impl<'w> ItemDb for RidxV5ItemDb<'w> {
             return;
         };
         if let Some(vars) = shard.enum_variants.get(&enum_def.index) {
-            for &didx in vars {
-                self.push_def_idx(r_idx, didx, out);
-            }
+            self.push_defs(r_idx, vars, out);
         }
     }
 
@@ -330,9 +332,7 @@ impl<'w> ItemDb for RidxV5ItemDb<'w> {
             return;
         }
         if let Some(assocs) = shard.trait_assocs.get(&owner_def.index) {
-            for &didx in assocs {
-                self.push_def_idx(r_idx, didx, out);
-            }
+            self.push_defs(r_idx, assocs, out);
         }
     }
 

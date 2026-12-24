@@ -160,9 +160,11 @@ fn expands_macro_use_cfg_wrappers_cfg_if_and_external_db_macros() {
         r#"
         #[macro_use]
         mod macros;
-        #[macro_use(keep_me)]
-        mod filtered {
+        mod handing_on {
+            #![macro_use]
             macro_rules! keep_me { ($i:item) => { $i }; }
+        }
+        mod closed {
             macro_rules! drop_me { ($i:item) => { $i }; }
         }
 

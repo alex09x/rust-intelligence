@@ -173,6 +173,11 @@ impl WorkspaceIndex {
         })
     }
 
+    /// The item that `import`, a `use`, brings in, under the name it has there.
+    pub fn item_of_use<'a>(&'a self, import: &ResolvedDefinition<'a>) -> Option<ResolvedDefinition<'a>> {
+        Some(ResolvedDefinition { name: import.name, ..self.imported(import, 0)? })
+    }
+
     /// Definition `number` of reader `idx`; the root of its crate under the crate's name.
     pub fn definition_by_number(&self, idx: usize, number: u32) -> Option<ResolvedDefinition<'_>> {
         let def = self.make_resolved_definition(idx, self.readers.get(idx)?.definitions().get(number as usize)?);
@@ -237,9 +242,9 @@ impl WorkspaceIndex {
         // An item called `r#type` is `type` among the `use`s.
         let bare = |name: &'_ str| -> String { name.strip_prefix("r#").unwrap_or(name).to_string() };
         let mut add = |name, def: &ResolvedDefinition<'_>| seen.insert((bare(name), def.kind as u8, def.file.to_string(), def.start_line, def.start_col));
-        for def in reader.definitions() {
+        for (number, def) in reader.definitions().iter().enumerate() {
             let kind = DefKind::from(def.kind);
-            if !is_item_of_module(kind) || !seen_from_there(def.item_vis()) {
+            if !is_item_of_module(kind) || !seen_from_there(def.item_vis()) || (kind == DefKind::Macro && reader.is_macro_by_place(number as u32)) {
                 continue;
             }
             let name = reader.get_str(def.name_offset());
@@ -262,6 +267,23 @@ impl WorkspaceIndex {
             }
         }
         items
+    }
+
+    /// Whether no path through the module that declares it leads to the macro `def`. A `macro_rules!` is seen by what stands below it,
+    /// and with `#[macro_export]` at the root of its crate; else a `use` in its module has to name it.
+    pub fn is_macro_without_path(&self, def: &ResolvedDefinition<'_>) -> bool {
+        let Some(reader) = def.reader_idx.filter(|_| def.kind == DefKind::Macro && !def.is_reexport).and_then(|idx| self.readers.get(idx)) else { return false };
+        let is_it = |found: &DefEntry| DefKind::from(found.kind) == DefKind::Macro && !found.is_reexport() && found.span().start_line() == def.start_line;
+        let Some((number, _)) = reader.definitions_at_path(def.path).find(|(_, found)| is_it(found)) else { return false };
+        let is_rules = reader.macro_def_for_def(number).is_some_and(|made| made.is_macro_rules());
+        let module = item_path::to_root(def.path, reader.crate_name()).rsplit_once("::").map(|(module, _)| module);
+        let owner = match module {
+            None => Some(UseOwner::CrateRoot),
+            Some(module) => reader.definition_index_by_path(&reader.from_root(module)).map(UseOwner::Def),
+        };
+        let is_named = |import: UseView<'_>| import.macro_def.and_then(|target| reader.ty_arena().def(target)?.local_def_idx) == Some(number);
+        let has_path = (module.is_none() && !reader.is_macro_by_place(number)) || owner.is_some_and(|owner| reader.uses_for_owner(owner).any(is_named));
+        is_rules && !has_path
     }
 
     /// The items that the `use`s of `owner` in the crate of reader `idx` name, under the names they have there.

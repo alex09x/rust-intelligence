@@ -48,6 +48,8 @@ pub(crate) struct LiveEngine {
     path_cache: HashMap<PathBuf, (usize, FileId, PathBuf)>,
     /// The unit of each file that was asked about, and whether one that does not have the file was looked for.
     file_to_unit: HashMap<PathBuf, (Option<usize>, bool)>,
+    /// The files that were asked about in a unit that does not compile them.
+    outside: HashSet<(usize, FileId)>,
     pub(super) snapshots: HashMap<usize, CrateSnapshot>,
     pub(crate) shared_ext_cache: ExtScopeCache,
     pub(super) dirty_crates: HashMap<usize, CachedDirtyCrate>,
@@ -88,6 +90,7 @@ impl LiveEngine {
             activated_roots: vec![false; n],
             path_cache: HashMap::new(),
             file_to_unit: HashMap::new(),
+            outside: HashSet::new(),
             snapshots: HashMap::new(),
             shared_ext_cache: ExtScopeCache::new(),
             dirty_crates: HashMap::new(),
@@ -278,13 +281,20 @@ impl LiveEngine {
         let db = RidxV5ItemDb::view(ws, &self.src, &self.state);
         let Some(snap) = self.snapshots.get(&r_idx).filter(|snap| snap.is_indexed_only() && snap.is_unbound_at(&db, fid, st, byte_offset)) else { return };
         let is_new = snap.mod_tree.modules_for_file(fid).next().is_none();
-        let mod_path = if is_new { super::query_unit::register_single_file_spans(ws, &self.src, &mut self.state, r_idx, fid, canon) } else { String::new() };
-        if let Some(snap) = self.snapshots.get_mut(&r_idx) {
-            snap.put_ext_cache(std::mem::take(&mut self.shared_ext_cache));
-            let db = RidxV5ItemDb::view(ws, &self.src, &self.state);
-            snap.bind_indexed_file_at(&db, fid, st, &mod_path, byte_offset);
-            self.shared_ext_cache = snap.take_ext_cache();
+        if is_new && self.outside.contains(&(r_idx, fid)) {
+            return;
         }
+        let mod_path = if is_new { super::query_unit::register_single_file_spans(ws, &self.src, &mut self.state, r_idx, fid, canon) } else { Some(String::new()) };
+        let snap = self.snapshots.get_mut(&r_idx);
+        // A file that is not compiled in the unit has no module there: not the root, which is that of another file.
+        let Some((snap, mod_path)) = snap.zip(mod_path).filter(|(snap, path)| snap.mod_tree.find_by_path(path).is_some()) else {
+            self.outside.insert((r_idx, fid));
+            return;
+        };
+        snap.put_ext_cache(std::mem::take(&mut self.shared_ext_cache));
+        let db = RidxV5ItemDb::view(ws, &self.src, &self.state);
+        snap.bind_indexed_file_at(&db, fid, st, &mod_path, byte_offset);
+        self.shared_ext_cache = snap.take_ext_cache();
     }
 
     pub fn active_def_map(&self, r_idx: usize) -> Option<CrateNow<'_>> {

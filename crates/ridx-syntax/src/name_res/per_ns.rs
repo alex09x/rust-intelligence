@@ -248,6 +248,13 @@ impl PerNs {
         changed
     }
 
+    /// What a path leads to in the module that has these. The module sees a `macro_rules!` by its place in the text, which is a macro
+    /// of [`BindingOrigin::Prelude`] here: a path has it only when it is exported, or named by a `use`.
+    #[inline]
+    pub fn by_path(self) -> Self {
+        Self { macros: self.macros.filter(|found| found.origin != BindingOrigin::Prelude), ..self }
+    }
+
     /// Filters slots to those visible from `from_mod` inside `tree` (dropping ambiguous glob slots).
     pub fn filter_visible(self, tree: &ModuleTree, from_mod: ModuleId) -> Self {
         let keep = |opt: Option<ResolvedBinding>| opt.filter(|b| !b.ambiguous && is_binding_visible(tree, *b, from_mod));

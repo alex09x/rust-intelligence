@@ -58,7 +58,9 @@ pub(super) fn populate_mod_items<'a>(
     b.defs.clear();
     db.module_defs(mdef, b.defs);
     for d in &*b.defs {
-        if (skip_private && d.vis == VisKind::Private) || (only_private && d.vis != VisKind::Private) {
+        // What is seen by its place concerns the module itself only, as what is private.
+        let is_private = d.vis == VisKind::Private || d.is_by_place;
+        if (skip_private && is_private) || (only_private && !is_private) {
             continue;
         }
         if d.name.is_empty() || matches!(d.kind, ItemKind::Mod | ItemKind::Use | ItemKind::Impl | ItemKind::Field) {
@@ -66,7 +68,12 @@ pub(super) fn populate_mod_items<'a>(
         }
         let (v, vmod) = indexed_vis_mod(mod_tree, mod_id, d.vis);
         let rb = idx_binding(d.id, vmod, d.kind, v);
-        b.scopes[midx].entries.entry(IdentKey::new(norm_ident(d.name))).or_insert(PerNs::EMPTY).merge_explicit(PerNs::from_binding(rb, d.kind.ns_mask(d.has_value_ctor)));
+        let slot = b.scopes[midx].entries.entry(IdentKey::new(norm_ident(d.name))).or_insert(PerNs::EMPTY);
+        if d.is_by_place {
+            slot.macros.get_or_insert(rb.rebind(VisKind::Private, mod_id, BindingOrigin::Prelude));
+        } else {
+            slot.merge_explicit(PerNs::from_binding(rb, d.kind.ns_mask(d.has_value_ctor)));
+        }
     }
     b.uses.clear();
     db.module_uses(mdef, b.uses);
@@ -161,7 +168,7 @@ pub(super) fn expand_indexed_globs(
                 let fv = PerNs {
                     types: v.types.filter(|&b| is_binding_visible(mod_tree, b, dst_id)),
                     values: v.values.filter(|&b| is_binding_visible(mod_tree, b, dst_id)),
-                    macros: v.macros.filter(|&b| is_binding_visible(mod_tree, b, dst_id)),
+                    macros: v.by_path().macros.filter(|&b| is_binding_visible(mod_tree, b, dst_id)),
                 }
                 .rebind(gvis, gvmod, BindingOrigin::Glob);
                 if !fv.is_empty() {

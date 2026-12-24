@@ -220,7 +220,7 @@ impl WorkspaceIndex {
     fn ws_symbol_at(&self, entry: SymEntry) -> WorkspaceSymbol<'_> {
         let i = entry.reader as usize;
         let reader = &self.readers[i];
-        let source_root = self.source_roots.get(i).and_then(|r| r.as_deref()).or(self.workspace_root.as_deref());
+        let source_root = self.folder_of(i);
         let unit_key = self.unit_keys.get(i).and_then(|u| u.as_deref());
         let crate_name = reader.crate_name();
         if is_crate_entry(entry.def) {
@@ -302,7 +302,7 @@ impl WorkspaceIndex {
                     continue;
                 }
                 let crate_name = reader.crate_name();
-                let source_root = self.source_roots.get(i).and_then(|r| r.as_deref()).or(self.workspace_root.as_deref());
+                let source_root = self.folder_of(i);
                 let unit_key = self.unit_keys.get(i).and_then(|u| u.as_deref());
 
                 if multi_reader && (pass == 0 || pass == 1) && !crate_name.is_empty() {

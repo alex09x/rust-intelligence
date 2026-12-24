@@ -15,6 +15,7 @@ use super::db::{CrateId, FileId, GlobalDefId, ItemDb, ItemKind, ModuleId, VisKin
 use super::db_impls::LocalImplId;
 use super::def_collect::{Collector, LocalItemData, MacroScopeVec};
 use super::impl_collect::{LocalTypeAlias, RawTraitSuper};
+use super::macros_in_order::Declared;
 use super::mbe_parse::MacroRulesDef;
 use super::mod_macro_scope::has_scope_item_kw;
 use super::per_ns::{compute_vis_mod, LocalItemId};
@@ -166,7 +167,7 @@ impl<'a> Collector<'a> {
         let idx_def = self.find_idx_def(name, ItemKind::Macro);
         let nr = st.range(name_node);
         let lid = self.push_item(mod_id, file, LocalItemId::NONE, idx_def, name, ItemKind::Macro, vis, vis_mod, false, attrs.macro_export, nr.start as u32, nr.end as u32);
-        self.out.textual_macros[mod_id.0 as usize].push((lid, idx_def));
+        self.out.declared.push((mod_id, Declared::Macro(lid)));
         if let Some(tt_node) = st.child(node, K::TokenTree) {
             let body_txt = st.text(tt_node);
             let (bs, be) = self.push_str(body_txt);

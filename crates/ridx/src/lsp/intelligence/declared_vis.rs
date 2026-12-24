@@ -10,13 +10,13 @@
 
 //! Who sees an item, by the text of its declaration.
 
-use ridx_format::WorkspaceSymbol;
+use ridx_format::{raw_names, DefKind, WorkspaceSymbol};
 use std::path::Path;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Vis {
     Pub,
-    /// `pub(crate)`, `pub(super)`, `pub(in …)`.
+    /// `pub(crate)`, `pub(super)`, `pub(in …)`. A macro, by a `use` of its module: `pub(crate) use name;`.
     Crate,
     ExportedMacro,
     Private,
@@ -34,11 +34,15 @@ pub(super) fn visibility(s: &WorkspaceSymbol<'_>, file: &Path) -> Vis {
         head = rest.split_once(']').map_or("", |(_, after)| after).trim_start();
     }
     let attrs_above = lines[..at].iter().rev().map(|l| l.trim()).take_while(|l| l.starts_with("#[") || l.starts_with("///") || *l == "pub").collect::<Vec<_>>();
-    if head.starts_with("macro_rules!") {
+    if s.kind == DefKind::Macro && head.contains("macro_rules!") {
         // `#[macro_export]` on the line above, or on the macro's own line before `macro_rules!`.
         let before_macro = line.split("macro_rules!").next().unwrap_or("");
         let exported = before_macro.contains("#[macro_export") || attrs_above.iter().any(|l| l.starts_with("#[macro_export"));
-        return if exported { Vis::ExportedMacro } else { Vis::Private };
+        return match exported {
+            true => Vis::ExportedMacro,
+            false if is_named_by_a_use(&text, s.name) => Vis::Crate,
+            false => Vis::Private,
+        };
     }
     if head.starts_with("pub(") {
         Vis::Crate
@@ -47,4 +51,13 @@ pub(super) fn visibility(s: &WorkspaceSymbol<'_>, file: &Path) -> Vis {
     } else {
         Vis::Private
     }
+}
+
+/// Whether `text` has `pub(crate) use name;`, which gives a macro a path.
+fn is_named_by_a_use(text: &str, name: &str) -> bool {
+    raw_names::places(text, name).any(|place| {
+        let line = text[..place.start].rfind('\n').map_or(0, |end| end + 1);
+        let before = text[line..place.start].trim();
+        before.starts_with("pub(") && before.ends_with(" use") && text[place.end..].trim_start().starts_with(';')
+    })
 }

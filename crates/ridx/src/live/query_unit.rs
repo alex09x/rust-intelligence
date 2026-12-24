@@ -129,8 +129,9 @@ pub(super) fn find_best_unit(ws: &WorkspaceIndex, state: &mut LiveState, abs: &P
 }
 
 /// Registers `fid` (`canon`) in `state.shards[r_idx]` (`file_map` and `span_to_def_idx`) and returns
-/// its file-root module path (`""` for crate root, `"foo::bar"` for submodule) for `bind_indexed_file`.
-pub(super) fn register_single_file_spans(ws: &WorkspaceIndex, src: &CorpusSourceDb, state: &mut LiveState, r_idx: usize, fid: FileId, canon: &Path) -> String {
+/// its file-root module path (`""` for crate root, `"foo::bar"` for submodule) for `bind_indexed_file`. `None` for a file that is not
+/// compiled in the unit.
+pub(super) fn register_single_file_spans(ws: &WorkspaceIndex, src: &CorpusSourceDb, state: &mut LiveState, r_idx: usize, fid: FileId, canon: &Path) -> Option<String> {
     let rdr = &ws.readers()[r_idx];
     let sr = state.metas[r_idx].source_root.as_deref().or_else(|| ws.workspace_root());
     let rfid_opt = state
@@ -147,7 +148,7 @@ pub(super) fn register_single_file_spans(ws: &WorkspaceIndex, src: &CorpusSource
                 }
             })
         });
-    let Some(rfid) = rfid_opt else { return String::new() };
+    let rfid = rfid_opt?;
     let defs = rdr.definitions();
     let shard = &mut state.shards[r_idx];
     if (rfid as usize) < shard.file_map.len() && shard.file_map[rfid as usize] != fid {
@@ -170,13 +171,17 @@ pub(super) fn register_single_file_spans(ws: &WorkspaceIndex, src: &CorpusSource
     }
     let file_defs = shard.defs_by_file.get(rfid as usize).map_or(&[][..], Vec::as_slice);
     if state.metas[r_idx].root_rs_abs.as_deref().is_some_and(|rp| rp == canon || (src.canon_root != src.ws_root && rp.canonicalize().ok().as_deref() == Some(canon))) {
-        return String::new();
+        return Some(String::new());
     }
     let krate = state.metas[r_idx].crate_name.as_str();
     let mut best_mod: Option<&str> = None;
     for &didx in file_defs {
         let d = &defs[didx as usize];
         let dk = DefKind::from(d.kind);
+        // `#[macro_export]` puts a macro at the root of the crate, whatever file it is written in.
+        if dk == DefKind::Macro && !rdr.is_macro_by_place(didx) {
+            continue;
+        }
         if matches!(
             dk,
             DefKind::Mod
@@ -194,11 +199,11 @@ pub(super) fn register_single_file_spans(ws: &WorkspaceIndex, src: &CorpusSource
         ) {
             let from_root = item_path::to_root(rdr.get_str(d.path_offset()), krate);
             if d.def_id() == 0 || from_root.is_empty() {
-                return String::new();
+                return Some(String::new());
             }
             let parent = from_root.rsplit_once("::").map_or("", |(p, _)| p);
             if parent.is_empty() {
-                return String::new();
+                return Some(String::new());
             }
             if best_mod.is_none_or(|b| parent.len() < b.len()) {
                 best_mod = Some(parent);
@@ -206,20 +211,20 @@ pub(super) fn register_single_file_spans(ws: &WorkspaceIndex, src: &CorpusSource
         }
     }
     if let Some(m) = best_mod {
-        return m.to_string();
+        return Some(m.to_string());
     }
     if !file_defs.is_empty() {
         for (didx, d) in defs.iter().enumerate() {
             if !d.is_reexport() && DefKind::from(d.kind) == DefKind::Mod {
                 for ue in rdr.uses_for_owner(UseOwner::Def(didx as u32)) {
                     if ue.def_index.and_then(|ui| defs.get(ui as usize)).is_some_and(|ud| ud.span().file_id() == rfid) {
-                        return item_path::to_root(rdr.get_str(d.path_offset()), krate).to_string();
+                        return Some(item_path::to_root(rdr.get_str(d.path_offset()), krate).to_string());
                     }
                 }
             }
         }
     }
-    derive_mod_path_from_file_str(rdr.get_file(rfid), sr)
+    Some(derive_mod_path_from_file_str(rdr.get_file(rfid), sr))
 }
 
 fn derive_mod_path_from_file_str(fstr: &str, sr: Option<&Path>) -> String {

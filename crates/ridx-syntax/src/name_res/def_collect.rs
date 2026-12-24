@@ -14,6 +14,7 @@
 use super::attr::eval_outer_attrs;
 use super::db::{CrateId, FileId, GlobalDefId, IndexedDef, ItemDb, ItemKind, ModuleId, SourceDb, VisKind};
 use super::impl_collect::LocalImplArena;
+use super::macros_in_order::Declared;
 use super::mbe_expand::MAX_MBE_DEPTH;
 use super::mbe_parse::MacroRulesDef;
 use super::mod_tree::{ModuleTree, MOD_FLAG_MACRO_USE};
@@ -54,7 +55,9 @@ pub(super) struct CollectedCrate {
     pub items: Vec<LocalItemData>,
     pub strings: String,
     pub uses: UseArena,
-    /// Per-module `#[macro_use]` / local textual macros visible inside that module.
+    /// The macros and the modules that the modules declare.
+    pub declared: Vec<(ModuleId, Declared)>,
+    /// The macros that each module sees by their place, those of the modules around it among them.
     pub textual_macros: Vec<Vec<(LocalItemId, GlobalDefId)>>,
     pub macro_bodies: Vec<(LocalItemId, u32, u32)>,
     pub local_impls: LocalImplArena,
@@ -94,7 +97,8 @@ pub(super) fn collect_crate_items<'t>(
             items: Vec::with_capacity(mod_count * 8),
             strings: String::with_capacity(mod_count * 64),
             uses: UseArena::with_capacity(mod_count * 4),
-            textual_macros: vec![Vec::new(); mod_count],
+            declared: Vec::new(),
+            textual_macros: Vec::new(),
             macro_bodies: Vec::new(),
             local_impls: LocalImplArena::default(),
             scan_all_impls,
@@ -111,6 +115,7 @@ pub(super) fn collect_crate_items<'t>(
     let mut macro_env = MacroScopeVec::new();
     coll.walk_module(ModuleId::ROOT, &mut get_tree, None, &mut macro_env);
     assign_overlay_item_ids(&mut coll.out);
+    coll.out.find_macros_in_order(mod_tree);
     coll.out
 }
 
@@ -198,10 +203,6 @@ impl<'a> Collector<'a> {
         if !m.file.is_some() || m.is_unresolved() {
             return;
         }
-        // Snapshot inherited textual `#[macro_use]` macros active upon entering `mod_id`.
-        for &(_, _, lid, gdef) in macro_env.iter() {
-            self.out.textual_macros[mod_id.0 as usize].push((lid, gdef));
-        }
         let local_tree;
         let st: &SyntaxTree<'_> = if let Some(t) = get_tree(m.file) {
             t
@@ -238,11 +239,7 @@ impl<'a> Collector<'a> {
             let child_id = self.mod_tree.children(mod_id)[cidx].child;
             let env_mark = macro_env.len();
             self.walk_module(child_id, get_tree, Some((m.file, st)), macro_env);
-            if (self.mod_tree.module(child_id).flags & MOD_FLAG_MACRO_USE) != 0 {
-                for &(_, _, lid, gdef) in &macro_env[env_mark..] {
-                    self.out.textual_macros[mod_id.0 as usize].push((lid, gdef));
-                }
-            } else {
+            if (self.mod_tree.module(child_id).flags & MOD_FLAG_MACRO_USE) == 0 {
                 macro_env.truncate(env_mark);
             }
         }
@@ -274,8 +271,13 @@ impl<'a> Collector<'a> {
                 K::Static => {
                     self.collect_named_item(mod_id, file, st, node, ItemKind::Static);
                 }
-                K::Module if mbe_depth > 0 => {
-                    self.collect_mbe_inline_module(mod_id, file, st, node, macro_env, mbe_depth);
+                K::Module => {
+                    let name = st.child(node, K::Name).map(|name| st.text(name));
+                    let declared = name.and_then(|name| self.mod_tree.find_child(mod_id, name)).filter(|_| eval_outer_attrs(st, node, self.db, self.krate).enabled);
+                    self.out.declared.extend(declared.map(|child| (mod_id, Declared::Module(child))));
+                    if mbe_depth > 0 {
+                        self.collect_mbe_inline_module(mod_id, file, st, node, macro_env, mbe_depth);
+                    }
                 }
                 K::ExternBlock => {
                     let attrs = eval_outer_attrs(st, node, self.db, self.krate);
