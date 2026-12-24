@@ -36,6 +36,7 @@ pub mod rename_parse;
 pub mod rename_refusal;
 mod root_items;
 pub use root_items::is_type_or_module;
+mod reachability;
 pub mod std_map;
 mod std_names;
 pub mod sysroot;

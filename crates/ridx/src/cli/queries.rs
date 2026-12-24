@@ -61,7 +61,7 @@ pub fn execute_query_command(command: super::args::Commands) {
                         def.kind,
                         elapsed.as_micros()
                     );
-                    println!("  Full Path: {}", def.path.cyan());
+                    println!("  Full Path: {}", ws.full_path(&def).cyan());
                     if let Some(sig) = def.signature {
                         println!("  Signature: {}", sig.yellow());
                     }
@@ -158,7 +158,7 @@ pub fn execute_query_command(command: super::args::Commands) {
                     println!("{} Hover at {} [{:.1} µs]", "Hover:".green().bold(), location.cyan(), elapsed.as_micros());
                     if let Some(ref d) = h.definition {
                         println!("  Definition : {} ({:?}) at {}:{}:{}", d.name.bold(), d.kind, d.resolved_path().display(), d.start_line, d.start_col);
-                        println!("  Full Path  : {}", d.path.cyan());
+                        println!("  Full Path  : {}", ws.full_path(d).cyan());
                         if let Some(sig) = d.signature {
                             println!("  Signature  : {}", sig.yellow());
                         }

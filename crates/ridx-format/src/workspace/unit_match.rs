@@ -28,12 +28,12 @@ pub(crate) type QualifiedItemTargets = HashMap<Box<str>, Vec<u32>>;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UnitMatchIndex {
     reader_fingerprints: Vec<(u32, u32, u64, u32)>,
-    crate_version_counts: HashMap<String, usize>,
+    pub(crate) crate_version_counts: HashMap<String, usize>,
     unit_to_version: HashMap<(String, String), String>,
     crate_defined_units: HashMap<String, HashSet<String>>,
     crate_all_units: HashMap<String, HashSet<String>>,
     pub(crate) unit_to_readers: HashMap<String, Vec<usize>>,
-    crate_to_readers: HashMap<String, Vec<usize>>,
+    pub(crate) crate_to_readers: HashMap<String, Vec<usize>>,
     pub(crate) file_to_readers: HashMap<String, Vec<(usize, u32)>>,
     /// Stored spellings with `.`, `..` or `//` by their lexical reading (`crates/core/src/../../../src/a.rs` as `src/a.rs`).
     pub(crate) dotted_files: HashMap<String, Vec<(usize, u32)>>,
@@ -58,7 +58,7 @@ impl UnitMatchIndex {
         Self::build_with_deps(readers, unit_keys, reader_extern_units, &[])
     }
 
-    /// Builds a precomputed `UnitMatchIndex` with lazy 6-hop dependency reachability bitsets.
+    /// Builds a precomputed `UnitMatchIndex`; which shards a shard reaches is worked out when it is asked for (see `reachability`).
     pub fn build_with_deps<B: AsRef<[u8]>>(
         readers: &[IndexReader<B>],
         unit_keys: &[Option<String>],
@@ -147,39 +147,6 @@ impl UnitMatchIndex {
             resolved_uks,
             reachable_reader_bits: Arc::new(OnceLock::new()),
         }
-    }
-
-    fn reachable_uks_from<'a>(&'a self, start: &[usize], reader_extern_units: &'a [HashMap<String, String>], reader_dependencies: &'a [Vec<String>]) -> HashSet<&'a str> {
-        let mut visited: HashSet<usize> = start.iter().copied().collect();
-        let mut frontier = start.to_vec();
-        let mut reachable_uks: HashSet<&'a str> = HashSet::new();
-        for _ in 0..6 {
-            if frontier.is_empty() {
-                break;
-            }
-            let mut next_frontier = Vec::new();
-            for cur in frontier {
-                for uk in reader_extern_units
-                    .get(cur)
-                    .into_iter()
-                    .flat_map(|m| m.values().map(String::as_str))
-                    .chain(reader_dependencies.get(cur).into_iter().flat_map(|d| d.iter().map(String::as_str)))
-                {
-                    reachable_uks.insert(uk);
-                    for &mid_idx in self.unit_to_readers.get(uk).map(Vec::as_slice).unwrap_or(&[]) {
-                        if visited.insert(mid_idx) {
-                            next_frontier.push(mid_idx);
-                        }
-                    }
-                }
-            }
-            frontier = next_frontier;
-        }
-        reachable_uks
-    }
-
-    fn reachable_bits(&self, reader_extern_units: &[HashMap<String, String>], reader_dependencies: &[Vec<String>]) -> &ReachableCache {
-        self.reachable_reader_bits.get_or_init(|| Self::compute_reachable_bits(self.resolved_uks.len(), &self.unit_to_readers, reader_extern_units, reader_dependencies))
     }
 
     #[inline]
@@ -322,35 +289,6 @@ impl super::WorkspaceIndex {
             }
         }
         std::borrow::Cow::Owned(self.unit_keys.iter().enumerate().filter(|(_, u)| u.as_deref() == Some(unit_key)).map(|(i, _)| i).collect())
-    }
-    /// Returns true if `target_reader_idx` is directly or transitively (up to 6 hops)
-    /// referenced in `extern_units` or `dependencies` of any reader in `source_readers`.
-    #[inline]
-    pub fn is_reader_in_dep_graph(&self, source_readers: &[usize], target_reader_idx: usize) -> bool {
-        if source_readers.contains(&target_reader_idx) {
-            return true;
-        }
-        if self.unit_match.resolved_uks.len() == self.readers.len() {
-            let (counts, bits_vec) = self.unit_match.reachable_bits(&self.reader_extern_units, &self.reader_dependencies);
-            if source_readers
-                .iter()
-                .all(|&sr| counts.get(sr).copied() == Some((self.reader_extern_units.get(sr).map_or(0, HashMap::len), self.reader_dependencies.get(sr).map_or(0, Vec::len))))
-            {
-                return source_readers
-                    .iter()
-                    .any(|&sr| bits_vec.get(sr).and_then(|bits| bits.get(target_reader_idx >> 6)).is_some_and(|&w| (w & (1u64 << (target_reader_idx & 63))) != 0));
-            }
-        }
-        let target_uk = self
-            .unit_keys
-            .get(target_reader_idx)
-            .and_then(|u| u.as_deref())
-            .filter(|s| !s.is_empty())
-            .or_else(|| self.readers.get(target_reader_idx).map(|r| r.unit_key()).filter(|s| !s.is_empty()));
-        let Some(target_uk) = target_uk else {
-            return false;
-        };
-        self.unit_match.reachable_uks_from(source_readers, &self.reader_extern_units, &self.reader_dependencies).contains(target_uk)
     }
 
     /// Finds the nearest preceding `Impl`, `AssocFn`, `AssocTy`, `AssocConst`, or `Trait`
