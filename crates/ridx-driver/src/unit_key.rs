@@ -91,6 +91,8 @@ pub(crate) fn compute_dependency_unit_key_with_out_dir(
     compute_dependency_unit_key_with_env(crate_name, crate_version, disambiguator, manifest_dir, compiler_args, out_dir, ridx_format::get_driver_hash())
 }
 
+/// The key of a crate that is not of the workspace. The cache that all workspaces share has its index by this key, so all it
+/// was compiled from is in it.
 pub(crate) fn compute_dependency_unit_key_with_env(
     crate_name: &str,
     crate_version: &str,
@@ -100,24 +102,34 @@ pub(crate) fn compute_dependency_unit_key_with_env(
     out_dir: Option<&Path>,
     driver_hash: u64,
 ) -> String {
-    let mut key_str = format!(
-        "{}:{}:{}:v{}:ext{}:drv={:016x}",
-        crate_name,
-        crate_version,
-        disambiguator.unwrap_or(""),
-        ridx_format::CURRENT_FORMAT_VERSION,
-        ridx_format::EXTRACTOR_VERSION,
-        driver_hash,
-    );
+    let unit = unit_of(crate_name, crate_version, disambiguator, manifest_dir, compiler_args);
+    digest(&format!("{unit}:{}", inputs_of(compiler_args, out_dir, driver_hash)))
+}
+
+/// The key of a crate of the workspace, by which those that use it name it. It says which unit it is, and nothing of what the
+/// unit was compiled from (see [`workspace_inputs`]): with the files of its libraries in the key, an edit of a body in `base`
+/// and one in `mid` gave `mid` another key, and each crate that uses `mid` and was not compiled again named a unit that was in
+/// no index.
+pub(crate) fn workspace_unit_key(crate_name: &str, crate_version: &str, disambiguator: Option<&str>, manifest_dir: Option<&Path>, compiler_args: &[String]) -> String {
+    digest(&unit_of(crate_name, crate_version, disambiguator, manifest_dir, compiler_args))
+}
+
+/// What a crate of the workspace was compiled from besides its own text. Its index is made again when that changed.
+pub(crate) fn workspace_inputs(manifest_dir: Option<&Path>, compiler_args: &[String], out_dir: Option<&Path>, driver_hash: u64) -> String {
+    let lock_hash = manifest_dir.and_then(|dir| crate::cfg_extract::resolve_workspace_cargo_lock_hash(Some(dir))).unwrap_or_default();
+    digest(&format!("{}:lock={lock_hash}", inputs_of(compiler_args, out_dir, driver_hash)))
+}
+
+fn digest(text: &str) -> String {
+    format!("{:016x}", ridx_format::fnv1a_64(text.as_bytes()))
+}
+
+/// What tells a unit from others: the crate, the name its files have, the package, the target and the `--cfg`s.
+fn unit_of(crate_name: &str, crate_version: &str, disambiguator: Option<&str>, manifest_dir: Option<&Path>, compiler_args: &[String]) -> String {
+    let mut key_str = format!("{crate_name}:{crate_version}:{}:v{}", disambiguator.unwrap_or(""), ridx_format::CURRENT_FORMAT_VERSION);
     if let Some(m) = manifest_dir {
         key_str.push(':');
         key_str.push_str(&m.display().to_string());
-        if !is_immutable_package(m) {
-            if let Some(lock_hash) = crate::cfg_extract::resolve_workspace_cargo_lock_hash(Some(m)) {
-                key_str.push_str(":lock=");
-                key_str.push_str(&lock_hash);
-            }
-        }
     }
     // Effective target: from args, env, or host tuple
     let mut target = std::env::var("TARGET").ok();
@@ -148,6 +160,12 @@ pub(crate) fn compute_dependency_unit_key_with_env(
         key_str.push_str(":cfg=");
         key_str.push_str(&cfg);
     }
+    key_str
+}
+
+/// What a unit is compiled from besides its own text: the driver, the contents of the libraries, and those of `OUT_DIR`.
+fn inputs_of(compiler_args: &[String], out_dir: Option<&Path>, driver_hash: u64) -> String {
+    let mut key_str = format!("ext{}:drv={driver_hash:016x}", ridx_format::EXTRACTOR_VERSION);
 
     // Extract and sort all `--extern` flags, hashing dependency artifact content instead of physical target paths
     let mut externs = Vec::new();
@@ -179,6 +197,5 @@ pub(crate) fn compute_dependency_unit_key_with_env(
             key_str.push_str(&format!(":outdir={:016x}", out_hash));
         }
     }
-
-    format!("{:016x}", ridx_format::fnv1a_64(key_str.as_bytes()))
+    key_str
 }

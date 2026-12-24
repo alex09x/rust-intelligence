@@ -58,11 +58,10 @@ pub fn collect_shards_from_deps_dir(deps_dir: &Path) -> (Vec<ridx_format::Depend
     }
 
     if let Ok(entries) = fs::read_dir(deps_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("json") {
-                continue;
-            }
+        // A directory lists its files in any order. A unit has several records, and the first one tells of it.
+        let mut paths: Vec<_> = entries.flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|extension| extension == "json")).collect();
+        paths.sort();
+        for path in paths {
             let Ok(content) = fs::read(&path) else {
                 continue;
             };

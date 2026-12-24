@@ -17,10 +17,12 @@
 mod libraries;
 mod mirror;
 mod moved_path;
+mod names;
 
 use crate::stand_in::{codegen_values, value_of, values_of};
 use crate::DriverEnv;
 use moved_path::MovedPath;
+use names::Names;
 use ridx_format::{added_env, fnv1a_64, GIVEN_ENV, KEEP_DIR_ENV, KEEP_RUN_ENV, STAND_IN_PREFIX, UNIT_ENV};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -124,7 +126,21 @@ impl Keep {
             eprintln!("warning: ridx: could not keep the libraries of this crate: {e}");
             recorded = args.clone();
         }
+        if package.is_some_and(|package| !crate::metadata::is_immutable_package(&package)) {
+            if let Err(e) = self.names().give(&mut recorded, &self.dir) {
+                eprintln!("warning: ridx: could not name the libraries of this crate: {e}");
+            }
+        }
         Kept { recorded, vars: set }
+    }
+
+    fn names(&self) -> Names {
+        Names(self.dir.join("names").join(&self.run))
+    }
+
+    /// Tells the units that use the library of the workspace compiled with `args` what `recorded` calls it.
+    pub(crate) fn compiled(&self, args: &[String], recorded: &[String]) {
+        self.names().note(args, recorded);
     }
 
     /// Whether the builder deletes `path`. It names what is its own by full paths.

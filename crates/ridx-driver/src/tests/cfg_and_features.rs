@@ -89,21 +89,22 @@ pub fn from_build_script_cfg() -> bool { true }
     let uk_lock1 = reader.unit_key().to_string();
     drop(reader);
 
-    // Changing Cargo.lock changes the workspace crate's unit_key
+    // Changing Cargo.lock makes the index again, of the same unit.
+    let inputs = |args: &[String]| workspace_inputs(Some(&ws_dir), args, None, 0);
+    let unit_key = |args: &[String]| workspace_unit_key("cfg_probe_ws", "0.1.0", Some("_lib"), Some(&ws_dir), args);
+    let before = inputs(&args_v1);
     fs::write(ws_dir.join("Cargo.lock"), "# lock v2 changed\nversion = 3\n").unwrap();
-    let uk_lock2 = compute_dependency_unit_key("cfg_probe_ws", "0.1.0", Some("_lib"), Some(&ws_dir), &args_v1);
-    assert_ne!(uk_lock1, uk_lock2, "Cargo.lock change must update workspace unit_key");
+    assert_ne!(before, inputs(&args_v1), "Cargo.lock change must update what the unit is compiled from");
+    assert_eq!(uk_lock1, unit_key(&args_v1), "Cargo.lock change must leave the unit_key");
 
     // Changing enabled features or target changes unit_key
     let mut args_feat_changed = args_v1.clone();
     args_feat_changed.push("--cfg=feature=\"delta\"".to_string());
-    let uk_feat = compute_dependency_unit_key("cfg_probe_ws", "0.1.0", Some("_lib"), Some(&ws_dir), &args_feat_changed);
-    assert_ne!(uk_lock2, uk_feat, "feature change must update unit_key");
+    assert_ne!(uk_lock1, unit_key(&args_feat_changed), "feature change must update unit_key");
 
     let mut args_target_changed = args_v1;
     args_target_changed.push("--target=wasm32-unknown-unknown".to_string());
-    let uk_target = compute_dependency_unit_key("cfg_probe_ws", "0.1.0", Some("_lib"), Some(&ws_dir), &args_target_changed);
-    assert_ne!(uk_lock2, uk_target, "target change must update unit_key");
+    assert_ne!(uk_lock1, unit_key(&args_target_changed), "target change must update unit_key");
 
     let _ = fs::remove_dir_all(&temp_dir);
 }

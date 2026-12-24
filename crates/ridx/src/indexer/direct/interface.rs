@@ -19,10 +19,11 @@
 //! that may be a procedural macro, which may make anything of a body. A macro call is kept whole, its input being anything. An item under `#[cfg(test)]` is no part of the library
 //! its dependents compile against, and is left out.
 
+use super::text_marks::{Fnv, LineCols};
 use ridx_syntax::{lex, Token, TokenKind, JOINT_NEXT};
 
 /// The interface of one file: the hash of its tokens' kinds and texts, and the line and column (1-based, the column
-/// in characters, as the driver records a definition) of each, in order.
+/// in characters, as the driver records a definition) of each, in order, after that of the text itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FileInterface {
     pub hash: u64,
@@ -270,8 +271,10 @@ impl Scan<'_> {
 
     fn finish(self) -> FileInterface {
         let mut hash = Fnv::new();
-        let mut positions = Vec::with_capacity(self.kept.len());
         let mut lines = LineCols::new(self.src);
+        // A crate is recorded where its text starts, also when that is an item left out here.
+        let mut positions = Vec::with_capacity(self.kept.len() + 1);
+        positions.extend(self.t.first().map(|first| lines.at(first.start as usize)));
         // `line!()` and `column!()` kept give values that move with the text: its positions are its interface then
         // (`pub const N: usize = line!() as usize;`, review of 6b27649c).
         let located = self.kept.iter().any(
@@ -374,53 +377,6 @@ fn matching_delimiters(t: &[Token]) -> Option<Vec<usize>> {
         close[o] = i;
     }
     open.is_empty().then_some(close)
-}
-
-/// Line and column of byte offsets visited in increasing order.
-struct LineCols<'a> {
-    src: &'a str,
-    at: usize,
-    line: u32,
-    col: u32,
-}
-
-impl<'a> LineCols<'a> {
-    fn new(src: &'a str) -> Self {
-        Self { src, at: 0, line: 1, col: 1 }
-    }
-
-    fn at(&mut self, offset: usize) -> (u32, u32) {
-        for c in self.src[self.at..offset].chars() {
-            if c == '\n' {
-                self.line += 1;
-                self.col = 1;
-            } else {
-                self.col += 1;
-            }
-        }
-        self.at = offset;
-        (self.line, self.col)
-    }
-}
-
-/// FNV-1a, 64 bits, as `ridx_format::fnv1a_64`, fed in parts.
-pub(crate) struct Fnv(u64);
-
-impl Fnv {
-    pub(crate) fn new() -> Self {
-        Self(0xcbf2_9ce4_8422_2325)
-    }
-
-    pub(crate) fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 ^= u64::from(b);
-            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
-        }
-    }
-
-    pub(crate) fn finish(&self) -> u64 {
-        self.0
-    }
 }
 
 #[cfg(test)]

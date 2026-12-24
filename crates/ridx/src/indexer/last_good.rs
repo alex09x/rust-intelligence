@@ -10,19 +10,19 @@
 
 //! What a variant keeps after a check: the units it rebuilt replace their earlier shards and sidecars, and, when the
 //! check failed or leaves the target out, a unit it did not rebuild keeps its last good ones (set aside in `.stale` before
-//! or after it, or those of the variant active before). A unit is a sidecar's crate name, target kind and source root, so
+//! or after it, or those of the variant active before). A unit is a sidecar's crate name, target kind and root file, so
 //! a package's lib and bin, or two versions of one dependency, never stand in for each other.
 
-use super::replace_file::is_sidecar;
+use super::cargo_units::Units;
+use super::extra_libraries::{args_of, is_on_disk};
+use super::replace_file::{is_sidecar, write_replacing};
 use super::required_features::SkippedTargets;
+pub(crate) use ridx_format::STALE_DIR;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-
-/// The subdirectory of a variant holding, during a run, the sidecars of the units that run rebuilds.
-pub(crate) const STALE_DIR: &str = ".stale";
 
 /// The run of `ridx index` that named the unit of a sidecar. Mitts names a unit after what it is compiled against, and can
 /// name it otherwise in the next run; a unit of Cargo has one name, and its sidecar says no run.
@@ -40,6 +40,9 @@ pub(super) fn pick_sidecars(dir: &Path, mut picks: impl FnMut(&Value) -> bool) -
 /// ([`settle_after_check`]) instead of dropping out of the index. Their shards stay in place until a rebuilt unit
 /// supersedes them, so the manifest a running server reads keeps naming files that exist.
 pub(super) fn set_aside(dir: &Path, sidecars: &[PathBuf]) {
+    if sidecars.is_empty() {
+        return;
+    }
     let stale = dir.join(STALE_DIR).join(".deps");
     let _ = fs::create_dir_all(&stale);
     for sidecar in sidecars {
@@ -58,6 +61,9 @@ pub(super) struct Unit {
     pub(super) kind: String,
     /// The directory of the package.
     pub(super) root: String,
+    /// The root file of the crate. The unit tests of a library, those of a program and a test of the package's name are three
+    /// units of one name and kind.
+    pub(super) source: Option<PathBuf>,
     /// The features of a library that the check compiles without them (see [`SkippedTargets::unit_of`]).
     pub(super) features: Option<String>,
 }
@@ -65,7 +71,11 @@ pub(super) struct Unit {
 /// The unit a sidecar describes.
 pub(super) fn unit_of(j: &Value) -> Option<Unit> {
     let text = |field: &str| j[field].as_str().map(str::to_string);
-    Some(Unit { name: text("name")?, kind: text("target_kind").unwrap_or_default(), root: text("source_root").unwrap_or_default(), features: None })
+    let root = text("source_root").unwrap_or_default();
+    // Cargo names it from the directory of the workspace when it is there.
+    let source = args_of(j).into_iter().find(|arg| arg.ends_with(".rs") && !arg.starts_with('-'));
+    let source = source.map(|file| ridx_format::normalize_path(&ridx_format::join_resolving_overlap(Path::new(&root), Path::new(&file))));
+    Some(Unit { name: text("name")?, kind: text("target_kind").unwrap_or_default(), root, source, features: None })
 }
 
 pub(super) fn object_of(j: &Value) -> Option<PathBuf> {
@@ -97,36 +107,90 @@ pub(super) fn kept_from_elsewhere(j: &Value) -> bool {
     j.get("kept_from").is_some()
 }
 
+/// A check that ended.
+pub(super) struct Checked {
+    pub(super) ok: bool,
+    /// What was written since then is of its units.
+    pub(super) since: SystemTime,
+    /// Its units, when Cargo named them.
+    pub(super) units: Option<Units>,
+    /// The sidecars that were taken over for it, each with the variant it is from.
+    pub(super) taken: HashMap<PathBuf, PathBuf>,
+}
+
+impl Checked {
+    /// One of whose units only the time tells.
+    pub(super) fn since(since: SystemTime, ok: bool) -> Self {
+        Self { ok, since, units: None, taken: HashMap::new() }
+    }
+
+    /// The sidecars of `deps`, with whether each is of a unit as this check has it.
+    fn sidecars(&self, deps: &Path) -> Vec<Sidecar> {
+        let mut sidecars = sidecars(deps, self.since);
+        for (path, j, is_current) in &mut sidecars {
+            if *is_current || !self.units.as_ref().is_some_and(|units| units.have(j)) {
+                continue;
+            }
+            if kept_from_elsewhere(j) {
+                // Cargo had compiled another text of it.
+                if !is_on_disk(j) {
+                    continue;
+                }
+                j.as_object_mut().map(|j| j.remove("kept_from"));
+                rewrite(path, j);
+            }
+            *is_current = true;
+        }
+        sidecars
+    }
+
+    /// The units that may have no sidecar of this check, when the check has all its units. Any other without one is a target
+    /// that the manifest dropped, whose file is still there, or a dependency that only another configuration has.
+    fn may_lack(&self) -> Option<HashSet<Unit>> {
+        self.units.as_ref().filter(|_| self.ok).map(|units| units.found_compiled().filter_map(|(_, j)| unit_of(j)).collect())
+    }
+}
+
 /// The object each unit rebuilt since the check started now has. A unit kept from another configuration was not rebuilt,
 /// even when this run seeded its sidecar again after the check started.
 pub(super) fn rebuilt(sidecars: &[Sidecar], left_out: &SkippedTargets) -> HashMap<Unit, PathBuf> {
     sidecars.iter().filter(|s| s.2 && !kept_from_elsewhere(&s.1)).filter_map(|(_, j, _)| Some((left_out.unit_of(j)?, object_of(j)?))).collect()
 }
 
-/// Settles `dir` after a check that started at `started`: superseded units go. When it failed (`!ok`), the units it did not
-/// rebuild come back from `stale` (the sidecars set aside), else from `previous`, and those of the targets it leaves out
-/// do whether it failed or not.
-pub(super) fn settle_after_check(dir: &Path, started: SystemTime, ok: bool, left_out: &SkippedTargets, stale: &Path, previous: Option<&Path>) {
+/// Settles `dir` after `check`: superseded units go. When it failed, the units it did not rebuild come back from `stale` (the
+/// sidecars set aside), else from `previous`, and those of the targets it leaves out do whether it failed or not. Returns
+/// the names of the units that are there as they were before, of this configuration or another.
+pub(super) fn settle_after_check(dir: &Path, check: &Checked, left_out: &SkippedTargets, stale: &Path, previous: Option<&Path>) -> HashSet<String> {
     let deps = dir.join(".deps");
-    let current = sidecars(&deps, started);
-    let rebuilt = rebuilt(&current, left_out);
+    let current = check.sidecars(&deps);
+    let (rebuilt, may_lack) = (rebuilt(&current, left_out), check.may_lack());
+    let is_gone = |unit: &Unit| may_lack.as_ref().is_some_and(|units| !units.contains(unit)) && !left_out.have(unit);
     let mut dropped_objects = Vec::new();
     // A sidecar of a rebuilt unit pointing elsewhere is superseded, with its shard: an older one, or one kept from
     // another configuration whatever its age. A kept one stayed beside the rebuilt unit, and the fast path, finding it
     // among the dependents of a shared crate, sent each edit of that crate to Cargo, which left it again.
     for (path, j, fresh) in &current {
         let (Some(unit), Some(obj)) = (left_out.unit_of(j), object_of(j)) else { continue };
-        if (!fresh || kept_from_elsewhere(j)) && rebuilt.get(&unit).is_some_and(|now| *now != obj) {
+        if *fresh && !kept_from_elsewhere(j) {
+            continue;
+        }
+        if rebuilt.get(&unit).is_some_and(|now| *now != obj) || (!fresh && is_gone(&unit)) {
             let _ = fs::remove_file(path);
             dropped_objects.push(obj);
+        } else if let Some(from) = check.taken.get(path).filter(|_| !fresh && j["is_dependency"] != true) {
+            // Cargo did not come to it, or has it compiled on its own.
+            let mut j = j.clone();
+            keep(&mut j, from);
+            rewrite(path, &j);
         }
     }
-    let mut kept: HashSet<Unit> = current.iter().filter(|s| s.0.exists()).filter_map(|s| left_out.unit_of(&s.1)).collect();
-    let missed = |unit: &Unit| !ok || left_out.have(unit);
-    for (path, mut j, _) in sidecars(&stale.join(".deps"), started) {
+    let here: HashSet<Unit> = current.iter().filter(|s| s.0.exists()).filter_map(|s| left_out.unit_of(&s.1)).collect();
+    let mut kept = HashSet::new();
+    let missed = |unit: &Unit| (!check.ok || left_out.have(unit)) && !here.contains(unit);
+    for (path, mut j, _) in sidecars(&stale.join(".deps"), SystemTime::UNIX_EPOCH) {
         let (Some(unit), Some(obj)) = (left_out.unit_of(&j), object_of(&j)) else { continue };
         let back = deps.join(path.file_name().unwrap_or_default());
-        if !missed(&unit) || rebuilt.contains_key(&unit) || !obj.is_file() || back.exists() {
+        if !missed(&unit) || !obj.is_file() || back.exists() {
             if rebuilt.get(&unit) != Some(&obj) {
                 dropped_objects.push(obj);
             }
@@ -135,7 +199,7 @@ pub(super) fn settle_after_check(dir: &Path, started: SystemTime, ok: bool, left
         // The check of its own that comes next replaces it. If that fails, the fast path leaves it as it is.
         if left_out.have(&unit) {
             keep(&mut j, dir);
-            let _ = super::replace_file::write_replacing(&path, j.to_string().as_bytes());
+            rewrite(&path, &j);
         }
         if fs::rename(&path, &back).is_ok() {
             kept.insert(unit);
@@ -145,6 +209,16 @@ pub(super) fn settle_after_check(dir: &Path, started: SystemTime, ok: bool, left
         adopt_previous(dir, prev, |j| left_out.unit_of(j).is_some_and(|unit| missed(&unit) && !kept.contains(&unit)));
     }
     delete_unnamed(dir, dropped_objects);
+    let older = current.iter().filter(|(path, _, fresh)| !fresh && path.exists());
+    older.filter_map(|(path, ..)| Some(path.file_stem()?.to_str()?.to_string())).collect()
+}
+
+/// Writes the sidecar at `path` again, as a later run does that takes its unit over (`feature_seed::copy_seeded_group`): what
+/// the fast path knows of a unit holds for this text of the sidecar.
+pub(super) fn rewrite(path: &Path, j: &Value) {
+    if let Ok(bytes) = serde_json::to_vec_pretty(j) {
+        let _ = write_replacing(path, &bytes);
+    }
 }
 
 /// Deletes `sidecars` of the variant `dir`, with their shards.
@@ -169,7 +243,7 @@ fn delete_unnamed(dir: &Path, objects: Vec<PathBuf>) {
 }
 
 /// Says in the sidecar `j` that its unit keeps the index the variant `from` has: the fast path does not compile it.
-fn keep(j: &mut Value, from: &Path) {
+pub(super) fn keep(j: &mut Value, from: &Path) {
     j["kept_from"] = serde_json::json!(from.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
 }
 

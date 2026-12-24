@@ -36,8 +36,10 @@ impl WorkspaceIndex {
             return of_unit.or_else(|| self.linked_crate(referrer_idx, target_path)).and_then(|idx| self.crate_root(idx));
         }
 
-        // 1. Determine target unit key for this extern alias if known
-        let target_unit: Option<&str> = res.unit_key.or_else(|| self.reader_extern_units.get(referrer_idx).and_then(|m| m.get(extern_alias).map(|s| s.as_str())));
+        // 1. The unit it names. A target behind features names a build of the library that only it has, and no shard is of
+        // that: the build its record names stands for it (as in `matches_unit`).
+        let linked = self.reader_extern_units.get(referrer_idx).and_then(|m| m.get(extern_alias)).map(String::as_str);
+        let target_unit = res.unit_key.filter(|unit| linked.is_none() || !self.readers_for_unit_fast(unit).is_empty()).or(linked);
 
         // 2. Identify candidate readers: either matching the exact target unit key,
         // or matching extern_alias among referrer's direct dependencies
@@ -153,7 +155,10 @@ impl WorkspaceIndex {
         // 3. Fallback when referrer has no dependency metadata: search all readers matching target_crate
         let target_crate = target_path.split("::").next().unwrap_or("");
         let mut candidates = Vec::new();
-        for &j in self.readers_for_crate_fast(target_crate).iter() {
+        // Another crate uses the library, and never its unit tests.
+        let mut of_crate = self.readers_for_crate_fast(target_crate).into_owned();
+        of_crate.sort_by_key(|&j| !self.target_kinds.get(j).copied().flatten().is_none_or(|kind| kind.is_lib()));
+        for j in of_crate {
             let r = &self.readers[j];
             let at = |path: &str| r.definition_like(path, res.kind, res.start_line);
             let def_opt = at(target_path).or_else(|| {

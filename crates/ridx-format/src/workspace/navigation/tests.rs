@@ -11,6 +11,7 @@
 mod candidates;
 mod crate_root_refs_tests;
 mod disambiguation;
+mod linked_library_tests;
 mod macro_ref_spelling_tests;
 mod references;
 mod trait_impl_refs_tests;

@@ -40,11 +40,10 @@ normally, so the `cargo check` result is unchanged.
 ### Dependencies are indexed once per machine
 
 A dependency does not change once Cargo has downloaded it. Its shard goes to a content-addressed store,
-`~/.cache/ridx/v5/objects/`, under a unit key built from the crate's name and version, Cargo's
-disambiguator (`-C extra-filename`), its manifest directory, the target triple, its `--cfg` flags, the
-**content digests** of the `--extern` artifacts it was compiled against, the contents of its build-script
-output directory, the format and extractor versions and the driver's own hash; a crate outside the registry
-also adds the hash of the workspace's `Cargo.lock`. If a valid shard with that key exists, the driver
+`~/.cache/ridx/v5/objects/`, under a unit key built from the crate's name and version, Cargo's disambiguator
+(`-C extra-filename`), its manifest directory, the target triple, its `--cfg` flags, the **content digests**
+of the `--extern` artifacts it was compiled against, the contents of its build-script output directory, the
+format and extractor versions and the driver's own hash. If a valid shard with that key exists, the driver
 skips extraction (rustc itself still runs whenever Cargo rebuilds the crate; on later checks Cargo skips
 unchanged dependencies anyway). Two projects that use the same `serde` from the same Cargo home with the
 same features share one shard; a second worktree of the same project indexes only its own crates.
@@ -66,6 +65,14 @@ features or targets produces another variant next to the first instead of overwr
 after 7 days without a run that used it, and a file of the shared store after 30 days without an index that was
 built with it or opened it.
 
+The key of a workspace crate says only which unit it is: name, version, disambiguator, package directory, target
+and `--cfg` flags. What it was compiled against is in the record beside its shard (`.deps/<unit>.json`). The key
+stays the same when a library changes, so a crate that was not compiled again still names the right unit.
+
+A target with `required-features` that the build leaves out is checked by itself, with those features on. It joins
+the index. The libraries compiled for it have other features than those the index holds, and get a record without a
+shard (`.extra/.deps/`), so that a save can compile them again.
+
 ### A failed build keeps the last good index
 
 When `cargo check` fails, the crates it did rebuild replace their shards and every crate it could not
@@ -83,9 +90,10 @@ without comments, without the bodies of ordinary functions and without positions
 (`direct/interface.rs`). When only positions moved (a body edit, lines added above a definition), the
 references in the dependent's shard are moved to the new positions of their definitions in place
 (`ridx_format::relocate`). A dependent left uncompiled keeps metadata built against the crate's older
-build, so it is compiled before anything that is compiled against both (`direct/cutoff.rs`).
-It falls back to Cargo when the build configuration changed, a new `.rs` file appeared, the previous check
-had failed crates, a changed target is a `proc-macro`, or more than ten packages are affected. The server
+build, so it is compiled before anything that is compiled against both (`direct/cutoff.rs`). While a
+crate has errors, its dependents are compiled against its last version without errors (`direct/states.rs`).
+The run falls back to Cargo when the build configuration changed, a new `.rs` file appeared, a target was
+never compiled, a changed target is a `proc-macro`, or more than 32 packages are affected. The server
 watches the manifest and swaps in the new index when it is published.
 
 ## 2. The `.ridx` shard

@@ -339,7 +339,8 @@ these set or replaced by ridx:
 - the index build (`cargo check`): `RIDX_OUT_DIR`, `RIDX_CACHE_DIR`, `RIDX_WORKSPACE_ROOT`,
   `RIDX_TARGET_KINDS_FILE`, `RIDX_CARGO_LOCK_HASH` (when there is a `Cargo.lock`), `RIDX_UNIT_ENV` (the names
   in the `[env]` table of Cargo's configuration), `RUSTC_BOOTSTRAP=1`,
-  `CARGO_TARGET_DIR` (`target/ridx_cargo/<id>`, replacing the caller's), `RUSTC_WRAPPER` = `ridx-driver` and
+  `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` (both `target/ridx_cargo/<id>`, replacing the caller's),
+  `RUSTC_WRAPPER` = `ridx-driver` and
   `RUSTC_WORKSPACE_WRAPPER` empty (the other way round when `RIDX_NO_DEPS` is set: only workspace crates go
   through the driver), `LD_LIBRARY_PATH` and `DYLD_FALLBACK_LIBRARY_PATH` (replaced by the toolchain's library
   directory, when it is found), and `RUSTUP_TOOLCHAIN` = the driver's toolchain unless the caller set one.
@@ -348,12 +349,14 @@ these set or replaced by ridx:
 - a crate compiled directly after a save (no Cargo): the variables Cargo set for it in the last build, plus
   `RIDX_OUT_DIR`, `RIDX_CACHE_DIR`, `RIDX_WORKSPACE_ROOT`, `RIDX_TARGET_KINDS_FILE` (when the variant has
   one), `RIDX_CARGO_LOCK_HASH`, `RIDX_UNIT_ENV` (the names of those variables), `RUSTC_BOOTSTRAP=1` and the
-  library path variables above;
+  library path variables above. A library that only targets with `required-features` use also gets
+  `RIDX_RECORD_ONLY=1`;
 - a crate compiled for a session index (unsaved buffers, §4): the variables Cargo set for it in the last build
   (of the `RIDX_*` ones only `RIDX_BUILD_*`), then `RIDX_OUT_DIR`, `RIDX_CACHE_DIR`, `RIDX_WORKSPACE_ROOT`,
   `RIDX_BUFFERS`, `RIDX_TARGET_KINDS_FILE` (removed when the variant has none), `RUSTC_BOOTSTRAP=1` and the
   library path variables above;
-- the diagnostics check: `CARGO_TARGET_DIR` (`target/ridx-flycheck`, replacing the caller's); with
+- the diagnostics check: `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` (both `target/ridx-flycheck`, replacing the
+  caller's); with
   `RIDX_FLYCHECK_DRIVER=1` also `RUSTC_WRAPPER` = `ridx-driver`, `RUSTC_BOOTSTRAP=1`, the library path
   variables and `RUSTUP_TOOLCHAIN` as for the index build.
 

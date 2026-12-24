@@ -102,6 +102,9 @@ fn test_positions_follow_the_tokens_kept() {
     // Columns count characters, as the driver does.
     let wide = file_interface("const É: u8 = 0; pub fn f() {}").unwrap();
     assert!(wide.positions.contains(&(1, 25)), "`f` after a two-byte character: {:?}", wide.positions);
+    // The text itself comes first, and what is left out of it starts it too.
+    let tests = file_interface("// A comment.\n#[cfg(test)]\nmod tests {}\npub fn f() {}").unwrap();
+    assert_eq!(tests.positions[..2], [(2, 1), (4, 1)]);
 }
 
 #[test]

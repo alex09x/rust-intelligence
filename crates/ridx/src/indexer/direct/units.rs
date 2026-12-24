@@ -13,14 +13,29 @@
 //! naming the same `object_path`; the fast path compiles each unit once and keeps all its names current.
 
 use super::WorkspaceCrateEntry;
+use crate::indexer::extra_libraries;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// The dependency shards, the workspace units and the other sidecars of each.
+type Units = (Vec<ridx_format::DependencyShardInfo>, Vec<WorkspaceCrateEntry>, HashMap<String, Vec<PathBuf>>);
+
+/// What the fast path compiles: the units of the index in `variant_out_dir` (see [`read_units`]), and the libraries beside
+/// it that only targets behind features use.
+pub(super) fn read_all(variant_out_dir: &Path, work_dir: &Path) -> Option<Units> {
+    let (dep_shards, mut units, aliases) = read_units(&variant_out_dir.join(".deps"), work_dir)?;
+    let beside = extra_libraries::dir(variant_out_dir);
+    if beside.is_dir() {
+        let indexed: HashSet<String> = units.iter().map(|unit| unit.0.clone()).collect();
+        units.extend(read_units(&beside, work_dir)?.1.into_iter().filter(|unit| !indexed.contains(&unit.0)));
+    }
+    Some((dep_shards, units, aliases))
+}
+
 /// The dependency shards and the workspace units the sidecars of `deps_dir` describe (see [`group_by_unit`]); `None`
 /// when one cannot be read, or a workspace sidecar records no compiler arguments.
-#[allow(clippy::type_complexity)]
-pub(super) fn read_units(deps_dir: &Path, work_dir: &Path) -> Option<(Vec<ridx_format::DependencyShardInfo>, Vec<WorkspaceCrateEntry>, HashMap<String, Vec<PathBuf>>)> {
+pub(super) fn read_units(deps_dir: &Path, work_dir: &Path) -> Option<Units> {
     let mut dep_shards = Vec::new();
     let mut sidecars: Vec<(WorkspaceCrateEntry, Option<String>)> = Vec::new();
     let mut without_own_sources = HashSet::new();
@@ -108,7 +123,7 @@ pub(crate) fn refresh_aliases(primary: &Path, aliases: &[PathBuf]) {
 
 /// The raw and the normalized hash of a file's text. A file that is not UTF-8 (data `include_bytes!` reads) has its raw
 /// one twice: the driver records its bytes' hash, and a `\r` put before a `\n` in it is a change (review of 49a03585).
-pub(super) fn source_hashes(bytes: &[u8]) -> (u64, u64) {
+pub(crate) fn source_hashes(bytes: &[u8]) -> (u64, u64) {
     let raw = ridx_format::fnv1a_64(bytes);
     (raw, if std::str::from_utf8(bytes).is_ok() { ridx_format::normalized_source_hash(bytes) } else { raw })
 }
@@ -118,20 +133,30 @@ pub(super) const UNRECORDED: u64 = 0;
 
 /// Whether a text with the hashes `now` still has the hash recorded for it: the driver records the normalized hash of
 /// the text it read (`normalized_source_hash`), older sidecars the raw one.
-pub(super) fn hash_matches(now: (u64, u64), recorded: u64) -> bool {
+pub(crate) fn hash_matches(now: (u64, u64), recorded: u64) -> bool {
     recorded != UNRECORDED && (now.0 == recorded || now.1 == recorded)
 }
 
+/// Whether the last compile of the unit stopped on errors, as the driver says in its sidecar `record`.
+pub(super) fn has_errors(record: &serde_json::Value) -> bool {
+    record["generation"].as_str().is_some_and(|generation| generation.ends_with("-errors"))
+}
+
+/// Whether the sidecar at `sidecar` says that its unit keeps the index of another configuration, or of a text before (see
+/// `last_good`).
+pub(super) fn is_kept(sidecar: &Path) -> bool {
+    read_record(sidecar).is_some_and(|record| crate::indexer::last_good::kept_from_elsewhere(&record))
+}
+
 /// The sidecar at `sidecar` as it is now.
-pub(super) fn read_record(sidecar: &Path) -> Option<serde_json::Value> {
+pub(crate) fn read_record(sidecar: &Path) -> Option<serde_json::Value> {
     serde_json::from_slice(&fs::read(sidecar).ok()?).ok()
 }
 
-/// The hashes of the unit's own sources as the sidecar at `sidecar` records them now (see [`own_file_hashes`]).
-pub(super) fn recorded_own_hashes(sidecar: &Path, work_dir: &Path) -> Option<HashMap<String, u64>> {
-    let val = read_record(sidecar)?;
-    let hashes = val.get("file_hashes")?.as_object()?.iter().filter_map(|(k, v)| v.as_u64().map(|h| (k.clone(), h))).collect();
-    Some(own_file_hashes(hashes, val.get("own_sources"), work_dir))
+/// The hashes of the unit's own sources in the sidecar `record` (see [`own_file_hashes`]).
+pub(super) fn recorded_own_hashes(record: &serde_json::Value, work_dir: &Path) -> Option<HashMap<String, u64>> {
+    let hashes = record.get("file_hashes")?.as_object()?.iter().filter_map(|(k, v)| v.as_u64().map(|h| (k.clone(), h))).collect();
+    Some(own_file_hashes(hashes, record.get("own_sources"), work_dir))
 }
 
 /// The recorded hashes of the unit's own sources (`own_sources`, canonical paths): `file_hashes` also holds the files

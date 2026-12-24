@@ -130,12 +130,23 @@ fn write_json_atomic(deps_dir: &Path, filename: &str, content: &str, overwrite: 
     }
 }
 
-pub(crate) fn write_sidecar_metadata(deps_dir: &Path, crate_name: &str, suffix: &str, stable_crate_id: u64, mut dep_info: serde_json::Value) {
+/// The text of the record `dep_info`.
+fn text_of(mut dep_info: serde_json::Value) -> String {
     // A builder that names a unit otherwise in each run leaves it several records: `ridx index` tells the last by this.
     if let Ok(run) = std::env::var(ridx_format::KEEP_RUN_ENV) {
         dep_info["run"] = run.into();
     }
-    let content = serde_json::to_string_pretty(&dep_info).unwrap_or_default();
+    serde_json::to_string_pretty(&dep_info).unwrap_or_default()
+}
+
+/// Writes the record of a library that is not in the index into `dir`. Its file names it, and is its only name.
+pub(crate) fn write_extra_record(dir: &Path, crate_name: &str, suffix: &str, dep_info: serde_json::Value) {
+    let _ = fs::create_dir_all(dir);
+    write_json_atomic(dir, &format!("{crate_name}{suffix}.json"), &text_of(dep_info), true);
+}
+
+pub(crate) fn write_sidecar_metadata(deps_dir: &Path, crate_name: &str, suffix: &str, stable_crate_id: u64, dep_info: serde_json::Value) {
+    let content = text_of(dep_info);
     // 1. By crate name + suffix (e.g. syn-3d995041387dd824.json or serde.json)
     write_json_atomic(deps_dir, &format!("{crate_name}{suffix}.json"), &content, true);
     // 2. By crate name + stable crate id (e.g. syn_a1b2c3d4e5f60718.json)

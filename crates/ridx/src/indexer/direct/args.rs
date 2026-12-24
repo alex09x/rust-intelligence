@@ -10,8 +10,9 @@
 
 //! Compiler argument sanitization and output directory isolation for direct indexing.
 
+use super::libraries::externs;
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Rewrites compiler arguments to prevent mutating Cargo's build directory:
 /// - Replaces `--out-dir` with `direct_deps_dir`
@@ -20,7 +21,8 @@ use std::path::Path;
 /// - Replaces `--emit=...` with the kinds of a check (see [`check_emit`])
 /// - Prepends `-L dependency=<direct_deps_dir>` so rustc discovers newly emitted workspace .rmeta
 /// - Rewrites `--extern <crate>=<path>` for the libraries of `recompiled`, each told by its file (`libraries::file_stem`), to
-///   point to the metadata in `direct_deps_dir`
+///   point to the metadata in `direct_deps_dir`, and for any other recorded there to the builder's
+/// - Appends `-L dependency=<dir>` for the directory of the builder's library where such a path is replaced
 pub fn sanitize_compiler_args_for_direct(args: &[String], direct_deps_dir: &Path, direct_incr_dir: &Path, recompiled: &HashSet<String>) -> Vec<String> {
     let mut new_args = Vec::with_capacity(args.len() + 4);
     let mut emit_replaced = false;
@@ -30,6 +32,7 @@ pub fn sanitize_compiler_args_for_direct(args: &[String], direct_deps_dir: &Path
     let direct_search_path = format!("dependency={}", direct_deps_dir.display());
     new_args.push("-L".to_string());
     new_args.push(direct_search_path.clone());
+    let of_builder: Vec<PathBuf> = searched_dirs(args).filter(|dir| *dir != direct_deps_dir).map(Path::to_path_buf).collect();
 
     let mut i = 1; // skip args[0] (which is the driver or rustc binary)
     while i < args.len() {
@@ -87,13 +90,13 @@ pub fn sanitize_compiler_args_for_direct(args: &[String], direct_deps_dir: &Path
 
         if arg == "--extern" && i + 1 < args.len() {
             let next_arg = &args[i + 1];
-            let rewritten = rewrite_extern_arg(next_arg, direct_deps_dir, recompiled);
+            let rewritten = rewrite_extern_arg(next_arg, direct_deps_dir, recompiled, &of_builder);
             new_args.push("--extern".to_string());
             new_args.push(rewritten);
             i += 2;
             continue;
         } else if let Some(rest) = arg.strip_prefix("--extern=") {
-            let rewritten = rewrite_extern_arg(rest, direct_deps_dir, recompiled);
+            let rewritten = rewrite_extern_arg(rest, direct_deps_dir, recompiled, &of_builder);
             new_args.push(format!("--extern={rewritten}"));
             i += 1;
             continue;
@@ -110,6 +113,18 @@ pub fn sanitize_compiler_args_for_direct(args: &[String], direct_deps_dir: &Path
 
     if !emit_replaced {
         new_args.push("--emit=metadata".to_string());
+    }
+
+    // The builder may compile that library next, and not this unit. Cargo names the directory of a library only in the
+    // `--extern` of the units that use it themselves, and it was not found any more.
+    let mut named: Vec<&Path> = of_builder.iter().map(PathBuf::as_path).collect();
+    for (_, file) in externs(args) {
+        let Some((file, dir)) = file.and_then(|file| Some((file, file.parent()?))) else { continue };
+        let is_replaced = dir != direct_deps_dir && file.file_stem().and_then(|stem| stem.to_str()).is_some_and(|stem| recompiled.contains(stem));
+        if is_replaced && !named.contains(&dir) {
+            named.push(dir);
+            new_args.extend(["-L".to_string(), format!("dependency={}", dir.display())]);
+        }
     }
 
     new_args
@@ -161,11 +176,26 @@ pub fn recorded_out_dir(args: &[String]) -> Option<&Path> {
     args.iter().enumerate().filter_map(|(i, arg)| if arg == "--out-dir" { args.get(i + 1).map(String::as_str) } else { arg.strip_prefix("--out-dir=") }).next_back().map(Path::new)
 }
 
-/// The value of an `--extern` with the metadata in `direct_deps_dir` for the library, when it is one of `recompiled`.
-fn rewrite_extern_arg(spec: &str, direct_deps_dir: &Path, recompiled: &HashSet<String>) -> String {
+/// The directories where rustc finds the libraries behind those the unit names (`-L dependency=`).
+fn searched_dirs(args: &[String]) -> impl Iterator<Item = &Path> {
+    let dirs = args.iter().enumerate().filter_map(|(i, arg)| if arg == "-L" { args.get(i + 1).map(String::as_str) } else { arg.strip_prefix("-L") });
+    dirs.filter_map(|dir| dir.strip_prefix("dependency=")).map(Path::new)
+}
+
+/// The value of an `--extern` with the metadata in `direct_deps_dir` for the library, when it is one of `recompiled`. The
+/// unit can have another recorded there: the builder compiled the library since, and not the unit, which stood behind a
+/// crate with errors. That library is in one of the directories `of_builder`.
+fn rewrite_extern_arg(spec: &str, direct_deps_dir: &Path, recompiled: &HashSet<String>, of_builder: &[PathBuf]) -> String {
     let rewritten = spec.split_once('=').and_then(|(name, file)| {
-        let stem = Path::new(file).file_stem()?.to_str().filter(|stem| recompiled.contains(*stem))?;
-        Some(format!("{name}={}", direct_deps_dir.join(format!("{stem}.rmeta")).display()))
+        let file = Path::new(file);
+        let stem = file.file_stem()?.to_str()?;
+        let now = if recompiled.contains(stem) {
+            direct_deps_dir.join(format!("{stem}.rmeta"))
+        } else {
+            let of_builder = || of_builder.iter().flat_map(|dir| ["rmeta", "rlib"].map(|kind| dir.join(format!("{stem}.{kind}"))));
+            of_builder().find(|there| file.parent() == Some(direct_deps_dir) && there.is_file())?
+        };
+        Some(format!("{name}={}", now.display()))
     });
     rewritten.unwrap_or_else(|| spec.to_string())
 }
@@ -286,6 +316,50 @@ mod tests {
         assert!(sanitized.contains(&"serde=/target/ridx-direct/deps/libserde-123.rmeta".to_string()));
         assert!(sanitized.contains(&"--extern=syn=/old/target/debug/deps/libsyn-456.rmeta".to_string()));
         assert!(sanitized.contains(&"noprelude:serde_core=/target/ridx-direct/deps/libserde_core-789.rmeta".to_string()));
+    }
+
+    /// A unit behind a crate with errors has the library a run without the builder compiled, and the builder compiled that
+    /// library since. The unit was compiled against the one before when the errors were gone.
+    #[test]
+    fn test_a_library_the_builder_compiled_since_is_the_builders() {
+        let dir = tempfile::tempdir().unwrap();
+        let (direct, builder) = (dir.path().join("direct"), dir.path().join("builder"));
+        std::fs::create_dir_all(&builder).unwrap();
+        for file in ["libbase-1.rmeta", "libmacros-1.rlib"] {
+            std::fs::write(builder.join(file), "").unwrap();
+        }
+        let given = |file: &str, recompiled: &[&str]| {
+            let recompiled = recompiled.iter().map(|file| file.to_string()).collect();
+            let args = ["rustc", "lib.rs", "-L", &format!("dependency={}", builder.display()), "--extern", &format!("it={}", direct.join(file).display())].map(str::to_string);
+            let args = sanitize_compiler_args_for_direct(&args, &direct, Path::new("/i"), &recompiled);
+            args.into_iter().find_map(|arg| arg.strip_prefix("it=").map(PathBuf::from)).unwrap()
+        };
+        assert_eq!(given("libbase-1.rmeta", &[]), builder.join("libbase-1.rmeta"));
+        assert_eq!(given("libbase-1.rmeta", &["libbase-1"]), direct.join("libbase-1.rmeta"));
+        assert_eq!(given("libmacros-1.rmeta", &[]), builder.join("libmacros-1.rlib"));
+        assert_eq!(given("libgone-1.rmeta", &[]), direct.join("libgone-1.rmeta"), "there is no other");
+    }
+
+    /// Cargo gives a unit `-L` only for the libraries behind those it names. One compiled here since, and then by Cargo, was
+    /// taken from here: next to what the other libraries were compiled against, "found crates with colliding StableCrateId".
+    #[test]
+    fn test_the_directory_of_a_replaced_library_stays_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let (direct, builder) = (dir.path().join("direct"), dir.path().join("build/base/1f/out"));
+        std::fs::create_dir_all(&builder).unwrap();
+        std::fs::write(builder.join("libbase-1.rmeta"), "").unwrap();
+        let mut args = ["driver", "lib.rs", "--extern", &format!("base={}", builder.join("libbase-1.rmeta").display()), "--extern", "std"].map(str::to_string).to_vec();
+        let mut run = |recompiled: &[&str]| {
+            let recompiled = recompiled.iter().map(|file| file.to_string()).collect();
+            let given = sanitize_compiler_args_for_direct(&args, &direct, Path::new("/i"), &recompiled);
+            args = std::iter::once("driver".to_string()).chain(given).collect();
+            let library = args.iter().find_map(|arg| arg.strip_prefix("base=").map(PathBuf::from)).unwrap();
+            (library.parent().unwrap().to_path_buf(), searched_dirs(&args).filter(|dir| *dir == builder).count())
+        };
+        assert_eq!(run(&[]), (builder.clone(), 0));
+        assert_eq!(run(&["libbase-1"]), (direct.clone(), 1));
+        assert_eq!(run(&["libbase-1"]), (direct.clone(), 1), "once");
+        assert_eq!(run(&[]), (builder.clone(), 1), "the builder compiled it since");
     }
 
     /// The unit was compiled against the library of the build before, as its name for it is not the crate's.

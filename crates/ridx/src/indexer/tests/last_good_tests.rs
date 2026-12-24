@@ -12,7 +12,7 @@
 //! along (both share the crate name), a dependency's sidecar set aside by the invalidation comes back when it did not
 //! rebuild, and a superseded shard leaves with its sidecar.
 
-use crate::indexer::last_good::settle_after_check;
+use crate::indexer::last_good::{settle_after_check, Checked};
 use crate::indexer::required_features::{SkippedTarget, SkippedTargets};
 use std::fs;
 use std::path::Path;
@@ -60,7 +60,7 @@ fn setup(tag: &str) -> (std::path::PathBuf, SystemTime) {
 fn test_a_failed_check_keeps_each_unit_it_did_not_rebuild() {
     let (root, started) = setup("failed");
     let cur = root.join("cur");
-    settle_after_check(&cur, started, false, &SkippedTargets::default(), &cur.join(".stale"), Some(&root.join("prev")));
+    settle_after_check(&cur, &Checked::since(started, false), &SkippedTargets::default(), &cur.join(".stale"), Some(&root.join("prev")));
     assert_eq!(names(&cur, ".ridx"), ["app-bin1.ridx", "app-lib2.ridx", "tests-aa.ridx"], "the bin kept, the old lib gone, the prev unit adopted");
     assert_eq!(names(&cur.join(".deps"), ".json"), ["app-bin1.json", "app-lib2.json", "dep.json", "tests-aa.json"], "the dependency's sidecar is back");
     let adopted: serde_json::Value = serde_json::from_slice(&fs::read(cur.join(".deps/tests-aa.json")).unwrap()).unwrap();
@@ -79,7 +79,7 @@ fn test_a_check_that_succeeded_drops_what_it_superseded() {
     sidecar(&cur.join(".deps/app-lib0.json"), "app", "lib", "/ws/app", &cur.join("app-lib0.ridx"));
     let old = SystemTime::now() - Duration::from_secs(60);
     fs::File::options().write(true).open(cur.join(".deps/app-lib0.json")).unwrap().set_modified(old).unwrap();
-    settle_after_check(&cur, started, true, &SkippedTargets::default(), &cur.join(".stale"), Some(&root.join("prev")));
+    settle_after_check(&cur, &Checked::since(started, true), &SkippedTargets::default(), &cur.join(".stale"), Some(&root.join("prev")));
     assert_eq!(names(&cur, ".ridx"), ["app-lib2.ridx"], "set-aside and superseded shards go, nothing adopted");
     assert_eq!(names(&cur.join(".deps"), ".json"), ["app-lib2.json"]);
     let _ = fs::remove_dir_all(&root);
@@ -97,9 +97,7 @@ fn left_out() -> SkippedTargets {
         off: features(),
         ..SkippedTarget::default()
     };
-    let mut left_out = SkippedTargets::default();
-    left_out.targets = vec![target("app", "bin"), target("tests", "test")];
-    left_out
+    SkippedTargets { targets: vec![target("app", "bin"), target("tests", "test")], ..Default::default() }
 }
 
 /// The library as the bin has it went when the check compiled the one without the feature.
@@ -113,7 +111,7 @@ fn test_the_library_with_the_feature_of_a_program_is_a_unit_of_its_own() {
         fs::write(cur.join(at), j.to_string()).unwrap();
     };
     library(".stale/.deps/app-cli1.json", "app-cli1.ridx");
-    let settle = || settle_after_check(&cur, started, true, &left_out(), &cur.join(".stale"), None);
+    let settle = || settle_after_check(&cur, &Checked::since(started, true), &left_out(), &cur.join(".stale"), None);
     settle();
     assert_eq!(names(&cur, ".ridx"), ["app-bin1.ridx", "app-cli1.ridx", "app-lib2.ridx"], "and not the library of before");
     let kept: serde_json::Value = serde_json::from_slice(&fs::read(cur.join(".deps/app-cli1.json")).unwrap()).unwrap();
@@ -131,7 +129,7 @@ fn test_the_library_with_the_feature_of_a_program_is_a_unit_of_its_own() {
 fn test_a_target_the_check_leaves_out_keeps_its_index() {
     let (root, started) = setup("left_out");
     let cur = root.join("cur");
-    settle_after_check(&cur, started, true, &left_out(), &cur.join(".stale"), Some(&root.join("prev")));
+    settle_after_check(&cur, &Checked::since(started, true), &left_out(), &cur.join(".stale"), Some(&root.join("prev")));
     assert_eq!(names(&cur, ".ridx"), ["app-bin1.ridx", "app-lib2.ridx", "tests-aa.ridx"]);
     assert_eq!(names(&cur.join(".deps"), ".json"), ["app-bin1.json", "app-lib2.json", "tests-aa.json"], "nothing else comes back");
     let from = |file: &str| serde_json::from_slice::<serde_json::Value>(&fs::read(cur.join(".deps").join(file)).unwrap()).unwrap()["kept_from"].clone();
@@ -157,7 +155,7 @@ fn test_a_kept_unit_written_during_the_run_goes_when_the_check_rebuilds_it() {
     let j =
         serde_json::json!({ "name": "ui", "target_kind": "bin", "source_root": "/ws/app", "object_path": cur.join("ui-bin0.ridx").display().to_string(), "kept_from": "dev-0" });
     fs::write(cur.join(".deps/ui-bin0.json"), j.to_string()).unwrap();
-    settle_after_check(&cur, started, true, &SkippedTargets::default(), &cur.join(".stale"), Some(&root.join("prev")));
+    settle_after_check(&cur, &Checked::since(started, true), &SkippedTargets::default(), &cur.join(".stale"), Some(&root.join("prev")));
     assert_eq!(names(&cur.join(".deps"), ".json"), ["app-bin2.json", "app-lib2.json", "ui-bin0.json"]);
     assert_eq!(names(&cur, ".ridx"), ["app-bin2.ridx", "app-lib2.ridx", "ui-bin0.ridx"]);
     let _ = fs::remove_dir_all(&root);

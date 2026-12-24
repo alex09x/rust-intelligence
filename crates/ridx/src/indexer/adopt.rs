@@ -9,13 +9,14 @@
  */
 
 //! How the units that a check of their own compiled beside a variant (`required_features`) join it: their shards move into
-//! it, and their records name its libraries.
+//! it, and their records name its libraries. The records of those the fast path compiles come to name them the same way.
 
-use super::last_good::object_of;
+use super::last_good::{keep, kept_from_elsewhere, object_of, sidecars};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// A workspace library of the variant.
 struct Library {
@@ -28,39 +29,69 @@ fn package_of(record: &Value) -> (Value, Value) {
     (record["source_root"].clone(), record["enabled_features"].clone())
 }
 
-/// The units of each workspace library in the variant's sidecars, the one the variant's other units link most
-/// first (one library can be built several times, for targets with different features).
-fn variant_libraries(deps_dir: &Path) -> BTreeMap<String, Vec<Library>> {
-    let sidecars: Vec<Value> = fs::read_dir(deps_dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| super::replace_file::is_sidecar(p))
-        .filter_map(|p| fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()))
-        .collect();
-    let mut links: BTreeMap<&str, usize> = BTreeMap::new();
-    for j in &sidecars {
-        for u in j["extern_units"].as_object().into_iter().flat_map(|m| m.values()).filter_map(|v| v.as_str()) {
-            *links.entry(u).or_default() += 1;
-        }
-    }
-    let mut libraries: BTreeMap<String, Vec<Library>> = BTreeMap::new();
-    for j in &sidecars {
-        if j["is_dependency"] == false && j["target_kind"] == "lib" {
-            if let (Some(n), Some(u)) = (j["name"].as_str(), j["unit_key"].as_str()) {
-                let list = libraries.entry(n.to_string()).or_default();
-                if !list.iter().any(|l| l.unit == u) {
-                    list.push(Library { unit: u.to_string(), package: package_of(j) });
-                }
+/// The libraries of the workspace that a variant holds.
+#[derive(Default)]
+pub(super) struct Libraries {
+    /// The units of each, the one the other units link most first (one library can be built several times, for targets with
+    /// different features).
+    units: BTreeMap<String, Vec<Library>>,
+    /// The `extern_units` of each unit of the workspace.
+    externs: BTreeMap<String, BTreeMap<String, String>>,
+    /// Those of each library beside the index.
+    beside: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// The `extern_units` of `record`.
+fn externs_of(record: &Value) -> BTreeMap<String, String> {
+    record["extern_units"].as_object().into_iter().flatten().filter_map(|(name, unit)| Some((name.clone(), unit.as_str()?.to_string()))).collect()
+}
+
+impl Libraries {
+    /// Those of the variant whose units have `records`, one record for each. `beside` are the records of the libraries beside
+    /// its index (`extra_libraries`).
+    pub(super) fn of(records: &[Value], beside: &[Value]) -> Self {
+        let mut links: BTreeMap<String, usize> = BTreeMap::new();
+        let mut libraries = Self::default();
+        libraries.beside.extend(beside.iter().filter_map(|record| Some((record["unit_key"].as_str()?.to_string(), externs_of(record)))));
+        for record in records.iter().filter(|record| record["is_dependency"] == false) {
+            let Some(unit) = record["unit_key"].as_str() else { continue };
+            let externs = externs_of(record);
+            for linked in externs.values() {
+                *links.entry(linked.clone()).or_default() += 1;
+            }
+            libraries.externs.insert(unit.to_string(), externs);
+            if let Some(name) = record["name"].as_str().filter(|_| record["target_kind"] == "lib") {
+                libraries.units.entry(name.to_string()).or_default().push(Library { unit: unit.to_string(), package: package_of(record) });
             }
         }
+        let linked = |library: &Library| links.get(library.unit.as_str()).copied().unwrap_or(0);
+        for units in libraries.units.values_mut() {
+            units.sort_by(|a, b| linked(b).cmp(&linked(a)).then_with(|| a.unit.cmp(&b.unit)));
+        }
+        libraries
     }
-    let linked = |library: &Library| links.get(library.unit.as_str()).copied().unwrap_or(0);
-    for list in libraries.values_mut() {
-        list.sort_by(|a, b| linked(b).cmp(&linked(a)).then_with(|| a.unit.cmp(&b.unit)));
+
+    /// Has `record`, of a unit that was compiled against other libraries, name these.
+    pub(super) fn join(&self, record: &mut Value) {
+        link_beside(record, &self.beside);
+        repoint_units(record, &self.units);
+        link_transitive(record, &self.externs, &self.units);
     }
-    libraries
+}
+
+/// Adds to a sidecar's `extern_units` what the libraries `beside` the index name that it links. With its feature such a library
+/// can use, and re-export, a crate that the library of the index does not.
+fn link_beside(sidecar: &mut Value, beside: &BTreeMap<String, BTreeMap<String, String>>) {
+    let Some(ext) = sidecar["extern_units"].as_object_mut() else { return };
+    let mut queue: Vec<String> = ext.values().filter_map(|unit| unit.as_str().map(str::to_string)).collect();
+    let mut seen = BTreeSet::new();
+    while let Some(unit) = queue.pop() {
+        let Some(externs) = beside.get(&unit).filter(|_| seen.insert(unit)) else { continue };
+        for (name, unit) in externs.iter().filter(|(name, _)| !name.contains('-')) {
+            ext.entry(name.clone()).or_insert_with(|| json!(unit));
+            queue.push(unit.clone());
+        }
+    }
 }
 
 /// Points a sidecar's workspace libraries at the variant's units of the same crates: `extern_units` at the one it
@@ -120,42 +151,38 @@ fn link_transitive(sidecar: &mut Value, unit_externs: &BTreeMap<String, BTreeMap
     }
 }
 
-/// Each workspace unit's `extern_units` in the variant's sidecars.
-fn variant_unit_externs(deps_dir: &Path) -> BTreeMap<String, BTreeMap<String, String>> {
-    let mut out = BTreeMap::new();
-    for entry in fs::read_dir(deps_dir).into_iter().flatten().flatten().filter(|e| super::replace_file::is_sidecar(&e.path())) {
-        let Some(j) = fs::read(entry.path()).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { continue };
-        if j["is_dependency"] != false {
-            continue;
-        }
-        if let (Some(u), Some(ext)) = (j["unit_key"].as_str(), j["extern_units"].as_object()) {
-            out.insert(u.to_string(), ext.iter().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string()))).collect());
-        }
-    }
-    out
-}
-
 /// Moves the units of `records` into `variant_out_dir`, in place of what it has of them: the shards, and the records, which
-/// name the variant's libraries then.
-pub(super) fn adopt(records: &[PathBuf], variant_out_dir: &Path) {
+/// name the variant's libraries then. One that keeps an older index, of another variant perhaps, has it from this one: the
+/// check with its features was made here, and failed. `beside` are the records of the libraries beside the index.
+pub(super) fn adopt(records: &[PathBuf], variant_out_dir: &Path, beside: &[Value]) {
     if records.is_empty() {
         return;
     }
     let to = variant_out_dir.join(".deps");
-    let libraries = variant_libraries(&to);
-    let unit_externs = variant_unit_externs(&to);
-    for path in records {
-        let Some(mut j) = fs::read(path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { continue };
+    let records: Vec<(&PathBuf, Value)> = records.iter().filter_map(|path| Some((path, serde_json::from_slice(&fs::read(path).ok()?).ok()?))).collect();
+    // A unit has several records. The one named after its shard is always current.
+    let is_first = |path: &Path, record: &Value| object_of(record).is_some_and(|shard| shard.file_stem() == path.file_stem());
+    // One library of these can use another.
+    let mut current: Vec<Value> = records.iter().filter(|(path, record)| is_first(path, record)).map(|(_, record)| record.clone()).collect();
+    let joining: HashSet<String> = current.iter().filter_map(|record| record["unit_key"].as_str().map(str::to_string)).collect();
+    let stays = |record: &Value| !record["unit_key"].as_str().is_some_and(|unit| joining.contains(unit));
+    current.extend(sidecars(&to, SystemTime::UNIX_EPOCH).into_iter().filter(|(path, record, _)| is_first(path, record) && stays(record)).map(|(_, record, _)| record));
+    let libraries = Libraries::of(&current, beside);
+    for (path, mut j) in records {
         let Some(made) = object_of(&j) else { continue };
         let shard = variant_out_dir.join(made.file_name().unwrap_or_default());
         // A unit has several records, and the first of them moved its shard.
         if made != shard && made.is_file() && fs::rename(&made, &shard).is_err() {
             continue;
         }
-        repoint_units(&mut j, &libraries);
-        link_transitive(&mut j, &unit_externs, &libraries);
+        libraries.join(&mut j);
         j["object_path"] = json!(shard.display().to_string());
-        if let Ok(bytes) = serde_json::to_vec(&j) {
+        if kept_from_elsewhere(&j) {
+            keep(&mut j, variant_out_dir);
+        }
+        // As it is written again when a later run takes the unit over (`feature_seed::copy_seeded_group`): what the fast path
+        // knows of the unit holds for this text of the record.
+        if let Ok(bytes) = serde_json::to_vec_pretty(&j) {
             let _ = super::replace_file::write_replacing(&to.join(path.file_name().unwrap_or_default()), &bytes);
         }
     }
@@ -191,6 +218,43 @@ mod tests {
         assert_eq!(repointed(side(aa, "/w/app")), pointing(main, "/w/app", other), "the most linked");
         assert_eq!(repointed(side(aa, "/w/clap")), pointing(other, "/w/clap", main), "that of the package with the features of the unit");
         assert_eq!(repointed(side(other, "/w/app")), pointing(other, "/w/app", main), "the one it names");
+    }
+
+    #[test]
+    fn test_link_what_only_the_libraries_beside_the_index_use() {
+        let record = |unit: &str, name: &str, externs: Value| json!({ "unit_key": unit, "name": name, "target_kind": "lib", "is_dependency": false, "source_root": name, "extern_units": externs });
+        let (none, low) = (json!({}), json!({ "low": "l1", "low-0a": "l1" }));
+        let index = [record("m1", "mid", none.clone()), record("l1", "low", none.clone()), record("a1", "app", json!({ "mid": "m1", "mid-0b": "m1" }))];
+        let beside = [record("m2", "mid", json!({ "side": "s2", "side-0c": "s2", "either": "e1" })), record("s2", "side", low), record("x2", "unused", json!({ "other": "o1" }))];
+        let mut it = json!({ "extern_units": { "mid": "m2", "mid-0d": "m2" } });
+        Libraries::of(&index, &beside).join(&mut it);
+        assert_eq!(it["extern_units"], json!({ "mid": "m1", "mid-0d": "m1", "side": "s2", "either": "e1", "low": "l1" }));
+    }
+
+    /// Each was made to name the library `low` of the index, though the one it was compiled against came with it.
+    #[test]
+    fn test_libraries_that_join_together_name_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let (variant, scratch) = (dir.path().join("dev-1"), dir.path().join("scratch"));
+        let add = |to: &Path, name: &str, unit: &str, features: Value, externs: Value| {
+            let shard = to.join(format!("{name}.ridx"));
+            let krate = name.split('-').next().unwrap();
+            fs::create_dir_all(to.join(".deps")).unwrap();
+            fs::write(&shard, "").unwrap();
+            let record = json!({ "unit_key": unit, "name": krate, "target_kind": "lib", "is_dependency": false, "source_root": krate, "enabled_features": features,
+                "extern_units": externs, "object_path": shard.display().to_string() });
+            let path = to.join(".deps").join(format!("{name}.json"));
+            fs::write(&path, record.to_string()).unwrap();
+            path
+        };
+        add(&variant, "low-1", "l1", json!([]), json!({}));
+        add(&variant, "mid-1", "m1", json!([]), json!({ "low": "l1", "low-1": "l1" }));
+        let made = [add(&scratch, "low-2", "l2", json!(["more"]), json!({})), add(&scratch, "mid-2", "m2", json!(["more"]), json!({ "low": "l2", "low-2": "l2" }))];
+        adopt(&made, &variant, &[]);
+        let read = |name: &str| serde_json::from_slice::<Value>(&fs::read(variant.join(".deps").join(format!("{name}.json"))).unwrap()).unwrap();
+        assert_eq!(read("mid-2")["extern_units"], json!({ "low": "l2", "low-2": "l2" }));
+        assert_eq!(read("low-2")["object_path"], variant.join("low-2.ridx").display().to_string());
+        assert!(variant.join("mid-2.ridx").is_file() && !scratch.join("mid-2.ridx").exists());
     }
 
     #[test]

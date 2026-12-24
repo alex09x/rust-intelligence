@@ -14,7 +14,7 @@ use super::builder::{build_check_command, IndexBuilder};
 use super::check::{Check, Ended};
 use super::direct::{coverage::Selection, try_direct_crate_indexing};
 use super::driver::find_driver_binary;
-use super::last_good::settle_after_check;
+use super::last_good::{settle_after_check, Checked};
 use super::manifest::{publish_manifest, ManifestParams};
 use super::required_features::SkippedTargets;
 use super::types::{IndexOptions, PublishedVariant};
@@ -221,9 +221,10 @@ fn run(opts: IndexOptions, cache_dir: &Path) -> Result<PublishedVariant, String>
         (variant_id, variant_rel_dir, variant_out_dir, previous_variant)
     };
     // Mitts compiles every unit again, and takes nothing over.
+    let mut seeded = super::seeding::SeedSummary::default();
     if builder == IndexBuilder::Cargo {
         if let Some(ref fg) = feature_graph {
-            let seeded = super::seeding::seed_unaffected_and_prune_invalidated(
+            seeded = super::seeding::seed_unaffected_and_prune_invalidated(
                 fg,
                 &base_out_dir,
                 &variant_out_dir,
@@ -234,9 +235,10 @@ fn run(opts: IndexOptions, cache_dir: &Path) -> Result<PublishedVariant, String>
             );
             super::feature_seed::report_seeding(&seeded);
         } else {
-            super::seeding::check_all_again(&variant_out_dir, &cargo_target_dir);
+            seeded.needs_all = super::seeding::start_without_graph(&variant_out_dir);
         }
     }
+    let super::seeding::SeedSummary { taken, needs_all, .. } = seeded;
 
     eprintln!("  Action         : {} check with RUSTC_WRAPPER...", builder.as_str());
 
@@ -257,13 +259,15 @@ fn run(opts: IndexOptions, cache_dir: &Path) -> Result<PublishedVariant, String>
 
     let selection = Selection { features: features.as_deref(), no_default: no_default_features, all: all_features, target: target.as_deref() };
     let left_out = SkippedTargets::of(&manifest_path, selection);
-    let check = Check { builder, envs: &envs, work_dir: &work_dir, cargo_lock_hash: initial_lock_hash.as_deref(), capture: opts.capture_child_output };
-    let Ended { ok, status, stderr_tail, .. } = check.run(&args)?;
+    let check = Check { builder, envs: &envs, work_dir: &work_dir, cargo_lock_hash: initial_lock_hash.as_deref(), needs_all, capture: opts.capture_child_output };
+    let Ended { ok, status, stderr_tail, began, units, .. } = check.run(&args, &variant_out_dir, &left_out.members)?;
     // Units rebuilt replace their earlier shards; a unit that did not build keeps the sidecars this run set aside, else
     // those of the variant active before. The crates that built are indexed even when another failed: publish them.
     kept_files.set_older_aside(&variant_out_dir);
     let stale = variant_out_dir.join(super::last_good::STALE_DIR);
-    settle_after_check(&variant_out_dir, check_started, ok, &left_out, &stale, previous_variant.as_deref());
+    // Cargo names the units it has, also those it did not compile. Without that all that was taken over is as it was.
+    let checked = Checked { ok, since: if units.is_some() { began } else { check_started }, units, taken };
+    let older = settle_after_check(&variant_out_dir, &checked, &left_out, &stale, previous_variant.as_deref());
     let _ = fs::remove_dir_all(&stale);
     let stand_ins = super::stand_ins::active(&cargo_target_dir);
     if !stand_ins.is_empty() {
@@ -281,11 +285,7 @@ fn run(opts: IndexOptions, cache_dir: &Path) -> Result<PublishedVariant, String>
         return Err(format!("{} check exited with {status}\n{stderr_tail}", builder.as_str()));
     }
 
-    if !left_out.targets.is_empty() {
-        left_out.index(&check, &manifest_path, &variant_out_dir, check_started);
-        // Such a target got its last index back above, and may be here under another name now.
-        settle_after_check(&variant_out_dir, check_started, true, &left_out, &stale, None);
-    }
+    let told = left_out.index(&check, &manifest_path, &variant_out_dir, &checked, check_started, older);
     drop(turn);
     super::shared_cache::forget_lost(&variant_out_dir, cache_dir);
 
@@ -342,10 +342,8 @@ fn run(opts: IndexOptions, cache_dir: &Path) -> Result<PublishedVariant, String>
     if complete {
         super::direct::untracked::record_after_cargo(&variant_out_dir, &base_out_dir, &work_dir, &sources_before);
     }
-    // What the next edit's dependents are compared with on the fast path (prod-code, issue #7), once every crate was compiled against them.
-    if ok {
-        super::direct::cutoff::record_after_cargo(&variant_out_dir, &work_dir);
-    }
+    // What the next edit's dependents are compared with on the fast path (prod-code, issue #7).
+    super::direct::after_cargo::record(&variant_out_dir, &work_dir, check_started, ok, &told);
     kept_files.sweep(&variant_out_dir);
 
     eprintln!("\n{} Indexed workspace in {:.2} s (active variant: {})", "Success:".green().bold(), elapsed.as_secs_f64(), variant_id.cyan().bold());

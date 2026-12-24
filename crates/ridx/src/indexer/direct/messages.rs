@@ -26,6 +26,8 @@ pub(super) struct Ran {
     pub ok: bool,
     /// What rustc says of a library it did not find (`libraries::not_found`).
     pub not_found: Option<String>,
+    /// Whether it says an error at a place in the source.
+    pub is_of_the_text: bool,
 }
 
 /// `args` with the messages in the JSON [`run`] reads. Cargo asks for it. Mitts has them written as text, and a library
@@ -43,18 +45,25 @@ pub(super) fn in_json(args: Vec<String>) -> Vec<String> {
 /// among the units that share `printed` (a library and its test harness have the same errors). The output waits in the
 /// file `log`: a process the compile leaves behind can hold a pipe open.
 pub(super) fn run(cmd: &mut Command, log: &Path, printed: &Mutex<HashSet<String>>) -> Ran {
-    let Ok(file) = fs::File::create(log) else { return Ran { ok: cmd.status().is_ok_and(|s| s.success()), not_found: None } };
+    let Ok(file) = fs::File::create(log) else { return Ran { ok: cmd.status().is_ok_and(|s| s.success()), not_found: None, is_of_the_text: false } };
     let ok = cmd.stderr(file).status().is_ok_and(|s| s.success());
     let stderr = fs::read(log).unwrap_or_default();
     let _ = fs::remove_file(log);
-    let not_found = (!ok).then(|| diagnostics_of(&stderr)).and_then(|messages| not_found(&messages).map(str::to_string));
+    let messages = if ok { Vec::new() } else { diagnostics_of(&stderr) };
+    let not_found = not_found(&messages).map(str::to_string);
     if not_found.is_none() {
         let terminal = std::io::stderr();
         let colors = terminal.is_terminal() && std::env::var_os("NO_COLOR").is_none();
         let text = readable(&stderr, colors, &mut printed.lock().unwrap());
         let _ = terminal.lock().write_all(text.as_bytes());
     }
-    Ran { ok, not_found }
+    Ran { ok, not_found, is_of_the_text: messages.iter().any(is_of_the_text) }
+}
+
+/// Whether the diagnostic `message` is an error at a place in the source. One of the arguments has no place, and a crash of
+/// the compiler is an `error: internal compiler error`.
+fn is_of_the_text(message: &Value) -> bool {
+    message["level"] == "error" && message["spans"].as_array().into_iter().flatten().any(|span| span["is_primary"] == true)
 }
 
 /// The lines of `stderr` to show: of the compiler's messages (`$message_type`) the diagnostics as it rendered them,
@@ -108,6 +117,15 @@ mod tests {
         }
         assert_eq!(args(&["--color=never"])[2..], ["--error-format=json"]);
         assert_eq!(args(&[])[2..], ["--error-format=json"]);
+    }
+
+    #[test]
+    fn test_an_error_of_the_text_has_a_place_in_it() {
+        let said = |level: &str, spans: Value| is_of_the_text(&serde_json::json!({ "message": "it", "level": level, "spans": spans }));
+        let place = serde_json::json!([{ "file_name": "src/lib.rs", "line_start": 3, "is_primary": true }]);
+        assert!(said("error", place.clone()));
+        assert!(!said("warning", place.clone()) && !said("error: internal compiler error", place));
+        assert!(!said("error", serde_json::json!([])), "the root file is gone, or an argument is wrong");
     }
 
     /// The shell stands in for the driver, which Windows runs from no script.
