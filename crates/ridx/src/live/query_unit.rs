@@ -38,7 +38,7 @@ fn reader_stores_resolved(ws: &WorkspaceIndex, state: &LiveState, idx: usize, ab
     })
 }
 
-fn score_unit(ws: &WorkspaceIndex, state: &mut LiveState, idx: usize) -> Option<(u8, u8, u32)> {
+pub(super) fn score_unit(ws: &WorkspaceIndex, state: &mut LiveState, idx: usize) -> Option<(u8, u8, u32)> {
     state.ensure_meta(ws, idx);
     let meta = &state.metas[idx];
     if meta.is_dependency || meta.target_kind == "custom-build" {
@@ -135,8 +135,7 @@ pub(super) fn register_single_file_spans(ws: &WorkspaceIndex, src: &CorpusSource
     let rdr = &ws.readers()[r_idx];
     let sr = state.metas[r_idx].source_root.as_deref().or_else(|| ws.workspace_root());
     let rfid_opt = state
-        .units_by_file
-        .get(canon)
+        .units_of(src, canon)
         .and_then(|v| v.iter().find(|&&(i, _)| i == r_idx).map(|&(_, rfid)| rfid))
         .or_else(|| canon.to_str().and_then(|s| ws.target_file_for_reader(r_idx, s)).and_then(|tf| rdr.find_file_id(tf.as_ref())))
         .or_else(|| {
@@ -294,7 +293,7 @@ impl super::query_state::LiveEngine {
             return file_unit;
         }
         self.state.ensure_meta(ws, file_unit);
-        if let Some(units) = self.state.units_by_file.get(canon).cloned() {
+        if let Some(units) = self.state.units_of(&self.src, canon).cloned() {
             for (u, _) in units {
                 if !self.state.metas[u].is_dependency {
                     self.state.ensure_meta(ws, u);

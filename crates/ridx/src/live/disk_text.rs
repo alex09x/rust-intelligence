@@ -11,6 +11,7 @@
 //! What a file is on disk now, next to the text that the index was made from. The places in the index are places in that text. The
 //! two differ while a saved text cannot be compiled, and when the file changed while no server ran.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,6 +25,7 @@ use super::meta::{CorpusFile, CorpusSourceDb, LineIndex};
 use super::parsed::CachedParsed;
 use super::query::LiveDb;
 use super::query_state::LiveEngine;
+use super::v5_db::LiveState;
 
 /// The time and the length of a file on disk.
 pub(super) type Stamp = (SystemTime, u64);
@@ -55,6 +57,13 @@ impl CorpusFile {
 impl CorpusSourceDb {
     pub(super) fn path_of(&self, file: FileId) -> PathBuf {
         self.ws_root.join(&self.files[file.0 as usize].rel_path)
+    }
+
+    /// `file`, a path without links, as the index spells it: by the path of the workspace that it was made with. On Windows that one
+    /// does not start with `\\?\`.
+    pub(super) fn as_listed<'p>(&self, file: &'p Path) -> Cow<'p, Path> {
+        let inside = file.strip_prefix(&self.canon_root).ok().filter(|_| self.canon_root != self.ws_root);
+        inside.map_or(Cow::Borrowed(file), |inside| Cow::Owned(self.ws_root.join(inside)))
     }
 
     /// Takes in the file `abs`, `canon` without links, that has the text `on_disk`. With `recorded`, the hash of the text that the
@@ -90,6 +99,13 @@ impl CorpusSourceDb {
     }
 }
 
+impl LiveState {
+    /// The units that compile `file`, a path without links, each with the number of the file in it.
+    pub(super) fn units_of(&self, src: &CorpusSourceDb, file: &Path) -> Option<&Vec<(usize, u32)>> {
+        self.units_by_file.get(file).or_else(|| self.units_by_file.get(&*src.as_listed(file)))
+    }
+}
+
 impl LiveEngine {
     /// Reads the files beside those of unit `r_idx`: a module that is in no index yet has one.
     pub(super) fn find_new_files(&mut self, ws: &WorkspaceIndex, r_idx: usize) {
@@ -120,6 +136,7 @@ impl LiveEngine {
     /// The files under `root` that have other items on disk than in the index, of unit `r_idx` or of none. Not those in `open`.
     pub(super) fn files_changed_on_disk(&mut self, r_idx: usize, root: &Path, open: &HashSet<PathBuf>) -> Vec<Arc<CachedParsed>> {
         let files = self.src.files.iter().enumerate().filter_map(|(id, file)| Some((FileId(id as u32), file.newer.as_deref()?)));
+        let files = files.filter(|(file, _)| !self.new_files.contains(file));
         let files: Vec<(FileId, Arc<String>)> = files.filter(|(_, newer)| newer.has_indexed_items != Some(true)).map(|(id, newer)| (id, Arc::clone(&newer.text))).collect();
         let mut changed = Vec::new();
         for (file, text) in files {
@@ -147,14 +164,17 @@ impl LiveDb {
         let known = engine.src.by_abs.get(path).or_else(|| engine.src.by_abs.get(&*canon)).copied();
         let units = engine.state.units_by_file.get(path).or_else(|| engine.state.units_by_file.get(&*canon));
         match (known, units) {
-            (Some(file), _) => engine.src.refresh(file),
             (None, Some(units)) => units.iter().for_each(|&(unit, _)| engine.is_compared[unit] = false),
             // A new file: it may be the one of a module that a text declares already.
-            (None, None) if path.extension().is_some_and(|extension| extension == "rs") => {
+            (_, None) if path.extension().is_some_and(|extension| extension == "rs") => {
                 engine.loaded_dirs.retain(|dir| !canon.starts_with(dir));
-                engine.dirty_crates.retain(|&unit, _| engine.state.metas[unit].source_root.as_deref().is_none_or(|root| !canon.starts_with(root)));
+                let is_around = |root: &Path| canon.starts_with(canonicalize_cached(root));
+                engine.dirty_crates.retain(|&unit, _| !engine.state.metas[unit].source_root.as_deref().is_some_and(is_around));
             }
-            (None, None) => {}
+            _ => {}
+        }
+        if let Some(file) = known {
+            engine.src.refresh(file);
         }
     }
 }

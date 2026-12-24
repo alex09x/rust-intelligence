@@ -22,6 +22,7 @@ use ridx_syntax::name_res::{CrateId, CrateSnapshot, FileId};
 use crate::overlay::OverlayManager;
 
 use super::changed_texts::ChangedText;
+use super::meta::LineIndex;
 use super::parsed::{CachedParsed, AS_INDEXED};
 use super::places::Places;
 use super::query_loc::lookup_live_text;
@@ -133,8 +134,9 @@ impl LiveEngine {
             return Arc::clone(known);
         }
         let file = &self.src.files[fid.0 as usize];
-        let focus = focus.filter(|_| known.is_none() && file.text.len() >= MIN_FOCUSED_LEN);
-        let parsed = Arc::new(CachedParsed::indexed(fid, Arc::clone(&file.text), file.lines.clone(), focus));
+        let (text, lines) = if self.new_files.contains(&fid) { (Arc::default(), LineIndex::new("")) } else { (Arc::clone(&file.text), file.lines.clone()) };
+        let focus = focus.filter(|_| known.is_none() && text.len() >= MIN_FOCUSED_LEN);
+        let parsed = Arc::new(CachedParsed::indexed(fid, text, lines, focus));
         // The nodes of another tree have other numbers.
         if self.indexed.insert(fid, Arc::clone(&parsed)).is_some() {
             self.forget_fns(|key| key.file == fid && key.text == AS_INDEXED);
@@ -192,9 +194,10 @@ impl LiveEngine {
         let documents = open.iter().filter(|path| !manual.contains_key(Path::new(path))).filter_map(|path| Some((Path::new(path), overlays?.get(path)?)));
         let edited = documents.filter(|(_, document)| document.is_dirty()).map(|(path, document)| (path, document.text.as_str()));
         let texts: Vec<(&Path, &str)> = manual.iter().map(|(path, text)| (path.as_path(), text.as_str())).chain(edited).collect();
+        let new = self.open_new_files(ws, r_idx, (manual, overlays));
         let is_any_newer = self.src.files.iter().any(|file| file.newer.is_some());
-        if texts.is_empty() && !is_any_newer {
-            return Vec::new();
+        if texts.is_empty() && !is_any_newer && new.is_empty() {
+            return new;
         }
         let root = self.state.metas[r_idx].source_root.clone().unwrap_or_else(|| self.src.ws_root.clone());
         let root = root.canonicalize().unwrap_or(root);
@@ -202,7 +205,7 @@ impl LiveEngine {
         for (path, text) in texts {
             let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
             let Some(fid) = path.starts_with(&root).then(|| self.ensure_file_id(ws, &path, &path, manual, overlays, None)).flatten() else { continue };
-            if *self.src.files[fid.0 as usize].text != text {
+            if *self.src.files[fid.0 as usize].text != text && !self.new_files.contains(&fid) {
                 changed.extend(Some(self.changed(fid, text)).filter(|text| !text.has_indexed_items));
             }
         }
@@ -210,6 +213,7 @@ impl LiveEngine {
             let open = manual.keys().map(PathBuf::as_path).chain(open.iter().map(Path::new)).map(canonicalize_cached).collect();
             changed.extend(self.files_changed_on_disk(r_idx, &root, &open));
         }
+        changed.extend(new);
         changed.sort_by_key(|text| text.file);
         changed.dedup_by_key(|text| text.file);
         changed

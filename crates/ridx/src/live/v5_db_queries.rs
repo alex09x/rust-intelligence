@@ -106,6 +106,9 @@ impl<'w> ItemDb for RidxV5ItemDb<'w> {
                 return Some(CrateId(r_idx as u32));
             }
         }
+        if self.names_itself == Some(from_idx) && self.metas[from_idx].crate_name == extern_name {
+            return Some(from_krate);
+        }
         if matches!(extern_name, "core" | "std") {
             if let Some(&sr) = self.sysroot_by_name.get(extern_name) {
                 return Some(CrateId(sr as u32));
@@ -133,6 +136,9 @@ impl<'w> ItemDb for RidxV5ItemDb<'w> {
             if let Some(r_idx) = self.resolve_unit_to_reader(from_idx, uk) {
                 out.push((alias.as_str(), CrateId(r_idx as u32)));
             }
+        }
+        if self.names_itself == Some(from_idx) {
+            out.push((meta.crate_name.as_str(), from_krate));
         }
     }
 
