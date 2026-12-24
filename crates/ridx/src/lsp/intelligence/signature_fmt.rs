@@ -88,6 +88,7 @@ pub(crate) fn extract_callee_before_delim(chars: &[char], delim_pos: usize) -> O
     Some((name_start, name_end, is_macro))
 }
 
+/// The label of `def`, at the lines that its file has now.
 pub(crate) fn format_resolved_def_sig(
     def: &ResolvedDefinition<'_>,
     callee_name: &str,
@@ -103,8 +104,7 @@ pub(crate) fn format_resolved_def_sig(
             DefKind::Variant => ("enum", def.path),
             _ => return None,
         };
-        let now = crate::lsp::navigation::place::as_of_now(Some(ws), def, Some(overlay_mgr));
-        return declaration_of_literal(&now, overlay_mgr, conv).or_else(|| Some(format!("{keyword} {name} {{ }}")));
+        return declaration_of_literal(def, overlay_mgr, conv).or_else(|| Some(format!("{keyword} {name} {{ }}")));
     }
     if let Some(sig) = def.signature {
         if sig.starts_with(&format!("fn {callee_name}")) || sig.starts_with(&format!("pub fn {callee_name}")) {
@@ -112,8 +112,7 @@ pub(crate) fn format_resolved_def_sig(
         }
     }
     if matches!(def.kind, DefKind::Struct | DefKind::StructCtor | DefKind::Variant | DefKind::VariantCtor) {
-        let now = crate::lsp::navigation::place::as_of_now(Some(ws), def, Some(overlay_mgr));
-        if let Some(label) = declaration_of_call(&now, overlay_mgr, conv) {
+        if let Some(label) = declaration_of_call(def, overlay_mgr, conv) {
             return Some(label);
         }
     }

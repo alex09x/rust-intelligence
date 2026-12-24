@@ -16,7 +16,7 @@ use std::path::Path;
 use ridx_format::{GenericArgView, TyKindView, WorkspaceIndex};
 use ridx_syntax::name_res::{CrateDefMap, FileId, GlobalDefId, LocalItemId, PrimTy};
 use ridx_syntax::ty_infer::{InferTyArena, InferTyId, InferTyKind, InferenceTable, LocalCstDefs, TyDefDb, TyLangItem};
-use ridx_syntax::{token_at, NodeId, SyntaxKind as K, SyntaxTree};
+use ridx_syntax::{token_at, NodeId, SyntaxKind as K, SyntaxTree, TokenKind as T};
 
 use super::query::{LiveDb, LiveTy};
 use super::query_cursor::ty_contains_placeholder;
@@ -197,7 +197,11 @@ impl LiveDb {
         overlays: Option<&OverlayManager>,
     ) -> Vec<Option<NameTarget>> {
         let Some(parsed) = self.engine.as_ref().and_then(|engine| engine.parsed.clone()) else { return found };
-        let is_in_path = |name: u32| parsed.src.get(..name as usize).is_some_and(|before| before.trim_end().ends_with("::"));
+        let is_in_path = |name: u32| {
+            let tokens = &parsed.tree().tokens;
+            let mut before = token_at(tokens, name).into_iter().flat_map(|at| tokens[..at].iter().rev()).filter(|token| !token.is_trivia());
+            (0..2).all(|_| before.next().is_some_and(|token| token.kind == T::Colon))
+        };
         let mut by_type = |name: u32| if is_in_path(name) { self.member_target(ws, file, name as usize, overlays) } else { None };
         found.into_iter().zip(names).map(|(found, &name)| found.or_else(|| by_type(name))).collect()
     }

@@ -22,6 +22,11 @@ impl<T> Held<T> {
         Held { of }
     }
 }
+pub struct Lost<T = u8>(pub T);
+pub fn lost() -> Lost {
+    Lost(1)
+}
+pub struct Told(pub u8);
 pub enum Kind {
     One(u8),
 }

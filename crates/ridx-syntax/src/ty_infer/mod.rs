@@ -24,6 +24,7 @@
 pub mod arena;
 pub mod autoderef;
 pub mod body_ctx;
+pub mod bounds;
 pub mod completion_cands;
 pub mod db;
 mod declarations;

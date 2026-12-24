@@ -112,11 +112,16 @@ impl RidxV5ItemDb<'_> {
 
     /// The text of another file that declares `def` otherwise than the index knows it, and what is declared there.
     pub(super) fn text_of(&self, def: GlobalDefId) -> Option<(&ChangedText, &Declarations)> {
+        self.text_declaring(def, false)
+    }
+
+    /// The same, with `is_nested` also for the text that is read.
+    pub(super) fn text_declaring(&self, def: GlobalDefId, is_nested: bool) -> Option<(&ChangedText, &Declarations)> {
         let (_, _, map) = self.within?;
         // The index knows the file of an item that it had. The number of a new one does not tell its file.
         let file = if def.is_overlay() { None } else { Some(self.def_file(def)) };
         let may_have = !def.is_in_body() && (file.is_none() || def.krate == map.krate);
-        let mut texts = self.changed_texts_here(false).filter(|text| may_have && file.is_none_or(|file| text.parsed.file == file));
+        let mut texts = self.changed_texts_here(is_nested).filter(|text| may_have && file.is_none_or(|file| text.parsed.file == file));
         texts.find_map(|text| Some((text, self.declared(text).filter(|declared| declared.has(def))?)))
     }
 
@@ -133,11 +138,17 @@ impl RidxV5ItemDb<'_> {
 
     /// The default of the parameter `param` of `def`, a type or a trait, wherever that is declared.
     pub(super) fn default_of_param(&self, def: GlobalDefId, param: u16, arena: &mut InferTyArena) -> Option<InferTyId> {
-        self.in_texts(true, |text| text.generic_param_default_ty(def, param, arena)).or_else(|| self.v5_generic_param_default_ty(def, param, arena))
+        match self.text_declaring(def, true) {
+            Some((text, _)) => self.ask(text, |text| text.generic_param_default_ty(def, param, arena)),
+            None => self.v5_generic_param_default_ty(def, param, arena),
+        }
     }
 
     /// Whether that is worth a look.
     pub(super) fn may_have_default(&self, def: GlobalDefId, param: u16) -> bool {
+        if self.text_declaring(def, true).is_some() {
+            return true;
+        }
         let def = self.canonical_def(def);
         let Some(reader) = self.reader_with(def) else { return true };
         let mut params = reader.generic_params_for_def(def.index).filter(|param| !matches!(param.kind, GenericParamKind::Lifetime) && !param.is_self());

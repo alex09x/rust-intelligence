@@ -109,7 +109,7 @@ impl<'a, 's> Runner<'a, 's> {
             }
         } else if matches!(target, ResTarget::Def { kind: ItemKind::AssocFn, .. }) && qself_adt.is_some() {
             if let Some(tseg) = self.st.children(path_node).filter(|&c| self.st.kind(c) == K::PathSegment).last() {
-                self.ty_env(true).collect_segment_args(&mut self.ctx.table, tseg, false, &mut explicit, 0);
+                self.ty_env(true).collect_segment_args(&mut self.ctx.table, tseg, &mut explicit, 0);
             }
         } else {
             self.collect_path_turbofish(path_node, &mut explicit);
@@ -187,7 +187,7 @@ impl<'a, 's> Runner<'a, 's> {
             let sty =
                 if let Some(tn) = self.st.children(fseg).find(|&c| self.st.kind(c).is_type()) { tenv.lower_cst_ty(&mut self.ctx.table, tn) } else { self.ctx.table.new_ty_var() };
             if let Some(tp_tail) = self.st.child(fseg, K::Path).and_then(|tp| self.st.children(tp).filter(|&c| self.st.kind(c) == K::PathSegment).last()) {
-                tenv.collect_segment_args(&mut self.ctx.table, tp_tail, false, &mut q_targs, 0);
+                tenv.collect_segment_args(&mut self.ctx.table, tp_tail, &mut q_targs, 0);
             }
             sty
         } else if let Some(qseg) = qual_seg {
@@ -197,7 +197,7 @@ impl<'a, 's> Runner<'a, 's> {
         };
         let mut m_args = InlineTyBuf::new();
         if let Some(tseg) = tail_seg {
-            tenv.collect_segment_args(&mut self.ctx.table, tseg, false, &mut m_args, 0);
+            tenv.collect_segment_args(&mut self.ctx.table, tseg, &mut m_args, 0);
         }
         let mut subst = InlineTyBuf::new();
         subst.push(self_ty);

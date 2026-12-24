@@ -346,7 +346,7 @@ impl LocalCstDefs {
             LowerTyEnv { st, file_res, db, local_defs: self, self_ty: None, impl_owner: Some(impl_node), impl_generics: impl_gc, item_owner: None, in_body: false, sub_map: None };
         let mut tr_args = InlineTyBuf::new();
         if let Some(tail) = st.children(tr_path).filter(|&c| st.kind(c) == K::PathSegment).last() {
-            env.collect_segment_args(table, tail, false, &mut tr_args, 0);
+            env.collect_segment_args(table, tail, &mut tr_args, 0);
         }
         let self_ty = env.lower_cst_ty(table, self_node);
         // `impl Add for X` is one of `Add<X>`: what is not written has the default of the trait.

@@ -13,6 +13,7 @@
 //! projection normalization (`Alias` -> concrete `InferTyId`).
 
 use super::arena::InferTyArena;
+use super::bounds::item_of_bound;
 use super::db::{TyDefDb, TyLangItem};
 use super::local_defs::LocalCstDefs;
 use super::lower_ty::LowerTyEnv;
@@ -257,19 +258,9 @@ fn normalize_ty_rec(
                     return normalize_ty_rec(table, db, local_defs, st, file_res, owner, p, depth + 1);
                 }
             }
-            if let InferTyKind::Opaque { args: oargs, .. } | InferTyKind::Dyn { args: oargs, .. } = table.arena.kind(norm_self) {
-                if oargs.len >= 1
-                    && matches!(
-                        db.lang_item_of_def(assoc_def),
-                        Some(
-                            super::db::TyLangItem::IteratorItem
-                                | super::db::TyLangItem::IntoIteratorItem
-                                | super::db::TyLangItem::FutureOutput
-                                | super::db::TyLangItem::IntoFutureOutput
-                        )
-                    )
-                {
-                    let elem = table.arena.slice(oargs)[oargs.len as usize - 1];
+            use TyLangItem::{FutureOutput, IntoFutureOutput, IntoIteratorItem, IteratorItem};
+            if let Some(item @ (IteratorItem | IntoIteratorItem | FutureOutput | IntoFutureOutput)) = db.lang_item_of_def(assoc_def) {
+                if let Some(elem) = item_of_bound(norm_self, item, &table.arena, db, Some((local_defs, st, file_res))) {
                     return normalize_ty_rec(table, db, local_defs, st, file_res, owner, elem, depth + 1);
                 }
             }

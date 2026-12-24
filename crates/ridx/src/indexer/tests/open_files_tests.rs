@@ -97,7 +97,7 @@ fn hover_and_signature_help_show_what_another_open_file_declares() {
     for (file, text) in OPEN {
         project.open(file, text);
     }
-    let uses = "use crate::edited::{Far, Tr, LIMIT};
+    let uses = "use crate::edited::{Far, Told, Tr, LIMIT};
 use crate::fresh::{Emit, Fresh, Kind, Mode, More, Plain, Wrap};
 pub fn typed(far: Far) {
     let mut made = Fresh::made(1);
@@ -110,7 +110,9 @@ pub fn typed(far: Far) {
     let wrap = Wrap(made);
     let one = Kind::One(1);
     let bound = Emit::bind('c');
+    let noted = Emit:: /* by the mode */ bind(1);
     let new = Plain { at: 1 };
+    let told = Told(1, 'c');
 }
 ";
     let mut hover = |mark: &str| project.hover_at("uses_refs.rs", uses, mark);
@@ -125,6 +127,7 @@ pub fn typed(far: Far) {
     assert_eq!(hover("= |LIMIT"), shown(&["app::edited", "pub const LIMIT: i32 = 1"], false));
     assert_eq!(hover("Kind::|One"), shown(&["app::fresh::Kind", "One(u8)"], false));
     assert_eq!(hover("Emit::|bind").0[1..], ["fn bind<T>(value: T) -> Self::Out<T>"]);
+    assert_eq!(hover("mode */ |bind").0[1..], ["fn bind<T>(value: T) -> Self::Out<T>"]);
 
     let mut signature = |mark: &str| project.signature("uses_refs.rs", uses, mark);
     assert_eq!(signature("Fresh::made(|1)"), "fn made(size: u8) -> Fresh");
@@ -133,6 +136,8 @@ pub fn typed(far: Far) {
     assert_eq!(signature("Kind::One(|1)"), "enum Kind::One(u8)");
     assert_eq!(signature("Emit::bind(|'c')"), "fn bind<T>(value: T) -> Self::Out<T>");
     assert_eq!(signature("Plain { |at"), "pub struct Plain { pub at: u8, }");
+    // The index has it at another line, with other fields.
+    assert_eq!(signature("Told(|1"), "struct Told(i64, char)");
 }
 
 /// Uses that nobody edits.
@@ -144,6 +149,8 @@ pub fn still(far: Far, mine: Mine) {
     let first = far.first();
     let of_mine = mine.far.known;
     let out = mine.out();
+    let gone = far.gone();
+    let get = far.get();
 }
 ";
 
@@ -152,10 +159,18 @@ fn lines_that_were_not_edited_have_the_types_of_another_open_file() {
     let _lock = lock_indexer_test();
     let lib = "pub mod edited;\npub mod kept;\npub mod still;\n";
     let Some(mut project) = Project::new(&[("lib.rs", lib), ("edited.rs", text!("edited_before")), ("kept.rs", text!("kept")), ("still.rs", STILL)]) else { return };
-    assert_eq!(project.types("still.rs", STILL), ["known: u32", "limit: u16", "first: u8", "of_mine: u32", "out: u32"]);
+    let before = ["known: u32", "limit: u16", "first: u8", "of_mine: u32", "out: u32", "gone: u8", "get: u16"];
+    assert_eq!(project.types("still.rs", STILL), before);
     project.open("edited.rs", text!("edited"));
-    assert_eq!(project.types("still.rs", STILL), ["known: i64", "limit: i32", "first: i8", "of_mine: i64", "out: u32"]);
+    assert_eq!(project.types("still.rs", STILL), ["known: i64", "limit: i32", "first: i8", "of_mine: i64", "out: u32", "gone: ?", "get: i16"]);
     assert_eq!(project.hover("still.rs", STILL, "limit"), "let limit: i32");
+    let mut shown = |mark: &str| project.hover_at("still.rs", STILL, mark).0;
+    assert_eq!(shown("far.|known;"), ["app::edited::Far", "pub known: i64"]);
+    assert_eq!(shown("= |LIMIT"), ["app::edited", "pub const LIMIT: i32 = 1"]);
+    assert_eq!(shown("far.|first()"), ["app::edited::Tr", "fn first(&self) -> i8"]);
+    assert_eq!(shown("far.|get()"), ["app::edited::Far", "pub fn get(&self) -> i16"]);
+    // Not what stands now where it was.
+    assert_eq!(shown("far.|gone()"), ["fn gone(&self) -> u8"]);
     project.open("edited.rs", text!("edited_before"));
-    assert_eq!(project.types("still.rs", STILL), ["known: u32", "limit: u16", "first: u8", "of_mine: u32", "out: u32"]);
+    assert_eq!(project.types("still.rs", STILL), before);
 }

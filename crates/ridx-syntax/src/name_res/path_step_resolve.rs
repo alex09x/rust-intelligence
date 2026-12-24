@@ -166,7 +166,11 @@ impl<'a, 's> FileResolver<'a, 's> {
         }
         // Other `impl`s may have the same head: those of a trait for `&A` and for `&B`, `Mul<A>` and `Mul<B>` for one type.
         if let Some(own) = self.member_of_impl_around(seg, ns) {
-            return Some((own, trait_def));
+            // In the `impl` of a trait, what the type itself has by that name goes first.
+            let of_type = self.map.resolve_inherent_assoc_cached(self.db, self.ext_cache, self.mod_tree, self.cur_mod, target, seg, ns);
+            if trait_def == GlobalDefId::NONE || target == ImplTargetKey::Unknown || of_type.is_none() {
+                return Some((own, trait_def));
+            }
         }
         if target != ImplTargetKey::Unknown {
             if let Some(hit) = self.resolve_on_type_target(target, seg, ns) {

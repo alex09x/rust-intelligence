@@ -288,7 +288,8 @@ fn scan_bound_list_for_fn(
         }
         let tail = st.children(p).filter(|&c| st.kind(c) == K::PathSegment).last()?;
         let mut args = InlineTyBuf::new();
-        env.collect_segment_args(table, tail, true, &mut args, 0);
+        env.collect_segment_args(table, tail, &mut args, 0);
+        env.named_types(table, tail, 0).into_iter().for_each(|(_, ty)| args.push(ty));
         if args.as_slice().len() >= 2 {
             let tup = args.as_slice()[0];
             let ret = args.as_slice()[1];

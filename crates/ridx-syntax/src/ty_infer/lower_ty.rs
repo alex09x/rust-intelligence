@@ -12,10 +12,11 @@
 //! [`InferTyId`], supporting primitives, generic parameters, `Self`, ADTs, type aliases,
 //! `Fn(A, B) -> R` parenthesized sugar, `impl Trait` / `dyn Trait`, and `<T as Trait>::Assoc`.
 
+use super::bounds::add_named;
 use super::db::TyDefDb;
 use super::local_defs::{effective_local_def_id, LocalCstDefs};
 use super::mem_ty_db::instantiate_in_arena;
-use super::tok_ty_scan::{eval_const_uint_expr, next_sig_idx, rfind_sig_idx};
+use super::tok_ty_scan::{next_sig_idx, rfind_sig_idx};
 use super::ty::{InferTyId, InferTyKind};
 use super::uf_table::InlineTyBuf;
 use super::InferenceTable;
@@ -157,7 +158,7 @@ impl<'a, 's> LowerTyEnv<'a, 's> {
                 else {
                     return InferTyId::UNKNOWN;
                 };
-                self.finish_resolved_type(table, r.target, &[], None, GlobalDefId::NONE, "", false, false, depth + 1)
+                self.finish_resolved_type(table, r.target, &[], &[], None, GlobalDefId::NONE, "", false, false, depth + 1)
             }
             _ => InferTyId::UNKNOWN,
         }
@@ -178,14 +179,17 @@ impl<'a, 's> LowerTyEnv<'a, 's> {
                 if let Some(tp) = self.st.child(fseg, K::Path) {
                     qtrait_def = self.file_res.path_tail_ref_in_st(self.st, tp).map_or(GlobalDefId::NONE, |r| effective_target_def(r.target));
                     if let Some(tp_tail) = self.st.children(tp).filter(|&c| self.st.kind(c) == K::PathSegment).last() {
-                        self.collect_segment_args(table, tp_tail, false, &mut qtrait_args, depth + 1);
+                        self.collect_segment_args(table, tp_tail, &mut qtrait_args, depth + 1);
                     }
                 }
             }
         }
-        let mut args = qtrait_args;
+        let (mut args, mut named) = (qtrait_args, Vec::new());
         if let Some(seg) = tail_seg {
-            self.collect_segment_args(table, seg, as_dyn || as_opaque, &mut args, depth + 1);
+            self.collect_segment_args(table, seg, &mut args, depth + 1);
+            if as_dyn || as_opaque {
+                named = self.named_types(table, seg, depth + 1);
+            }
         }
 
         let rref = self.file_res.path_tail_ref_in_st(self.st, path_node);
@@ -215,48 +219,7 @@ impl<'a, 's> LowerTyEnv<'a, 's> {
         let seg_name = tail_seg
             .and_then(|s| self.st.own_tokens(s).find(|(_, t)| matches!(t.kind, T::Ident | T::RawIdent)).map(|(_, t)| crate::sema_fn::norm_ident(t.text(self.st.src))))
             .unwrap_or("");
-        self.finish_resolved_type(table, target, args.as_slice(), qself_ty, qtrait_def, seg_name, as_dyn, as_opaque, depth)
-    }
-
-    pub(super) fn collect_segment_args(&self, table: &mut InferenceTable, seg: NodeId, include_assoc_eq: bool, out: &mut InlineTyBuf, depth: u8) {
-        if let Some(gal) = self.st.child(seg, K::GenericArgList) {
-            for ga in self.st.children(gal) {
-                match self.st.kind(ga) {
-                    K::TypeArg => {
-                        if let Some(tn) = self.st.children(ga).find(|&c| self.st.kind(c).is_type() || self.st.kind(c) == K::MacroCall) {
-                            out.push(self.lower_cst_ty_rec(table, tn, depth));
-                        }
-                    }
-                    K::AssocTypeArg if include_assoc_eq && self.st.own_tokens(ga).any(|(_, t)| t.kind == T::Eq) => {
-                        if let Some(tn) = self.st.children(ga).find(|&c| self.st.kind(c).is_type() || self.st.kind(c) == K::MacroCall) {
-                            out.push(self.lower_cst_ty_rec(table, tn, depth));
-                        }
-                    }
-                    K::ConstArg => {
-                        let val = eval_const_uint_expr(self.st, ga).unwrap_or(u64::MAX);
-                        out.push(table.arena.mk_array(InferTyId::NEVER, val));
-                    }
-                    _ => {}
-                }
-            }
-            return;
-        }
-        // Parenthesized `Fn(A, B) -> R` trait sugar -> `[Tuple([A, B]), R]`.
-        let paren_or_tup = self.st.children(seg).find(|&c| matches!(self.st.kind(c), K::TupleType | K::ParenType));
-        if let Some(pt) = paren_or_tup {
-            let mut fn_ins = InlineTyBuf::new();
-            for ch in self.st.children(pt).filter(|&c| self.st.kind(c).is_type()) {
-                fn_ins.push(self.lower_cst_ty_rec(table, ch, depth));
-            }
-            let tup = table.arena.mk_tuple(fn_ins.as_slice());
-            let ret = self
-                .st
-                .child(seg, K::RetType)
-                .and_then(|rt| self.st.children(rt).find(|&c| self.st.kind(c).is_type()))
-                .map_or(InferTyId::UNIT, |c| self.lower_cst_ty_rec(table, c, depth));
-            out.push(tup);
-            out.push(ret);
-        }
+        self.finish_resolved_type(table, target, args.as_slice(), &named, qself_ty, qtrait_def, seg_name, as_dyn, as_opaque, depth)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -265,6 +228,7 @@ impl<'a, 's> LowerTyEnv<'a, 's> {
         table: &mut InferenceTable,
         target: ResTarget,
         explicit_args: &[InferTyId],
+        named: &[(&str, InferTyId)],
         qself_ty: Option<InferTyId>,
         qtrait_def: GlobalDefId,
         assoc_name: &str,
@@ -272,7 +236,7 @@ impl<'a, 's> LowerTyEnv<'a, 's> {
         as_opaque: bool,
         depth: u8,
     ) -> InferTyId {
-        self.finish_resolved_type_ext(table, target, explicit_args, qself_ty, qtrait_def, assoc_name, as_dyn, as_opaque, true, depth)
+        self.finish_resolved_type_ext(table, target, explicit_args, named, qself_ty, qtrait_def, assoc_name, as_dyn, as_opaque, true, depth)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -281,6 +245,7 @@ impl<'a, 's> LowerTyEnv<'a, 's> {
         table: &mut InferenceTable,
         target: ResTarget,
         explicit_args: &[InferTyId],
+        named: &[(&str, InferTyId)],
         qself_ty: Option<InferTyId>,
         qtrait_def: GlobalDefId,
         assoc_name: &str,
@@ -304,9 +269,9 @@ impl<'a, 's> LowerTyEnv<'a, 's> {
                     for &a in explicit_args {
                         full.push(a);
                     }
+                    let (dst, dfr) = self.defs_ctx();
                     if use_defaults {
                         let idx = explicit_args.len() as u16;
-                        let (dst, dfr) = self.defs_ctx();
                         if let Some(dty) = self
                             .db
                             .generic_param_default_ty(eff_def, idx, &mut table.arena)
@@ -315,6 +280,7 @@ impl<'a, 's> LowerTyEnv<'a, 's> {
                             full.push(instantiate_in_arena(&mut table.arena, dty, full.as_slice()));
                         }
                     }
+                    add_named(eff_def, &mut full, named, self.db, Some((self.local_defs, dst, dfr)));
                     return if as_opaque { table.arena.mk_opaque(eff_def, full.as_slice()) } else { table.arena.mk_dyn(eff_def, full.as_slice()) };
                 }
                 match kind {

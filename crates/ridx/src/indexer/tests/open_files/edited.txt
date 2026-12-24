@@ -24,6 +24,11 @@ impl<T, U: Default> Held<T, U> {
         Held { of, with: U::default() }
     }
 }
+pub struct Lost<T>(pub T);
+pub fn lost() -> Lost<u8> {
+    Lost(1)
+}
+pub struct Told(pub i64, pub(crate) char);
 pub enum Kind {
     One(u32),
     Two { two: Far },
@@ -53,6 +58,25 @@ impl Tr for Far {
     type Out = char;
     fn out(&self) -> char {
         'c'
+    }
+}
+pub trait Named {
+    fn named(&self) -> u16;
+    fn other(&self) -> u16;
+}
+impl Far {
+    pub fn named(&self) -> u8 {
+        1
+    }
+}
+impl Named for Far {
+    fn named(&self) -> u16 {
+        1
+    }
+    fn other(&self) -> u16 {
+        let of_type = Self::named(self);
+        let of_trait = <Self as Named>::named(self);
+        of_trait
     }
 }
 pub trait Above: Below {

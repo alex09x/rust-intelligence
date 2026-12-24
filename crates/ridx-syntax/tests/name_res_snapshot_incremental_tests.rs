@@ -161,7 +161,7 @@ fn tier1_and_tier2_incremental_solves_match_full_rebuild_with_globs_and_deletion
 
 #[test]
 fn of_two_modules_of_one_name_the_one_that_is_compiled_is_read() {
-    let clean = "#[cfg(off)]\nmod inner {\n    pub struct Off;\n}\n#[cfg(not(off))]\nmod inner {\n    pub struct On;\n}\npub use inner::*;\n";
+    let clean = "#[cfg(off)]\nmod inner {\n    pub struct Off;\n}\nmod inner {\n    #![cfg(off)]\n    pub struct Off;\n}\n#[cfg(not(off))]\nmod inner {\n    pub struct On;\n}\npub use inner::*;\n";
     let mut sources = MemSourceDb::new();
     let f_lib = sources.add_file("src/lib.rs", clean);
     let mut db = MemItemDb::new();

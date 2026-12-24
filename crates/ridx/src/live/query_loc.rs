@@ -16,7 +16,7 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 use ridx_format::{item_path, join_resolving_overlap, DefKind};
-use ridx_syntax::name_res::{CrateDefMap, CrateId, GlobalDefId, ItemDb, ItemKind as IK};
+use ridx_syntax::name_res::{CrateDefMap, CrateId, GlobalDefId, ItemKind as IK};
 use ridx_syntax::ty_infer::{LocalCstDefs, TyDefDb};
 use ridx_syntax::{NodeId, SyntaxKind as K};
 
@@ -123,29 +123,7 @@ pub(crate) fn is_trait(db: &RidxV5ItemDb<'_>, dm: &CrateDefMap, raw_def: GlobalD
 
 /// How many types and constants the trait `def` is generic over, its `Self` not among them.
 pub(crate) fn trait_params(db: &RidxV5ItemDb<'_>, local_defs: Option<&LocalCstDefs>, def: GlobalDefId) -> u16 {
-    let in_text = local_defs.and_then(|defs| defs.trait_params(def)).or_else(|| db.text_of(def)?.1.defs().trait_params(def));
-    in_text.or_else(|| db.ty_tables.trait_non_lt_gc.get(&db.canonical_def(def)).copied()).unwrap_or(0)
-}
-
-/// The names of the associated types of the trait `def`, in the order in which `impl Trait<Name = …>` has them: of one without any those of
-/// the traits above it.
-pub(crate) fn assoc_types(db: &RidxV5ItemDb<'_>, parsed: &CachedParsed, local_defs: Option<&LocalCstDefs>, def: GlobalDefId) -> Vec<String> {
-    let own = |def: GlobalDefId| {
-        let here = local_defs.and_then(|defs| defs.assoc_types(def, parsed.tree()));
-        let in_text = here.or_else(|| db.text_of(def).and_then(|(text, declared)| declared.defs().assoc_types(def, text.parsed.tree())));
-        in_text.map(|names| names.into_iter().map(str::to_string).collect()).unwrap_or_else(|| {
-            let mut members = Vec::new();
-            ItemDb::assoc_items(db, db.canonical_def(def), &mut members);
-            members.iter().filter(|member| member.kind == IK::AssocTy).map(|member| member.name.to_string()).collect::<Vec<_>>()
-        })
-    };
-    let names = own(def);
-    if !names.is_empty() {
-        return names;
-    }
-    let mut above = Vec::new();
-    TyDefDb::trait_supertraits(db, def, &mut above);
-    above.into_iter().flat_map(own).collect()
+    local_defs.and_then(|defs| defs.trait_params(def)).unwrap_or_else(|| db.trait_shape(def, &mut Vec::new()))
 }
 
 pub(crate) use super::query_defs::collect_ty_def_locs;

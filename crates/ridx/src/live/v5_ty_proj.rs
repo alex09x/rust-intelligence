@@ -14,6 +14,7 @@
 use ridx_format::{GenericParamKind, WherePredIter, WherePredView};
 use ridx_syntax::name_res::GlobalDefId;
 use ridx_syntax::ty_infer::autoderef::impl_target_key_of_ty;
+use ridx_syntax::ty_infer::bounds::named_in_bound;
 use ridx_syntax::ty_infer::uf_table::InlineTyBuf;
 use ridx_syntax::ty_infer::{unify, InferTyArena, InferTyId, InferTyKind, TyDefDb, UnionFindTable};
 
@@ -120,11 +121,11 @@ impl<'w> RidxV5ItemDb<'w> {
         }
         let mut trait_gid = self.canonical_def(raw_trait_gid);
         let nh = fnv1a_str(assoc_name);
-        if !self.ty_tables.trait_assoc_tys.get(&(trait_gid, nh)).is_some_and(|&(_, s, _)| s.as_str(self.ws) == assoc_name) && trait_args.is_empty() {
+        if !self.ty_tables.trait_assoc_tys.get(&(trait_gid, nh)).is_some_and(|&(_, s)| s.as_str(self.ws) == assoc_name) && trait_args.is_empty() {
             if let Some(supers) = self.trait_supertraits.get(&trait_gid) {
                 for &sup in supers {
                     let csup = self.canonical_def(sup);
-                    if self.ty_tables.trait_assoc_tys.get(&(csup, nh)).is_some_and(|&(_, s, _)| s.as_str(self.ws) == assoc_name) {
+                    if self.ty_tables.trait_assoc_tys.get(&(csup, nh)).is_some_and(|&(_, s)| s.as_str(self.ws) == assoc_name) {
                         trait_gid = csup;
                         break;
                     }
@@ -199,18 +200,11 @@ impl<'w> RidxV5ItemDb<'w> {
         if matches!(arena.kind(self_ty), InferTyKind::Unknown | InferTyKind::Infer(_)) {
             return None;
         }
-        if let InferTyKind::Opaque { def, args } | InferTyKind::Dyn { principal: def, args } = arena.kind(self_ty) {
-            let cdef = self.canonical_def(def);
-            if cdef == trait_gid || self.trait_supertraits.get(&cdef).is_some_and(|s| s.iter().any(|&x| self.canonical_def(x) == trait_gid)) {
-                let tgc = self.ty_tables.trait_non_lt_gc.get(&cdef).copied().unwrap_or(0) as usize;
-                let ord = self.ty_tables.trait_assoc_tys.get(&(trait_gid, nh)).map_or(0, |&(_, _, o)| o as usize);
-                if let Some(&t) = arena.slice(args).get(tgc + ord) {
-                    return Some(vars.shallow_resolve(arena, t));
-                }
-            }
-            if matches!(arena.kind(self_ty), InferTyKind::Opaque { .. }) {
-                return None;
-            }
+        if let Some(named) = named_in_bound(self_ty, assoc_name, |of| self.canonical_def(of) == trait_gid, arena, self, None) {
+            return Some(vars.shallow_resolve(arena, named));
+        }
+        if matches!(arena.kind(self_ty), InferTyKind::Opaque { .. }) {
+            return None;
         }
 
         if depth > 0 {
@@ -307,7 +301,7 @@ impl<'w> RidxV5ItemDb<'w> {
                     vars.commit(snap);
                     return Some(vars.shallow_resolve(arena, resolved_rhs));
                 }
-                if let Some(&(agid, _, _)) = self.ty_tables.trait_assoc_tys.get(&(trait_gid, nh)).filter(|&&(_, s, _)| s.as_str(self.ws) == assoc_name) {
+                if let Some(&(agid, _)) = self.ty_tables.trait_assoc_tys.get(&(trait_gid, nh)).filter(|&&(_, s)| s.as_str(self.ws) == assoc_name) {
                     let tr_r = agid.krate.0 as usize;
                     let tr_rdr = &self.ws.readers()[tr_r];
                     if let Some(dt) = tr_rdr.def_ty_for_def(agid.index).filter(|dt| dt.is_default_assoc_ty()) {

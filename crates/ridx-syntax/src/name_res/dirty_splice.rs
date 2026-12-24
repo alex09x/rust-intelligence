@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 
-use super::attr::eval_outer_attrs;
+use super::attr::{eval_inner_attrs, eval_outer_attrs};
 use super::db::{FileId, GlobalDefId, ItemDb, ItemKind, ModuleId, SourceDb};
 use super::db_impls::LocalImplId;
 use super::def_collect::{assign_overlay_item_ids, CollectedCrate, Collector, LocalItemData, MacroScopeVec};
@@ -232,6 +232,9 @@ pub(super) fn find_module_container_in_file(tree: &ModuleTree, mod_id: ModuleId,
     let parent_cont = find_module_container_in_file(tree, m.parent, st, db)?;
     let is_it = |&node: &NodeId| st.kind(node) == K::Module && st.child(node, K::Name).is_some_and(|name| norm_ident(st.text(name)) == tree.name(mod_id));
     // There may be another one of that name that the configuration leaves out.
-    let found = st.children(parent_cont).filter(is_it).find(|&node| eval_outer_attrs(st, node, db, tree.krate).enabled)?;
-    st.child(found, K::ItemList)
+    st.children(parent_cont).filter(is_it).find_map(|node| {
+        let (body, mut attrs) = (st.child(node, K::ItemList)?, eval_outer_attrs(st, node, db, tree.krate));
+        eval_inner_attrs(st, body, db, tree.krate, &mut attrs);
+        attrs.enabled.then_some(body)
+    })
 }

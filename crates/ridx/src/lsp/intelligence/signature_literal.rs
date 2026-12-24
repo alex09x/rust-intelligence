@@ -14,6 +14,7 @@ use super::super::protocol::PositionConverter;
 use super::fn_params::generics_end;
 use super::hover_render::def_file;
 use super::use_place::attribute;
+use crate::lsp::editing::action_parse::mask_comments_and_strings;
 use crate::lsp::editing::action_struct_conv_tuple_fields::parse_tuple_fields_clean;
 use crate::overlay::OverlayManager;
 use ridx_format::{DefKind, ResolvedDefinition};
@@ -62,8 +63,8 @@ fn code_of(text: &str) -> String {
     code
 }
 
-/// The code that declares `def`, from its name on or from the start of the line of that, as far as a declaration goes.
-fn declared_code(def: &ResolvedDefinition<'_>, is_from_name: bool, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Option<String> {
+/// The text that declares `def`, from its name on or from the start of the line of that, as far as a declaration goes.
+fn declared_text(def: &ResolvedDefinition<'_>, is_from_name: bool, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Option<String> {
     if def.start_line == 0 || def.file.is_empty() || def.file == "external" {
         return None;
     }
@@ -80,18 +81,22 @@ fn declared_code(def: &ResolvedDefinition<'_>, is_from_name: bool, overlay_mgr: 
         let skipped = if is_from_name && line_no == def.start_line { name_on_line(&line, def.name, def.start_col)? } else { 0 };
         text.extend([&line[skipped..], "\n"]);
     }
-    Some(code_of(&text))
+    Some(text)
 }
 
 /// The call that makes a value of `def`, with the types of its fields: `struct Pair(u8, u8)`, `enum Shape::Line(u8)`. `None` for one that
-/// is no tuple.
+/// is no tuple, or that has a field in some configurations only.
 pub(super) fn declaration_of_call(def: &ResolvedDefinition<'_>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Option<String> {
-    let code = declared_code(def, true, overlay_mgr, conv)?;
-    let after = code.strip_prefix(def.name)?.trim_start();
+    let text = declared_text(def, true, overlay_mgr, conv)?;
+    // Of the same length, so that a place in it is one in the text.
+    let masked = mask_comments_and_strings(&text);
+    let after = masked.strip_prefix(def.name).filter(|_| masked.len() == text.len())?.trim_start();
     let after = if after.starts_with('<') { after[generics_end(after)? + 1..].trim_start() } else { after };
     let fields = after.strip_prefix('(')?;
-    let fields = parse_tuple_fields_clean(&fields[..first_outside(fields, &[')'])?])?;
-    let types = fields.into_iter().map(|(_, _, ty)| ty).collect::<Vec<_>>().join(", ");
+    let (start, len) = (text.len() - fields.len(), first_outside(fields, &[')'])?);
+    let fields = parse_tuple_fields_clean(&text[start..start + len])?;
+    let types: Vec<String> = fields.iter().map(|(_, _, ty)| code_of(ty).split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+    let types = types.join(", ");
     Some(match def.kind {
         DefKind::Variant | DefKind::VariantCtor => format!("enum {}::{}({types})", def.path.rsplit("::").nth(1)?, def.name),
         _ => format!("struct {}({types})", def.name),
@@ -103,7 +108,7 @@ pub(super) fn declaration_of_call(def: &ResolvedDefinition<'_>, overlay_mgr: &Ov
 pub(super) fn declaration_of_literal(def: &ResolvedDefinition<'_>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Option<String> {
     let is_variant = def.kind == DefKind::Variant;
     // Before the name of a variant its line may hold others.
-    let text = declared_code(def, is_variant, overlay_mgr, conv)?;
+    let text = code_of(&declared_text(def, is_variant, overlay_mgr, conv)?);
     // What ends the declaration of a unit or a tuple comes before any brace.
     let ends: &[char] = if is_variant { &['{', '(', ',', '=', '}'] } else { &['{', ';'] };
     let open = first_outside(&text, ends).filter(|&at| text[at..].starts_with('{'))?;
@@ -201,5 +206,51 @@ pub struct Noted { /* } */
         assert_eq!(label_at(DefKind::Variant, "Shape::Square", 7, 20).as_deref(), Some("enum Shape::Square { side: u32 }"));
         assert_eq!(label_at(DefKind::Variant, "Square::Square", 18, 24).as_deref(), Some("enum Square::Square { side: u32 }"));
         assert_eq!(label_at(DefKind::Variant, "Shape::Oval", 7, 18), None);
+    }
+    #[test]
+    fn a_call_is_labelled_with_the_types_of_the_fields() {
+        let text = "\
+pub struct Pair<F = fn(u8) -> u8>(pub(crate) F, Vec<(u8, u8)>) where F: Copy;
+pub struct Unit;
+pub enum Shape { Dot, Line(u8), Square { side: u32 } }
+pub struct Gated(#[cfg(windows)] u8, u16);
+pub struct Noted(
+    /// The first ) of them.
+    #[doc = \")\"]
+    pub u8, // )
+    /* ) */ &'static str,
+);
+";
+        let (mut overlays, mut conv) = (OverlayManager::new(), PositionConverter::new());
+        overlays.open_document("file:///lib.rs", "/lib.rs", 1, text.to_string());
+        let mut label = |kind: DefKind, path: &str| {
+            let name = path.rsplit("::").next().unwrap();
+            let (line, code) = text.lines().enumerate().find(|(_, line)| line.contains(name)).unwrap();
+            let (start_line, start_col, signature) = (line as u32 + 1, code.find(name).unwrap() as u32 + 1, None);
+            let (is_macro_expansion, is_reexport, source_root, unit_key, reader_idx) = (false, false, None, None, None);
+            let (end_line, end_col) = (start_line, start_col);
+            let def = ResolvedDefinition {
+                name,
+                path,
+                kind,
+                signature,
+                file: "/lib.rs",
+                start_line,
+                start_col,
+                end_line,
+                end_col,
+                is_macro_expansion,
+                is_reexport,
+                source_root,
+                unit_key,
+                reader_idx,
+            };
+            declaration_of_call(&def, &overlays, &mut conv)
+        };
+        assert_eq!(label(DefKind::StructCtor, "Pair").as_deref(), Some("struct Pair(F, Vec<(u8, u8)>)"));
+        assert_eq!(label(DefKind::Variant, "Shape::Line").as_deref(), Some("enum Shape::Line(u8)"));
+        assert_eq!(label(DefKind::Struct, "Noted").as_deref(), Some("struct Noted(u8, &'static str)"));
+        // No tuple, and one whose fields depend on the configuration.
+        assert_eq!([label(DefKind::Struct, "Unit"), label(DefKind::Variant, "Shape::Square"), label(DefKind::Struct, "Gated")], [None, None, None]);
     }
 }

@@ -106,7 +106,7 @@ fn eval_cst_bound_list(env: &LowerTyEnv<'_, '_>, senv: SolveEnv<'_, '_>, table: 
         let mut bargs = InlineTyBuf::new();
         if let Some(tail) = env.st.children(p).filter(|&c| env.st.kind(c) == K::PathSegment).last() {
             let mut raw_a = InlineTyBuf::new();
-            env.collect_segment_args(table, tail, false, &mut raw_a, d + 1);
+            env.collect_segment_args(table, tail, &mut raw_a, d + 1);
             for &ra in raw_a.as_slice() {
                 bargs.push(table.instantiate(ra, subst));
             }
@@ -194,12 +194,13 @@ fn emit_tbl_obligations(env: &LowerTyEnv<'_, '_>, table: &mut InferenceTable, lh
         let mut targs = InlineTyBuf::new();
         let tail = env.st.children(p).filter(|&c| env.st.kind(c) == K::PathSegment).last();
         if let Some(tseg) = tail {
-            env.collect_segment_args(table, tseg, false, &mut targs, 0);
+            env.collect_segment_args(table, tseg, &mut targs, 0);
         }
         let args_r = table.arena.intern_slice(targs.as_slice());
         out.push(WhereObligation::TraitBound { lhs_ty, trait_def, trait_args: args_r });
-        // `F: Fn(A) -> B` also says what it returns.
-        if let (&[takes, returns], true) = (targs.as_slice(), env.db.lang_item_of_def(trait_def).is_some_and(TyLangItem::is_fn_trait)) {
+        // `F: Fn(A) -> B` also says what it returns. What an async function returns is the output of its future.
+        let is_fn = |item: TyLangItem| item.is_fn_trait() && !item.is_async_fn_trait();
+        if let (&[takes, returns], true) = (targs.as_slice(), env.db.lang_item_of_def(trait_def).is_some_and(is_fn)) {
             if let Some(assoc_def) = env.db.lang_item(TyLangItem::FnOnceOutput) {
                 let trait_args = table.arena.intern_slice(&[takes]);
                 out.push(WhereObligation::ProjectionEq { lhs_ty, trait_def, assoc_def, trait_args, rhs_ty: returns });

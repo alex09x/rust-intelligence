@@ -267,6 +267,11 @@ pub trait TyDefDb {
         None
     }
 
+    /// How many types and constants the trait `of` is generic over. Adds the names of the associated types that it has itself to `names`.
+    fn trait_shape(&self, _of: GlobalDefId, _names: &mut Vec<String>) -> u16 {
+        0
+    }
+
     /// The name of the associated type `assoc_def`.
     fn assoc_ty_name(&self, _assoc_def: GlobalDefId) -> Option<&str> {
         None

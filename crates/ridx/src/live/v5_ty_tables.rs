@@ -65,7 +65,9 @@ pub struct V5TyTables {
     pub thread_local_key_gid: Option<GlobalDefId>,
     pub trait_non_lt_gc: HashMap<GlobalDefId, u16>,
     pub trait_assoc_fns: HashMap<(GlobalDefId, u64), TraitMethodInfo>,
-    pub trait_assoc_tys: HashMap<(GlobalDefId, u64), (GlobalDefId, PoolStr, u16)>,
+    pub trait_assoc_tys: HashMap<(GlobalDefId, u64), (GlobalDefId, PoolStr)>,
+    /// The names of the associated types of a trait, in their order.
+    pub trait_type_names: HashMap<GlobalDefId, Vec<PoolStr>>,
     pub assoc_ty_names: HashMap<GlobalDefId, PoolStr>,
     pub inherent_arena: Vec<InherentMethodInfo>,
     pub inherent_methods: HashMap<(ImplTargetKey, u64), (u32, u32)>,
@@ -111,12 +113,12 @@ impl RidxV5ItemDb<'_> {
     #[inline]
     pub fn lookup_trait_assoc_ty_def(&self, trait_gid: GlobalDefId, name: &str) -> GlobalDefId {
         let h = fnv1a_str(name);
-        if let Some(&(agid, _, _)) = self.ty_tables.trait_assoc_tys.get(&(trait_gid, h)).filter(|&&(_, s, _)| s.as_str(self.ws) == name) {
+        if let Some(&(agid, _)) = self.ty_tables.trait_assoc_tys.get(&(trait_gid, h)).filter(|&&(_, s)| s.as_str(self.ws) == name) {
             return agid;
         }
         if let Some(supers) = self.trait_supertraits.get(&trait_gid) {
             for &sup in supers {
-                if let Some(&(agid, _, _)) = self.ty_tables.trait_assoc_tys.get(&(sup, h)).filter(|&&(_, s, _)| s.as_str(self.ws) == name) {
+                if let Some(&(agid, _)) = self.ty_tables.trait_assoc_tys.get(&(sup, h)).filter(|&&(_, s)| s.as_str(self.ws) == name) {
                     return agid;
                 }
             }
@@ -237,7 +239,6 @@ impl RidxV5ItemDb<'_> {
                 }
                 let trait_gc = count_def_non_lt_non_self(reader, trait_didx);
                 st.ty_tables.trait_non_lt_gc.insert(trait_gid, trait_gc);
-                let mut assoc_ord = 0u16;
                 for &adidx in assocs {
                     let Some(ad) = defs.get(adidx as usize) else { continue };
                     let aname = reader.get_str(ad.name_offset()).trim_start_matches("r#");
@@ -255,9 +256,9 @@ impl RidxV5ItemDb<'_> {
                         }
                         DefKind::AssocTy => {
                             let agid = GlobalDefId::new(krate, adidx);
-                            st.ty_tables.trait_assoc_tys.insert((trait_gid, nh), (agid, aname_ps, assoc_ord));
+                            st.ty_tables.trait_assoc_tys.insert((trait_gid, nh), (agid, aname_ps));
+                            st.ty_tables.trait_type_names.entry(trait_gid).or_default().push(aname_ps);
                             st.ty_tables.assoc_ty_names.insert(agid, aname_ps);
-                            assoc_ord = assoc_ord.saturating_add(1);
                         }
                         _ => {}
                     }
@@ -357,7 +358,7 @@ impl RidxV5ItemDb<'_> {
                                 let nh = fnv1a_str(aname);
                                 if let Entry::Vacant(vac) = st.ty_tables.trait_assoc_tys.entry((tgid, nh)) {
                                     let agid = GlobalDefId::new(tgid.krate, super::v5_db::TY_DEF_SYNTH_BIT | 0x2000_0000 | ((nh as u32) & 0x1fff_ffff));
-                                    vac.insert((agid, aname_ps, 0));
+                                    vac.insert((agid, aname_ps));
                                     st.ty_tables.assoc_ty_names.insert(agid, aname_ps);
                                 }
                             }

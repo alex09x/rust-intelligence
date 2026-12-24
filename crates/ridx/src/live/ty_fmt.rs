@@ -14,12 +14,13 @@ use std::fmt::Write;
 
 use ridx_syntax::name_res::{CrateDefMap, GlobalDefId};
 use ridx_syntax::ty_infer::arena::{ARRAY_LEN_PARAM_TAG, ARRAY_LEN_VAR_TAG};
+use ridx_syntax::ty_infer::bounds::{types_of_bound, LEFT_OUT};
 use ridx_syntax::ty_infer::{InferTyArena, InferTyId, InferTyKind, LocalCstDefs, TyDefDb, TyLangItem, TySliceRange};
 use ridx_syntax::NodeId;
 
 use super::parsed::CachedParsed;
 use super::query_expr::lifetimes_of;
-use super::query_loc::{assoc_types, is_trait, lookup_cst_param_name, trait_params, write_def_name};
+use super::query_loc::{is_trait, lookup_cst_param_name, trait_params, write_def_name};
 use super::query_ty_fmt::TyReader;
 use super::v5_db::RidxV5ItemDb;
 
@@ -81,11 +82,11 @@ impl<A: TyReader> TyFmt<'_, A> {
             }
             InferTyKind::Dyn { principal, args } => {
                 out.write_str("dyn ")?;
-                self.write_bound(principal, self.arena.slice(args), depth + 1, out)
+                self.write_bound(principal, self.arena.slice(args), true, depth + 1, out)
             }
             InferTyKind::Opaque { def, args } => {
                 out.write_str("impl ")?;
-                self.write_bound(def, self.arena.slice(args), depth + 1, out)
+                self.write_bound(def, self.arena.slice(args), false, depth + 1, out)
             }
             InferTyKind::Alias { trait_def, assoc_def, self_ty, args } => {
                 out.write_char('<')?;
@@ -149,8 +150,8 @@ impl<A: TyReader> TyFmt<'_, A> {
         }
     }
 
-    /// A trait with what a type says about it: `Iterator<Item = u8>`, `Fn(u8) -> u8`.
-    fn write_bound(&self, of: GlobalDefId, args: &[InferTyId], depth: u8, out: &mut String) -> std::fmt::Result {
+    /// A trait with what a type says about it: `Iterator<Item = u8>`, `Fn(u8) -> u8`. In a `dyn` rustc sorts what is named.
+    fn write_bound(&self, of: GlobalDefId, args: &[InferTyId], is_dyn: bool, depth: u8, out: &mut String) -> std::fmt::Result {
         write_def_name(self.db, self.dm, self.parsed, self.local_defs, of, self.qualified, out)?;
         let takes = args.first().map(|&takes| self.arena.kind(takes)).filter(|_| self.db.lang_item_of_def(of).is_some_and(TyLangItem::is_fn_trait));
         if let Some(InferTyKind::Tuple(takes)) = takes {
@@ -166,22 +167,34 @@ impl<A: TyReader> TyFmt<'_, A> {
             };
         }
         let (of_trait, values) = args.split_at(args.len().min(trait_params(self.db, self.local_defs, of).into()));
-        if values.is_empty() {
-            return self.write_args(0, of_trait, depth, out);
+        let names = if values.is_empty() { Vec::new() } else { self.types_of_bound(of) };
+        let mut named: Vec<_> = values.iter().enumerate().map(|(at, value)| (names.get(at).map(String::as_str), value)).collect();
+        if is_dyn {
+            named.sort_by_key(|&(name, _)| name);
         }
-        out.write_char('<')?;
-        self.write_list(of_trait, depth, out)?;
-        let names = assoc_types(self.db, self.parsed, self.local_defs, of);
-        for (at, &value) in values.iter().enumerate() {
-            if at + of_trait.len() > 0 {
-                out.write_str(", ")?;
-            }
-            if let Some(name) = names.get(at) {
+        let written = of_trait.iter().map(|arg| (None, arg)).chain(named).filter(|&(_, &ty)| ty != LEFT_OUT);
+        let mut before = "<";
+        for (name, &ty) in written {
+            out.write_str(before)?;
+            if let Some(name) = name {
                 write!(out, "{name} = ")?;
             }
-            self.write_ty(value, depth, out)?;
+            self.write_ty(ty, depth, out)?;
+            before = ", ";
         }
-        out.write_char('>')
+        out.write_str(if before == "<" { "" } else { ">" })
+    }
+
+    /// The names of the types that a bound by the trait `of` can have, in the order in which a type has them.
+    fn types_of_bound(&self, of: GlobalDefId) -> Vec<String> {
+        let known = types_of_bound(of, self.db, None);
+        // Nothing but the text knows a trait that is declared in a function.
+        let in_function = || self.local_defs.and_then(|defs| defs.assoc_types(of, self.parsed.tree())).unwrap_or_default();
+        if known.is_empty() {
+            in_function().into_iter().map(str::to_string).collect()
+        } else {
+            known.into_iter().map(|(_, name)| name).collect()
+        }
     }
 
     fn write_list(&self, tys: &[InferTyId], depth: u8, out: &mut String) -> std::fmt::Result {

@@ -12,6 +12,7 @@
 
 mod cursor_literal;
 pub mod declaration;
+pub(crate) mod declared;
 mod highlight_ext;
 mod impl_line;
 pub(crate) mod inactive;

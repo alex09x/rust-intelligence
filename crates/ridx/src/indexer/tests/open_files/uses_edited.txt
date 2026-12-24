@@ -13,6 +13,7 @@ pub fn typed(far: Far, mine: Mine, kind: edited::Kind, alias: edited::Alias) {
     let al = alias;
     let plain = edited::plain("a");
     let list = edited::list();
+    let lost = edited::lost();
     let of = &list[0].of;
     let first = far.first();
     let second = far.second(1);

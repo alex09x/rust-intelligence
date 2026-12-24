@@ -95,20 +95,11 @@ impl LocalCstDefs {
     /// The names of the associated types that the trait `of` of the text has itself, in their order.
     pub fn assoc_types<'s>(&self, of: GlobalDefId, st: &SyntaxTree<'s>) -> Option<Vec<&'s str>> {
         let declared = self.traits.iter().find(|item| item.def == of)?;
+        // One that the configuration leaves out was not read with the others.
+        let read: Vec<NodeId> = self.items.iter().filter(|item| item.impl_node == Some(declared.node)).map(|item| item.node).collect();
         let members = st.children(st.child(declared.node, K::ItemList)?);
-        Some(members.filter(|&item| st.kind(item) == K::TypeAlias).filter_map(|item| Some(norm_ident(st.text(st.child(item, K::Name)?)))).collect())
-    }
-
-    /// The associated type `name` of `impl Has<Made = u8>`, or of `dyn Has<Made = u8>`: what is written for it. The type has what is
-    /// written after the arguments of the trait, without the names.
-    pub(super) fn assoc_ty_of_bound(&self, of: GlobalDefId, name: &str, ty: InferTyId, st: &SyntaxTree<'_>, table: &InferenceTable) -> Option<InferTyId> {
-        let (InferTyKind::Opaque { def, args } | InferTyKind::Dyn { principal: def, args }) = table.arena.kind(ty) else { return None };
-        let declared = self.traits.iter().find(|item| item.def == of && def == of)?;
-        let types = self.assoc_types(of, st)?;
-        let at = types.iter().position(|&declared| declared == name)?;
-        let written = table.arena.slice(args).get(declared.trait_generics as usize..)?;
-        // Which one is which is only clear when none was left out.
-        written.get(at).copied().filter(|_| written.len() == types.len())
+        let types = members.filter(|&item| st.kind(item) == K::TypeAlias && (read.is_empty() || read.contains(&item)));
+        Some(types.filter_map(|item| Some(norm_ident(st.text(st.child(item, K::Name)?)))).collect())
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -136,6 +136,15 @@ pub fn more_of_it(mut numbers: Vec<u8>) {
     let bound = Emit::bind('c');
     let walked = numbers.iter();
     let chosen = fresh::choose();
+    use crate::fresh::Pair;
+    let one = fresh::swapped().one();
+    let two = fresh::swapped().two();
+    let half = fresh::half();
+    let of_half = half.two();
+    let third = fresh::third();
+}
+pub async fn calls() {
+    let called = fresh::call(async |by| 1i16).await;
 }
 pub fn passes_on<K: PartialOrd, F: FnMut(&u8) -> K>(key: F) {
     let least = fresh::pairs([1u8].into_iter(), key, |one, other| {

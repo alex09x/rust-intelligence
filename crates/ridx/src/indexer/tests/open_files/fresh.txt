@@ -266,6 +266,43 @@ impl std::ops::Mul<Vector> for Vector {
         by
     }
 }
+pub trait Pair {
+    type One;
+    #[cfg(any())]
+    type Never;
+    type Two;
+    fn one(&self) -> Self::One;
+    fn two(&self) -> Self::Two;
+}
+impl Pair for u8 {
+    type One = char;
+    type Two = i8;
+    fn one(&self) -> char {
+        'c'
+    }
+    fn two(&self) -> i8 {
+        1
+    }
+}
+pub fn swapped() -> impl Pair<Two = i8, One = char> {
+    1u8
+}
+pub fn half() -> impl Pair<Two = i8> {
+    1u8
+}
+pub trait First {
+    type Item;
+}
+pub trait Second: First {}
+pub trait Third: Second {
+    type Own;
+}
+pub fn third() -> Option<Box<dyn Third<Item = u16, Own = i16>>> {
+    None
+}
+pub async fn call<F: AsyncFn(u8) -> R, R>(with: F) -> R {
+    with(1).await
+}
 pub trait Mode {
     type Out<T>;
     fn bind<T>(value: T) -> Self::Out<T>;

@@ -111,6 +111,17 @@ impl TyDefDb for RidxV5ItemDb<'_> {
         in_text.unwrap_or_else(|| self.v5_trait_supertraits(of, out));
     }
 
+    fn trait_shape(&self, of: GlobalDefId, names: &mut Vec<String>) -> u16 {
+        if let Some((text, declared)) = self.text_declaring(of, true) {
+            let own = declared.defs().assoc_types(of, text.parsed.tree()).unwrap_or_default();
+            names.extend(own.into_iter().map(str::to_string));
+            return declared.defs().trait_params(of).unwrap_or(0);
+        }
+        let of = self.canonical_def(of);
+        names.extend(self.ty_tables.trait_type_names.get(&of).into_iter().flatten().map(|name| name.as_str(self.ws).to_string()));
+        self.ty_tables.trait_non_lt_gc.get(&of).copied().unwrap_or(0)
+    }
+
     fn param_trait_bounds(&self, owner: GlobalDefId, param: u16, out: &mut Vec<GlobalDefId>) {
         self.v5_param_trait_bounds(owner, param, out);
     }

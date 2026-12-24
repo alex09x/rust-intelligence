@@ -169,7 +169,7 @@ impl<'a, 's> LowerTyEnv<'a, 's> {
         let mut cur = 0usize;
         let mut first_ident: Option<Token> = None;
         let mut last_ident: Option<Token> = None;
-        let mut args = InlineTyBuf::new();
+        let (mut args, mut named) = (InlineTyBuf::new(), Vec::new());
         while let Some(i) = next_sig_idx(toks, cur) {
             match toks[i].kind {
                 T::Colon if is_double_colon(toks, i) => cur = i + 2,
@@ -186,10 +186,12 @@ impl<'a, 's> LowerTyEnv<'a, 's> {
                         break;
                     };
                     for_each_top_comma(&toks[i + 1..gt], |arg_cl| {
-                        if let Some(a0) = next_sig_idx(arg_cl, 0) {
-                            if arg_cl[a0].kind != T::Lifetime {
-                                let rhs = find_top_tok(arg_cl, T::Eq).map_or(arg_cl, |eq| &arg_cl[eq + 1..]);
-                                args.push(self.lower_tok_slice_ty(table, rhs, depth + 1));
+                        if let Some(a0) = next_sig_idx(arg_cl, 0).filter(|&a0| arg_cl[a0].kind != T::Lifetime) {
+                            let eq = find_top_tok(arg_cl, T::Eq);
+                            let ty = self.lower_tok_slice_ty(table, eq.map_or(arg_cl, |eq| &arg_cl[eq + 1..]), depth + 1);
+                            match eq {
+                                Some(_) => named.push((crate::sema_fn::norm_ident(arg_cl[a0].text(self.st.src)), ty)),
+                                None => args.push(ty),
                             }
                         }
                     });
@@ -243,7 +245,7 @@ impl<'a, 's> LowerTyEnv<'a, 's> {
             }
         }
         let aname = crate::sema_fn::norm_ident(id_tok.text(self.st.src));
-        self.finish_resolved_type(table, rref.target, args.as_slice(), qself_ty, GlobalDefId::NONE, aname, as_dyn, as_opaque, depth)
+        self.finish_resolved_type(table, rref.target, args.as_slice(), &named, qself_ty, GlobalDefId::NONE, aname, as_dyn, as_opaque, depth)
     }
 
     #[inline]
@@ -255,7 +257,7 @@ impl<'a, 's> LowerTyEnv<'a, 's> {
         } else {
             (None, "")
         };
-        self.finish_resolved_type_ext(table, target, explicit_args, qself, GlobalDefId::NONE, aname, false, false, use_defaults, 0)
+        self.finish_resolved_type_ext(table, target, explicit_args, &[], qself, GlobalDefId::NONE, aname, false, false, use_defaults, 0)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -322,8 +324,8 @@ impl<'a, 's> LowerTyEnv<'a, 's> {
             ResTarget::Prim(p) => InferTyId::from_prim(p),
             ResTarget::Def { kind: ItemKind::Struct | ItemKind::Enum | ItemKind::Union | ItemKind::TypeAlias, .. } => {
                 let mut fargs = InlineTyBuf::new();
-                self.collect_segment_args(table, fseg, false, &mut fargs, depth + 1);
-                self.finish_resolved_type(table, fref.target, fargs.as_slice(), None, GlobalDefId::NONE, "", false, false, depth + 1)
+                self.collect_segment_args(table, fseg, &mut fargs, depth + 1);
+                self.finish_resolved_type(table, fref.target, fargs.as_slice(), &[], None, GlobalDefId::NONE, "", false, false, depth + 1)
             }
             _ => InferTyId::UNKNOWN,
         }
@@ -369,12 +371,12 @@ impl<'a, 's> super::body_ctx::Runner<'a, 's> {
         let q_first = if matches!(q_target, Some(ResTarget::Def { kind: ItemKind::TypeAlias, .. })) { Some(qseg) } else { first_seg };
         match q_target {
             Some(ResTarget::Def { kind: ItemKind::Trait, .. }) => {
-                tenv.collect_segment_args(&mut self.ctx.table, qseg, false, q_targs, 0);
+                tenv.collect_segment_args(&mut self.ctx.table, qseg, q_targs, 0);
                 self.ctx.table.new_ty_var()
             }
             Some(qt) => {
                 let mut fargs = InlineTyBuf::new();
-                tenv.collect_segment_args(&mut self.ctx.table, qseg, false, &mut fargs, 0);
+                tenv.collect_segment_args(&mut self.ctx.table, qseg, &mut fargs, 0);
                 tenv.finish_ufcs_qself_type(&mut self.ctx.table, qt, q_first, qseg, fargs.as_slice())
             }
             None if self.st.own_tokens(qseg).any(|(_, t)| t.kind == T::SelfType) => self.self_ty.unwrap_or_else(|| self.ctx.table.new_ty_var()),

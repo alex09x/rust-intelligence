@@ -10,6 +10,7 @@
 
 //! Local CST associated-type projection (`Deref::Target` & `<T as Trait>::Assoc`) on [`LocalCstDefs`].
 
+use super::bounds::named_in_bound;
 use super::db::{TyDefDb, TyLangItem};
 use super::local_defs::{count_cst_generics, LocalCstDefs};
 use super::local_defs_assoc::{assoc_ty_in, is_for_any};
@@ -149,7 +150,8 @@ impl LocalCstDefs {
         if matches!(table.arena.kind(actual_self), InferTyKind::Unknown | InferTyKind::Infer(_) | InferTyKind::Param { .. } | InferTyKind::Alias { .. }) {
             return None;
         }
-        if let Some(written) = self.assoc_ty_of_bound(trait_def, assoc_name, actual_self, st, table) {
+        let is_it = |of| trait_def.is_some() && of == trait_def;
+        if let Some(written) = named_in_bound(actual_self, assoc_name, is_it, &table.arena, db, Some((self, st, file_res))) {
             return Some(written);
         }
         let args_have_infer = actual_args.iter().any(|&a| {
