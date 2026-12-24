@@ -12,7 +12,9 @@
 
 use super::db::{CrateId, FileId, GlobalDefId, IndexedDef, ItemDb, ItemKind, ModuleId, NsMask, VisKind};
 use super::db_impls::{ImplTargetKey, IndexedImpl, LocalImplId};
+use super::def_collect::LocalItemData;
 use super::def_map::CrateDefMap;
+use super::impl_collect::LocalAssocItem;
 use super::mod_tree::ModuleTree;
 use super::per_ns::{is_descendant_or_eq, LocalItemId, ResolvedBinding};
 use crate::sema_fn::norm_ident;
@@ -56,6 +58,31 @@ impl CrateDefMap {
     #[inline]
     pub fn is_dirty_file(&self, file: FileId) -> bool {
         file.is_some() && self.dirty_files.contains(&file)
+    }
+
+    /// The item of `file` whose name is at the bytes `start..end` of the text that is being resolved.
+    pub fn item_at(&self, db: Option<&dyn ItemDb>, file: FileId, start: u32, end: u32) -> Option<&LocalItemData> {
+        let (start, end) = place_when_read(db, file, start, end)?;
+        self.items.iter().find(|it| it.file == file && it.span_start == start && it.span_end == end)
+    }
+
+    /// The member of an `impl` or a trait of `file` whose name is at the bytes `start..end` of the text that is being resolved.
+    pub fn member_at(&self, db: Option<&dyn ItemDb>, file: FileId, start: u32, end: u32) -> Option<&LocalAssocItem> {
+        let (start, end) = place_when_read(db, file, start, end)?;
+        self.local_impls.assoc_items.iter().find(|m| m.file == file && m.span_start == start && m.span_end == end)
+    }
+
+    /// Takes the items of `file` to where `moved` puts their names in a later text of it, which has the same tokens outside
+    /// the bodies of functions. Returns whether each has a place there.
+    pub fn move_places(&mut self, file: FileId, moved: &dyn Fn(u32, u32) -> Option<(u32, u32)>) -> bool {
+        let items = self.items.iter_mut().filter(|it| it.file == file).map(|it| (&mut it.span_start, &mut it.span_end));
+        let members = self.local_impls.assoc_items.iter_mut().filter(|m| m.file == file).map(|m| (&mut m.span_start, &mut m.span_end));
+        // Items made by a macro have no place.
+        items.chain(members).filter(|(start, end)| **start < **end).all(|(start, end)| {
+            let place = moved(*start, *end);
+            (*start, *end) = place.unwrap_or((0, 0));
+            place.is_some()
+        })
     }
 
     /// Resolves a `TypeAlias` [`GlobalDefId`] (either dirty/local or indexed) to its [`ImplTargetKey`].
@@ -280,6 +307,10 @@ impl CrateDefMap {
         }
         !mod_tree.module(from_mod).has_no_implicit_prelude() && self.prelude_traits_sorted.binary_search(&trait_def).is_ok()
     }
+}
+
+fn place_when_read(db: Option<&dyn ItemDb>, file: FileId, start: u32, end: u32) -> Option<(u32, u32)> {
+    db.map_or(Some((start, end)), |db| db.place_when_read(file, start, end))
 }
 
 pub(super) fn is_local_assoc_visible(tree: &ModuleTree, from_mod: ModuleId, vis: VisKind, vis_mod: ModuleId) -> bool {

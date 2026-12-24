@@ -37,7 +37,19 @@ fn text_before_line(overlay: Option<&crate::overlay::DocumentOverlay>, file: &st
     }
 }
 
-pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> LspResult<Value> {
+/// A completion list, and whether it has every member of a receiver whose type is known.
+pub(super) struct CompletionList {
+    pub response: Value,
+    pub is_by_type: bool,
+}
+
+impl From<Value> for CompletionList {
+    fn from(response: Value) -> Self {
+        Self { response, is_by_type: false }
+    }
+}
+
+pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> LspResult<CompletionList> {
     let (uri, line_0based, utf16_col_0based) = crate::lsp::params::text_document_position(msg)?;
     let line_1based = line_0based + 1;
 
@@ -58,14 +70,16 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
             return Ok(json!({
                 "isIncomplete": false,
                 "items": []
-            }));
+            })
+            .into());
         }
     } else if let Some(scopes) = super::scope_cache::get_or_parse_file_scopes(&file, None) {
         if line_0based as usize >= scopes.line_starts.len() {
             return Ok(json!({
                 "isIncomplete": false,
                 "items": []
-            }));
+            })
+            .into());
         }
     }
 
@@ -115,22 +129,21 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
             // After `.` the receiver's inferred type decides the list; the owner index answers when it cannot be inferred.
             let cursor_byte = if is_dot { crate::lsp::navigation::byte_offset_from_conv_or_overlay(&file, line_1based, col_1based, overlay_mgr, conv) } else { None };
             if let Some(items) = cursor_byte.and_then(|off| super::live_completion::live_dot_items(ws, &owner_ctx, off, overlay_mgr)) {
-                return Ok(json!({
-                    "isIncomplete": false,
-                    "items": items
-                }));
+                return Ok(CompletionList { response: json!({ "isIncomplete": false, "items": items }), is_by_type: true });
             }
             if let Some((root_items, is_capped)) = super::owner_completion::crate_root_items(ws, &owner_ctx) {
                 return Ok(json!({
                     "isIncomplete": is_capped,
                     "items": root_items
-                }));
+                })
+                .into());
             }
             if let Some(owner_items) = super::owner_completion::try_owner_completion(ws, &owner_ctx) {
                 return Ok(json!({
                     "isIncomplete": false,
                     "items": owner_items
-                }));
+                })
+                .into());
             }
 
             // Fallback path: streaming symbol traversal with early-stopping and early-exit
@@ -138,12 +151,14 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
             return Ok(json!({
                 "isIncomplete": is_capped,
                 "items": fallback_items
-            }));
+            })
+            .into());
         }
         return Ok(json!({
             "isIncomplete": false,
             "items": []
-        }));
+        })
+        .into());
     }
 
     // Where a type is typed, the language's own types come first; where only a type can follow, no value is offered.
@@ -324,7 +339,8 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
     Ok(json!({
         "isIncomplete": is_capped,
         "items": items
-    }))
+    })
+    .into())
 }
 
 pub fn handle_completion_resolve(msg: &Value) -> LspResult<Value> {

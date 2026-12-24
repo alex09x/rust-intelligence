@@ -9,26 +9,31 @@
  */
 
 //! `dot_candidates` implementation for [`super::query::LiveDb`]: resolves receiver type before `.`
-//! (including partial identifiers `x.pre|`, macro-argument expressions, and broken-statement fallback),
+//! (including partial identifiers `x.pre|`, macro-argument expressions, and statements that are not finished),
 //! then emits visible fields, inherent methods, concrete/bound trait methods, and blanket trait methods
 //! in exact `method_res` autoderef order.
 
 use std::collections::HashSet;
 use std::path::Path;
 
-use ridx_format::{DefKind, ItemVis, WorkspaceIndex};
+use ridx_format::{DefKind, WorkspaceIndex};
+use ridx_syntax::name_res::per_ns::{compute_vis_mod, is_descendant_or_eq};
 use ridx_syntax::name_res::{CrateDefMap, CrateId, FileId, GlobalDefId, ImplTargetKey, ModuleId};
 use ridx_syntax::ty_infer::lang_ops::unwrap_await_ty;
-use ridx_syntax::ty_infer::{InferTyArena, InferTyId, InferTyKind, LocalCstDefs};
-use ridx_syntax::{parse, NodeId, SyntaxTree};
+use ridx_syntax::ty_infer::{fields_in_text, InferTyArena, InferTyId, InferTyKind, LocalCstDefs};
+use ridx_syntax::{NodeId, SyntaxTree};
 
 use super::query::Cand;
-use super::query_loc::{is_def_visible_from, resolve_def_location};
+use super::query_loc::resolve_def_location;
+use super::query_name::{item_numbered, place};
 use super::query_postfix::PostfixFacts;
 use super::query_state::{CachedParsed, LiveEngine};
 use super::v5_db::RidxV5ItemDb;
 use super::v5_ty_inst::clone_reader_ty;
+use super::visibility::is_visible_from;
 
+/// What is offered after the dot in front of `byte_offset`. Where the text does not have the receiver of a dot there yet, one
+/// that has is asked: with a name after the dot, or without the rest of the statement.
 pub(crate) fn query_dot_candidates(
     ws: &WorkspaceIndex,
     engine: &mut LiveEngine,
@@ -39,31 +44,40 @@ pub(crate) fn query_dot_candidates(
     byte_offset: u32,
 ) -> (Vec<Cand>, Option<PostfixFacts>) {
     engine.ensure_method_index(ws);
-    let Some(parsed_ref) = engine.parsed.as_ref() else { return (Vec::new(), None) };
-    let Some(dot_end) = locate_dot_end(&parsed_ref.src, byte_offset) else { return (Vec::new(), None) };
+    let Some(current) = engine.parsed.clone() else { return (Vec::new(), None) };
+    let Some(dot_end) = locate_dot_end(&current.src, byte_offset) else { return (Vec::new(), None) };
+    let mut found = candidates_in_text(ws, engine, r_idx, fid, canon, env_salt, dot_end);
+    for finished in [with_name_between_dots, without_rest_of_statement] {
+        let Some(text) = finished(&current.src, dot_end as usize).filter(|_| found.is_none()) else { continue };
+        engine.parsed = Some(engine.another_text(&current, text));
+        found = candidates_in_text(ws, engine, r_idx, fid, canon, env_salt, dot_end);
+    }
+    engine.parsed = Some(current);
+    found.unwrap_or_default()
+}
+
+/// What is offered after the dot that ends at the byte `dot_end` of the text asked about, when the type before it is known.
+fn candidates_in_text(
+    ws: &WorkspaceIndex,
+    engine: &mut LiveEngine,
+    r_idx: usize,
+    fid: FileId,
+    canon: &Path,
+    env_salt: u64,
+    dot_end: u32,
+) -> Option<(Vec<Cand>, Option<PostfixFacts>)> {
     let probe_off = dot_end.saturating_sub(1);
-    let Some(fn_key) = engine.ensure_fn_inferred(ws, r_idx, fid, env_salt, probe_off) else { return (Vec::new(), None) };
+    let fn_key = engine.ensure_fn_inferred(ws, r_idx, fid, env_salt, probe_off)?;
 
     engine.infer_ctx.table.clear();
-    let (fn_node, recv_ty) = {
-        let Some(parsed) = engine.parsed.as_ref() else { return (Vec::new(), None) };
-        let st = parsed.tree();
-        let Some(entry) = engine.fn_cache.get(&fn_key) else { return (Vec::new(), None) };
-        let raw_ty = entry.result.receiver_ty_at_dot(&st, dot_end).or_else(|| macro_recv_at_dot(&parsed.src, &entry.result, dot_end));
-        let cloned =
-            raw_ty.filter(|t| t.is_some() && !matches!(entry.arena.kind(*t), InferTyKind::Unknown)).map(|t| clone_reader_ty(&entry.arena, t, &mut engine.infer_ctx.table.arena));
-        (entry.fn_node, cloned)
+    let recv_ty = {
+        let parsed = engine.parsed.as_ref()?;
+        let entry = engine.fn_cache.get(&fn_key)?;
+        let raw_ty = entry.result.receiver_ty_at_dot(&parsed.tree(), dot_end).or_else(|| macro_recv_at_dot(&parsed.src, &entry.result, dot_end))?;
+        raw_ty.is_some().then(|| clone_reader_ty(&entry.arena, raw_ty, &mut engine.infer_ctx.table.arena))?
     };
-
-    let recv_ty = match recv_ty {
-        Some(t) => t,
-        None => match recover_masked_dot_receiver(ws, engine, fn_key, fn_node, dot_end) {
-            Some(t) => t,
-            None => return (Vec::new(), None),
-        },
-    };
-    if !recv_ty.is_some() || matches!(engine.infer_ctx.table.arena.kind(recv_ty), InferTyKind::Unknown) {
-        return (Vec::new(), None);
+    if !is_known(&engine.infer_ctx.table.arena, recv_ty) {
+        return None;
     }
 
     let mut out = super::query_members::members_of(ws, engine, r_idx, fid, canon, fn_key, probe_off, recv_ty);
@@ -86,7 +100,33 @@ pub(crate) fn query_dot_candidates(
         let awaited = super::query_members::members_of(ws, engine, r_idx, fid, canon, fn_key, probe_off, await_out);
         out.extend(awaited.into_iter().map(|c| Cand { label: format!("await.{}", c.label), ..c }));
     }
-    (out, facts)
+    Some((out, facts))
+}
+
+/// The text that declares the type `def` otherwise than the index knows it, and the item there: the text asked about, or that of
+/// another file with unsaved items.
+fn text_with<'t>(db: &'t RidxV5ItemDb<'_>, dm: &CrateDefMap, parsed: &'t CachedParsed, local_defs: &LocalCstDefs, def: GlobalDefId) -> Option<(&'t CachedParsed, NodeId)> {
+    let here = local_defs.fn_node_for_def(def);
+    if here != u32::MAX {
+        let indexed = db.canonical_def(def);
+        let has_fields = || db.ws.readers().get(indexed.krate.0 as usize).is_some_and(|r| r.fields_for_owner(indexed.index).next().is_some());
+        return (def.is_overlay() || dm.is_dirty_file(parsed.file) || !has_fields()).then_some((parsed, NodeId(here)));
+    }
+    let item = item_numbered(dm, def).filter(|item| dm.is_dirty_file(item.file) && item.span_start < item.span_end)?;
+    let text = db.changed_texts.get(&(dm.krate, item.file))?;
+    let st = text.tree();
+    let declared = st.parent(st.covering(item.span_start as usize))?;
+    Some((text, declared))
+}
+
+/// Whether `ty` is a type. A reference to something unknown has the methods of all traits that are implemented for references.
+fn is_known(arena: &InferTyArena, ty: InferTyId) -> bool {
+    ty.is_some()
+        && match arena.kind(ty) {
+            InferTyKind::Unknown => false,
+            InferTyKind::Ref { inner, .. } => is_known(arena, inner),
+            _ => true,
+        }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -113,22 +153,15 @@ pub(super) fn emit_step_fields(
             }
         }
         InferTyKind::Adt { def, .. } => {
-            let use_cst = if def.krate == CrateId::LOCAL_OVERLAY || dm.is_dirty_file(parsed.file) {
-                true
-            } else {
-                let cdef = db.canonical_def(def);
-                db.ws.readers().get(cdef.krate.0 as usize).is_none_or(|r| r.fields_for_owner(cdef.index).next().is_none())
-            };
-            if use_cst && (def.krate == CrateId::LOCAL_OVERLAY || local_defs.fn_node_for_def(def) != u32::MAX) {
-                let st = parsed.tree();
-                let mut fspans = Vec::new();
-                local_defs.cst_struct_field_spans(def, &st, &mut fspans);
-                for (fname, sb, eb) in fspans {
-                    if seen.insert(fname.clone()) {
-                        let (sl, sc) = parsed.lines.to_line_col(&parsed.src, sb);
-                        let (el, ec) = parsed.lines.to_line_col(&parsed.src, eb);
-                        let loc = super::query::LiveLocation { file: canon.to_path_buf(), line: sl, col: sc, end_line: el, end_col: ec, live: true };
-                        out.push(Cand { label: fname, kind: DefKind::Field, detail: None, def_location: Some(loc), from_trait: None });
+            if let Some((text, item)) = text_with(db, dm, parsed, local_defs, def) {
+                let (st, tree) = (text.tree(), &dm.mod_tree);
+                let file = if text.file == parsed.file { canon.to_path_buf() } else { db.src.ws_root.join(&db.src.files[text.file.0 as usize].rel_path) };
+                for field in fields_in_text(&st, item) {
+                    let declared = tree.module_around(db, &st, text.file, field.start).unwrap_or(cur_mod);
+                    let within = compute_vis_mod(tree, declared, field.vis.0, field.vis.1).1;
+                    if is_descendant_or_eq(tree, cur_mod, within) && seen.insert(field.name.clone()) {
+                        let loc = place(&file, &text.src, &text.lines, (field.start, field.end), true);
+                        out.push(Cand { label: field.name, kind: DefKind::Field, detail: None, def_location: Some(loc), from_trait: None });
                     }
                 }
                 return;
@@ -140,19 +173,10 @@ pub(super) fn emit_step_fields(
                 return;
             }
             for fv in rdr.fields_for_owner(cdef.index) {
-                let f_gid = fv.def_index.map_or(GlobalDefId::NONE, |di| GlobalDefId::new(cdef.krate, di));
-                let vis_ok = if fv.vis == ItemVis::Public {
-                    true
-                } else if cdef.krate != cur_krate {
-                    false
-                } else if fv.vis == ItemVis::Crate {
-                    true
-                } else {
-                    f_gid.is_some() && is_def_visible_from(db, cur_krate, cur_mod, dm, f_gid)
-                };
-                if !vis_ok {
+                if !is_visible_from(db, cur_krate, cur_mod, dm, cdef, fv.vis) {
                     continue;
                 }
+                let f_gid = fv.def_index.map_or(GlobalDefId::NONE, |di| GlobalDefId::new(cdef.krate, di));
                 let lbl = fv.name.trim_start_matches("r#").to_string();
                 if !lbl.is_empty() && seen.insert(lbl.clone()) {
                     let loc = f_gid.is_some().then(|| resolve_def_location(db, dm, canon, parsed, Some(local_defs), f_gid)).flatten();
@@ -191,36 +215,20 @@ fn macro_recv_at_dot(src: &str, res: &ridx_syntax::ty_infer::FnInferResult, dot_
     res.macro_expr_tys.iter().filter(|m| m.end == recv_end as u32 && m.ty.is_some()).max_by_key(|m| m.end.saturating_sub(m.start)).map(|m| m.ty)
 }
 
-fn recover_masked_dot_receiver(ws: &WorkspaceIndex, engine: &mut LiveEngine, fn_key: (FileId, u64, u64), fn_node: NodeId, dot_end: u32) -> Option<InferTyId> {
-    let parsed = engine.parsed.as_ref()?;
-    let st = parsed.tree();
-    let fn_r = st.range(fn_node);
-    let de = dot_end as usize;
-    if de > parsed.src.len() || de > fn_r.end {
-        return None;
-    }
-    let mut masked = parsed.src.as_bytes().to_vec();
-    for b in &mut masked[de..fn_r.end] {
-        if !matches!(*b, b'\n' | b'{' | b'}' | b';') {
-            *b = b' ';
-        } else if *b == b';' {
-            *b = b' ';
-            break;
-        } else if *b == b'}' {
-            break;
-        }
-    }
-    let masked_str = String::from_utf8(masked).ok()?;
-    let mst = parse(&masked_str);
-    let mfn = mst.children(mst.root()).chain(mst.descendants(mst.root())).find(|&n| mst.kind(n) == ridx_syntax::SyntaxKind::Fn && mst.range(n).start == fn_r.start)?;
-    let entry = engine.fn_cache.get(&fn_key)?;
-    let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
-    let mut tmp_res = ridx_syntax::ty_infer::FnInferResult::new();
-    engine.infer_ctx.infer_fn_into(&mst, &entry.file_res, &db, &entry.local_defs, mfn, &mut tmp_res);
-    tmp_res.receiver_ty_at_dot(&mst, dot_end)
+/// `src` with a name after the dot that ends at the byte `dot_end`, where it was written in front of another one: `a..b()` is
+/// a range from `a` to `b()`. What follows stays in its place.
+fn with_name_between_dots(src: &str, dot_end: usize) -> Option<String> {
+    let member = src.get(dot_end..)?.strip_prefix('.').filter(|member| !member.starts_with("r#"))?;
+    member.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_').then(|| [&src[..dot_end], "x.", &member[1..]].concat())
 }
 
-#[inline]
+/// `src` without what follows the dot that ends at the byte `dot_end`, up to the end of the statement.
+fn without_rest_of_statement(src: &str, dot_end: usize) -> Option<String> {
+    let mut text = src.as_bytes().to_vec();
+    text.get_mut(dot_end..)?.iter_mut().take_while(|byte| !matches!(byte, b';' | b'}')).filter(|byte| !matches!(byte, b'\n' | b'{')).for_each(|byte| *byte = b' ');
+    String::from_utf8(text).ok()
+}
+
 /// Whether `ty` (through references, `Pin` and `Box`) is `impl Future` / `dyn Future` or has a concrete impl of
 /// `Future` or `IntoFuture`; blanket impls do not count, the index-side solver does not check their bounds.
 fn implements_future(db: &RidxV5ItemDb<'_>, arena: &InferTyArena, ty: InferTyId) -> bool {

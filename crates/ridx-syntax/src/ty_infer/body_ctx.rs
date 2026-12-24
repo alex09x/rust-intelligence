@@ -39,7 +39,7 @@ pub struct ResolvedDotRef {
     pub kind: ItemKind,
 }
 
-/// Expression inferred inside a macro expansion or std-macro argument mapped to caller byte offsets (`Checkbox 3.6.2`).
+/// Expression or pattern inferred inside a macro expansion or std-macro argument mapped to caller byte offsets (`Checkbox 3.6.2`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MacroExprTy {
     pub start: u32,
@@ -266,10 +266,7 @@ impl<'a, 's> Runner<'a, 's> {
         if self.sub.is_none() {
             self.out.expr_tys.push((node, ty));
         } else {
-            let (nr, kind) = (self.st.range(node), self.st.kind(node));
-            if let Some((os, oe)) = (nr.end > nr.start).then(|| self.map_expr_span_to_orig(nr.start as u32, nr.end as u32, kind)).flatten() {
-                self.out.macro_expr_tys.push(MacroExprTy { start: os, end: oe, kind, ty });
-            }
+            self.record_in_macro(node, ty);
         }
         ty
     }
@@ -278,6 +275,8 @@ impl<'a, 's> Runner<'a, 's> {
     pub fn record_pat(&mut self, node: NodeId, ty: InferTyId) -> InferTyId {
         if self.sub.is_none() {
             self.out.pat_tys.push((node, ty));
+        } else {
+            self.record_in_macro(node, ty);
         }
         ty
     }

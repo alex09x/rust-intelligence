@@ -120,3 +120,35 @@ fn targeted_inner_stmt_retains_block_scoped_item_and_outer_body_macro() {
     let y_lid = fn_res.locals.iter().enumerate().find(|(_, l)| st.text(l.decl_node) == "y").map(|(i, _)| ridx_syntax::name_res::LocalBindId(i as u32)).expect("local y");
     assert_eq!(full_res.local_ty(y_lid), Some(InferTyId::U32));
 }
+
+/// An `impl` may have a parameter that nothing has decided yet when a type of it is asked for. The variable for it was one of
+/// the attempt to match the `impl`, gone when that was undone, and the next look at it panicked.
+#[test]
+fn a_type_of_an_impl_with_an_open_parameter_is_inferred() {
+    let src = r#"
+        pub trait Parser<I> { type Output; }
+        pub trait Runs<I, E> {}
+        impl<I, E, F: Runs<I, E>> Parser<I> for F { type Output = (u8, E); }
+        pub struct Take;
+        impl<I, E> Runs<I, E> for Take {}
+        pub fn run<I, O, P: Parser<I, Output = O>>(parser: P) -> O { loop {} }
+        pub fn user() {
+            let out = run(Take);
+            let known = out.0;
+        }
+    "#;
+    let mut item_db = MemItemDb::new();
+    let krate = item_db.add_crate("app", Edition::Edition2021);
+    item_db.set_crate_root_def(krate, GlobalDefId::new(krate, 0));
+    let mut sources = MemSourceDb::new();
+    let fid = sources.add_file("src/lib.rs", src);
+    let (snap, st) = (CrateSnapshot::build_clean(&item_db, &sources, krate, fid), parse(src));
+
+    let (mut names, mut local_defs, user) = (FileNameRes::new(), LocalCstDefs::new(), find_fn(&st, "user"));
+    snap.resolve_file_paths_into(&item_db, fid, &st, &mut names);
+    local_defs.index_file(&st, Some(&snap.clean_def_map), fid);
+    let (mut ctx, mut inferred) = (BodyInferCtx::new(), FnInferResult::new());
+    ctx.infer_fn_into(&st, &names, &EmptyTyDefDb, &local_defs, user, &mut inferred);
+    let known = names.locals.iter().find(|l| st.text(l.decl_node) == "known").expect("local known");
+    assert_eq!(inferred.local_ty(known.id), Some(InferTyId::U8));
+}

@@ -15,9 +15,9 @@ use std::path::Path;
 
 use ridx_format::{is_type_or_module, raw_names, DefKind, WorkspaceIndex};
 use ridx_syntax::name_res::per_ns::{compute_vis_mod, is_descendant_or_eq};
-use ridx_syntax::name_res::{extract_visibility, BindingOrigin, FileId, GlobalDefId, ModuleId, ModuleTree};
+use ridx_syntax::name_res::{extract_visibility, BindingOrigin, FileId, GlobalDefId};
 use ridx_syntax::sema_fn::norm_ident;
-use ridx_syntax::{SyntaxKind, SyntaxTree};
+use ridx_syntax::SyntaxKind;
 
 use super::query_loc::map_item_kind_to_def_kind;
 use super::query_name::{declared, NameTarget};
@@ -64,7 +64,8 @@ impl ModuleLevel {
 pub(super) fn query_module_level(ws: &WorkspaceIndex, engine: &LiveEngine, r_idx: usize, fid: FileId, at: u32) -> Option<ModuleLevel> {
     let parsed = engine.parsed.as_ref()?;
     let (snap, mod_tree, dm) = engine.active_def_map(r_idx)?;
-    let scope = dm.scope(module_around(&parsed.tree(), mod_tree.unwrap_or(&snap.mod_tree), fid, at)?);
+    let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
+    let scope = dm.scope(mod_tree.unwrap_or(&snap.mod_tree).compiled_module_around(&db, &parsed.tree(), fid, at)?);
     let mut level = ModuleLevel::default();
     for (name, found) in &scope.entries {
         for (names, binding) in level.named.iter_mut().zip([found.types, found.values, found.macros]) {
@@ -93,23 +94,23 @@ pub(super) fn query_use_start(ws: &WorkspaceIndex, engine: &LiveEngine, r_idx: u
     let parsed = engine.parsed.as_ref()?;
     let (snap, mod_tree, dm) = engine.active_def_map(r_idx)?;
     let (st, name) = (parsed.tree(), norm_ident(name));
-    let found = dm.scope(module_around(&st, mod_tree.unwrap_or(&snap.mod_tree), fid, at)?).get(name).types?;
+    let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
+    let found = dm.scope(mod_tree.unwrap_or(&snap.mod_tree).compiled_module_around(&db, &st, fid, at)?).get(name).types?;
     let wins = match found.origin {
         BindingOrigin::Explicit => true,
         BindingOrigin::Glob => !dm.extern_prelude.contains_key(name),
         _ => false,
     };
-    let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
     wins.then(|| declared(&db, dm, canon, parsed, &st, found.def, found.local)).flatten()
 }
 
 /// The items called `name` that the file `fid` declares in other modules than the one around the byte `at`, which can see
 /// them: the path of each from the root of the crate, as the index would spell it, and its kind.
-pub(super) fn query_items_beside(engine: &LiveEngine, r_idx: usize, fid: FileId, at: u32, name: &str) -> Option<Vec<(String, DefKind)>> {
+pub(super) fn query_items_beside(ws: &WorkspaceIndex, engine: &LiveEngine, r_idx: usize, fid: FileId, at: u32, name: &str) -> Option<Vec<(String, DefKind)>> {
     let parsed = engine.parsed.as_ref()?;
     let (snap, mod_tree, dm) = engine.active_def_map(r_idx)?;
     let (st, mod_tree, name) = (parsed.tree(), mod_tree.unwrap_or(&snap.mod_tree), norm_ident(name));
-    let here = module_around(&st, mod_tree, fid, at)?;
+    let here = mod_tree.compiled_module_around(&RidxV5ItemDb::view(ws, &engine.src, &engine.state), &st, fid, at)?;
     let of_file = mod_tree.modules_for_file(fid).next()?;
     let mut items = Vec::new();
     let mut modules = vec![(of_file, st.root(), mod_tree.crate_path(of_file).to_string())];
@@ -148,22 +149,6 @@ fn kind_of_item(kind: SyntaxKind) -> Option<DefKind> {
         SyntaxKind::Static => DefKind::Static,
         _ => return None,
     })
-}
-
-/// The module that the byte `at` of the file `fid` is in: the file's own, or an inline one. By the names of the modules, as
-/// the tree of modules is kept over edits that move them.
-fn module_around(st: &SyntaxTree<'_>, mod_tree: &ModuleTree, fid: FileId, at: u32) -> Option<ModuleId> {
-    let mut module = mod_tree.modules_for_file(fid).next()?;
-    let mut items = st.root();
-    let is_inside = |body| (st.range(body).start + 1..st.range(body).end).contains(&(at as usize));
-    while let Some((inner, body)) = st.children(items).filter(|&n| st.kind(n) == SyntaxKind::Module).find_map(|n| {
-        let body = st.child(n, SyntaxKind::ItemList).filter(|&body| is_inside(body))?;
-        Some((n, body))
-    }) {
-        module = mod_tree.find_child(module, st.text(st.child(inner, SyntaxKind::Name)?))?;
-        items = body;
-    }
-    Some(module)
 }
 
 #[cfg(test)]

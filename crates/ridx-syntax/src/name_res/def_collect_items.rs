@@ -258,7 +258,9 @@ impl<'a> Collector<'a> {
         };
         if let Some(exp) = expanded {
             let exp_st = parse(&exp);
+            let (items, members) = (self.out.items.len(), self.out.local_impls.assoc_items.len());
             self.scan_items(mod_id, file, &exp_st, exp_st.root(), macro_env, mbe_depth + 1);
+            self.out.forget_places(file, items, members);
         }
     }
 

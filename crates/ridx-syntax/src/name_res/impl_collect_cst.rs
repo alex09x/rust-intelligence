@@ -124,7 +124,7 @@ impl LocalImplArena {
                 K::TypeAlias => ItemKind::AssocTy,
                 K::MacroCall if mbe_depth < MAX_MBE_DEPTH => {
                     if let Some((exp, next_file)) = expand_assoc_macro(st, ch, mod_tree, mod_id, file, db, sources, krate, macro_defs, macro_env) {
-                        let exp_st = parse(&exp);
+                        let (exp_st, made) = (parse(&exp), self.assoc_items.len());
                         self.collect_assoc_list(
                             &exp_st,
                             exp_st.root(),
@@ -141,6 +141,9 @@ impl LocalImplArena {
                             macro_env,
                             mbe_depth + 1,
                         );
+                        if next_file == file {
+                            self.forget_places(file, made);
+                        }
                     }
                     continue;
                 }
@@ -176,6 +179,13 @@ impl LocalImplArena {
                 span_end: nr.end as u32,
             });
         }
+    }
+}
+
+impl LocalImplArena {
+    /// Takes the places from the members of `file` from the number `first` on: a macro made them, they are nowhere in its text.
+    pub(super) fn forget_places(&mut self, file: FileId, first: usize) {
+        self.assoc_items[first..].iter_mut().filter(|m| m.file == file).for_each(|m| (m.span_start, m.span_end) = (0, 0));
     }
 }
 

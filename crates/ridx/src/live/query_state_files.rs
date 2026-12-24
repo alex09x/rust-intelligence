@@ -8,23 +8,29 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! Snapshot initialization, source file ID interning, method index warming, and dirty
-//! overlay fingerprinting helpers for [`super::query_state::LiveEngine`].
+//! The files of [`super::query_state::LiveEngine`]: which one a path is, its texts, and which of them have other items than
+//! the text on disk.
 
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ridx_format::WorkspaceIndex;
 use ridx_syntax::name_res::{CrateId, CrateSnapshot, FileId};
-use ridx_syntax::parse;
-use ridx_syntax::ty_infer::extract_file_fn_summaries;
 
 use crate::overlay::OverlayManager;
 
+use super::parsed::{CachedParsed, ON_DISK};
+use super::places::Places;
 use super::query_loc::lookup_live_text;
 use super::query_state::LiveEngine;
 use super::v5_db::RidxV5ItemDb;
+
+/// How many files are kept with their trees, of those on disk and of those that are open.
+const MAX_PARSED_FILES: usize = 64;
+/// A file shorter than this is parsed whole.
+const MIN_FOCUSED_LEN: usize = 1024;
 
 impl LiveEngine {
     pub(super) fn resolve_root_fid(&self, r_idx: usize, fallback_fid: FileId) -> FileId {
@@ -85,60 +91,97 @@ impl LiveEngine {
         }
     }
 
-    /// Drops the def map of unit `r_idx` when one of its changed files was edited again since, in a function body too: what
-    /// follows the edit is at another place now. Returns whether it was so.
-    pub(super) fn drop_moved_def_map(&mut self, r_idx: usize, manual: &HashMap<PathBuf, String>, overlays: Option<&OverlayManager>) -> bool {
-        let Some(changed) = self.dirty_crates.get(&r_idx) else { return false };
-        let moved = changed.def_map.dirty_files.iter().any(|&fid| {
-            let path = self.src.ws_root.join(&self.src.files[fid.0 as usize].rel_path);
-            let made_from = self.state.changed_texts.get(&(CrateId(r_idx as u32), fid)).map(|t| t.text.as_str());
-            lookup_live_text(&path, &path, manual, overlays).as_deref() != made_from
-        });
-        if moved {
-            self.dirty_crates.remove(&r_idx);
+    /// The file `fid` as it is on disk. For a question about the byte `focus`, a long file can be parsed around it only.
+    pub(super) fn saved(&mut self, fid: FileId, focus: Option<u32>) -> Arc<CachedParsed> {
+        let known = self.saved.get(&fid);
+        if let Some(known) = known.filter(|text| text.is_enough(focus)) {
+            return Arc::clone(known);
         }
-        moved
+        let file = &self.src.files[fid.0 as usize];
+        let focus = focus.filter(|_| known.is_none() && file.text.len() >= MIN_FOCUSED_LEN);
+        let parsed = Arc::new(CachedParsed::saved(fid, Arc::clone(&file.text), file.lines.clone(), focus));
+        // The nodes of another tree have other numbers.
+        if self.saved.insert(fid, Arc::clone(&parsed)).is_some() {
+            self.forget_fns(|key| key.file == fid && key.text == ON_DISK);
+        }
+        self.keep_few_files(fid);
+        parsed
     }
 
-    pub(super) fn collect_crate_dirty_files(
-        &mut self,
-        r_idx: usize,
-        manual: &HashMap<PathBuf, String>,
-        overlays: Option<&OverlayManager>,
-        out: &mut Vec<(FileId, String)>,
-        sig: &mut u64,
-    ) {
-        let sr = self.state.metas[r_idx].source_root.clone().unwrap_or_else(|| self.src.ws_root.clone());
-        let sr_canon = sr.canonicalize().unwrap_or(sr);
-        let mut check_one = |p: &Path, txt: &str, engine: &mut Self| {
-            let pc = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-            if !pc.starts_with(&sr_canon) {
-                return;
-            }
-            let dfid = engine.src.by_abs.get(&pc).copied().unwrap_or_else(|| engine.src.upsert_file_text(&pc, String::new()));
-            let clean_txt = &engine.src.files[dfid.0 as usize].text;
-            if **clean_txt == txt {
-                return;
-            }
-            let clean_eh = *engine.clean_env_hashes.entry(dfid).or_insert_with(|| extract_file_fn_summaries(&parse(clean_txt), &mut Vec::new()));
-            let live_eh = extract_file_fn_summaries(&parse(txt), &mut Vec::new());
-            if live_eh != clean_eh {
-                *sig = (*sig ^ u64::from(dfid.0)).wrapping_mul(0x100_0000_01b3) ^ live_eh;
-                out.push((dfid, txt.to_string()));
-            }
-        };
-        for (p, t) in manual {
-            check_one(p, t, self);
+    /// The file `fid` with the text that is open.
+    pub(super) fn unsaved(&mut self, fid: FileId, text: &str) -> Arc<CachedParsed> {
+        if let Some(known) = self.unsaved.get(&fid).filter(|known| *known.src == text) {
+            return Arc::clone(known);
         }
-        if let Some(ov) = overlays {
-            for pstr in ov.open_file_paths() {
-                let p = Path::new(&pstr);
-                if !manual.contains_key(p) {
-                    if let Some(doc) = ov.get(&pstr).filter(|d| d.is_dirty()) {
-                        check_one(p, &doc.text, self);
-                    }
-                }
+        let mut parsed = CachedParsed::edited(text.to_string(), &self.saved(fid, None));
+        if !parsed.has_disk_items {
+            // The map of the unit has the items of this text.
+            parsed.places = Places::same(text.len());
+        }
+        let parsed = Arc::new(parsed);
+        self.forget_fns(|key| key.file == fid && key.text != ON_DISK);
+        self.unsaved.insert(fid, Arc::clone(&parsed));
+        self.keep_few_files(fid);
+        parsed
+    }
+
+    /// `current` with another text, for a question about what is not written yet.
+    pub(super) fn another_text(&mut self, current: &CachedParsed, text: String) -> Arc<CachedParsed> {
+        Arc::new(if current.has_disk_items { CachedParsed::edited(text, &self.saved(current.file, None)) } else { CachedParsed::edited(text, current) })
+    }
+
+    /// The trees of all files that were ever asked about would stay for the whole session: past the bound that of `fid` does,
+    /// and those with other items than on disk, which each question about their unit needs.
+    fn keep_few_files(&mut self, fid: FileId) {
+        if self.saved.len() > MAX_PARSED_FILES {
+            self.saved.retain(|&file, _| file == fid);
+            self.forget_fns(|key| key.file != fid && key.text == ON_DISK);
+        }
+        if self.unsaved.len() > MAX_PARSED_FILES {
+            self.unsaved.retain(|&file, text| file == fid || !text.has_disk_items);
+        }
+    }
+
+    /// The open files of unit `r_idx` that have other items than on disk, in the order of their numbers.
+    pub(super) fn files_with_other_items(&mut self, r_idx: usize, manual: &HashMap<PathBuf, String>, overlays: Option<&OverlayManager>) -> Vec<Arc<CachedParsed>> {
+        let open = overlays.map_or_else(Vec::new, OverlayManager::open_file_paths);
+        let documents = open.iter().filter(|path| !manual.contains_key(Path::new(path))).filter_map(|path| Some((Path::new(path), overlays?.get(path)?)));
+        let edited = documents.filter(|(_, document)| document.is_dirty()).map(|(path, document)| (path, document.text.as_str()));
+        let texts: Vec<(&Path, &str)> = manual.iter().map(|(path, text)| (path.as_path(), text.as_str())).chain(edited).collect();
+        if texts.is_empty() {
+            return Vec::new();
+        }
+        let root = self.state.metas[r_idx].source_root.clone().unwrap_or_else(|| self.src.ws_root.clone());
+        let root = root.canonicalize().unwrap_or(root);
+        let mut changed: Vec<Arc<CachedParsed>> = Vec::new();
+        for (path, text) in texts {
+            let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+            let Some(fid) = path.starts_with(&root).then(|| self.ensure_file_id(&path, &path, manual, overlays, None)).flatten() else { continue };
+            if *self.src.files[fid.0 as usize].text != text {
+                changed.extend(Some(self.unsaved(fid, text)).filter(|text| !text.has_disk_items));
             }
         }
+        changed.sort_by_key(|text| text.file);
+        changed.dedup_by_key(|text| text.file);
+        changed
+    }
+
+    /// Whether the map of unit `r_idx` has the items of `changed`. Those that an edit in the body of a function moved are taken
+    /// to their places.
+    pub(super) fn keeps_map(&mut self, r_idx: usize, changed: &[Arc<CachedParsed>]) -> bool {
+        let Some(krate) = self.dirty_crates.get_mut(&r_idx) else { return false };
+        if !krate.def_map.dirty_files.iter().copied().eq(changed.iter().map(|text| text.file)) {
+            return false;
+        }
+        changed.iter().all(|text| {
+            let Some(made_from) = self.state.changed_texts.get_mut(&(CrateId(r_idx as u32), text.file)) else { return false };
+            if Arc::ptr_eq(made_from, text) {
+                return true;
+            }
+            let places = Places::between(&made_from.tree(), &text.tree());
+            *made_from = Arc::clone(text);
+            self.maps += 1;
+            places.is_some_and(|places| krate.def_map.move_places(text.file, &|start, end| places.of(start, end)))
+        })
     }
 }

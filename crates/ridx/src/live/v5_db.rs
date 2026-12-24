@@ -54,8 +54,8 @@ pub struct LiveState {
     pub valid_alias_leaf_pairs: HashSet<(String, String)>,
     pub ty_tables: V5TyTables,
     pub active_owner_def: AtomicDefCell,
-    /// The texts the def map of a crate with unsaved changes was made from.
-    pub changed_texts: HashMap<(CrateId, FileId), super::query_name::ChangedText>,
+    /// The texts of files with unsaved items that the map of their crate has the places of.
+    pub(crate) changed_texts: HashMap<(CrateId, FileId), std::sync::Arc<super::parsed::CachedParsed>>,
 }
 
 impl LiveState {
@@ -84,6 +84,8 @@ pub struct RidxV5ItemDb<'a> {
     pub ws: &'a WorkspaceIndex,
     pub src: SourceStore<'a>,
     pub state: LiveStateRef<'a>,
+    /// The text whose names are looked up, when it may differ from the one on disk.
+    pub(super) reading: Option<&'a super::parsed::CachedParsed>,
 }
 
 impl std::ops::Deref for RidxV5ItemDb<'_> {
@@ -97,12 +99,12 @@ impl std::ops::Deref for RidxV5ItemDb<'_> {
 impl<'a> RidxV5ItemDb<'a> {
     #[inline]
     pub fn view(ws: &'a WorkspaceIndex, src: &'a CorpusSourceDb, state: &'a LiveState) -> Self {
-        Self { ws, src: SourceStore::Borrowed(src), state: LiveStateRef::Borrowed(state) }
+        Self { ws, src: SourceStore::Borrowed(src), state: LiveStateRef::Borrowed(state), reading: None }
     }
 
     #[inline]
     pub(crate) fn view_mut(ws: &'a WorkspaceIndex, src: &'a mut CorpusSourceDb, state: &'a mut LiveState) -> Self {
-        Self { ws, src: SourceStore::BorrowedMut(src), state: LiveStateRef::BorrowedMut(state) }
+        Self { ws, src: SourceStore::BorrowedMut(src), state: LiveStateRef::BorrowedMut(state), reading: None }
     }
 
     pub fn build(ws: &'a WorkspaceIndex, src: &'a CorpusSourceDb, metas: Vec<ReaderMeta>) -> Self {
@@ -144,7 +146,7 @@ impl<'a> RidxV5ItemDb<'a> {
             changed_texts: HashMap::new(),
         };
         let all: Vec<usize> = (0..n).collect();
-        let mut db = Self { ws, src: SourceStore::Borrowed(src), state: LiveStateRef::Owned(Box::new(state)) };
+        let mut db = Self { ws, src: SourceStore::Borrowed(src), state: LiveStateRef::Owned(Box::new(state)), reading: None };
         db.index_proc_macro_exports_for(&all);
         db.populate_raw_ty_def_gids_for(&all);
         db.index_impls_and_traits_for(&all);

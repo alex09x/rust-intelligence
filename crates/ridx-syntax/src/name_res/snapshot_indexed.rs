@@ -18,16 +18,17 @@ use super::attr::{eval_inner_attrs, EffectiveAttrs};
 use super::crate_snapshot::{apply_bind_indexed_file, bind_inline_submodules, CrateSnapshot};
 use super::db::{CrateId, FileId, GlobalDefId, ItemDb, ItemKind, ModuleId, VisKind};
 use super::def_map::{finalize_in_scope_trait_tables, finalize_module_trait_table, finalize_nonleaf_trait_tables, local_mod_binding, CrateDefMap, ModuleScope};
+use super::dirty_splice::find_module_container_in_file;
 use super::ext_scope::ExtScopeCache;
 use super::ident_key::IdentKey;
 use super::impl_collect::LocalImplArena;
 use super::mod_tree::{ModChild, ModuleData, ModuleTree};
-use super::per_ns::{BindingOrigin, PerNs};
+use super::per_ns::{is_descendant_or_eq, BindingOrigin, PerNs};
 use super::snapshot_indexed_pop::{expand_indexed_globs, indexed_vis_mod, populate_mod_items, ModPopBufs};
 use super::use_tree::UseArena;
 use crate::sema_fn::norm_ident;
 use crate::syntax_kind::SyntaxKind as K;
-use crate::tree::{NodeId, SyntaxTree};
+use crate::tree::SyntaxTree;
 
 #[inline]
 fn blank_mod(id: ModuleId, parent: ModuleId, ns: u32, ne: u32, cs: u32, ce: u32, vis: VisKind) -> ModuleData {
@@ -210,9 +211,7 @@ impl CrateSnapshot {
             if inner.no_implicit_prelude && root_mid == ModuleId::ROOT {
                 finalize_in_scope_trait_tables(&mut self.clean_def_map, &self.mod_tree);
             }
-        } else if self.mod_tree.children(root_mid).iter().any(|e| self.mod_tree.modules[e.child.0 as usize].file == FileId::NONE)
-            && st.children(st.root()).any(|c| st.kind(c) == K::Module)
-        {
+        } else if self.has_unknown_modules(db, file, st, byte_offset) {
             bind_inline_submodules(&mut self.mod_tree, db, file, st, st.root(), root_mid);
             let mods = &self.mod_tree.modules;
             self.mod_tree.file_to_modules.sort_by_key(|&(f, mid)| (f.0, mods[mid.0 as usize].is_inline() as u8, mods[mid.0 as usize].decl_start));
@@ -222,31 +221,40 @@ impl CrateSnapshot {
         }
         let (empty_gid, mut dummy_ep) = (HashMap::new(), HashMap::new());
         let (mut globs, mut defs, mut uses, mut named_buf) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let unbound = self.unbound_modules(db, file, st, byte_offset);
         let mut ext_cache = self.ext_cache.borrow_mut();
-        for &(f, mid) in &self.mod_tree.file_to_modules {
+        for mid in unbound {
             let midx = mid.0 as usize;
-            if f != file || self.clean_def_map.scopes[midx].visible_traits_hash != 0 {
-                continue;
-            }
-            let md = &self.mod_tree.modules[midx];
-            if md.is_inline() && byte_offset.is_some_and(|off| off < md.decl_start || off > md.decl_end) {
-                continue;
-            }
-            if md.is_inline()
-                && byte_offset.is_none()
-                && !st.nodes.iter().enumerate().any(|(i, n)| {
-                    n.kind == K::Module
-                        && st.range(NodeId(i as u32)).start as u32 == md.decl_start
-                        && st.child(NodeId(i as u32), K::ItemList).is_some_and(|il| st.children(il).next().is_some())
-                })
-            {
-                continue;
-            }
             globs.clear();
             let mut bufs = ModPopBufs { scopes: &mut self.clean_def_map.scopes, extern_prelude: &mut dummy_ep, globs: &mut globs, defs: &mut defs, uses: &mut uses };
             populate_mod_items(db, &self.mod_tree, self.mod_tree.krate, midx, false, true, &empty_gid, &mut bufs);
             expand_indexed_globs(db, &self.mod_tree, &empty_gid, &globs, &mut ext_cache, &mut self.clean_def_map.scopes);
             finalize_module_trait_table(&mut self.clean_def_map.scopes[midx], &self.mod_tree, mid, &mut named_buf);
         }
+    }
+
+    /// Whether [`Self::bind_indexed_file_at`] is needed before names of `file` are asked for at `byte_offset`.
+    pub fn is_unbound_at(&self, db: &dyn ItemDb, file: FileId, st: &SyntaxTree<'_>, byte_offset: Option<u32>) -> bool {
+        self.mod_tree.modules_for_file(file).next().is_none() || self.has_unknown_modules(db, file, st, byte_offset) || !self.unbound_modules(db, file, st, byte_offset).is_empty()
+    }
+
+    /// Whether `file` has inline modules in `st` that the tree has without their file: around the byte asked about, or anywhere.
+    /// A tree parsed around another place ends behind the item there.
+    fn has_unknown_modules(&self, db: &dyn ItemDb, file: FileId, st: &SyntaxTree<'_>, byte_offset: Option<u32>) -> bool {
+        let is_unknown_at = |at: u32| self.mod_tree.module_around(db, st, file, at).is_some_and(|m| self.mod_tree.module(m).file != file);
+        let bodies = || st.descendants(st.root()).filter(|&n| st.kind(n) == K::Module).filter_map(|n| st.child(n, K::ItemList));
+        byte_offset.map_or_else(|| bodies().any(|body| is_unknown_at(st.range(body).start as u32 + 1)), is_unknown_at)
+    }
+
+    /// The modules of `file` without a scope: its own, and of the inline ones those around the byte asked about, or all that
+    /// have items.
+    fn unbound_modules(&self, db: &dyn ItemDb, file: FileId, st: &SyntaxTree<'_>, byte_offset: Option<u32>) -> Vec<ModuleId> {
+        let around = byte_offset.and_then(|at| self.mod_tree.module_around(db, st, file, at));
+        let is_asked = |m: ModuleId| match byte_offset {
+            _ if !self.mod_tree.module(m).is_inline() => true,
+            Some(_) => around.is_some_and(|inner| is_descendant_or_eq(&self.mod_tree, inner, m)),
+            None => find_module_container_in_file(&self.mod_tree, m, st).is_some_and(|items| st.children(items).next().is_some()),
+        };
+        self.mod_tree.modules_for_file(file).filter(|&m| self.clean_def_map.scopes[m.0 as usize].visible_traits_hash == 0 && is_asked(m)).collect()
     }
 }

@@ -95,6 +95,8 @@ impl LocalCstDefs {
             return;
         }
         let krate = def_map.map_or(CrateId::NONE, |dm| dm.krate);
+        let start = st.range(subtree).start as u32;
+        let cur_mod = def_map.and_then(|dm| dm.mod_tree.module_around(item_db.unwrap_or(&EmptyItemDb), st, file, start)).unwrap_or(ModuleId::ROOT);
         for node in st.descendants(subtree) {
             if st.kind(node) != K::MacroCall || self.body_macros.iter().any(|m| m.mac_node == node) {
                 continue;
@@ -102,7 +104,6 @@ impl LocalCstDefs {
             let (Some(path_node), Some(tt_node)) = (st.child(node, K::Path), st.child(node, K::TokenTree)) else { continue };
             let raw_path = st.text(path_node).trim();
             let Some(tail) = raw_path.rsplit("::").next().map(|s| norm_ident(s.trim())).filter(|s| !s.is_empty()) else { continue };
-            let cur_mod = def_map.and_then(|dm| dm.mod_tree.module_at_offset(file, st.range(node).start as u32)).unwrap_or(ModuleId::ROOT);
             if tail == "include_bytes" {
                 let idb_ref: &dyn ItemDb = item_db.unwrap_or(&EmptyItemDb);
                 let mut resolve_mac = |mp: &str, ma: &str| expand_include_helper_macro(st, node, def_map, item_db, cur_mod, mp, ma);
@@ -118,7 +119,7 @@ impl LocalCstDefs {
                 let mut resolve_mac = |mp: &str, ma: &str| expand_include_helper_macro(st, node, def_map, item_db, cur_mod, mp, ma);
                 if let Some(pstr) = eval_include_path_str(st, node, idb_ref, krate, &mut resolve_mac) {
                     if let Some((_, inc_text)) = item_db.and_then(|idb| idb.resolve_include_file(file, &pstr)) {
-                        if let Some(pre) = build_wrapped_pre(node, 0, 0, inc_text, Vec::new(), st, def_map, item_db, file, false) {
+                        if let Some(pre) = build_wrapped_pre(node, 0, 0, inc_text, Vec::new(), cur_mod, def_map, item_db, file, false) {
                             self.body_macros.push(pre);
                         }
                     }
@@ -170,7 +171,7 @@ impl LocalCstDefs {
                 sp.exp_start += pfx_len;
                 sp.exp_end += pfx_len;
             }
-            if let Some(pre) = build_wrapped_pre(node, ckey, inner_s as u32, &exp_src, spans, st, def_map, item_db, file, in_ty_ctx) {
+            if let Some(pre) = build_wrapped_pre(node, ckey, inner_s as u32, &exp_src, spans, cur_mod, def_map, item_db, file, in_ty_ctx) {
                 self.body_macros.push(pre);
             } else {
                 self.failed_macro_keys.push(ckey);
@@ -186,7 +187,7 @@ fn build_wrapped_pre(
     base_inner_s: u32,
     inner_code: &str,
     spans: Vec<ExpandedSpanMap>,
-    orig_st: &SyntaxTree<'_>,
+    cur_mod: ModuleId,
     def_map: Option<&CrateDefMap>,
     item_db: Option<&dyn ItemDb>,
     file: FileId,
@@ -205,7 +206,6 @@ fn build_wrapped_pre(
     let block_node = exp_st.child(fn_node, K::BlockExpr)?;
     let mut file_res = FileNameRes::new();
     if let Some(dm) = def_map {
-        let cur_mod = dm.mod_tree.module_at_offset(file, orig_st.range(mac_node).start as u32).unwrap_or(ModuleId::ROOT);
         let idb: &dyn ItemDb = item_db.unwrap_or(&EmptyItemDb);
         dm.resolve_module_snippet_into(idb, cur_mod, file, &exp_st, &mut file_res);
     }

@@ -22,6 +22,7 @@ use super::ext_scope::ExtScopeCache;
 use super::impl_resolve::resolve_local_impls_and_assocs;
 use super::mod_fingerprint::{file_mod_fingerprint, mod_trees_structurally_equal};
 use super::mod_tree::{ModuleTree, MOD_FLAG_INLINE, MOD_FLAG_NO_IMPLICIT_PRELUDE};
+use super::path_res::FileNameRes;
 use super::snapshot_incremental::CleanSolverBase;
 use crate::parser::parse;
 use crate::sema_fn::norm_ident;
@@ -185,6 +186,23 @@ impl CrateSnapshot {
         (None, map)
     }
 
+    /// Resolves the paths of `target_fn` and of what is around it in `st`, a file whose items are those on disk, against the
+    /// map of a crate with unsaved items in other files. See [`Self::resolve_dirty_file_paths_into`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn resolve_dirty_fn_paths_into(
+        &self,
+        db: &dyn ItemDb,
+        new_mod_tree: Option<&ModuleTree>,
+        def_map: &CrateDefMap,
+        file: FileId,
+        st: &SyntaxTree<'_>,
+        target_fn: NodeId,
+        out: &mut FileNameRes,
+    ) {
+        let mut ext_c = self.ext_cache.borrow_mut();
+        def_map.resolve_fn_paths_into(db, new_mod_tree.unwrap_or(&self.mod_tree), &mut ext_c, file, st, target_fn, out);
+    }
+
     fn mod_structure_maybe_changed<'t>(
         mod_tree: &ModuleTree,
         clean_file_mod_hashes: &HashMap<FileId, u64>,
@@ -277,7 +295,9 @@ pub(super) fn bind_inline_submodules(tree: &mut ModuleTree, db: &dyn ItemDb, fil
         cm.decl_start = r.start as u32;
         cm.decl_end = r.end as u32;
         cm.flags |= MOD_FLAG_INLINE | parent_no_pre | if outer.no_implicit_prelude || inner.no_implicit_prelude { MOD_FLAG_NO_IMPLICIT_PRELUDE } else { 0 };
-        tree.file_to_modules.push((file, child_mid));
+        if !tree.file_to_modules.contains(&(file, child_mid)) {
+            tree.file_to_modules.push((file, child_mid));
+        }
         bind_inline_submodules(tree, db, file, st, il, child_mid);
     }
 }

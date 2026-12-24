@@ -11,7 +11,8 @@
 //! The members of `self` read from the document's own text: the fields of `struct T { … }` and the methods taking
 //! `self` of each `impl … T { … }`, `T` being the type of the `impl` around the cursor. Completion after `self.`
 //! answered nothing in a file no index holds (a crate not indexed yet, a file of no module), and listed the methods
-//! but no field in a file indexed with other text (prod-code, issue #3). They join the items the index gave.
+//! but no field in a file indexed with other text (prod-code, issue #3). They join the items the index gave when the
+//! type of `self` is not known there; a list by the type has all of them.
 
 use super::self_completion::{find_enclosing_scope, parse_header, EnclosingScope};
 use ridx_format::raw_names;

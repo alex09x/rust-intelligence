@@ -11,7 +11,7 @@
 //! Cursor token/macro/cfg eligibility, expression-vs-type node selection, and owner-aware
 //! unnormalized CST projection lowering for [`super::query_ty_fmt::query_type_at`].
 
-use ridx_syntax::name_res::{CrateDefMap, CrateId, FileId, FileNameRes, GlobalDefId, ItemKind as IK, LocalBindId, ResTarget};
+use ridx_syntax::name_res::{CrateDefMap, CrateId, FileId, FileNameRes, GlobalDefId, LocalBindId, LocalItemData, ResTarget};
 use ridx_syntax::ty_infer::uf_table::InlineTyBuf;
 use ridx_syntax::ty_infer::{FnInferResult, InferTyId, InferTyKind, InferenceTable, LocalCstDefs, LowerTyEnv};
 use ridx_syntax::{token_at, NodeId, SyntaxKind as K, SyntaxTree, TokenKind as T};
@@ -171,15 +171,13 @@ pub(crate) fn ty_contains_placeholder<A: TyReader>(arena: &A, ty: InferTyId, dep
     }
 }
 
-pub(crate) fn find_enclosing_trait_def(st: &SyntaxTree<'_>, dm: &CrateDefMap, fid: FileId, ty_node: NodeId) -> Option<(NodeId, GlobalDefId)> {
+/// The trait around `ty_node`, and what the map `dm` knows it as. `db` reads the text of `st`.
+pub(crate) fn find_enclosing_trait_def(st: &SyntaxTree<'_>, db: &RidxV5ItemDb<'_>, dm: &CrateDefMap, fid: FileId, ty_node: NodeId) -> Option<(NodeId, GlobalDefId)> {
     let tr = st.ancestors(ty_node).find(|&a| st.kind(a) == K::Trait)?;
-    let tr_range = st.range(tr);
-    let tr_def = dm
-        .items
-        .iter()
-        .find(|it| it.file == fid && it.kind == IK::Trait && (it.span_start as usize) >= tr_range.start && (it.span_end as usize) <= tr_range.end)
-        .map_or(GlobalDefId::NONE, |it| if it.index_def.is_some() { it.index_def } else { GlobalDefId::new(CrateId::LOCAL_OVERLAY, 0x8000_0000 | it.id.0) });
-    Some((tr, tr_def))
+    let name = st.child(tr, K::Name).map(|name| st.range(name));
+    let item = name.and_then(|name| dm.item_at(Some(db), fid, name.start as u32, name.end as u32));
+    let number = |it: &LocalItemData| if it.index_def.is_some() { it.index_def } else { GlobalDefId::new(CrateId::LOCAL_OVERLAY, 0x8000_0000 | it.id.0) };
+    Some((tr, item.map_or(GlobalDefId::NONE, number)))
 }
 
 #[allow(clippy::too_many_arguments)]

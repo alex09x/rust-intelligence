@@ -19,8 +19,9 @@ use ridx_syntax::sema_fn::norm_ident;
 use ridx_syntax::{NodeId, SyntaxKind, SyntaxTree};
 
 use super::meta::LineIndex;
+use super::parsed::CachedParsed;
 use super::query::LiveLocation;
-use super::query_loc::{resolve_def_location, CachedParsed};
+use super::query_loc::resolve_def_location;
 use super::query_state::LiveEngine;
 use super::v5_db::{RidxV5ItemDb, IMPL_SYNTH_BIT, PROC_MACRO_SYNTH_BIT, TY_DEF_SYNTH_BIT};
 
@@ -33,24 +34,12 @@ pub struct NameTarget {
     pub place: Option<LiveLocation>,
 }
 
-/// The text of a file with unsaved changes that the def map of its crate was made from: what the places of its items
-/// are places in.
-pub struct ChangedText {
-    pub text: String,
-    pub lines: LineIndex,
-}
-
-impl ChangedText {
-    pub fn new(text: &str) -> Self {
-        Self { text: text.to_string(), lines: LineIndex::new(text) }
-    }
-}
-
-/// The text the def map `dm` was made from, for a file of its crate, and whether that is an open one with unsaved changes.
+/// The text that the def map `dm` has the places of, for a file of its crate, and whether that is an open one with unsaved
+/// items.
 fn text_of<'d>(db: &'d RidxV5ItemDb<'_>, dm: &CrateDefMap, file: FileId) -> Option<(&'d str, &'d LineIndex, bool)> {
     let on_disk = db.src.files.get(file.0 as usize)?;
     let changed = db.changed_texts.get(&(dm.krate, file)).filter(|_| dm.is_dirty_file(file));
-    Some(changed.map_or((on_disk.text.as_str(), &on_disk.lines, false), |c| (c.text.as_str(), &c.lines, true)))
+    Some(changed.map_or((on_disk.text.as_str(), &on_disk.lines, false), |c| (c.src.as_str(), &c.lines, true)))
 }
 
 /// Bytes of a file of the crate of `dm` as a place in its text: the open one for a file with unsaved changes.
@@ -90,7 +79,7 @@ fn place_of_module(db: &RidxV5ItemDb<'_>, dm: &CrateDefMap, module: ModuleId) ->
     place_in_file(db, dm, m.decl_file, (bytes.start as u32, bytes.end as u32))
 }
 
-fn place(file: &Path, text: &str, lines: &LineIndex, (start, end): (u32, u32), live: bool) -> LiveLocation {
+pub(super) fn place(file: &Path, text: &str, lines: &LineIndex, (start, end): (u32, u32), live: bool) -> LiveLocation {
     let ((line, col), (end_line, end_col)) = (lines.to_line_col(text, start), lines.to_line_col(text, end));
     LiveLocation { file: file.to_path_buf(), line, col, end_line, end_col, live }
 }
@@ -104,7 +93,7 @@ pub(super) fn query_names_at(ws: &WorkspaceIndex, engine: &mut LiveEngine, r_idx
         return vec![None; at.len()];
     };
     snap.put_ext_cache(cache);
-    let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
+    let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state).reading(parsed);
     let mut names = FileNameRes::new();
     snap.resolve_dirty_file_paths_into(&db, mod_tree, dm, fid, &st, &mut names);
     let cache = snap.take_ext_cache();

@@ -14,10 +14,16 @@ use ridx_format::{DefKind, LangItemKind, UseOwner, USE_FLAG_GLOB, USE_FLAG_PRELU
 use ridx_syntax::name_res::{CrateId, Edition, FileId, GlobalDefId, ImplTargetKey, IndexedDef, IndexedImpl, IndexedUse, ItemDb, ItemKind, VisKind};
 use ridx_syntax::sema_fn::norm_ident;
 
+use super::parsed::CachedParsed;
 use super::v5_db::{RidxV5ItemDb, CRATE_ROOT_DEF_IDX, IMPL_SYNTH_BIT, PROC_MACRO_SYNTH_BIT};
 use super::v5_shard::{def_has_value_ctor, map_ridx_kind, map_use_prim, map_vis};
 
 impl<'w> RidxV5ItemDb<'w> {
+    /// For names of `text`: the index and the map of its crate know the definitions in it by their places in other texts.
+    pub(super) fn reading(self, text: &'w CachedParsed) -> Self {
+        Self { reading: Some(text), ..self }
+    }
+
     fn push_def_idx<'a>(&'a self, r_idx: usize, didx: u32, out: &mut Vec<IndexedDef<'a>>) {
         if (didx & PROC_MACRO_SYNTH_BIT) != 0 {
             let sym_idx = (didx & !PROC_MACRO_SYNTH_BIT) as usize;
@@ -348,10 +354,15 @@ impl<'w> ItemDb for RidxV5ItemDb<'w> {
 
     fn def_at_byte_span(&self, krate: CrateId, file: FileId, start: u32, end: u32) -> GlobalDefId {
         let r_idx = krate.0 as usize;
-        let Some(shard) = self.shards.get(r_idx) else {
-            return GlobalDefId::NONE;
-        };
-        shard.span_to_def_idx.get(&(file, start, end)).map_or(GlobalDefId::NONE, |&didx| GlobalDefId::new(krate, didx))
+        // The index has the items on disk only.
+        let is_new = self.reading.is_some_and(|text| text.file == file && !text.has_disk_items);
+        let Some((start, end)) = self.place_when_read(file, start, end).filter(|_| !is_new) else { return GlobalDefId::NONE };
+        let found = self.shards.get(r_idx).and_then(|shard| shard.span_to_def_idx.get(&(file, start, end)));
+        found.map_or(GlobalDefId::NONE, |&didx| GlobalDefId::new(krate, didx))
+    }
+
+    fn place_when_read(&self, file: FileId, start: u32, end: u32) -> Option<(u32, u32)> {
+        self.reading.filter(|text| text.file == file).map_or(Some((start, end)), |text| text.places.of(start, end))
     }
 
     fn lang_item(&self, lang_kind: u16) -> Option<GlobalDefId> {
