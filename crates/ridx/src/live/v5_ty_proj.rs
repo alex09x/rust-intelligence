@@ -12,7 +12,7 @@
 //! `impl` compatibility probing, and parameter index remapping on [`RidxV5ItemDb`].
 
 use ridx_format::{GenericParamKind, WherePredIter, WherePredView};
-use ridx_syntax::name_res::GlobalDefId;
+use ridx_syntax::name_res::{CrateId, GlobalDefId};
 use ridx_syntax::ty_infer::autoderef::impl_target_key_of_ty;
 use ridx_syntax::ty_infer::bounds::named_in_bound;
 use ridx_syntax::ty_infer::uf_table::InlineTyBuf;
@@ -25,7 +25,7 @@ use super::v5_ty_tables::{fnv1a_str, TraitImplInfo};
 
 pub struct ChainedWherePreds<'a> {
     first: Option<WherePredIter<'a>>,
-    second: WherePredIter<'a>,
+    second: Option<WherePredIter<'a>>,
 }
 
 impl<'a> Iterator for ChainedWherePreds<'a> {
@@ -37,11 +37,12 @@ impl<'a> Iterator for ChainedWherePreds<'a> {
             return Some(v);
         }
         self.first = None;
-        self.second.next()
+        self.second.as_mut()?.next()
     }
 }
 
 impl<'w> RidxV5ItemDb<'w> {
+    /// The bounds of an item and of the `impl` or the trait around it. Not those that it had before it was edited.
     pub fn iter_owner_where_preds(&self, r_idx: usize, didx: u32) -> ChainedWherePreds<'_> {
         let reader = &self.ws.readers()[r_idx];
         let first = if let Some(impl_idx) = self.shards[r_idx].lookup_assoc_impl(didx) {
@@ -49,7 +50,8 @@ impl<'w> RidxV5ItemDb<'w> {
         } else {
             self.shards[r_idx].trait_parent_of_assoc.get(&didx).map(|&tdidx| reader.where_preds_for_def(tdidx))
         };
-        ChainedWherePreds { first, second: reader.where_preds_for_def(didx) }
+        let is_now = !self.is_stale(GlobalDefId::new(CrateId(r_idx as u32), didx));
+        ChainedWherePreds { first, second: is_now.then(|| reader.where_preds_for_def(didx)) }
     }
 
     pub fn raw_to_dense_param_idx(&self, r_idx: usize, didx: u32, target_raw: u32) -> Option<u16> {

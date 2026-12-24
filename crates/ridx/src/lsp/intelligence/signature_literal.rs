@@ -11,7 +11,6 @@
 //! The label that signature help has for a value of a struct, a union or a variant: its declaration.
 
 use super::super::protocol::PositionConverter;
-use super::fn_params::generics_end;
 use super::hover_render::def_file;
 use super::use_place::attribute;
 use crate::lsp::editing::action_parse::mask_comments_and_strings;
@@ -33,12 +32,13 @@ fn name_on_line(line: &str, name: &str, col: u32) -> Option<usize> {
 fn first_outside(text: &str, ends: &[char]) -> Option<usize> {
     let (mut depth, mut before) = (0usize, ' ');
     for (at, c) in text.char_indices() {
-        if depth == 0 && ends.contains(&c) {
+        let is_arrow = c == '>' && matches!(before, '-' | '=');
+        if depth == 0 && ends.contains(&c) && !is_arrow {
             return Some(at);
         }
         match c {
             '<' | '(' | '[' | '{' => depth += 1,
-            '>' if matches!(before, '-' | '=') => {}
+            '>' if is_arrow => {}
             '>' | ')' | ']' | '}' => depth = depth.saturating_sub(1),
             _ => {}
         }
@@ -91,7 +91,10 @@ pub(super) fn declaration_of_call(def: &ResolvedDefinition<'_>, overlay_mgr: &Ov
     // Of the same length, so that a place in it is one in the text.
     let masked = mask_comments_and_strings(&text);
     let after = masked.strip_prefix(def.name).filter(|_| masked.len() == text.len())?.trim_start();
-    let after = if after.starts_with('<') { after[generics_end(after)? + 1..].trim_start() } else { after };
+    let after = match after.strip_prefix('<') {
+        Some(generics) => generics[first_outside(generics, &['>'])? + 1..].trim_start(),
+        None => after,
+    };
     let fields = after.strip_prefix('(')?;
     let (start, len) = (text.len() - fields.len(), first_outside(fields, &[')'])?);
     let fields = parse_tuple_fields_clean(&text[start..start + len])?;
@@ -211,6 +214,7 @@ pub struct Noted { /* } */
     fn a_call_is_labelled_with_the_types_of_the_fields() {
         let text = "\
 pub struct Pair<F = fn(u8) -> u8>(pub(crate) F, Vec<(u8, u8)>) where F: Copy;
+pub struct Flag<const ON: bool = { 2 > 1 }>(u8);
 pub struct Unit;
 pub enum Shape { Dot, Line(u8), Square { side: u32 } }
 pub struct Gated(#[cfg(windows)] u8, u16);
@@ -248,6 +252,7 @@ pub struct Noted(
             declaration_of_call(&def, &overlays, &mut conv)
         };
         assert_eq!(label(DefKind::StructCtor, "Pair").as_deref(), Some("struct Pair(F, Vec<(u8, u8)>)"));
+        assert_eq!(label(DefKind::Struct, "Flag").as_deref(), Some("struct Flag(u8)"));
         assert_eq!(label(DefKind::Variant, "Shape::Line").as_deref(), Some("enum Shape::Line(u8)"));
         assert_eq!(label(DefKind::Struct, "Noted").as_deref(), Some("struct Noted(u8, &'static str)"));
         // No tuple, and one whose fields depend on the configuration.

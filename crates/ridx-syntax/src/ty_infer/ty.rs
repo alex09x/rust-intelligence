@@ -12,7 +12,7 @@
 
 use crate::name_res::{GlobalDefId, PrimTy};
 
-/// Dense `u32` index into [`super::arena::InferTyArena`]. Builtin types (`0..21`) are constants.
+/// Dense `u32` index into [`super::arena::InferTyArena`]. Builtin types (`0..22`) are constants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct InferTyId(pub u32);
 
@@ -40,8 +40,10 @@ impl InferTyId {
     pub const STR: Self = Self(19);
     /// Shared `&str` (`Ref { is_mut: false, inner: Self::STR }`), pre-interned at slot `20`.
     pub const STR_REF: Self = Self(20);
+    /// No type: stands in the arguments of a bound for what that leaves out (see [`super::bounds`]).
+    pub const LEFT_OUT: Self = Self(21);
 
-    pub const BUILTIN_COUNT: usize = 21;
+    pub const BUILTIN_COUNT: usize = 22;
 
     #[inline]
     pub const fn is_some(self) -> bool {

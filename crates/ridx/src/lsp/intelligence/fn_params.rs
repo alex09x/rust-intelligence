@@ -242,7 +242,7 @@ fn strip_attrs(mut p: &str) -> &str {
 }
 
 /// The byte index of the `>` closing the generics `text` opens with.
-pub(super) fn generics_end(text: &str) -> Option<usize> {
+fn generics_end(text: &str) -> Option<usize> {
     let mut depth = 0i32;
     let mut prev = ' ';
     for (i, c) in text.char_indices() {

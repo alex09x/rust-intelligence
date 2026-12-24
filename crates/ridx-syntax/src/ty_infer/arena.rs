@@ -76,6 +76,7 @@ impl InferTyArena {
             self.push_raw(InferTyKind::Prim(p), TyFlags::EMPTY, 0);
         }
         self.push_raw(InferTyKind::Ref { is_mut: false, inner: InferTyId::STR }, TyFlags::EMPTY, 0);
+        self.push_raw(InferTyKind::Param { idx: u16::MAX, def: GlobalDefId::NONE }, TyFlags::EMPTY, 0);
         debug_assert_eq!(self.kinds.len(), InferTyId::BUILTIN_COUNT);
     }
 

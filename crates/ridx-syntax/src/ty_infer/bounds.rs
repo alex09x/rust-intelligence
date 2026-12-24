@@ -11,8 +11,8 @@
 //! What a path gives the type or the trait at its end, `u8` in `Vec<u8>`, and what a bound says about a type: `impl Has<u8, Made = u16>`.
 //!
 //! A type that only a bound tells ([`InferTyKind::Dyn`], [`InferTyKind::Opaque`]) has the arguments of the trait and behind them the
-//! associated types that the bound names, each at its place in [`types_of_bound`]. [`LEFT_OUT`] stands for one that is not named, in
-//! front of one that is.
+//! associated types that the bound names, each at its place in [`types_of_bound`]. [`InferTyId::LEFT_OUT`] stands for one that is
+//! not named, in front of one that is.
 
 use super::db::{TyDefDb, TyLangItem};
 use super::lang_ops::InText;
@@ -24,9 +24,6 @@ use super::{InferTyArena, InferenceTable};
 use crate::name_res::GlobalDefId;
 use crate::sema_fn::norm_ident;
 use crate::{NodeId, SyntaxKind as K, TokenKind as T};
-
-/// What a bound leaves out: nothing says that an associated type is `!`.
-pub const LEFT_OUT: InferTyId = InferTyId::NEVER;
 
 /// The associated types that a bound by the trait `of` can name, each with its trait: those of `of` itself in their order, then those of
 /// the traits above it.
@@ -67,9 +64,9 @@ pub fn add_named(of: GlobalDefId, args: &mut InlineTyBuf, named: &[(&str, InferT
     // What `Fn(u8) -> u8` returns, and the types of a trait that is not known, come as they are written.
     let Some(places) = places else { return named.iter().for_each(|&(_, ty)| args.push(ty)) };
     let params = trait_shape(of, &mut Vec::new(), db, text);
-    (args.as_slice().len()..params).for_each(|_| args.push(LEFT_OUT));
+    (args.as_slice().len()..params).for_each(|_| args.push(InferTyId::LEFT_OUT));
     for at in 0..=places.iter().copied().max().unwrap_or(0) {
-        args.push(places.iter().position(|&place| place == at).map_or(LEFT_OUT, |found| named[found].1));
+        args.push(places.iter().position(|&place| place == at).map_or(InferTyId::LEFT_OUT, |found| named[found].1));
     }
 }
 
@@ -78,16 +75,22 @@ pub fn named_in_bound(ty: InferTyId, name: &str, is_it: impl Fn(GlobalDefId) -> 
     let (InferTyKind::Opaque { def, args } | InferTyKind::Dyn { principal: def, args }) = arena.kind(ty) else { return None };
     let at = types_of_bound(def, db, text).iter().position(|(of, known)| known == name && is_it(*of))?;
     let found = arena.slice(args).get(trait_shape(def, &mut Vec::new(), db, text) + at).copied()?;
-    (found != LEFT_OUT).then_some(found)
+    (found != InferTyId::LEFT_OUT).then_some(found)
 }
 
-/// The same for an associated type that the compiler knows: the `Item` of an iterator. `impl Iterator<Item = u8>` is `IntoIterator` too.
+/// The same for the `Item` of an iterator and the `Output` of a future. `impl Iterator<Item = u8>` is `IntoIterator` too.
 pub(super) fn item_of_bound(ty: InferTyId, item: TyLangItem, arena: &InferTyArena, db: &dyn TyDefDb, text: InText<'_, '_>) -> Option<InferTyId> {
-    let (_, name) = item.assoc_ty()?;
-    named_in_bound(ty, name, |_| true, arena, db, text).or_else(|| {
+    use TyLangItem::{Future, IntoFuture, IntoIterator, Iterator};
+    let (of, name) = item.assoc_ty()?;
+    let is_it = |def| match db.lang_item_of_def(def) {
+        Some(Iterator | IntoIterator) => matches!(of, Iterator | IntoIterator),
+        Some(Future | IntoFuture) => matches!(of, Future | IntoFuture),
+        _ => false,
+    };
+    named_in_bound(ty, name, is_it, arena, db, text).or_else(|| {
         let (InferTyKind::Opaque { def, args } | InferTyKind::Dyn { principal: def, args }) = arena.kind(ty) else { return None };
-        // Of a trait that is not known, what the bound names last.
-        arena.slice(args).last().copied().filter(|_| types_of_bound(def, db, text).is_empty())
+        // Where the types of the trait are not known, it is what the bound names last.
+        arena.slice(args).last().copied().filter(|_| is_it(def) && types_of_bound(def, db, text).is_empty())
     })
 }
 

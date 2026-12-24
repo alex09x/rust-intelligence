@@ -72,6 +72,8 @@ pub(super) struct LocalTraitNode {
     pub def: GlobalDefId,
     pub node: NodeId,
     pub trait_generics: u16,
+    /// Whether its members are among the items.
+    pub is_read: bool,
 }
 
 /// Reusable per-file CST definition table for unindexed or dirty-overlay items.

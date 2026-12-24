@@ -93,7 +93,7 @@ pub(super) fn query_names_at(ws: &WorkspaceIndex, engine: &mut LiveEngine, r_idx
         return vec![None; at.len()];
     };
     snap.put_ext_cache(cache);
-    let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state).reading(parsed);
+    let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state).reading(parsed).within((snap, mod_tree, dm));
     let mut names = FileNameRes::new();
     snap.resolve_dirty_file_paths_into(&db, mod_tree, dm, fid, st, &mut names);
     let cache = snap.take_ext_cache();

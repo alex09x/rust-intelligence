@@ -11,7 +11,7 @@
 //! What the types say about one expression of a function and about a method called in it, for an edit that moves the expression.
 
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ridx_format::{GenericArgView, TyKindView, WorkspaceIndex};
 use ridx_syntax::name_res::{CrateDefMap, FileId, GlobalDefId, LocalItemId, PrimTy};
@@ -94,6 +94,10 @@ impl Body<'_> {
         })
     }
 
+    fn target(&self, def: GlobalDefId) -> Option<NameTarget> {
+        declared(&self.db, self.dm, self.canon, self.parsed, self.parsed.tree(), def, LocalItemId::NONE)
+    }
+
     fn shown(&self, arena: &InferTyArena, ty: InferTyId) -> String {
         // The types of the function are in another arena.
         build_live_ty(&self.db, self.dm, self.canon, self.parsed, Some(&self.entry.local_defs), None, self.at, Some(self.entry.fn_node), arena, ty).display
@@ -123,7 +127,19 @@ impl LiveDb {
         answer: impl FnOnce(&Body<'_>, &mut InferenceTable) -> Option<R>,
     ) -> Option<R> {
         let at = u32::try_from(at).ok()?;
-        let (r_idx, fid, canon) = self.activate(ws, file, at, overlays)?;
+        let unit = self.activate(ws, file, at, overlays)?;
+        self.in_body_of(ws, &unit, at, answer)
+    }
+
+    /// The same for the file and the unit that were asked about last.
+    fn in_body_of<R>(
+        &mut self,
+        ws: &WorkspaceIndex,
+        (r_idx, fid, canon): &(usize, FileId, PathBuf),
+        at: u32,
+        answer: impl FnOnce(&Body<'_>, &mut InferenceTable) -> Option<R>,
+    ) -> Option<R> {
+        let (r_idx, fid) = (*r_idx, *fid);
         let engine = self.engine.as_mut()?;
         let items = engine.dirty_crates.get(&r_idx).map_or(0, |krate| krate.number);
         let key = engine.ensure_fn_inferred(ws, r_idx, fid, items, at)?;
@@ -132,7 +148,7 @@ impl LiveDb {
         let known = engine.parsed.as_ref().zip(engine.fn_cache.get(&key)).zip(engine.active_def_map(r_idx));
         let found = known.and_then(|((parsed, entry), now)| {
             let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state).reading(parsed).within(now);
-            answer(&Body { db, dm: now.2, parsed, entry, canon: &canon, at }, &mut table)
+            answer(&Body { db, dm: now.2, parsed, entry, canon, at }, &mut table)
         });
         engine.infer_ctx.table = table;
         found
@@ -180,29 +196,28 @@ impl LiveDb {
 
     /// What the field or method stands for whose name starts at the byte `name` of `file`, by the type of what is before the dot.
     pub fn member_target(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, name: usize, overlays: Option<&OverlayManager>) -> Option<NameTarget> {
-        self.in_body(ws, file.as_ref(), name, overlays, |body, _| {
-            let def = body.member().or_else(|| body.function())?;
-            declared(&body.db, body.dm, body.canon, body.parsed, body.parsed.tree(), def, LocalItemId::NONE)
-        })
+        self.in_body(ws, file.as_ref(), name, overlays, |body, _| body.target(body.member()?))
     }
 
-    /// `found` for the `names` of `file`, and for the last name of a path like `Reader::open`, where name resolution does not tell it, the
-    /// function that the types say.
+    /// `found` for the names at the bytes `names` of the file that was asked about last. For the last name of a path like `Reader::open`,
+    /// where name resolution does not tell it, the function that the types say.
     pub(super) fn with_functions_of_types(
         &mut self,
         ws: &WorkspaceIndex,
-        file: &Path,
+        unit: &(usize, FileId, PathBuf),
         names: &[u32],
         found: Vec<Option<NameTarget>>,
-        overlays: Option<&OverlayManager>,
     ) -> Vec<Option<NameTarget>> {
         let Some(parsed) = self.engine.as_ref().and_then(|engine| engine.parsed.clone()) else { return found };
-        let is_in_path = |name: u32| {
-            let tokens = &parsed.tree().tokens;
-            let mut before = token_at(tokens, name).into_iter().flat_map(|at| tokens[..at].iter().rev()).filter(|token| !token.is_trivia());
-            (0..2).all(|_| before.next().is_some_and(|token| token.kind == T::Colon))
+        let tokens = &parsed.tree().tokens;
+        let mut by_type = |name: u32| {
+            let at = token_at(tokens, name)?;
+            let mut before = tokens[..at].iter().rev().filter(|token| !token.is_trivia());
+            if !(0..2).all(|_| before.next().is_some_and(|token| token.kind == T::Colon)) {
+                return None;
+            }
+            self.in_body_of(ws, unit, tokens[at].start, |body, _| body.target(body.function()?))
         };
-        let mut by_type = |name: u32| if is_in_path(name) { self.member_target(ws, file, name as usize, overlays) } else { None };
         found.into_iter().zip(names).map(|(found, &name)| found.or_else(|| by_type(name))).collect()
     }
 

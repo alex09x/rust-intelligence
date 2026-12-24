@@ -19,8 +19,13 @@ use std::ops::Range;
 /// more, or another name for it.
 pub(super) fn line_of(text: &str, def: &ResolvedDefinition<'_>, line: u32) -> Option<u32> {
     let tree = parse(text);
-    let places = raw_names::places(text, def.name.rsplit("::").next()?).filter(|place| declared_at(&tree, place.start).is_some_and(|found| found.is(text, def)));
-    places.map(|place| text[..place.start].matches('\n').count() as u32 + 1).min_by_key(|at| at.abs_diff(line))
+    let places = raw_names::places(text, def.name.rsplit("::").next()?).filter_map(|place| {
+        let found = declared_at(&tree, place.start).filter(|found| found.is(text, def))?;
+        // An `impl` can stand in another module than its type, but of two for types of one name it is the one in the module of the type.
+        let is_in_module = found.modules.iter().all(|module| raw_names::places(def.path, module).next().is_some());
+        Some((!is_in_module, text[..place.start].matches('\n').count() as u32 + 1))
+    });
+    places.min_by_key(|&(is_elsewhere, at)| (is_elsewhere, at.abs_diff(line))).map(|(_, at)| at)
 }
 
 /// Whether the line of a definition of `kind` can be told by [`line_of`].
@@ -35,6 +40,8 @@ pub(crate) struct Declared<'t> {
     pub kind: DefKind,
     /// The names of what is around it in the file, and its own as the last. Only its own when it is in an `impl`.
     pub names: Vec<&'t str>,
+    /// The modules of the file around the `impl` that it is in.
+    modules: Vec<&'t str>,
     /// Where the `impl` that it is in names its type, and its trait.
     pub of_impl: Option<(Range<usize>, Option<Range<usize>>)>,
 }
@@ -97,10 +104,10 @@ pub(crate) fn declared_at<'t>(tree: &SyntaxTree<'t>, at: usize) -> Option<Declar
     };
     let of_impl = outer.filter(|&outer| tree.kind(outer) == K::Impl).map(|outer| header_of(tree, outer));
     if let Some(header) = of_impl {
-        return Some(Declared { kind, names: vec![raw_names::of_token(&tree.src[name])], of_impl: Some(header?) });
+        return Some(Declared { kind, names: vec![raw_names::of_token(&tree.src[name])], modules: names, of_impl: Some(header?) });
     }
     names.push(raw_names::of_token(&tree.src[name]));
-    Some(Declared { kind, names, of_impl: None })
+    Some(Declared { kind, names, modules: Vec::new(), of_impl: None })
 }
 
 /// Where the header of the `impl` names the type that it is for, and the trait.
@@ -119,20 +126,22 @@ fn header_of(tree: &SyntaxTree<'_>, node: NodeId) -> Option<(Range<usize>, Optio
 /// Whether a field or a variant of the type `item` has its name at the byte `at`, and the variant that a field is in.
 fn part_of<'t>(tree: &SyntaxTree<'t>, item: NodeId, at: usize) -> Option<(DefKind, Option<&'t str>)> {
     let tokens: Vec<_> = tree.tokens_of(tree.child(item, K::TokenTree)?).iter().filter(|token| !token.is_trivia()).collect();
-    let (mut depth, mut variant) = (0, None);
+    let (mut depth, mut variant, mut before) = (0, None, None);
     for (number, token) in tokens.iter().enumerate() {
         let next = tokens.get(number + 1).map(|next| next.kind);
+        // Behind the attributes and the `pub(…)` of it. Not `First` in `Second = First as isize`.
+        let is_start = matches!(before.replace(token.kind), Some(T::LBrace | T::Comma | T::RBracket | T::Pub | T::RParen));
         if token.start as usize == at {
             return match (tree.kind(item), depth) {
-                (K::Enum, 1) if next != Some(T::Colon) => Some((DefKind::Variant, None)),
-                (K::Enum, 2) | (K::Struct | K::Union, 1) if next == Some(T::Colon) => Some((DefKind::Field, variant)),
+                (K::Enum, 1) if is_start => Some((DefKind::Variant, None)),
+                (K::Enum, 2) | (K::Struct | K::Union, 1) if is_start && next == Some(T::Colon) => Some((DefKind::Field, variant)),
                 _ => None,
             };
         }
         match token.kind {
             T::LBrace | T::LParen | T::LBracket => depth += 1,
             T::RBrace | T::RParen | T::RBracket => depth -= 1,
-            T::Ident | T::RawIdent if depth == 1 && tree.kind(item) == K::Enum => variant = Some(raw_names::of_token(token.text(tree.src))),
+            T::Ident | T::RawIdent if is_start && depth == 1 && tree.kind(item) == K::Enum => variant = Some(raw_names::of_token(token.text(tree.src))),
             _ => {}
         }
     }
@@ -145,7 +154,7 @@ mod tests {
 
     #[test]
     fn a_name_is_told_by_its_place_in_the_text() {
-        let text = "mod inner {\n    pub struct One<T> { first: T, second: (u8, One<T>) }\n    impl<T> super::Tr for &One<T> {\n        type Out = u8;\n        fn get(&self) {}\n    }\n    impl One<u8> { const N: u8 = 1; }\n    enum Kind { Plain, With { part: u8 }, Of(One<u8>) }\n}\ntrait Tr {\n    type Out;\n    const LEN: usize = 1;\n}\nstatic S: u8 = 1;\nfn run(one: u8) { let two = one; }\n";
+        let text = "mod inner {\n    pub struct One<T> { first: T, second: (u8, One<T>) }\n    impl<T> super::Tr for &One<T> {\n        type Out = u8;\n        fn get(&self) {}\n    }\n    impl One<u8> { const N: u8 = 1; }\n    enum Kind { Plain = One as isize, With { pub(crate) part: u8 }, Of(One<u8>) }\n}\ntrait Tr {\n    type Out;\n    const LEN: usize = 1;\n}\nstatic S: u8 = 1;\nfn run(one: u8) { let two = one; }\n";
         let tree = parse(text);
         let told = |mark: &str| {
             let found = declared_at(&tree, text.find(&mark.replace('|', "")).unwrap() + mark.find('|').unwrap())?;
@@ -158,16 +167,16 @@ mod tests {
         assert_eq!([told("type |Out = u8"), told("fn |get")], [is(DefKind::AssocTy, "<One as Tr>::Out"), is(DefKind::AssocFn, "<One as Tr>::get")]);
         assert_eq!(told("const |N"), is(DefKind::AssocConst, "<One as _>::N"));
         assert_eq!(
-            [told("|Plain,"), told("|Of("), told("|part")],
+            [told("|Plain ="), told("|Of("), told("|part")],
             [is(DefKind::Variant, "inner::Kind::Plain"), is(DefKind::Variant, "inner::Kind::Of"), is(DefKind::Field, "inner::Kind::With::part")]
         );
         assert_eq!([told("const |LEN"), told("static |S"), told("fn |run")], [is(DefKind::AssocConst, "Tr::LEN"), is(DefKind::Static, "S"), is(DefKind::Fn, "run")]);
         // Types that are only named, parameters and variables.
-        assert_eq!(["first: |T", "Of(|One", "run(|one", "let |two", "for &|One"].map(told), [None, None, None, None, None]);
+        assert_eq!(["first: |T", "Of(|One", "run(|one", "let |two", "for &|One", "= |One as"].map(told), [const { None }; 6]);
     }
     #[test]
     fn a_definition_is_found_where_the_text_has_it_now() {
-        let text = "mod a {\n    impl One {\n        fn new(size: u8) {}\n    }\n    impl Two {\n        fn new() {}\n    }\n    impl Tr for &Two {\n        fn new() {}\n    }\n}\npub enum Two { One(u8), Two { one: u8 } }\nfn run() {\n    struct Two;\n}\n";
+        let text = "mod a {\n    impl One {\n        fn new(size: u8) {}\n    }\n    impl Two {\n        fn new() {}\n    }\n    impl Tr for &Two {\n        fn new() {}\n    }\n}\nmod b { struct One; impl One { fn new() {} } }\npub enum Two { One(u8), Two { one: u8 } }\nfn run() {\n    struct Two;\n}\n";
         let line = |kind: DefKind, path: &str, near: u32| {
             let name = path.rsplit("::").next().unwrap();
             let (signature, source_root, unit_key, reader_idx) = (None, None, None, None);
@@ -194,7 +203,8 @@ mod tests {
         // By the type and the trait that it belongs to, however near another one of its name is.
         assert_eq!([line(member, "a::One::new", 6), line(member, "a::Two::new", 3), line(member, "<&a::Two as Tr>::new", 1)], [Some(3), Some(6), Some(9)]);
         assert_eq!([line(member, "a::Three::new", 6), line(member, "<a::Two as Other>::new", 9), line(DefKind::Fn, "a::new", 3)], [None; 3]);
-        assert_eq!([line(DefKind::Enum, "Two", 14), line(DefKind::Struct, "run::Two", 1)], [Some(12), Some(14)]);
-        assert_eq!([line(DefKind::VariantCtor, "Two::One", 1), line(DefKind::Field, "Two::Two::one", 1), line(DefKind::Mod, "a", 9)], [Some(12), Some(12), Some(1)]);
+        assert_eq!([line(member, "a::One::new", 12), line(member, "b::One::new", 1)], [Some(3), Some(12)]);
+        assert_eq!([line(DefKind::Enum, "Two", 15), line(DefKind::Struct, "run::Two", 1)], [Some(13), Some(15)]);
+        assert_eq!([line(DefKind::VariantCtor, "Two::One", 1), line(DefKind::Field, "Two::Two::one", 1), line(DefKind::Mod, "a", 9)], [Some(13), Some(13), Some(1)]);
     }
 }

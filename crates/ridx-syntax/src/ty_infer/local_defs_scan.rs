@@ -124,7 +124,7 @@ impl LocalCstDefs {
                 K::Trait => {
                     let def = resolve_item_node_def(st, ch, false, def_map, item_db, file);
                     if def.is_some() {
-                        self.traits.push(LocalTraitNode { def, node: ch, trait_generics: count_cst_generics(st, ch) });
+                        self.traits.push(LocalTraitNode { def, node: ch, trait_generics: count_cst_generics(st, ch), is_read: overlaps || !is_known });
                     }
                     if overlaps || !is_known {
                         if let Some(il) = st.child(ch, K::ItemList) {

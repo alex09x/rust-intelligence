@@ -140,6 +140,55 @@ pub fn typed(far: Far) {
     assert_eq!(signature("Told(|1"), "struct Told(i64, char)");
 }
 
+#[test]
+fn what_a_function_and_its_type_are_called_is_told_apart() {
+    let _lock = lock_indexer_test();
+    let lib = "pub mod edited;\npub mod kept;\n";
+    let mine = "use crate::edited::{Far, Named, Other, Tr};\npub fn bounded<T: Tr>(of: T) {\n    let first = of.first();\n}\n";
+    let Some(mut project) = Project::new(&[("lib.rs", lib), ("edited.rs", text!("edited")), ("kept.rs", text!("kept")), ("mine.rs", "")]) else { return };
+    assert_eq!(project.types("mine.rs", mine), ["first: ?"]);
+    let lib = "pub mod edited;\npub mod kept;\npub mod mine;\n";
+    write(&project.src, "lib.rs", lib);
+    write(&project.src, "mine.rs", mine);
+    project.index_again();
+    assert_eq!(project.types("mine.rs", mine), ["first: i8"]);
+    // The bound that the index has is there no more.
+    let without = mine.replace("<T: Tr>", "<T>");
+    assert_eq!(project.types("mine.rs", &without), ["first: ?"]);
+    assert_eq!(project.members("mine.rs", &without, "of.|first()"), ["into(as Into)", "try_into(as TryInto)"]);
+
+    let named = "use crate::edited::{Far, Named, Other};
+pub struct Own;
+impl Own {
+    pub fn named(&self) -> char {
+        'c'
+    }
+}
+impl Named for Own {
+    fn named(&self) -> u16 {
+        1
+    }
+    fn other(&self) -> u16 {
+        let of_type = Self::named(self);
+        let of_trait = <Self as Named>::named(self);
+        let of_other = <Other>::named(&Other);
+        let of_far = Far::named(&far());
+        1
+    }
+}
+fn far() -> Far {
+    panic!()
+}
+";
+    assert_eq!(project.types("mine.rs", named), ["of_type: char", "of_trait: u16", "of_other: f32", "of_far: u8"]);
+
+    // Text that is being typed: traits above each other, and an `impl` that needs itself.
+    project.open("edited.rs", "pub trait One: Two {\n    fn one(&self) -> u8;\n}\npub trait Two: One {\n    fn two(&self) -> u16;\n}\nimpl<T: One> Two for T {}\n");
+    let round = "use crate::edited::{One, Two};\npub fn round<T: One>(of: T) {\n    let one = of.one();\n    let two = of.two();\n    let none = of.three();\n    let path = T::four(&of);\n    let known = One::five(&of);\n}\n";
+    assert_eq!(project.types("mine.rs", round)[..2], ["one: u8", "two: u16"]);
+    assert_eq!(project.members("mine.rs", round, "of.|one()"), ["one(as One)", "two(as Two)", "into(as Into)", "try_into(as TryInto)"]);
+}
+
 /// Uses that nobody edits.
 const STILL: &str = "use crate::edited::{Far, Tr, LIMIT};
 use crate::kept::Mine;

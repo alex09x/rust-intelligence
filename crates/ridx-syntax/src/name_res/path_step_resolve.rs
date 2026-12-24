@@ -28,7 +28,7 @@ impl<'a, 's> FileResolver<'a, 's> {
         let is_last = rest.len() == 1;
         let ns = if is_last { ctx_ns(ctx) } else { NsMask::TYPE };
         let seg0 = rest[0];
-        let res = self.resolve_on_self_or_target(target, trait_def, seg0.name, ns);
+        let res = self.resolve_on_self_or_target(target, trait_def, true, seg0.name, ns);
         self.walk_segment_args(seg0.seg_node, GlobalDefId::NONE);
         let (rt0, _) = res?;
         self.emit_ref(seg0.start, seg0.end, path_node, rt0, ctx, is_last);
@@ -150,7 +150,8 @@ impl<'a, 's> FileResolver<'a, 's> {
         Some((binding_to_res_target(chosen)?, None, owner_tr))
     }
 
-    pub(super) fn resolve_on_self_or_target(&mut self, target: ImplTargetKey, trait_def: GlobalDefId, seg: &str, ns: NsMask) -> Option<(ResTarget, GlobalDefId)> {
+    /// What `seg` is in `Self::seg`, where `is_self` holds, or in `<target>::seg`.
+    pub(super) fn resolve_on_self_or_target(&mut self, target: ImplTargetKey, trait_def: GlobalDefId, is_self: bool, seg: &str, ns: NsMask) -> Option<(ResTarget, GlobalDefId)> {
         if let ImplTargetKey::Adt(adt_def) = target {
             if let Some(lid) = self.find_local_enum_by_def(adt_def) {
                 let pns = self.lookup_local_enum_variant(lid, seg);
@@ -165,7 +166,7 @@ impl<'a, 's> FileResolver<'a, 's> {
             }
         }
         // Other `impl`s may have the same head: those of a trait for `&A` and for `&B`, `Mul<A>` and `Mul<B>` for one type.
-        if let Some(own) = self.member_of_impl_around(seg, ns) {
+        if let Some(own) = self.member_of_impl_around(seg, ns).filter(|_| is_self) {
             // In the `impl` of a trait, what the type itself has by that name goes first.
             let of_type = self.map.resolve_inherent_assoc_cached(self.db, self.ext_cache, self.mod_tree, self.cur_mod, target, seg, ns);
             if trait_def == GlobalDefId::NONE || target == ImplTargetKey::Unknown || of_type.is_none() {

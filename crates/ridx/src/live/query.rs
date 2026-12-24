@@ -252,7 +252,7 @@ impl LiveDb {
         let engine = self.engine.as_mut()?;
         let parsed = engine.parsed.clone()?;
         let found = query_names_at(ws, engine, r_idx, fid, &canon, &parsed, byte_offsets);
-        Some(self.with_functions_of_types(ws, file.as_ref(), byte_offsets, found, overlays))
+        Some(self.with_functions_of_types(ws, &(r_idx, fid, canon), byte_offsets, found))
     }
 
     /// What the names at the bytes `names` of `new` would stand for, were `new` written at `byte_offset` of the file.

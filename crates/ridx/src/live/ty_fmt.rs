@@ -14,7 +14,7 @@ use std::fmt::Write;
 
 use ridx_syntax::name_res::{CrateDefMap, GlobalDefId};
 use ridx_syntax::ty_infer::arena::{ARRAY_LEN_PARAM_TAG, ARRAY_LEN_VAR_TAG};
-use ridx_syntax::ty_infer::bounds::{types_of_bound, LEFT_OUT};
+use ridx_syntax::ty_infer::bounds::types_of_bound;
 use ridx_syntax::ty_infer::{InferTyArena, InferTyId, InferTyKind, LocalCstDefs, TyDefDb, TyLangItem, TySliceRange};
 use ridx_syntax::NodeId;
 
@@ -172,7 +172,7 @@ impl<A: TyReader> TyFmt<'_, A> {
         if is_dyn {
             named.sort_by_key(|&(name, _)| name);
         }
-        let written = of_trait.iter().map(|arg| (None, arg)).chain(named).filter(|&(_, &ty)| ty != LEFT_OUT);
+        let written = of_trait.iter().map(|arg| (None, arg)).chain(named).filter(|&(_, &ty)| ty != InferTyId::LEFT_OUT);
         let mut before = "<";
         for (name, &ty) in written {
             out.write_str(before)?;

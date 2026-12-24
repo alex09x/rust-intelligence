@@ -359,6 +359,7 @@ impl RidxV5ItemDb<'_> {
                                 if let Entry::Vacant(vac) = st.ty_tables.trait_assoc_tys.entry((tgid, nh)) {
                                     let agid = GlobalDefId::new(tgid.krate, super::v5_db::TY_DEF_SYNTH_BIT | 0x2000_0000 | ((nh as u32) & 0x1fff_ffff));
                                     vac.insert((agid, aname_ps));
+                                    st.ty_tables.trait_type_names.entry(tgid).or_default().push(aname_ps);
                                     st.ty_tables.assoc_ty_names.insert(agid, aname_ps);
                                 }
                             }

@@ -95,10 +95,9 @@ impl LocalCstDefs {
     /// The names of the associated types that the trait `of` of the text has itself, in their order.
     pub fn assoc_types<'s>(&self, of: GlobalDefId, st: &SyntaxTree<'s>) -> Option<Vec<&'s str>> {
         let declared = self.traits.iter().find(|item| item.def == of)?;
-        // One that the configuration leaves out was not read with the others.
-        let read: Vec<NodeId> = self.items.iter().filter(|item| item.impl_node == Some(declared.node)).map(|item| item.node).collect();
-        let members = st.children(st.child(declared.node, K::ItemList)?);
-        let types = members.filter(|&item| st.kind(item) == K::TypeAlias && (read.is_empty() || read.contains(&item)));
+        // One that the configuration leaves out is not among the items.
+        let is_there = |node| !declared.is_read || self.items.iter().any(|item| item.node == node);
+        let types = st.children(st.child(declared.node, K::ItemList)?).filter(|&item| st.kind(item) == K::TypeAlias && is_there(item));
         Some(types.filter_map(|item| Some(norm_ident(st.text(st.child(item, K::Name)?)))).collect())
     }
 

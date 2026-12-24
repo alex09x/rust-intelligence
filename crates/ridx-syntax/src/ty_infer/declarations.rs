@@ -137,14 +137,29 @@ impl TextItems<'_> {
 
     /// The function `name` of the trait `of`, or of one above it.
     pub fn trait_assoc_fn_by_name(&self, of: GlobalDefId, name: &str) -> Option<TraitAssocFnMeta> {
-        let declared = self.defs.traits.iter().find(|item| item.def == of)?;
-        if let Some(node) = find_assoc_fn(self.tree, declared.node, name, false) {
-            let (trait_fn_def, method_generics) = (self.defs.fn_def_for_node(node), count_cst_generics(self.tree, node));
-            return Some(TraitAssocFnMeta { trait_def: of, trait_fn_def, trait_generics: declared.trait_generics, method_generics });
+        self.defs.traits.iter().find(|item| item.def == of)?;
+        if let Some(own) = self.own_fn_of_trait(of, name) {
+            return Some(own);
         }
-        let mut above = Vec::new();
-        self.trait_supertraits(of, &mut above);
-        above.into_iter().filter(|&above| above != of).find_map(|above| self.trait_assoc_fn_by_name(above, name).or_else(|| self.db.trait_assoc_fn_by_name(above, name)))
+        // Two traits of an unfinished text can be above each other.
+        let (mut above, mut at) = (vec![of], 0);
+        while let Some(&next) = above.get(at) {
+            let mut more = Vec::new();
+            self.trait_supertraits(next, &mut more);
+            more.retain(|of| !above.contains(of));
+            above.append(&mut more);
+            at += 1;
+        }
+        let own = |&of: &GlobalDefId| if self.defs.traits.iter().any(|item| item.def == of) { self.own_fn_of_trait(of, name) } else { self.db.trait_assoc_fn_by_name(of, name) };
+        above.iter().skip(1).find_map(own)
+    }
+
+    /// The function `name` that the trait `of` of the text declares itself.
+    fn own_fn_of_trait(&self, of: GlobalDefId, name: &str) -> Option<TraitAssocFnMeta> {
+        let declared = self.defs.traits.iter().find(|item| item.def == of)?;
+        let node = find_assoc_fn(self.tree, declared.node, name, false)?;
+        let (trait_fn_def, method_generics) = (self.defs.fn_def_for_node(node), count_cst_generics(self.tree, node));
+        Some(TraitAssocFnMeta { trait_def: of, trait_fn_def, trait_generics: declared.trait_generics, method_generics })
     }
 
     /// The trait that the associated type `def` belongs to.

@@ -303,6 +303,9 @@ pub fn third() -> Option<Box<dyn Third<Item = u16, Own = i16>>> {
 pub async fn call<F: AsyncFn(u8) -> R, R>(with: F) -> R {
     with(1).await
 }
+pub fn forever() -> impl std::future::Future<Output = !> {
+    async { loop {} }
+}
 pub trait Mode {
     type Out<T>;
     fn bind<T>(value: T) -> Self::Out<T>;
