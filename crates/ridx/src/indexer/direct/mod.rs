@@ -21,6 +21,7 @@ pub(crate) mod interface;
 pub(crate) mod libraries;
 mod messages;
 pub(crate) mod states;
+mod text_marks;
 pub(crate) mod unit_interface;
 pub(crate) mod unit_plan;
 pub(crate) mod units;

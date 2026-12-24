@@ -37,8 +37,9 @@ use std::sync::{Arc, Mutex};
 #[path = "cutoff_extra.rs"]
 mod extra;
 
-/// A definition's position before an edit to its position after (line and column).
-type PositionMap = HashMap<(u32, u32), (u32, u32)>;
+/// A definition's position before an edit to its position after (line and column); `None` when two that started at one place
+/// no longer do: a crate, and its first item when an item left out of the interface comes before it.
+type PositionMap = HashMap<(u32, u32), Option<(u32, u32)>>;
 
 /// A dependency whose definitions moved: its interface as a unit's shard has it, and now.
 type Moved = (String, Arc<UnitInterface>, Arc<UnitInterface>);
@@ -271,7 +272,11 @@ impl<'a> Cutoff<'a> {
                     continue;
                 }
                 let path = self.run.work_dir.join(name).canonicalize().ok()?;
-                files.insert(path, before.iter().copied().zip(positions.iter().copied()).collect());
+                let places: &mut PositionMap = files.entry(path).or_default();
+                for (old, new) in before.iter().zip(positions) {
+                    let place = places.entry(*old).or_insert(Some(*new));
+                    *place = place.filter(|place| place == new);
+                }
             }
         }
         let mut resolved: HashMap<String, Vec<PathBuf>> = HashMap::new();
@@ -283,7 +288,7 @@ impl<'a> Cutoff<'a> {
                 // file's when it ends as one does.
                 [] if candidates.is_empty() && Path::new(target_file).file_name().is_some_and(|n| files.keys().any(|f| f.file_name() == Some(n))) => Placement::Unknown,
                 [] => Placement::Same,
-                [file] if candidates.len() == 1 => files[*file].get(&(line, col)).map_or(Placement::Unknown, |&(l, c)| Placement::Moved(l, c)),
+                [file] if candidates.len() == 1 => files[*file].get(&(line, col)).copied().flatten().map_or(Placement::Unknown, |(l, c)| Placement::Moved(l, c)),
                 // Two files the name may stand for, one of them moved: not told apart.
                 _ => Placement::Unknown,
             }

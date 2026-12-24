@@ -10,7 +10,8 @@
 
 //! A unit's interface (see [`super::interface`]): of its sources on disk, and in the form the fast path keeps it.
 
-use super::interface::{file_interface, Fnv};
+use super::interface::file_interface;
+use super::text_marks::Fnv;
 use super::units::{hash_matches, source_hashes, UNRECORDED};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -21,7 +22,8 @@ use std::path::{Path, PathBuf};
 pub(crate) struct UnitInterface {
     pub sources: u64,
     pub fingerprint: u64,
-    /// Interface token positions, by the file's name as the sidecar records it; none for a file that is not Rust.
+    /// Where each file starts, and then its interface tokens, by the file's name as the sidecar records it; none for a file
+    /// that is not Rust.
     pub files: BTreeMap<String, Vec<(u32, u32)>>,
 }
 
@@ -76,7 +78,7 @@ pub(crate) fn read_interface(work_dir: &Path, own_hashes: &HashMap<String, u64>)
     Some(UnitInterface { sources: sources_digest(own_hashes), fingerprint: fingerprint.finish(), files })
 }
 
-const MAGIC: &[u8] = b"RIDXIF1\n";
+const MAGIC: &[u8] = b"RIDXIF2\n";
 
 impl UnitInterface {
     /// The one in the file at `path`; without its positions (`files` empty) unless `positions`, which only a moved

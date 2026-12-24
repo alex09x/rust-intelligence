@@ -182,7 +182,7 @@ mod tests {
         let own: HashMap<String, u64> =
             [("lib.rs", "pub fn f() {}\n"), ("data.txt", "x")].iter().map(|(f, t)| (f.to_string(), ridx_format::normalized_source_hash(t.as_bytes()))).collect();
         let interface = read_interface(root, &own).expect("the recorded text is on disk");
-        assert_eq!(interface.files["lib.rs"].len(), 6, "`pub fn f ( )` and the body: {:?}", interface.files);
+        assert_eq!(interface.files["lib.rs"].len(), 7, "the file, `pub fn f ( )` and the body: {:?}", interface.files);
         assert!(!interface.files.contains_key("data.txt"));
 
         let records = Records::new(&root.join("target/ridx-direct"));
