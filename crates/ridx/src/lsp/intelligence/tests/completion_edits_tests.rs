@@ -24,6 +24,7 @@ pub(crate) fn run(line: &str, items: Value, doc: Option<&str>) -> Vec<Value> {
         before,
         after,
         line_0based: 3,
+        line_start: doc.map_or(0, |d| d.match_indices('\n').nth(2).unwrap().0 + 1),
         col_utf16: before.encode_utf16().count() as u32,
         in_use_item: in_use_item(&text, cursor),
         doc_text: doc.unwrap_or(&text),
@@ -34,16 +35,18 @@ pub(crate) fn run(line: &str, items: Value, doc: Option<&str>) -> Vec<Value> {
     response["items"].as_array().unwrap().clone()
 }
 
-/// The line `line` becomes once `item`'s edits are applied (all edits sit on that line).
+/// The line `line` becomes once `item`'s edits are applied (all edits sit on that line). As in an editor, each new line of
+/// a snippet starts like the line it is written on.
 pub(crate) fn accept(line: &str, item: &Value) -> String {
     let text: Vec<u16> = line.replace('|', "").encode_utf16().collect();
+    let new_line = if item["insertTextFormat"] == 2 { format!("\n{}", indent_at(line, 0)) } else { "\n".to_string() };
     let mut edits: Vec<&Value> = vec![&item["textEdit"]];
     edits.extend(item["additionalTextEdits"].as_array().into_iter().flatten().filter(|e| e["range"]["start"]["line"] == 3));
     edits.sort_by_key(|e| std::cmp::Reverse(e["range"]["start"]["character"].as_u64().unwrap()));
     let mut out = text;
     for e in edits {
         let (s, t) = (e["range"]["start"]["character"].as_u64().unwrap() as usize, e["range"]["end"]["character"].as_u64().unwrap() as usize);
-        let new: Vec<u16> = e["newText"].as_str().unwrap().encode_utf16().collect();
+        let new: Vec<u16> = e["newText"].as_str().unwrap().replace('\n', &new_line).encode_utf16().collect();
         out.splice(s..t, new);
     }
     String::from_utf16(&out).unwrap()
@@ -181,17 +184,6 @@ fn test_arc_postfix_imports_arc() {
 }
 
 #[test]
-fn test_receiver_scan() {
-    assert_eq!(receiver_before("    a.b().c[0].", 0), Some(Receiver { start_byte: 4, dot_byte: 14 }));
-    assert_eq!(receiver_before("    x?.", 0), Some(Receiver { start_byte: 4, dot_byte: 6 }));
-    assert_eq!(receiver_before("    vec![1, 2].it", 2), Some(Receiver { start_byte: 4, dot_byte: 14 }));
-    assert_eq!(receiver_before("    Foo::bar(1).", 0), Some(Receiver { start_byte: 4, dot_byte: 15 }));
-    assert_eq!(receiver_before("    0..", 0), None);
-    assert_eq!(receiver_before("    .", 0), None);
-    assert_eq!(receiver_before("    \"абв\".", 0), Some(Receiver { start_byte: 4, dot_byte: 12 }));
-}
-
-#[test]
 fn test_receiver_takes_a_struct_literal_with_its_path() {
     with_snippets(true);
     let line = "    let one = One { x: 1 }.unsafe|";
@@ -201,9 +193,99 @@ fn test_receiver_takes_a_struct_literal_with_its_path() {
     let line = "    let one = tools::One { x: 1 }.dbg|";
     let items = run(line, json!([{ "label": "dbg", "kind": 15, "detail": "dbg!(expr)" }]), None);
     assert_eq!(accept(line, &items[0]), "    let one = dbg!(tools::One { x: 1 \\})");
-    // A parenthesized literal is its own receiver, and a keyword's block is no path.
+    // A parenthesized literal is its own receiver.
     let line = "    let one = (One { x: 1 }).dbg|";
     let items = run(line, json!([{ "label": "dbg", "kind": 15, "detail": "dbg!(expr)" }]), None);
     assert_eq!(accept(line, &items[0]), "    let one = dbg!((One { x: 1 \\}))");
-    assert_eq!(receiver_before("    unsafe { 1 }.", 0), Some(Receiver { start_byte: 11, dot_byte: 16 }));
+}
+
+/// What accepting the postfix snippet `name` at `¦` makes of a function's body, for a client with snippets and for one
+/// without: `#` stands for a tab stop without a text. `-` where it is not offered.
+fn postfix(name: &str, detail: &str, body: &str) -> [String; 2] {
+    let text = format!("fn f() {{\n    {body}\n}}\n");
+    let cursor = text.find('¦').unwrap();
+    let text = text.replace('¦', "");
+    let line_start = text[..cursor].rfind('\n').unwrap() + 1;
+    let line_end = cursor + text[cursor..].find('\n').unwrap();
+    [true, false].map(|snippets| {
+        with_snippets(snippets);
+        let site = EditSite {
+            before: &text[line_start..cursor],
+            after: &text[cursor..line_end],
+            line_0based: text[..cursor].matches('\n').count() as u32,
+            line_start,
+            col_utf16: text[line_start..cursor].encode_utf16().count() as u32,
+            in_use_item: false,
+            doc_text: &text,
+            file: Path::new("/w/src/lib.rs"),
+        };
+        // An item for a client without label details.
+        let mut items = json!([{ "label": format!("{name}(use x)"), "insertText": name, "kind": 15, "detail": detail }]);
+        apply(&mut items, &site);
+        with_snippets(true);
+        let Some(item) = items.get(0) else { return "-".to_string() };
+        let byte = |at: &Value| crate::lsp::navigation::syntactic::byte_offset(&text, at["line"].as_u64().unwrap() as u32, at["character"].as_u64().unwrap() as u32).unwrap();
+        let place = |edit: &Value| byte(&edit["range"]["start"])..byte(&edit["range"]["end"]);
+        let word = place(&item["textEdit"]);
+        let mut before = text[..word.start].to_string();
+        for removed in item["additionalTextEdits"].as_array().unwrap().iter().filter(|e| e["newText"] == "").rev() {
+            before.replace_range(place(removed), "");
+        }
+        let mut new = item["textEdit"]["newText"].as_str().unwrap().to_string();
+        if snippets {
+            let new_line = format!("\n{}", indent_at(&before, before.len()));
+            new = new.replace('\n', &new_line).replace("\\}", "}").replace("${1:_}", "_").replace("$0", "#").replace("$1", "#");
+        }
+        let out = format!("{before}{new}{}", &text[word.end..]);
+        out.strip_prefix("fn f() {\n    ").and_then(|t| t.strip_suffix("\n}\n")).unwrap().to_string()
+    })
+}
+
+/// The same for both clients.
+fn dbg(body: &str) -> String {
+    let [with, without] = postfix("dbg", "dbg!(expr)", body);
+    assert_eq!(with, without);
+    with
+}
+
+#[test]
+fn a_snippet_takes_all_of_its_receiver() {
+    assert_eq!(dbg("let a = tools::One { x: 1 }.dbg¦;"), "let a = dbg!(tools::One { x: 1 });");
+    assert_eq!(dbg("match value { 0 => 1, _ => 2 }.dbg¦"), "dbg!(match value { 0 => 1, _ => 2 })");
+    assert_eq!(dbg("let a = &unsafe { *p }.db¦;"), "let a = dbg!(&unsafe { *p });");
+    assert_eq!(dbg("println!(\"{:?}\", vec![One { x: 1 }.¦, One { x: 2 }]);"), "println!(\"{:?}\", vec![dbg!(One { x: 1 }), One { x: 2 }]);");
+    assert_eq!(dbg("0..dbg¦"), "-");
+}
+
+#[test]
+fn a_receiver_of_several_lines_keeps_its_lines() {
+    let chain = "opt\n        .map(|v| {\n            v + 1\n        })";
+    assert_eq!(dbg(&format!("let a = {chain}\n        .dbg¦;")), format!("let a = dbg!({chain});"));
+    let if_let = postfix("ifl", "if let Some {}", "opt\n        .take()\n        .ifl¦");
+    assert_eq!(if_let, ["if let Some(_) = opt\n        .take() {\n        #\n    }", "if let Some(_) = opt\n        .take() {\n        \n    }"]);
+    // A comment before the dot stays, and the snippet goes behind it.
+    assert_eq!(dbg("let a = &opt // why\n        .dbg¦;"), "let a = // why\n        dbg!(&opt);");
+    // An editor would indent the second line of a string.
+    assert_eq!(dbg("let a = \"one\ntwo\".dbg¦;"), "-");
+    assert_eq!(dbg("let a = \"one\n    two\".dbg¦;"), "let a = dbg!(\"one\n    two\");");
+}
+
+#[test]
+fn a_snippet_goes_where_it_can_stand() {
+    let snippet = |name: &str, detail: &str, body: &str| postfix(name, detail, body)[0].clone();
+    // Before the `&` or behind it.
+    assert_eq!(snippet("refm", "&mut expr", "f(&opt.refm¦)"), "f(&&mut opt)");
+    assert_eq!(snippet("drop", "drop(expr)", "f(!opt.drop¦)"), "f(!drop(opt))");
+    assert_eq!(snippet("unsafe", "unsafe { expr }", "f(-n.unsafe¦)"), "f(-unsafe { n })");
+    // A literal needs parentheses before a block, and so does a block before the `else` of a `let`.
+    assert_eq!(snippet("match", "match expr {}", "One { x: 1 }.match¦"), "match (One { x: 1 }) {\n        _ => {#}\n    }");
+    assert_eq!(snippet("while", "while expr {}", "One { x: 1 }.is_all().while¦"), "while (One { x: 1 }.is_all()) {\n        #\n    }");
+    assert_eq!(snippet("lete", "let Some else {}", "unsafe { *p }.lete¦"), "let Some(_) = (unsafe { *p }) else {\n        #\n    };");
+    // A `let` needs a block where only an expression can stand.
+    assert_eq!(snippet("let", "let", "f(|v| v.let¦)"), "f(|v| {\n        let # = v;\n        #\n    })");
+    assert_eq!(
+        snippet("letm", "let mut", "match o {\n        Some(v) => &v.letm¦,\n    }"),
+        "match o {\n        Some(v) => {\n            let mut # = &v;\n            #\n        },\n    }"
+    );
+    assert_eq!(snippet("let", "let", "v.let¦"), "let # = v;#");
 }

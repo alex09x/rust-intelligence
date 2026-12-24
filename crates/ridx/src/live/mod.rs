@@ -52,7 +52,8 @@ pub use meta::{load_reader_metas, CorpusFile, CorpusSourceDb, LineIndex, ReaderM
 pub use query::{Cand, DotCompletion, LiveDb, LiveLocation, LiveTy};
 pub use query_level::ModuleLevel;
 pub use query_name::NameTarget;
-pub use query_postfix::{PostfixFacts, TryEnum};
+pub(crate) use query_postfix::{place_of, with_operators};
+pub use query_postfix::{Place, PostfixFacts, TryEnum};
 pub use v5_db::{LiveState, RidxV5ItemDb, CRATE_ROOT_DEF_IDX, IMPL_SYNTH_BIT, PROC_MACRO_SYNTH_BIT, TY_DEF_SYNTH_BIT};
 pub use v5_lazy::PoolStr;
 pub use v5_ty_lower::{lower_v5_ty, ParamRemap};

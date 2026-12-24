@@ -58,6 +58,7 @@ pub(crate) fn with_live_members(
         before: &line[..cursor],
         after: &line[cursor..],
         line_0based,
+        line_start,
         col_utf16: utf16_col_0based,
         in_use_item: super::completion_edits::in_use_item(&above, above.len()),
         doc_text: text,
