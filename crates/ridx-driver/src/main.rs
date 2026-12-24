@@ -233,12 +233,6 @@ pub fn run_driver_with_env(mut args: Vec<String>, mut env: DriverEnv) -> Result<
         return res.map_err(|_| ());
     }
 
-    let mut disambiguator = extract_target_disambiguator(&args);
-    if build_script {
-        let pkg = std::env::var("CARGO_PKG_NAME").unwrap_or_default().replace('-', "_");
-        disambiguator = Some(format!("_{pkg}{}", disambiguator.unwrap_or_default()));
-    }
-
     let manifest_dir = env.manifest_dir.clone();
     metadata_backend(&mut args);
     let keep = env.keep.clone();
@@ -250,6 +244,11 @@ pub fn run_driver_with_env(mut args: Vec<String>, mut env: DriverEnv) -> Result<
     let res = run_with_callbacks(&args, &mut callbacks);
     if res.is_err() {
         // A dependency that does not compile must not keep cargo from building (and indexing) its dependents.
+    let mut disambiguator = extract_target_disambiguator(&compiler_args);
+    if build_script {
+        let pkg = std::env::var("CARGO_PKG_NAME").unwrap_or_default().replace('-', "_");
+        disambiguator = Some(format!("_{pkg}{}", disambiguator.unwrap_or_default()));
+    }
         if let Some(stand_in) = stand_in::compile(&args, manifest_dir.as_deref(), keep.as_ref()) {
             return stand_in;
         }
@@ -257,6 +256,8 @@ pub fn run_driver_with_env(mut args: Vec<String>, mut env: DriverEnv) -> Result<
     res
 }
 
+    } else if let Some(keep) = keep.filter(|_| local_package && metadata::determine_target_kind(&args) == ridx_format::TargetKind::Lib) {
+        keep.compiled(&args, &callbacks.compiler_args);
 #[allow(clippy::result_unit_err)]
 pub fn run_with_callbacks<C: Callbacks + Send>(args: &[String], callbacks: &mut C) -> Result<(), ()> {
     let res = rustc_driver::catch_fatal_errors(|| rustc_driver::run_compiler(args, callbacks));

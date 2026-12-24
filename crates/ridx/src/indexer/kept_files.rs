@@ -109,6 +109,8 @@ impl KeptFiles {
                 }
             }
         }
+        // What the driver called the libraries of a run, for the other units of that run.
+        let _ = fs::remove_dir_all(self.dir.join("names"));
         if self.run.is_none() && needed.is_empty() {
             let _ = fs::remove_dir_all(&self.dir);
         }

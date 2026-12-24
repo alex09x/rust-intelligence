@@ -51,7 +51,7 @@ pub(super) fn keep(args: &mut [String], kept: impl Fn(&Path) -> PathBuf, goes: i
 }
 
 /// Where `args` name libraries: the argument, the start of the path in it, and whether that is a directory searched.
-fn library_paths(args: &[String]) -> Vec<(usize, usize, bool)> {
+pub(super) fn library_paths(args: &[String]) -> Vec<(usize, usize, bool)> {
     let mut found = Vec::new();
     for (i, arg) in args.iter().enumerate().skip(1) {
         let file = |spec: &str| spec.find('=').map(|at| (arg.len() - spec.len() + at + 1, false));
@@ -96,7 +96,7 @@ fn is_library(name: &OsStr, all: &HashSet<OsString>) -> bool {
 }
 
 /// Has `place` be the file `library`, which takes no room for as long as both are there.
-fn link(library: &Path, place: &Path) -> io::Result<()> {
+pub(super) fn link(library: &Path, place: &Path) -> io::Result<()> {
     // The library of a procedural macro is a link itself, into the store of the run.
     let library = library.canonicalize()?;
     if fs::hard_link(&library, place).is_ok() {
