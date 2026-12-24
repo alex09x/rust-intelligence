@@ -93,36 +93,38 @@ pub(crate) fn def_signature_detail(db: &RidxV5ItemDb<'_>, parsed: &CachedParsed,
     (!sig.is_empty()).then(|| sig.to_string())
 }
 
-pub(crate) fn lookup_cst_param_name(parsed: &CachedParsed, fn_node: Option<NodeId>, idx: u16) -> Option<&str> {
-    let fn_n = fn_node?;
-    let st = parsed.tree();
-    let mut cur = 0u16;
-    if let Some(imp) = st.ancestors(fn_n).find(|&a| matches!(st.kind(a), K::Impl | K::Trait)) {
-        if st.kind(imp) == K::Trait {
-            if idx == 0 {
+/// The name of the parameter `idx` of `item`: a function or type of an `impl` or a trait has those of that in front of its own.
+pub(crate) fn lookup_cst_param_name(parsed: &CachedParsed, item: Option<NodeId>, idx: u16) -> Option<&str> {
+    let (item, st) = (item?, parsed.tree());
+    let list = st.parent(item).filter(|&list| st.kind(list) == K::ItemList);
+    let outer = list.and_then(|list| st.parent(list)).filter(|&owner| matches!(st.kind(owner), K::Impl | K::Trait));
+    let mut left = idx;
+    for owner in outer.into_iter().chain([item]) {
+        if st.kind(owner) == K::Trait {
+            if left == 0 {
                 return Some("Self");
             }
-            cur += 1;
+            left -= 1;
         }
-        if let Some(gpl) = st.child(imp, K::GenericParamList) {
-            for ch in st.children(gpl).filter(|&c| matches!(st.kind(c), K::TypeParam | K::ConstParam)) {
-                if cur == idx {
-                    let r = st.range(st.child(ch, K::Name)?);
-                    return parsed.src.get(r.start..r.end).map(|s| s.trim_start_matches("r#"));
-                }
-                cur += 1;
+        let list = st.child(owner, K::GenericParamList).into_iter().flat_map(|list| st.children(list));
+        for param in list.filter(|&param| matches!(st.kind(param), K::TypeParam | K::ConstParam)) {
+            if left == 0 {
+                return parsed.src.get(st.range(st.child(param, K::Name)?)).map(|name| name.trim_start_matches("r#"));
             }
+            left -= 1;
         }
-    }
-    let gpl = st.child(fn_n, K::GenericParamList)?;
-    for ch in st.children(gpl).filter(|&c| matches!(st.kind(c), K::TypeParam | K::ConstParam)) {
-        if cur == idx {
-            let r = st.range(st.child(ch, K::Name)?);
-            return parsed.src.get(r.start..r.end).map(|s| s.trim_start_matches("r#"));
-        }
-        cur += 1;
     }
     None
+}
+
+/// Whether `def` is a trait: what a trait is generic over first is `Self`.
+pub(crate) fn is_trait(db: &RidxV5ItemDb<'_>, dm: &CrateDefMap, raw_def: GlobalDefId) -> bool {
+    if raw_def.krate == CrateId::LOCAL_OVERLAY {
+        return item_numbered(dm, raw_def).is_some_and(|item| item.kind == IK::Trait);
+    }
+    let def = db.canonical_def(raw_def);
+    let entry = db.ws.readers().get(def.krate.0 as usize).and_then(|reader| reader.definitions().get(def.index as usize));
+    entry.is_some_and(|entry| DefKind::from(entry.kind) == DefKind::Trait)
 }
 
 pub(crate) use super::query_defs::collect_ty_def_locs;

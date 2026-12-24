@@ -17,6 +17,7 @@ use ridx_syntax::name_res::FileId;
 use ridx_syntax::tree::Node;
 use ridx_syntax::{parse, parse_for_offset, SyntaxTree, Token};
 
+use super::kept::Kept;
 use super::meta::LineIndex;
 use super::places::Places;
 use super::v5_ty_tables::fnv1a_str;
@@ -37,6 +38,8 @@ pub(crate) struct CachedParsed {
     pub places: Places,
     /// Whether that is the text that was indexed: the index knows its definitions by their places there.
     pub has_indexed_items: bool,
+    /// The items that it has in common with that text, when it has others too.
+    pub kept: Option<Kept>,
 }
 
 impl CachedParsed {
@@ -45,7 +48,7 @@ impl CachedParsed {
         let (st, item) = focus.map_or_else(|| (parse(&src), None), |at| parse_for_offset(&src, at));
         let SyntaxTree { tokens, nodes, .. } = st;
         let places = Places::same(src.len());
-        Self { file, text_hash: AS_INDEXED, src, lines, bufs: Mutex::new((tokens, nodes)), focus: focus.zip(item), places, has_indexed_items: true }
+        Self { file, text_hash: AS_INDEXED, src, lines, bufs: Mutex::new((tokens, nodes)), focus: focus.zip(item), places, has_indexed_items: true, kept: None }
     }
 
     /// The file with another text than `known`, the one that the definitions of its items were read from.
@@ -62,7 +65,17 @@ impl CachedParsed {
             focus: None,
             has_indexed_items: known.has_indexed_items && places.is_some(),
             places: places.unwrap_or_default(),
+            kept: None,
         }
+    }
+
+    /// With what it has kept of `indexed`, the text that was indexed.
+    pub fn beside(mut self, indexed: &Self) -> Self {
+        if !self.has_indexed_items {
+            let kept = Kept::between(&self.tree(), &indexed.tree());
+            self.kept = Some(kept);
+        }
+        self
     }
 
     pub fn is_indexed(&self) -> bool {

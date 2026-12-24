@@ -106,7 +106,7 @@ pub(crate) fn members_of(ws: &WorkspaceIndex, engine: &mut LiveEngine, r_idx: us
             cursor += 1;
             entry.local_defs.collect_supertraits_into(tdef, &st, &entry.file_res, &db, &mut traits);
         }
-        let has_local_impls = !entry.local_defs.is_clean_indexed();
+        let has_local_impls = entry.local_defs.has_own_impls();
         let mut known: Vec<GlobalDefId> = Vec::with_capacity(traits.len());
         let mut declared: Vec<(&str, GlobalDefId)> = Vec::with_capacity(512);
         for &tdef in &traits {

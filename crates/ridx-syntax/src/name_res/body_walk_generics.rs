@@ -20,6 +20,21 @@ use crate::syntax_kind::SyntaxKind as K;
 use crate::token::TokenKind as T;
 use crate::tree::NodeId;
 
+/// A bound of a type parameter, which holds inside the item that has it: a method can have some for the parameters of its `impl`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParamBound {
+    pub param: GenericBindId,
+    pub trait_def: GlobalDefId,
+    /// The first node of the item and the one behind it.
+    item: (NodeId, NodeId),
+}
+
+impl ParamBound {
+    pub fn holds_at(&self, node: NodeId) -> bool {
+        (self.item.0 .0..self.item.1 .0).contains(&node.0)
+    }
+}
+
 impl<'a, 's> FileResolver<'a, 's> {
     pub(super) fn walk_type(&mut self, ty_node: NodeId) {
         match self.st.kind(ty_node) {
@@ -156,7 +171,8 @@ impl<'a, 's> FileResolver<'a, 's> {
                     };
                     if !is_maybe && attach_param.is_some() && eff.is_some() {
                         self.ribs.param_bounds.push((attach_param, eff));
-                        self.out.param_trait_bounds.push((attach_param, eff));
+                        let item = self.st.ancestors(tbl).find(|&node| self.st.kind(node).is_item()).unwrap_or(self.st.root());
+                        self.out.param_trait_bounds.push(ParamBound { param: attach_param, trait_def: eff, item: (item, NodeId(self.st.node(item).subtree_end)) });
                     }
                 }
             }

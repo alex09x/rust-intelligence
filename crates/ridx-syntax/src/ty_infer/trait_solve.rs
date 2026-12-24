@@ -235,10 +235,10 @@ impl<'a, 's> Runner<'a, 's> {
     pub(super) fn solve_call_obligations(&mut self, bound_owner_def: GlobalDefId, cst_fn_node: u32, subst: &[InferTyId]) {
         let mut obls = core::mem::take(&mut self.ctx.where_obls_buf);
         obls.clear();
-        if bound_owner_def.is_some() {
+        let indexed_owner = self.local_defs.is_indexed(bound_owner_def);
+        if indexed_owner {
             self.db.owner_where_obligations(bound_owner_def, &mut self.ctx.table.arena, &mut obls);
         }
-        let indexed_owner = self.local_defs.is_clean_indexed() && bound_owner_def.is_some() && !bound_owner_def.is_overlay();
         if obls.is_empty() && cst_fn_node != u32::MAX && !indexed_owner {
             collect_cst_fn_obligations(self.local_defs, NodeId(cst_fn_node), self.root_st, self.root_file_res, self.db, &mut self.ctx.table, &mut obls);
         }

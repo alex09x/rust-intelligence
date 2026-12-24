@@ -57,6 +57,15 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - Renaming a variable changes it in `0..count` and in `..base`. The old name stayed there, and the code did not compile. Below a string that goes on in the next line after a `\`, variables had no references and could not be renamed.
 - In an open file that no crate compiles, such as a module behind a feature that is off, highlights, references and rename work as they do while it is closed.
 - Go to Implementation leads to the type of an indented `impl` with a header over several lines. It led to the start of the line, with an empty range.
+- After an item is typed in a file, hover on new code, completion and the other answers for unsaved text know as much of the file as before. For every item that the edit left alone they ask the index, which has the types and methods that a macro call declares (`pin_project!`, a procedural macro), what a `derive` writes and the bounds of each `impl`. They used to read the whole file from its text. In the sources of twelve libraries, 2255 of 13536 types and 669 of 2950 completion lists after a dot were different or gone once a struct was added to the file; now all of them stay (#142).
+- An edited macro call keeps the types, fields and methods that it still names (#142).
+- In unsaved text, `macro_rules!` calls are matched by the grammar of Rust: an expression, a type or a pattern ends where the compiler ends it. A call such as `pin_project!` expands completely.
+- `use Kind::*` brings in the variants of an enum in unsaved text. `Small(of) => …` had no type for `of`, and completion did not know it.
+- The modules and imports inside `cfg_select!` are known in unsaved text, and so is an import that starts with braces (`use {crate::a, b::c};`).
+- The index records the features of the target (`target_feature = "neon"`). Code behind such a condition was taken for code that is left out.
+- A field behind a `#[cfg]` that does not hold is not offered in unsaved text. A field declared twice for two configurations has the type of the one that is compiled.
+- In unsaved text, a bound that a method has for itself (`where T: Clone`) counts in that method only. After an edit in the file it counted in all methods of the `impl`, and completion offered what they cannot call.
+- Type parameters keep their names in unsaved text. Hover showed `T0` and `T1` for some after an item was typed, and the name of the trait in place of `Self`.
 
 The index writes names differently than before, so the first run after the update builds it anew.
 

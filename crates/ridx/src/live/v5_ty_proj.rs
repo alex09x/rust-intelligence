@@ -260,7 +260,7 @@ impl<'w> RidxV5ItemDb<'w> {
 
         let cur_arity = self.callable_input_arity(self_ty, arena);
         for imp in concrete.iter().chain(blanket.iter()) {
-            if imp.fn_bound_arity != u8::MAX && cur_arity.is_some_and(|a| a != imp.fn_bound_arity) {
+            if (imp.fn_bound_arity != u8::MAX && cur_arity.is_some_and(|a| a != imp.fn_bound_arity)) || self.is_impl_stale(imp) {
                 continue;
             }
             let r_idx = imp.r_idx as usize;
@@ -332,6 +332,7 @@ impl<'w> RidxV5ItemDb<'w> {
         let step_ty = vars.shallow_resolve(arena, raw_step_ty);
         if matches!(arena.kind(step_ty), InferTyKind::Unknown | InferTyKind::Infer(_))
             || (imp.fn_bound_arity != u8::MAX && self.callable_input_arity(step_ty, arena).is_some_and(|a| a != imp.fn_bound_arity))
+            || self.is_impl_stale(imp)
         {
             return None;
         }

@@ -12,8 +12,12 @@
 //! consumed by [`super::mbe_expand`].
 
 use crate::lexer::lex;
+use crate::parser::fragment::Fragment;
 use crate::sema_fn::norm_ident;
 use crate::token::{Token, TokenKind as T};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 /// Parsed declarative `macro_rules!` definition (`(pattern) => { template }; ...`).
 #[derive(Clone, Debug)]
@@ -25,22 +29,12 @@ pub struct MacroRulesDef {
 pub(super) enum PatElem {
     Lit(String, T),
     Group { open: T, inner: Vec<PatElem> },
-    Var { name: String, frag: FragKind },
-    Rep { inner: Vec<PatElem>, sep: Option<(String, T, Option<T>)>, op: RepOp },
+    Var { name: String, frag: Fragment },
+    Rep { inner: Vec<PatElem>, sep: Option<Separator>, op: RepOp },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum FragKind {
-    Tt,
-    Ident,
-    Meta,
-    Vis,
-    Item,
-    Block,
-    Literal,
-    Path,
-    Other,
-}
+/// What stands between the repetitions: its text and kind, and the kind of its second half (`=>`).
+pub(super) type Separator = (String, T, Option<T>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RepOp {
@@ -58,7 +52,34 @@ pub(super) enum TplElem {
     Rep { inner: Vec<TplElem>, sep: Option<String>, op: RepOp },
 }
 
+thread_local! {
+    /// The macros parsed last, by their bodies.
+    static PARSED: RefCell<Parsed> = RefCell::default();
+}
+#[derive(Default)]
+struct Parsed {
+    known: HashMap<Box<str>, Option<Rc<MacroRulesDef>>>,
+    bytes: usize,
+}
+const MAX_PARSED_BYTES: usize = 262_144;
+
 impl MacroRulesDef {
+    /// [`Self::parse_body`] of a macro of another crate, whose calls lead to dozens of calls of itself.
+    pub fn of_body(raw_body: &str) -> Option<Rc<Self>> {
+        PARSED.with_borrow_mut(|parsed| {
+            if let Some(known) = parsed.known.get(raw_body) {
+                return known.clone();
+            }
+            if parsed.bytes > MAX_PARSED_BYTES {
+                *parsed = Parsed::default();
+            }
+            parsed.bytes += raw_body.len();
+            let def = Self::parse_body(raw_body).map(Rc::new);
+            parsed.known.insert(raw_body.into(), def.clone());
+            def
+        })
+    }
+
     /// Parses a `macro_rules!` body (`{ (pat) => { body }; ... }` or bare `(pat) => { body }; ...`).
     pub fn parse_body(raw_body: &str) -> Option<Self> {
         let toks = lex(raw_body);
@@ -154,24 +175,17 @@ fn parse_pat(src: &str, sig: &[Token]) -> Option<Vec<PatElem>> {
                     T::Question => RepOp::ZeroOrOne,
                     _ => return None,
                 };
-                out.push(PatElem::Rep { inner: parse_pat(src, rep_inner)?, sep, op });
+                let mut inner = parse_pat(src, rep_inner)?;
+                if let (Some((_, T::Pipe, None)), Some(PatElem::Var { frag: frag @ Fragment::Pat, .. })) = (&sep, inner.last_mut()) {
+                    *frag = Fragment::PatParam;
+                }
+                out.push(PatElem::Rep { inner, sep, op });
                 i = after + 1;
                 continue;
             }
             if (matches!(next.kind, T::Ident | T::RawIdent) || next.kind.is_keyword()) && sig.get(i + 2).map(|t| t.kind) == Some(T::Colon) {
                 let vname = norm_ident(next.text(src)).to_string();
-                let frag = match sig.get(i + 3)?.text(src) {
-                    "tt" => FragKind::Tt,
-                    "ident" => FragKind::Ident,
-                    "meta" => FragKind::Meta,
-                    "vis" => FragKind::Vis,
-                    "item" => FragKind::Item,
-                    "block" => FragKind::Block,
-                    "literal" => FragKind::Literal,
-                    "path" => FragKind::Path,
-                    _ => FragKind::Other,
-                };
-                out.push(PatElem::Var { name: vname, frag });
+                out.push(PatElem::Var { name: vname, frag: Fragment::named(sig.get(i + 3)?.text(src))? });
                 i += 4;
                 continue;
             }
@@ -182,6 +196,10 @@ fn parse_pat(src: &str, sig: &[Token]) -> Option<Vec<PatElem>> {
             out.push(PatElem::Group { open, inner: parse_pat(src, inner)? });
             i = after;
         } else {
+            // In a macro of an edition before 2021, whose `pat` takes no alternatives.
+            if let (T::Pipe, Some(PatElem::Var { frag: frag @ Fragment::Pat, .. })) = (sig[i].kind, out.last_mut()) {
+                *frag = Fragment::PatParam;
+            }
             out.push(PatElem::Lit(sig[i].text(src).to_string(), sig[i].kind));
             i += 1;
         }
@@ -252,68 +270,6 @@ fn parse_tpl(src: &str, sig: &[Token]) -> Option<Vec<TplElem>> {
         }
     }
     Some(out)
-}
-
-pub(super) fn pat_head_lit(p: &PatElem) -> Option<(&str, T, Option<T>)> {
-    match p {
-        PatElem::Lit(t, k) => Some((t.as_str(), *k, None)),
-        PatElem::Rep { inner, .. } => inner.first().and_then(pat_head_lit),
-        // A block (`-> $ret:ty $body:block`) or a `{ … }` group opens with the first top-level `{`.
-        PatElem::Var { frag: FragKind::Block, .. } | PatElem::Group { open: T::LBrace, .. } => Some(("{", T::LBrace, None)),
-        _ => None,
-    }
-}
-
-pub(super) fn matches_stop(src: &str, sig: &[Token], i: usize, (st, sk, sk2): (&str, T, Option<T>)) -> bool {
-    if sig[i].kind != sk || sig[i].text(src) != st {
-        return false;
-    }
-    if let Some(k2) = sk2 {
-        return sig.get(i + 1).map(|t| t.kind) == Some(k2);
-    }
-    if sk == T::Colon && ((sig[i].is_joint() && sig.get(i + 1).map(|t| t.kind) == Some(T::Colon)) || (i > 0 && sig[i - 1].kind == T::Colon && sig[i - 1].is_joint())) {
-        return false;
-    }
-    if sk == T::Eq
-        && ((sig[i].is_joint() && sig.get(i + 1).map(|t| t.kind) == Some(T::Eq)) || (i > 0 && matches!(sig[i - 1].kind, T::Eq | T::Bang | T::Lt | T::Gt) && sig[i - 1].is_joint()))
-    {
-        return false;
-    }
-    true
-}
-
-pub(super) fn scan_until_next(
-    src: &str,
-    sig: &[Token],
-    pos: usize,
-    next_pat: Option<&PatElem>,
-    rep_sep: Option<(&str, T, Option<T>)>,
-    after_rep: Option<&PatElem>,
-) -> Option<usize> {
-    let (stop1, stop2) = (next_pat.and_then(pat_head_lit), after_rep.and_then(pat_head_lit));
-    let mut i = pos;
-    let mut turbo_angles = 0i32;
-    while i < sig.len() {
-        let tk = sig[i].kind;
-        if i > pos
-            && turbo_angles == 0
-            && (stop1.is_some_and(|s| matches_stop(src, sig, i, s)) || rep_sep.is_some_and(|s| matches_stop(src, sig, i, s)) || stop2.is_some_and(|s| matches_stop(src, sig, i, s)))
-        {
-            return Some(i);
-        }
-        if tk == T::Lt && (turbo_angles > 0 || (i >= 2 && sig[i - 1].kind == T::Colon && sig[i - 2].kind == T::Colon)) {
-            turbo_angles += 1;
-            i += 1;
-        } else if tk == T::Gt && turbo_angles > 0 && !(i > 0 && matches!(sig[i - 1].kind, T::Minus | T::Eq) && sig[i - 1].is_joint()) {
-            turbo_angles -= 1;
-            i += 1;
-        } else if matching_close(tk).is_some() {
-            i = take_delimited(sig, i)?.1;
-        } else {
-            i += 1;
-        }
-    }
-    (i > pos).then_some(i)
 }
 
 #[cfg(test)]

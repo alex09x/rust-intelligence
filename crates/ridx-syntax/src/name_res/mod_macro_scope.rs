@@ -98,7 +98,7 @@ impl<'a, 't> Builder<'a, 't> {
                     }
                 }
                 let (b, dc) = db.macro_rules_with_crate(krate, &mod_path, mpath)?;
-                MacroRulesDef::parse_body(b)?.expand(margs, dc)
+                MacroRulesDef::of_body(b)?.expand(margs, dc)
             });
             let Some(inc_file) = inc_opt else {
                 self.mod_has_unexpanded_macro[mod_id.0 as usize] = true;
@@ -166,9 +166,15 @@ impl<'a, 't> Builder<'a, 't> {
         }
 
         let mod_path = self.tree.crate_path(mod_id);
-        let Some((ext_body, dollar_crate)) = self.db.macro_rules_with_crate(self.krate, mod_path, raw_call) else {
+        let Some((ext_body, dollar_crate)) = super::cfg_select::macro_of(self.db, self.krate, mod_path, raw_call) else {
             if eval_outer_attrs(st, call_node, self.db, self.krate).enabled {
-                self.mod_has_unexpanded_macro[mod_id.0 as usize] = true;
+                match super::cfg_select::chosen_arm(raw_call, inner_call, self.db, self.krate) {
+                    Some(arm) => {
+                        let tree = parse(arm);
+                        self.scan_container(mod_id, file, &tree, tree.root(), macro_env, mbe_depth + 1);
+                    }
+                    None => self.mod_has_unexpanded_macro[mod_id.0 as usize] = true,
+                }
             }
             return;
         };
@@ -179,7 +185,7 @@ impl<'a, 't> Builder<'a, 't> {
         if !attrs.enabled {
             return;
         }
-        let Some(parsed) = MacroRulesDef::parse_body(ext_body) else {
+        let Some(parsed) = MacroRulesDef::of_body(ext_body) else {
             return;
         };
         let Some(expanded) = parsed.expand(inner_call, dollar_crate) else {

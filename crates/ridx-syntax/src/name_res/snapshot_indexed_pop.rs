@@ -130,7 +130,7 @@ pub(super) fn expand_indexed_globs(
                 continue;
             }
         }
-        let ext_s = ext_cache.module_scope(db, gdef);
+        let ext_s = ext_cache.glob_scope(db, gdef);
         scopes[midx].entries.reserve(ext_s.entries.len());
         for (k, &v) in &ext_s.entries {
             let reb = v.rebind(gvis, gvmod, BindingOrigin::Glob);

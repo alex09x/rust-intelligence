@@ -186,7 +186,7 @@ pub struct FileNameRes {
     pub mod_trait_scopes: Vec<(NodeId, NodeId, Arc<[GlobalDefId]>, bool)>,
     pub block_trait_imports: Vec<(NodeId, NodeId, GlobalDefId)>,
     pub self_trait_scopes: Vec<(NodeId, NodeId, GlobalDefId)>,
-    pub param_trait_bounds: Vec<(GenericBindId, GlobalDefId)>,
+    pub param_trait_bounds: Vec<super::body_walk_generics::ParamBound>,
     pub(super) ribs: RibStack,
 }
 

@@ -154,6 +154,8 @@ impl UseArena {
                 T::LBrace => {
                     let close = matching_delim(toks, i, T::LBrace, T::RBrace).unwrap_or(toks.len().saturating_sub(1));
                     let inner = if close > i { &toks[i + 1..close] } else { &toks[i + 1..] };
+                    // Nothing is in front of the braces of `use {crate::a, b};`: each path in them starts anew.
+                    let anchor = (i > 0 || inherited_anchor.is_some()).then_some(anchor);
                     let mut depth = 0u32;
                     let mut start = 0usize;
                     for (bi, bt) in inner.iter().enumerate() {
@@ -162,7 +164,7 @@ impl UseArena {
                             T::RBrace | T::RParen | T::RBracket => depth = depth.saturating_sub(1),
                             T::Comma if depth == 0 => {
                                 if start < bi {
-                                    self.parse_subtree(ctx, &inner[start..bi], Some(anchor), prefix);
+                                    self.parse_subtree(ctx, &inner[start..bi], anchor, prefix);
                                 }
                                 start = bi + 1;
                             }
@@ -170,7 +172,7 @@ impl UseArena {
                         }
                     }
                     if start < inner.len() {
-                        self.parse_subtree(ctx, &inner[start..], Some(anchor), prefix);
+                        self.parse_subtree(ctx, &inner[start..], anchor, prefix);
                     }
                     break;
                 }

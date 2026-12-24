@@ -18,7 +18,8 @@ use super::autoderef::{build_autoderef_steps_with_owner, MAX_AUTODEREF_STEPS};
 use super::body_ctx::{BodyInferCtx, FnInferResult, Runner};
 use super::db::TyDefDb;
 use super::infer_expr::is_expr_node;
-use super::local_defs::{def_sort_key, LocalCstDefs};
+use super::local_defs::LocalCstDefs;
+use super::local_defs_scan::Known;
 use super::ty::{InferTyId, InferTyKind, TySliceRange};
 use crate::name_res::{CrateDefMap, CrateId, FileId, FileNameRes, GlobalDefId, ItemDb, ItemKind, LocalBindId};
 use crate::sema_fn::norm_ident;
@@ -268,28 +269,17 @@ impl LocalCstDefs {
     /// Indexes only the top-level ancestor item containing `target_fn` when `file` has a clean `item_db`
     /// (`O(fn_size)` instead of `O(file_size)`), falling back to full-file scan for unindexed/dirty files.
     pub fn index_target_fn_with_item_db(&mut self, st: &SyntaxTree<'_>, def_map: Option<&CrateDefMap>, item_db: Option<&dyn ItemDb>, file: FileId, target_fn: NodeId) {
-        let clean_db = match (item_db, def_map) {
-            (Some(idb), Some(dm)) => idb.crate_root_def(dm.krate).is_some() && !dm.is_dirty_file(file),
-            _ => false,
-        };
-        if !clean_db {
+        let known = Known::of_file(def_map, item_db, file);
+        if known == Known::None {
             self.index_file_with_item_db(st, def_map, item_db, file);
             return;
         }
         self.clear();
         self.file_krate = def_map.map_or(CrateId::NONE, |dm| dm.krate);
-        self.clean_indexed = true;
-        let ts = target_fn.0;
-        let te = st.node(target_fn).subtree_end;
-        self.scan_container(st, st.root(), None, def_map, item_db, file, true, Some((ts, te)));
-        for (idx, it) in self.items.iter().enumerate() {
-            let i32_idx = idx as u32;
-            self.by_def.push((def_sort_key(it.def), i32_idx));
-            self.by_node.push((it.node.0, i32_idx));
-        }
-        self.by_def.sort_unstable_by_key(|&(k, _)| k);
-        self.by_node.sort_unstable_by_key(|&(n, _)| n);
-        self.finalize_macro_tables();
+        self.clean_indexed = known == Known::All;
+        let target = (target_fn.0, st.node(target_fn).subtree_end);
+        self.scan_container(st, st.root(), None, def_map, item_db, file, known, Some(target));
+        self.finish_scan();
     }
 
     /// Appends the normalized names of all CST `AssocFn` items recorded in `self`.

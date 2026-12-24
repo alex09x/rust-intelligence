@@ -1,0 +1,291 @@
+/*
+ * rust-intelligence — Ultra-fast, zero-memory code intelligence for Rust
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/rust-intelligence
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
+//! The items that a text of a file has in common with the one that was indexed. The index answers for these, with all that the compiler
+//! knew: what a macro made of a call, the bounds of an `impl`. The others are read from the text.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
+
+use ridx_format::DefKind;
+use ridx_syntax::name_res::{CrateId, FileId, GlobalDefId, ItemDb};
+use ridx_syntax::sema_fn::norm_ident;
+use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree};
+
+use super::places::{Places, Tokens};
+use super::v5_db::RidxV5ItemDb;
+use super::v5_ty_tables::TraitImplInfo;
+
+/// What a text with other items than the indexed one has kept of that.
+#[derive(Debug, Default)]
+pub(crate) struct Kept {
+    places: Places,
+    /// The bytes that those places have in the indexed text, in order.
+    there: Vec<(u32, u32)>,
+    edited: Vec<Edited>,
+}
+
+/// An item that was edited since.
+#[derive(Debug)]
+struct Edited {
+    /// The bytes that it had in the indexed text.
+    bytes: Range<u32>,
+    /// The names that are in it no more.
+    lost: HashSet<String>,
+    is_call: bool,
+}
+
+impl Edited {
+    fn names(&self, at: u32, name: &str) -> bool {
+        self.bytes.contains(&at) && !self.lost.contains(name)
+    }
+}
+
+impl Kept {
+    pub fn between(text: &SyntaxTree<'_>, indexed: &SyntaxTree<'_>) -> Self {
+        let (mut here, mut there) = (Vec::new(), Vec::new());
+        Item::collect(text, text.root(), 0, &mut here);
+        Item::collect(indexed, indexed.root(), 0, &mut there);
+        let mut by_key: HashMap<(u64, u64), VecDeque<usize>> = HashMap::new();
+        for (at, item) in there.iter().enumerate() {
+            by_key.entry((item.module, item.key)).or_default().push_back(at);
+        }
+        let same: Vec<Option<usize>> = here.iter().map(|item| by_key.get_mut(&(item.module, item.key))?.pop_front()).collect();
+        let is_found: HashSet<usize> = same.iter().flatten().copied().collect();
+        let new: Vec<&Item<'_, '_>> = here.iter().zip(&same).filter(|(_, same)| same.is_none()).map(|(item, _)| item).collect();
+        let gone: Vec<&Item<'_, '_>> = there.iter().enumerate().filter(|(at, _)| !is_found.contains(at)).map(|(_, item)| item).collect();
+        let mut kept = Self::default();
+        if let Some(names) = names_that_changed((&here, &new), (&there, &gone)) {
+            for (item, same) in here.iter().zip(same) {
+                let known = same.map(|at| &there[at]).filter(|_| names.is_empty() || !item.tokens.names().any(|name| names.contains(name)));
+                kept.places.extend(known.and_then(|known| Places::between_tokens(&item.tokens, &known.tokens)));
+            }
+            for item in new {
+                let is_it = |was: &&&Item<'_, '_>| was.module == item.module && was.tree.kind(was.node) == item.tree.kind(item.node) && was.is_called_as(item);
+                let Some(was) = gone.iter().find(is_it) else { continue };
+                kept.add_edited(item, was);
+                if was.part(K::GenericParamList) == item.part(K::GenericParamList) {
+                    kept.add_attributes(item, was);
+                }
+            }
+        }
+        kept.places.sort();
+        kept.there = kept.places.others();
+        kept.add_calls(&here, &there);
+        kept
+    }
+
+    /// What a derive made of a type is still there while the type is edited.
+    fn add_attributes(&mut self, item: &Item<'_, '_>, was: &Item<'_, '_>) {
+        let attributes = |item: &Item<'_, '_>| item.tree.children(item.node).filter(|&n| item.tree.kind(n) == K::Attr).collect::<Vec<_>>();
+        let known: Vec<_> = attributes(was).into_iter().map(|node| Tokens::of_node(was.tree, node)).collect();
+        for node in attributes(item) {
+            let tokens = Tokens::of_node(item.tree, node);
+            self.places.extend(known.iter().find(|known| known.key() == tokens.key()).and_then(|known| Places::between_tokens(&tokens, known)));
+        }
+    }
+
+    /// Pairs the calls that were edited, or name what was: those of one macro, in their order.
+    fn add_calls(&mut self, here: &[Item<'_, '_>], there: &[Item<'_, '_>]) {
+        let is_call = |item: &&Item<'_, '_>| item.tree.kind(item.node) == K::MacroCall;
+        let mut edited: Vec<&Item<'_, '_>> = here.iter().filter(is_call).filter(|item| self.places.of(item.start(), item.start() + 1).is_none()).collect();
+        let gone: Vec<&Item<'_, '_>> = there.iter().filter(is_call).filter(|was| !self.has(was.start(), "")).collect();
+        for was in gone {
+            if let Some(at) = edited.iter().position(|item| item.module == was.module && item.part(K::Path) == was.part(K::Path)) {
+                self.add_edited(edited.remove(at), was);
+            }
+        }
+    }
+
+    fn add_edited(&mut self, item: &Item<'_, '_>, was: &Item<'_, '_>) {
+        let (range, named) = (was.tree.range(was.node), item.tokens.names().collect::<HashSet<_>>());
+        let lost = was.tokens.names().filter(|name| !named.contains(name)).map(str::to_string).collect();
+        self.edited.push(Edited { bytes: range.start as u32..range.end as u32, lost, is_call: was.tree.kind(was.node) == K::MacroCall });
+    }
+
+    /// Where the bytes `start..end`, a token or a part of one, are in the indexed text. `None` in an item that is new.
+    pub fn of(&self, start: u32, end: u32) -> Option<(u32, u32)> {
+        self.places.of(start, end)
+    }
+
+    /// Whether the item `name` at the byte `at` of the indexed text is still there. What the call of a macro made that was edited is,
+    /// unless the call has lost its name.
+    pub fn has(&self, at: u32, name: &str) -> bool {
+        let run = self.there.get(self.there.partition_point(|&(_, end)| end <= at));
+        run.is_some_and(|&(start, _)| start <= at) || self.edited.iter().any(|item| item.is_call && item.names(at, name))
+    }
+
+    /// Whether nothing is left of it: also no edited item with that name in it.
+    fn is_gone(&self, at: u32, name: &str) -> bool {
+        !self.has(at, name) && !self.edited.iter().any(|item| item.names(at, name))
+    }
+}
+
+impl RidxV5ItemDb<'_> {
+    /// What the text that `file` has now has kept of the indexed one, when it has other items.
+    pub(super) fn kept_of(&self, krate: CrateId, file: FileId) -> Option<&Kept> {
+        let read = self.reading.filter(|text| text.file == file);
+        read.or_else(|| self.changed_texts.get(&(krate, file)).map(|text| &**text))?.kept.as_ref()
+    }
+
+    /// Whether the index is not to be asked about `def`: it is gone from the text that its file has now, or it was edited in the text
+    /// that is being read, which tells what it is.
+    pub(super) fn is_stale(&self, def: GlobalDefId) -> bool {
+        !self.changed_texts.is_empty() && {
+            let file = self.def_file(def);
+            let is_read = self.reading.is_some_and(|text| text.file == file);
+            let is_stale = |kept: &Kept| self.place_and_name(def, file).is_none_or(|(at, name)| if is_read { !kept.has(at, name) } else { kept.is_gone(at, name) });
+            file.is_some() && self.kept_of(def.krate, file).is_some_and(is_stale)
+        }
+    }
+
+    pub(super) fn is_impl_stale(&self, imp: &TraitImplInfo) -> bool {
+        let def = || self.ws.readers()[imp.r_idx as usize].impl_view(imp.impl_idx)?.def_index();
+        !self.changed_texts.is_empty() && def().is_some_and(|def| self.is_stale(GlobalDefId::new(CrateId(imp.r_idx), def)))
+    }
+
+    pub(super) fn has_kept(&self, def: GlobalDefId, file: FileId) -> bool {
+        self.kept_of(def.krate, file).zip(self.place_and_name(def, file)).is_some_and(|(kept, (at, name))| kept.has(at, name))
+    }
+
+    /// The byte of the indexed text of `file` at which `def` is declared, and its name. An `impl` has none.
+    fn place_and_name(&self, def: GlobalDefId, file: FileId) -> Option<(u32, &str)> {
+        let reader = self.ws.readers().get(def.krate.0 as usize)?;
+        let entry = reader.definitions().get(def.index as usize)?;
+        let name = if DefKind::from(entry.kind) == DefKind::Impl { "" } else { norm_ident(reader.get_str(entry.name_offset())) };
+        let (text, span) = (self.src.files.get(file.0 as usize)?, entry.span());
+        Some((text.lines.to_byte(&text.text, span.start_line(), span.start_col())?, name))
+    }
+}
+
+/// An item of a module.
+struct Item<'t, 's> {
+    tree: &'t SyntaxTree<'s>,
+    node: NodeId,
+    /// The path of the module, hashed.
+    module: u64,
+    tokens: Tokens<'t, 's>,
+    key: u64,
+}
+
+impl<'t, 's> Item<'t, 's> {
+    fn collect(tree: &'t SyntaxTree<'s>, container: NodeId, module: u64, all: &mut Vec<Self>) {
+        for node in tree.children(container).filter(|&node| tree.kind(node).is_item() || tree.kind(node) == K::MacroCall) {
+            let tokens = Tokens::of_node(tree, node);
+            match tree.child(node, K::ItemList).filter(|_| tree.kind(node) == K::Module) {
+                Some(list) => {
+                    let name = tree.child(node, K::Name).map_or("", |name| tree.text(name));
+                    Self::collect(tree, list, super::v5_ty_tables::fnv1a_str(name).rotate_left(7) ^ module.wrapping_mul(31), all);
+                }
+                None => all.push(Self { tree, node, module, key: tokens.key(), tokens }),
+            }
+        }
+    }
+
+    fn start(&self) -> u32 {
+        self.tree.range(self.node).start as u32
+    }
+
+    fn part(&self, kind: K) -> Option<&'s str> {
+        self.tree.child(self.node, kind).map(|part| &self.tree.src[self.tree.range(part)])
+    }
+
+    fn name(&self) -> Option<&'s str> {
+        self.part(K::Name)
+    }
+
+    /// Whether `other` has the same name, or the same header when it is an `impl`.
+    fn is_called_as(&self, other: &Item<'_, '_>) -> bool {
+        self.name().or_else(|| self.header()).is_some_and(|name| other.name().or_else(|| other.header()) == Some(name))
+    }
+
+    fn header(&self) -> Option<&'s str> {
+        let tree = self.tree;
+        let list = tree.child(self.node, K::ItemList).filter(|_| tree.kind(self.node) == K::Impl)?;
+        let first = tree.children(self.node).find(|&part| tree.kind(part) != K::Attr)?;
+        tree.src.get(tree.range(first).start..tree.range(list).start).map(str::trim)
+    }
+}
+
+/// The names that may stand for something else than they did: those that one of the texts declares and the other does not, and what an
+/// import that was edited brings in. `None` when an import of all names was edited.
+fn names_that_changed<'s>((here, new): (&[Item<'_, 's>], &[&Item<'_, 's>]), (there, gone): (&[Item<'_, 's>], &[&Item<'_, 's>])) -> Option<HashSet<&'s str>> {
+    let mut names: HashSet<&str> = HashSet::new();
+    let declared = |items: &[Item<'_, 's>]| items.iter().filter_map(Item::name).collect::<HashSet<&'s str>>();
+    names.extend(declared(here).symmetric_difference(&declared(there)));
+    let in_calls =
+        |items: &[&Item<'_, 's>]| items.iter().filter(|item| item.tree.kind(item.node) == K::MacroCall).flat_map(|item| item.tokens.names()).collect::<HashSet<&'s str>>();
+    names.extend(in_calls(new).symmetric_difference(&in_calls(gone)));
+    for item in new.iter().chain(gone) {
+        match item.tree.kind(item.node) {
+            K::Use | K::ExternCrate if item.tree.text(item.node).contains('*') => return None,
+            K::Use | K::ExternCrate => names.extend(item.tokens.names()),
+            K::MacroRules => names.extend(item.name()),
+            _ => {}
+        }
+    }
+    Some(names)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ridx_syntax::parse;
+
+    const INDEXED: &str = "use a::First;\n#[derive(Clone)]\npub struct One {\n    a: u8,\n}\nimpl One {\n    fn get(&self) -> u8 {\n        self.a\n    }\n}\nmod inner {\n    pub fn deep() {}\n}\nmade! {\n    struct Two { b: First }\n    struct Three;\n}\nfn last(first: First) {}\n";
+
+    /// Which of `needles`, each once in the indexed text, are in what `text` has kept.
+    fn kept(text: &str, needles: &[&'static str]) -> Vec<&'static str> {
+        let found = Kept::between(&parse(text), &parse(INDEXED));
+        needles.iter().copied().filter(|needle| found.has(INDEXED.find(needle).unwrap() as u32, needle)).collect()
+    }
+
+    #[test]
+    fn what_was_not_edited_is_kept() {
+        let all = ["One", "get", "deep", "Two", "Three", "last"];
+        let added = format!("pub fn added() -> u8 {{ 1 }}\n{INDEXED}");
+        assert_eq!(kept(&added, &all), all);
+        // Also with a body that was edited, and in another order.
+        assert_eq!(kept(&added.replace("self.a\n", "self.a + 1\n"), &all), all);
+        let last = "fn last(first: First) {}\n";
+        assert_eq!(kept(&format!("{last}{}", INDEXED.replace(last, "")), &all), all);
+        let found = Kept::between(&parse(&added), &parse(INDEXED));
+        let (here, there) = (added.find("deep").unwrap() as u32, INDEXED.find("deep").unwrap() as u32);
+        assert_eq!((found.of(here, here + 4), found.of(8, 13)), (Some((there, there + 4)), None));
+    }
+
+    #[test]
+    fn an_edited_item_is_read_from_the_text() {
+        let field = INDEXED.replace("a: u8,", "a: u8,\n    c: u8,");
+        // The derive is still what it was, and the impl.
+        assert_eq!(kept(&field, &["Clone", "pub struct One", "get", "last"]), ["Clone", "get", "last"]);
+        // Of an edited call what it still names.
+        assert_eq!(kept(&INDEXED.replace("struct Three;", "struct Four;"), &["Two", "Three", "last"]), ["Two", "last"]);
+        // The name of an import that was edited is another item, wherever it is used.
+        assert_eq!(kept(&INDEXED.replace("a::First", "b::First"), &["get", "Two", "last"]), ["get", "Two"]);
+        assert_eq!(kept(&INDEXED.replace("a::First", "b::*"), &["get", "Two", "last"]), ["Two"]);
+        // So is one that is declared now.
+        assert_eq!(kept(&format!("struct First;\n{INDEXED}"), &["get", "Two", "last"]), ["get", "Two"]);
+    }
+
+    #[test]
+    fn an_edited_item_of_another_file_has_what_it_still_names() {
+        let is_gone = |text: &str, needle: &str| {
+            let name = needle.split(|c: char| !c.is_alphanumeric()).next().unwrap();
+            Kept::between(&parse(text), &parse(INDEXED)).is_gone(INDEXED.find(needle).unwrap() as u32, name)
+        };
+        assert!(!is_gone(INDEXED, "a: u8"));
+        assert!(!is_gone(&INDEXED.replace("a: u8,", "a: u8,\n    c: u8,"), "a: u8"));
+        assert!(is_gone(&INDEXED.replace("a: u8,", "c: u8,"), "a: u8"));
+        assert!(!is_gone(&INDEXED.replace("fn get(&self) -> u8", "fn get(&self, by: u8) -> u8"), "get"));
+        assert!(is_gone(&INDEXED.replace("fn get(&self)", "fn got(&self)"), "get"));
+        assert!(is_gone(&INDEXED.replace("fn last(first: First) {}\n", ""), "last"));
+    }
+}

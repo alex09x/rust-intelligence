@@ -13,11 +13,11 @@
 
 use super::db::{CtorShapeKind, TyDefDb, TyLangItem};
 pub(super) use super::local_defs_macros::{count_cst_generics, PreExpandedMacro};
+use super::local_defs_scan::Known;
 use super::lower_ty::LowerTyEnv;
 use super::ty::InferTyId;
 use super::InferenceTable;
 use crate::name_res::{CrateDefMap, CrateId, FileId, FileNameRes, GlobalDefId, ItemDb, ItemKind, LocalItemId};
-use crate::sema_fn::norm_ident;
 use crate::syntax_kind::SyntaxKind as K;
 use crate::token::TokenKind as T;
 use crate::tree::{NodeId, SyntaxTree};
@@ -42,6 +42,8 @@ pub(super) struct LocalItemNode {
     pub kind: ItemKind,
     pub generic_count: u16,
     pub shape: CtorShapeKind,
+    /// The index knows it as it is in the text.
+    pub is_indexed: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -85,6 +87,8 @@ pub struct LocalCstDefs {
     pub(super) macro_cache: Vec<PreExpandedMacro>,
     pub(super) failed_macro_keys: Vec<u64>,
     pub(super) include_bytes_lens: Vec<(u32, u64)>,
+    /// Where the fields and variants start that the configuration of the crate leaves out.
+    pub(super) left_out: Vec<u32>,
     pub(super) file_krate: CrateId,
     pub(super) clean_indexed: bool,
 }
@@ -122,13 +126,19 @@ impl LocalCstDefs {
         }
         self.macro_cache.append(&mut self.body_macros);
         self.include_bytes_lens.clear();
+        self.left_out.clear();
         self.file_krate = CrateId::NONE;
         self.clean_indexed = false;
     }
 
-    #[inline]
-    pub fn is_clean_indexed(&self) -> bool {
-        self.clean_indexed
+    /// Whether the text has an `impl` that the index does not know as it is.
+    pub fn has_own_impls(&self) -> bool {
+        self.impls.iter().any(|imp| !imp.indexed_in_clean_db)
+    }
+
+    /// Whether the index knows `def` as it is now: it is not in the text, or was there when that was indexed.
+    pub fn is_indexed(&self, def: GlobalDefId) -> bool {
+        def.is_some() && !def.is_overlay() && (self.clean_indexed || self.find_item_by_def(def).is_none_or(|item| item.is_indexed))
     }
 
     #[inline]
@@ -148,135 +158,11 @@ impl LocalCstDefs {
     /// Indexes all items in `st`, resolving clean `.ridx` definitions through `item_db` when provided.
     pub fn index_file_with_item_db(&mut self, st: &SyntaxTree<'_>, def_map: Option<&CrateDefMap>, item_db: Option<&dyn ItemDb>, file: FileId) {
         self.clear();
-        let clean_db = match (item_db, def_map) {
-            (Some(idb), Some(dm)) => idb.crate_root_def(dm.krate).is_some() && !dm.is_dirty_file(file),
-            _ => false,
-        };
+        let known = Known::of_file(def_map, item_db, file);
         self.file_krate = def_map.map_or(CrateId::NONE, |dm| dm.krate);
-        self.clean_indexed = clean_db;
-        self.scan_container(st, st.root(), None, def_map, item_db, file, clean_db, None);
-        for (idx, it) in self.items.iter().enumerate() {
-            let i32_idx = idx as u32;
-            self.by_def.push((def_sort_key(it.def), i32_idx));
-            self.by_node.push((it.node.0, i32_idx));
-        }
-        self.by_def.sort_unstable_by_key(|&(k, _)| k);
-        self.by_node.sort_unstable_by_key(|&(n, _)| n);
-        self.finalize_macro_tables();
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn scan_container(
-        &mut self,
-        st: &SyntaxTree<'_>,
-        container: NodeId,
-        impl_node: Option<NodeId>,
-        def_map: Option<&CrateDefMap>,
-        item_db: Option<&dyn ItemDb>,
-        file: FileId,
-        clean_mod_scope: bool,
-        target: Option<(u32, u32)>,
-    ) {
-        let skip_type_items = clean_mod_scope && def_map.is_some_and(|dm| dm.indexed_clean);
-        for ch in st.children(container) {
-            let overlaps = target.is_none_or(|(ts, te)| ch.0 < te && ts < st.node(ch).subtree_end);
-            if clean_mod_scope
-                && !overlaps
-                && (matches!(st.kind(ch), K::Fn | K::Const | K::Static | K::Impl | K::Module | K::ExternBlock)
-                    || (skip_type_items && matches!(st.kind(ch), K::Struct | K::Union | K::Enum | K::Trait | K::TypeAlias)))
-            {
-                continue;
-            }
-            match st.kind(ch) {
-                K::Module | K::ExternBlock => {
-                    if let Some(il) = st.child(ch, K::ItemList) {
-                        self.scan_container(st, il, None, def_map, item_db, file, clean_mod_scope, target);
-                    }
-                }
-                K::Impl => {
-                    let has_for = st.own_tokens(ch).any(|(_, t)| t.kind == T::For);
-                    let is_negative = has_for && st.own_tokens(ch).any(|(_, t)| t.kind == T::Bang);
-                    let trait_path = if has_for { st.children(ch).find(|&c| st.kind(c).is_type()).and_then(|tn| st.child(tn, K::Path)) } else { None };
-                    self.impls.push(LocalImplNode { node: ch, impl_generics: count_cst_generics(st, ch), has_for, is_negative, trait_path, indexed_in_clean_db: clean_mod_scope });
-                    if let Some(il) = st.child(ch, K::ItemList) {
-                        self.scan_container(st, il, Some(ch), def_map, item_db, file, clean_mod_scope, target);
-                    }
-                }
-                K::Trait => {
-                    let def = resolve_item_node_def(st, ch, false, def_map, item_db, file);
-                    if def.is_some() {
-                        self.traits.push(LocalTraitNode { def, node: ch, trait_generics: count_cst_generics(st, ch) });
-                    }
-                    if overlaps {
-                        if let Some(il) = st.child(ch, K::ItemList) {
-                            self.scan_container(st, il, Some(ch), def_map, item_db, file, clean_mod_scope, target);
-                        }
-                    }
-                }
-                K::Fn => {
-                    let def = resolve_item_node_def(st, ch, impl_node.is_some(), def_map, item_db, file);
-                    if def.is_some() {
-                        let parent_gc = impl_node.map_or(0, |im| if st.kind(im) == K::Trait { 1 + count_cst_generics(st, im) } else { count_cst_generics(st, im) });
-                        let gc = parent_gc + count_cst_generics(st, ch);
-                        let kind = if impl_node.is_some() { ItemKind::AssocFn } else { ItemKind::Fn };
-                        self.items.push(LocalItemNode { def, node: ch, impl_node, kind, generic_count: gc, shape: CtorShapeKind::None });
-                    }
-                    if overlaps {
-                        if let Some(body) = st.child(ch, K::BlockExpr).filter(|&b| target.is_none_or(|(ts, te)| b.0 < te && ts < st.node(b).subtree_end)) {
-                            self.scan_block_items(st, body, def_map, item_db, file, 0);
-                            self.scan_body_macros(st, body, def_map, item_db, file);
-                        }
-                    }
-                }
-                K::Struct | K::Union => {
-                    let def = resolve_item_node_def(st, ch, false, def_map, item_db, file);
-                    if def.is_some() {
-                        let gc = count_cst_generics(st, ch);
-                        let kind = if st.kind(ch) == K::Struct { ItemKind::Struct } else { ItemKind::Union };
-                        let shape = super::local_defs_adt::detect_struct_shape(st, ch);
-                        self.items.push(LocalItemNode { def, node: ch, impl_node: None, kind, generic_count: gc, shape });
-                    }
-                }
-                K::Enum => {
-                    let def = resolve_item_node_def(st, ch, false, def_map, item_db, file);
-                    if def.is_some() {
-                        let gc = count_cst_generics(st, ch);
-                        self.items.push(LocalItemNode { def, node: ch, impl_node: None, kind: ItemKind::Enum, generic_count: gc, shape: CtorShapeKind::None });
-                        self.index_enum_variants(st, ch, def, gc, def_map, item_db, file);
-                    }
-                }
-                K::TypeAlias => {
-                    let def = resolve_item_node_def(st, ch, impl_node.is_some(), def_map, item_db, file);
-                    if def.is_some() {
-                        let gc = count_cst_generics(st, ch);
-                        self.items.push(LocalItemNode { def, node: ch, impl_node, kind: ItemKind::TypeAlias, generic_count: gc, shape: CtorShapeKind::None });
-                    }
-                }
-                K::Const | K::Static => {
-                    let def = resolve_item_node_def(st, ch, impl_node.is_some(), def_map, item_db, file);
-                    if def.is_some() {
-                        let kind = if st.kind(ch) == K::Static { ItemKind::Static } else { ItemKind::Const };
-                        self.items.push(LocalItemNode { def, node: ch, impl_node, kind, generic_count: 0, shape: CtorShapeKind::None });
-                    }
-                    if overlaps {
-                        self.scan_body_macros(st, ch, def_map, item_db, file);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn scan_block_items(&mut self, st: &SyntaxTree<'_>, block: NodeId, def_map: Option<&CrateDefMap>, item_db: Option<&dyn ItemDb>, file: FileId, depth: u16) {
-        if depth > 96 || !st.nodes[block.0 as usize + 1..st.node(block).subtree_end as usize].iter().any(|n| n.kind.is_item()) {
-            return;
-        }
-        self.scan_container(st, block, None, def_map, item_db, file, false, None);
-        for ch in st.children(block) {
-            if !st.kind(ch).is_item() {
-                self.scan_block_items(st, ch, def_map, item_db, file, depth + 1);
-            }
-        }
+        self.clean_indexed = known == Known::All;
+        self.scan_container(st, st.root(), None, def_map, item_db, file, known, None);
+        self.finish_scan();
     }
 
     #[inline]
@@ -373,25 +259,4 @@ pub(super) fn lower_self_param_ty(st: &SyntaxTree<'_>, sp: NodeId, env: &LowerTy
     } else {
         base
     }
-}
-
-fn resolve_item_node_def(st: &SyntaxTree<'_>, node: NodeId, is_assoc: bool, def_map: Option<&CrateDefMap>, item_db: Option<&dyn ItemDb>, file: FileId) -> GlobalDefId {
-    let Some(nn) = st.child(node, K::Name) else { return GlobalDefId::NONE };
-    let r = st.range(nn);
-    let (s, e) = (r.start as u32, r.end as u32);
-    if let Some(dm) = def_map {
-        if let Some(d) = item_db.filter(|_| !dm.is_dirty_file(file)).map(|idb| idb.def_at_byte_span(dm.krate, file, s, e)).filter(|d| d.is_some()) {
-            return d;
-        }
-        if is_assoc {
-            if let Some(ai) = dm.member_at(item_db, file, s, e).filter(|a| a.def.is_some()) {
-                return ai.def;
-            }
-        }
-        if let Some(it) = dm.item_at(item_db, file, s, e) {
-            return effective_local_def_id(it.index_def, it.id);
-        }
-    }
-    let _ = norm_ident(st.text(nn));
-    GlobalDefId::new(CrateId::LOCAL_OVERLAY, 0x9000_0000 | node.0)
 }

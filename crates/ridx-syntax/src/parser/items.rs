@@ -57,7 +57,7 @@ pub(crate) fn attrs(p: &mut Parser<'_>) {
     }
 }
 
-fn visibility(p: &mut Parser<'_>) {
+pub(crate) fn visibility(p: &mut Parser<'_>) {
     if !p.at(T::Pub) {
         return;
     }
