@@ -86,7 +86,11 @@ impl PositionConverter {
 
     /// What `file` has on disk now, next to the text that `ws` was made from.
     pub(crate) fn on_disk(&mut self, ws: &WorkspaceIndex, file: &str) -> OnDisk {
-        let Some(recorded) = ws.source_hash_for_file(file) else { return OnDisk::Indexed };
+        ws.source_hash_for_file(file).map_or(OnDisk::Indexed, |recorded| self.on_disk_beside(ws, file, recorded))
+    }
+
+    /// The same, where the hash is known that the index has of `file`.
+    pub(crate) fn on_disk_beside(&mut self, ws: &WorkspaceIndex, file: &str, recorded: u64) -> OnDisk {
         let Ok(meta) = std::fs::metadata(file) else { return OnDisk::Indexed };
         let stamp = (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len(), recorded);
         if let Some((_, known)) = self.on_disk.get(file).filter(|(known, _)| *known == stamp) {

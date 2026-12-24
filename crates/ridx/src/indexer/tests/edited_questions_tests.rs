@@ -97,15 +97,20 @@ struct Edited {
 
 impl Edited {
     fn new(name: &str) -> Option<Self> {
+        Self::with(name, LIB)
+    }
+
+    fn with(name: &str, lib_text: &str) -> Option<Self> {
         let driver = find_driver_binary()?;
         let dir = new_test_dir(name);
-        let root = dir.0.canonicalize().unwrap().join("ws");
+        // As the answers have it: on Windows a canonical path starts with `\\?\`.
+        let root = PathBuf::from(uri_to_path(&path_to_uri(dir.0.canonicalize().unwrap().to_str().unwrap()))).join("ws");
         write(&root, "Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
-        write(&root, "src/lib.rs", LIB);
+        write(&root, "src/lib.rs", lib_text);
         write(&root, "src/shapes.rs", SHAPES);
         try_run_indexing(index_opts(&root, &dir.0.join("cas"), &driver)).expect("index");
         let (lib, shapes) = (root.join("src/lib.rs"), root.join("src/shapes.rs"));
-        let texts = BTreeMap::from([(lib.clone(), LIB.to_string()), (shapes.clone(), SHAPES.to_string())]);
+        let texts = BTreeMap::from([(lib.clone(), lib_text.to_string()), (shapes.clone(), SHAPES.to_string())]);
         Some(Self { server: Server::start(&root), lib, shapes, texts, _dir: dir })
     }
 
@@ -221,7 +226,8 @@ fn answers_lead_to_the_lines_that_files_have_now() {
     let _lock = lock_indexer_test();
     let Some(mut e) = Edited::new("ridx_edited_places") else { return };
     let (lib, shapes) = (e.lib.clone(), e.shapes.clone());
-    let new_shapes = format!("//! Shapes.\n\n/// New.\npub struct Dot;\n\n{SHAPES}{BROKEN}");
+    let shapes_edited = SHAPES.replace("shape.side * crate::limit()", "shape.side + crate::limit()");
+    let new_shapes = format!("//! Shapes.\n\n/// New.\npub struct Dot;\n\n{shapes_edited}{BROKEN}");
     let at = |text: &str, mark: &str| u64::from(place(text, mark).0);
     // First the other file is open and edited, then it is closed and was changed on disk.
     for is_open in [true, false] {
@@ -274,6 +280,31 @@ fn answers_lead_to_the_lines_that_files_have_now() {
 }
 
 #[test]
+fn a_rename_finds_the_uses_that_no_index_leads_to() {
+    let _lock = lock_indexer_test();
+    // It calls a function that is written later.
+    let early = format!("{LIB}\npub fn early() -> u8 {{\n    shapes::later(2)\n}}\n");
+    let Some(mut e) = Edited::with("ridx_edited_unknown", &early) else { return };
+    let (lib, shapes) = (e.lib.clone(), e.shapes.clone());
+    let new_shapes = format!("{SHAPES}\npub fn later(by: u8) -> u8 {{\n    by\n}}\n{BROKEN}");
+    e.edit(&shapes, &new_shapes);
+    for (file, mark) in [(&shapes, "pub fn lat|er"), (&lib, "shapes::lat|er(2)")] {
+        let found = e.ask("textDocument/references", file, mark, json!({ "context": { "includeDeclaration": true } }))["result"].clone();
+        assert_eq!(e.lines(&found, file, "later"), [lines_with(&early, "lib", "later"), lines_with(&new_shapes, "shapes", "later")].concat(), "{mark}");
+        assert_eq!(e.ask("textDocument/prepareRename", file, mark, json!({}))["result"]["placeholder"], "later", "{mark}");
+        let renamed = e.renamed(file, mark, "after");
+        assert_eq!((&renamed[&lib], &renamed[&shapes]), (&early.replace("later", "after"), &new_shapes.replace("later", "after")), "{mark}");
+    }
+
+    // A file that is not open, changed on disk and has a new use.
+    let new_lib = LIB.replace("pub fn limit()", "pub fn more(shape: &Shape) -> u8 {\n    1 + area(shape)\n}\n\npub fn limit()") + BROKEN;
+    std::fs::write(&lib, &new_lib).unwrap();
+    e.texts.insert(lib.clone(), new_lib.clone());
+    let renamed = e.renamed(&shapes, "pub fn ar|ea", "surface");
+    assert_eq!((&renamed[&lib], &renamed[&shapes]), (&new_lib.replace("area", "surface"), &new_shapes.replace("fn area", "fn surface")));
+}
+
+#[test]
 fn a_rename_leaves_what_stands_for_something_else_by_now() {
     let _lock = lock_indexer_test();
     let Some(mut e) = Edited::new("ridx_edited_others") else { return };
@@ -291,4 +322,7 @@ fn a_rename_leaves_what_stands_for_something_else_by_now() {
     e.edit(&lib, &unknown);
     let answer = e.ask("textDocument/rename", &lib, "pub fn gr|ow", json!({ "newName": "more" }));
     assert!(answer["error"]["message"].as_str().is_some_and(|message| message.contains("is not indexed yet")), "{answer}");
+    // A keyword is no name.
+    e.edit(&lib, &(LIB.replace("    pub fn grow(", "    pub fn less(&self) -> u8 {\n        self.size - 1\n    }\n    pub fn grow(") + BROKEN));
+    assert!(e.ask("textDocument/prepareRename", &lib, "se|lf.size - 1", json!({}))["error"].is_object());
 }

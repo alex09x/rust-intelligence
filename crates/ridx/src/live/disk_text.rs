@@ -78,12 +78,12 @@ impl CorpusSourceDb {
     pub(super) fn refresh(&mut self, file: FileId) {
         let path = self.path_of(file);
         let known = &mut self.files[file.0 as usize];
-        let now = stamp(&path).filter(|_| known.stamp.is_some());
+        let now = stamp(&path);
         if now.is_none() || now == known.stamp {
             return;
         }
-        known.stamp = now;
         if let Ok(text) = fs::read_to_string(&path) {
+            known.stamp = now;
             known.set_on_disk(text);
         }
     }

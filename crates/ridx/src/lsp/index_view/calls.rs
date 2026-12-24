@@ -13,7 +13,7 @@
 use super::places::{character_of, place, range, span, Place};
 use super::typed::{place_of, Same, Target, Texts, Uses};
 use super::uses::declared_at;
-use super::{byte_at, byte_of_place, edited, in_index, of_index, Asked, Files, Handler, IndexView, World};
+use super::{byte_at, byte_of_place, in_index, of_index, Asked, Files, Handler, IndexView, World};
 use crate::live::LiveLocation;
 use crate::lsp::error::LspResult;
 use crate::lsp::position_converter::Moved;
@@ -74,9 +74,8 @@ fn add(calls: &mut Vec<Value>, end: &str, item: Value, range: Value) {
 impl IndexView {
     /// The answer of `handler` to who calls the item of `msg`, or what it calls (`is_incoming` or not), with the calls in new text.
     pub(in crate::lsp) fn calls(&mut self, msg: &Value, mut world: World<'_>, is_incoming: bool, handler: &Handler<'_>) -> LspResult<Value> {
-        let answer = self.items(msg, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler)?;
-        let files = edited(world.mr, world.ov);
-        let mut calls = answer.as_array().cloned().unwrap_or_default();
+        let (answer, files) = self.items_and_files(msg, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler);
+        let mut calls = answer?.as_array().cloned().unwrap_or_default();
         // Those on lines that were changed are looked for in new text.
         calls.retain(|call| call["fromRanges"].as_array().is_some_and(|ranges| !ranges.is_empty()));
         let asked = Asked::of(msg);

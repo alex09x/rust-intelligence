@@ -17,7 +17,7 @@ use super::lsp_server::Server;
 use super::*;
 use crate::indexer::driver::find_driver_binary;
 use crate::indexer::orchestrate::try_run_indexing;
-use crate::lsp::protocol::path_to_uri;
+use crate::lsp::protocol::{path_to_uri, uri_to_path};
 use protobuf::Message;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -212,7 +212,8 @@ impl Project {
     /// may be written in full in one of them: `config::config::load` and `app::config::load` are `config::load` here.
     fn tidy(&self, answer: &Value) -> Value {
         let words = |s: &str| {
-            let s = s.replace(&path_to_uri(self.root.to_str().unwrap()), "").replace(self.root.to_str().unwrap(), "");
+            let uri = path_to_uri(self.root.to_str().unwrap());
+            let s = s.replace(&uri, "").replace(&uri_to_path(&uri), "").replace(self.root.to_str().unwrap(), "");
             s.replace(self.item, "config").replace("config::config", "config").replace("app::config", "config")
         };
         match answer {

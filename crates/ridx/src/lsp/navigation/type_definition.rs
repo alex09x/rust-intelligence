@@ -12,7 +12,7 @@
 //! (`defs_by_hash`, `defs_by_owner`, span-sorted `types`/`references`, and `UnitMatchIndex::defs_by_pos`)
 //! with single-line lexical checks (`PositionConverter::get_line`), avoiding full-text and full-table scans.
 
-use super::place::in_open_buffers;
+use super::place::from_index;
 use super::type_definition_lookup::{collect_type_refs_in_range, format_location, resolve_reader_file};
 use super::type_definition_qual::{
     extract_qualifier_ident, is_enclosing_macro_or_raw_string, is_single_token_ref, is_use_statement_line, resolve_qualified_path_fallback, resolve_self_into_locs,
@@ -93,16 +93,11 @@ fn type_definition_at(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_m
         if should_prefer_def_at(&ctx, pos, &line_str) {
             tried_def_at = true;
             // A location dropped by the open buffer's lines is no answer: the next lookup is tried (ocr review of 6c69ca79).
-            if let Some(loc) = resolve_from_definition_at(ws, &file_readers, &ctx, (&file, pos, &line_str), type_entry, conv)
-                .map(|l| in_open_buffers(l, workspace, overlay_mgr, conv))
-                .filter(|l| !l.is_null())
-            {
+            if let Some(loc) = from_index(ws, overlay_mgr, conv, |conv| resolve_from_definition_at(ws, &file_readers, &ctx, (&file, pos, &line_str), type_entry, conv)) {
                 return loc;
             }
         }
-        if let Some(loc) =
-            resolve_walked_type_entry(ws, &file_readers, &ctx, (&file, pos), written, conv).map(|l| in_open_buffers(l, workspace, overlay_mgr, conv)).filter(|l| !l.is_null())
-        {
+        if let Some(loc) = from_index(ws, overlay_mgr, conv, |conv| resolve_walked_type_entry(ws, &file_readers, &ctx, (&file, pos), written, conv)) {
             return loc;
         }
     }
@@ -110,11 +105,7 @@ fn type_definition_at(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_m
     if tried_def_at {
         return live_partial.unwrap_or(Value::Null);
     }
-    resolve_from_definition_at(ws, &file_readers, &ctx, (&file, pos, &line_str), type_entry, conv)
-        .map(|loc| in_open_buffers(loc, workspace, overlay_mgr, conv))
-        .filter(|loc| !loc.is_null())
-        .or(live_partial)
-        .unwrap_or(Value::Null)
+    from_index(ws, overlay_mgr, conv, |conv| resolve_from_definition_at(ws, &file_readers, &ctx, (&file, pos, &line_str), type_entry, conv)).or(live_partial).unwrap_or(Value::Null)
 }
 
 fn build_file_reader_contexts<'a>(ws: &'a WorkspaceIndex, file: &str, line: u32, col: u32, indexed_units: Option<Vec<(usize, u32)>>) -> (Vec<usize>, Vec<FileReaderCtx<'a>>) {

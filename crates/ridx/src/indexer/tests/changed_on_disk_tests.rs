@@ -87,7 +87,10 @@ fn what_is_new_on_disk_is_known_before_it_is_indexed() {
         }
         assert_eq!(labels(&server.ask("completion", &lib, &typed, "whole.|val"), &[2, 5]), ["val"], "{what}");
         assert_eq!(labels(&server.ask("completion", &lib, &typed, "    Fres|h;"), &[22]), ["Fresh"], "{what}");
-        // A module that was added with its file.
+        // A module that was added with its file, which was open before it was saved.
+        assert!(server.ask("completion", &fresh, "pub struct New;\nfn part() {\n    New;\n}\n", "    Ne|w;")["items"].is_array(), "{what}");
+        let uri = path_to_uri(fresh.to_str().unwrap());
+        server.notify(json!({ "method": "textDocument/didClose", "params": { "textDocument": { "uri": uri } } }));
         write(&root, "src/fresh.rs", "pub struct Newest {\n    pub newest: char,\n}\n");
         server.notify(json!({ "method": "workspace/didChangeWatchedFiles", "params": { "changes": [{ "uri": path_to_uri(fresh.to_str().unwrap()), "type": 1 }] } }));
         let declared = format!("use fresh::Newest;\n{}", typed.replace("pub mod other;", "pub mod fresh;\npub mod other;").replace("    Fresh;\n", "    Newest;\n"));

@@ -114,6 +114,31 @@ pub(super) fn live_lines(ws: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManag
     Some((at(start)?, if end == start { at(start)? } else { at(end)? }))
 }
 
+/// What `answer` finds in the index, at the places that it has now: one on a line that was edited since is dropped. The converter that
+/// it is given reads the indexed texts, whose lines and columns the index has.
+pub(super) fn from_index(
+    ws: &WorkspaceIndex,
+    overlay_mgr: &OverlayManager,
+    conv: &mut PositionConverter,
+    answer: impl Fn(&mut PositionConverter) -> Option<Value>,
+) -> Option<Value> {
+    let mut found = answer(conv)?;
+    let locations = found.as_array().map_or_else(|| std::slice::from_ref(&found), Vec::as_slice);
+    let files: std::collections::BTreeSet<String> = locations.iter().filter_map(|location| location["uri"].as_str()).map(uri_to_path).collect();
+    let mut indexed = |file: &str| match overlay_mgr.get(file) {
+        Some(open) => open.compiled_text.clone().filter(|_| open.is_dirty()),
+        None => match conv.on_disk(ws, file) {
+            OnDisk::Moved(moved) => Some(moved.indexed.clone()),
+            _ => None,
+        },
+    };
+    let texts: Vec<(String, String)> = files.into_iter().filter_map(|file| indexed(&file).map(|text| (file, text))).collect();
+    if !texts.is_empty() {
+        found = answer(&mut PositionConverter::with_texts(texts.into_iter()))?;
+    }
+    Some(in_open_buffers(found, Some(ws), overlay_mgr, conv)).filter(|found| !found.is_null())
+}
+
 /// `found`, locations given in the indexed text, with each one in a buffer edited since moved to the line it is on now,
 /// and one on a line edited since dropped. A declaration below an unsaved comment line was answered on the line above
 /// it, inside the comment (issue #42). Not for a location in the open text already (ocr review of d37480a9).

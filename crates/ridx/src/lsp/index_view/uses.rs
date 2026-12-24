@@ -10,8 +10,9 @@
 
 //! The uses of a name: references, highlights and rename. The index knows those in the indexed texts, new text is searched for more.
 
+use super::closed::add_changed;
 use super::places::{byte_of, position, range, span, Place, Walk};
-use super::typed::{can_be_hidden, Same, Target, Texts, Uses};
+use super::typed::{can_be_hidden, Same, Target, Texts, Told, Uses};
 use super::{byte_at, byte_of_place, edited, in_index, kept, Answer, Asked, Files, Handler, IndexView, World};
 use crate::live::LiveLocation;
 use crate::lsp::editing::rename_special::{field_edit_new_text, local_edit_new_text};
@@ -73,7 +74,7 @@ impl<'a> Found<'a> {
     }
 
     /// Takes in what the names of the file `file`, `moved`, are that have the place `found`.
-    fn add(&mut self, (file, uri, moved): (&str, &str, &Moved), kind: DefKind, name: &str, found: Vec<((Place, Place), Same)>) -> LspResult<()> {
+    fn add(&mut self, (file, uri, moved): (&str, &str, &Moved), kind: DefKind, name: &str, found: Told) -> LspResult<()> {
         for ((start, end), same) in found {
             match same {
                 Same::Declared if !self.has_declaration => {}
@@ -127,7 +128,7 @@ fn push(list: &mut Value, item: Value) {
 impl IndexView {
     /// The answer of `handler` to a question about the uses of a name.
     pub(in crate::lsp) fn uses(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
-        let (asked, files) = (Asked::of(msg), edited(world.mr, world.ov));
+        let (asked, mut files) = (Asked::of(msg), edited(world.mr, world.ov));
         let method = msg["method"].as_str().unwrap_or_default();
         let (Some(at), Some(ws)) = (asked.at, world.mr.find_workspace_for_path(Path::new(&asked.file))) else { return handler(msg, world.mr, world.ov, world.conv) };
         if let Some(open) = world.ov.get(&asked.file) {
@@ -138,12 +139,20 @@ impl IndexView {
                 return handler(msg, world.mr, world.ov, world.conv);
             }
         }
-        let moved = files.get(&asked.file).cloned();
-        let question = match &moved {
-            None => Some(msg.clone()),
+        let text = text_of(&asked, &mut world);
+        let Some(place) = raw_names::token_at(&text, byte_at(&text, at)) else { return handler(msg, world.mr, world.ov, world.conv) };
+        let name = raw_names::of_token(&text[place.clone()]);
+        if method == "textDocument/rename" {
+            // A use that is left out breaks the code.
+            add_changed(&mut files, (ws, &self.sources.of(ws)), name, &mut world);
+        }
+        let question = match files.get(&asked.file) {
+            // What a file uses that is not changed may be new too.
+            None if files.is_empty() || is_known_at(ws, &asked.file, &text, place.start) => Some(msg.clone()),
+            None => None,
             Some(_) => in_index(msg, &asked, &files, &world),
         };
-        let Some(question) = question else { return self.uses_of_new(msg, &asked, at, files, world, handler) };
+        let Some(question) = question else { return self.uses_of_new(msg, &asked, (at, &text), files, world, handler) };
         let is_elsewhere = Asked::of(&question).file != asked.file;
         let answer = if is_elsewhere && method == "textDocument/documentHighlight" {
             // Highlights of an item that is declared in another file are its references in this one.
@@ -163,22 +172,21 @@ impl IndexView {
     }
 
     /// The uses of an item that new text declares. The index has none.
-    fn uses_of_new(&mut self, msg: &Value, asked: &Asked, at: Place, files: Files, world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
+    fn uses_of_new(&mut self, msg: &Value, asked: &Asked, (at, text): (Place, &str), files: Files, world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
         let known = handler(msg, world.mr, world.ov, world.conv);
         let method = msg["method"].as_str().unwrap_or_default();
         let is_unknown = match &known {
             Ok(value) => value.as_array().is_none_or(Vec::is_empty) && value.get("changes").is_none(),
             Err(error) => method == "textDocument/rename" && error.message.starts_with("No renameable symbol"),
         };
-        let Some((moved, ws)) = files.get(&asked.file).zip(world.mr.find_workspace_for_path(Path::new(&asked.file))).filter(|_| is_unknown) else { return known };
-        let byte = byte_at(&moved.now, at);
-        let Some(name) = raw_names::token_at(&moved.now, byte) else { return known };
-        let name = raw_names::of_token(&moved.now[name]);
+        let Some(ws) = world.mr.find_workspace_for_path(Path::new(&asked.file)).filter(|_| is_unknown) else { return known };
+        let byte = byte_at(text, at);
+        let Some(name) = raw_names::token_at(text, byte).map(|name| raw_names::of_token(&text[name])).filter(|name| !is_keyword(name)) else { return known };
         let texts = Texts { ws, now: world.ov, files: &files };
-        let place = match texts.target_at(&asked.file, &moved.now, byte) {
+        let place = match texts.target_at(&asked.file, text, byte) {
             Some(Err(place)) => place,
             // On the name where it is declared.
-            None if is_declared_at(&moved.now, byte) => declared_at(&asked.file, &moved.now, byte),
+            None if is_declared_at(text, byte) => declared_at(&asked.file, text, byte),
             _ => return known,
         };
         let is_item = place.file.to_str().and_then(|file| files.get(file)).is_some_and(|moved| is_item_at(&moved.now, byte_of_place(&moved.now, &place)));
@@ -189,6 +197,11 @@ impl IndexView {
             let names = uses.in_new_text(file, moved, world.conv);
             found.add((file, &uri_of(file, world.ov), moved), DefKind::Local, name, names)?;
         }
+        if is_item && method != "textDocument/documentHighlight" {
+            for (file, moved, names) in uses.in_indexed_text(&self.sources.of(ws), world.ov, world.conv) {
+                found.add((&file, &uri_of(&file, world.ov), &moved), DefKind::Local, name, names)?;
+            }
+        }
         Ok(found.value)
     }
 
@@ -196,24 +209,49 @@ impl IndexView {
     pub(in crate::lsp) fn prepare_rename(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
         let (asked, files) = (Asked::of(msg), edited(world.mr, world.ov));
         let known = handler(msg, world.mr, world.ov, world.conv);
-        let Some((at, moved)) = asked.at.zip(files.get(&asked.file).cloned()).filter(|_| known.is_err()) else { return known };
-        let (line, byte) = (moved.now.lines().nth(at.0 as usize).unwrap_or_default(), byte_at(&moved.now, at));
+        let Some(at) = asked.at.filter(|_| known.is_err() && !files.is_empty()) else { return known };
+        let text = text_of(&asked, &mut world);
+        let (line, byte) = (text.lines().nth(at.0 as usize).unwrap_or_default(), byte_at(&text, at));
         let Some(name) = raw_names::token_at(line, byte_of(line, at.1)) else { return known };
-        if let Some(question) = in_index(msg, &asked, &files, &world) {
+        if let Some((question, moved)) = in_index(msg, &asked, &files, &world).zip(files.get(&asked.file).cloned()) {
             let answer = self.ask(&question, files, &mut world, handler).value?;
             if kept(&asked, at, &moved, world.ov).is_some() {
                 let texts = |uri: &str| (uri_to_path(uri) == asked.file).then_some(&*moved);
                 return Ok(Walk { uri: &asked.uri, moved: &texts, is_strict: true }.walk(&answer).unwrap_or(answer));
             }
-        } else if !is_declared_at(&moved.now, byte) {
+        } else {
             let Some(ws) = world.mr.find_workspace_for_path(Path::new(&asked.file)) else { return known };
-            if (Texts { ws, now: world.ov, files: &files }).target_at(&asked.file, &moved.now, byte).is_none() {
+            let is_indexed = !files.contains_key(&asked.file) && is_known_at(ws, &asked.file, &text, byte_at(&text, (at.0, 0)) + name.start);
+            let is_new = || matches!(Texts { ws, now: world.ov, files: &files }.target_at(&asked.file, &text, byte), Some(Err(_)));
+            if is_keyword(&line[name.clone()]) || is_indexed || !(is_declared_at(&text, byte) || is_new()) {
                 return known;
             }
         }
         let character = |byte: usize| super::places::character_of(line, byte);
         Ok(json!({ "range": range((at.0, character(name.start)), (at.0, character(name.end))), "placeholder": raw_names::of_token(&line[name]) }))
     }
+}
+
+/// `self`, `Self`, `super` and `crate` are read as names, too.
+fn is_keyword(token: &str) -> bool {
+    raw_names::is_keyword_in(token, 2015)
+}
+
+/// The text that the file asked about has now.
+fn text_of(asked: &Asked, world: &mut World<'_>) -> String {
+    world.ov.get(&asked.file).map(|open| open.text.clone()).or_else(|| world.conv.text_of(&asked.file)).unwrap_or_default()
+}
+
+/// Whether the index knows the name at `byte` of `text`, the one that `file` had when it was indexed.
+fn is_known_at(ws: &WorkspaceIndex, file: &str, text: &str, byte: usize) -> bool {
+    let line = text[..byte].matches('\n').count() as u32 + 1;
+    let name = raw_names::token_at(text, byte).map_or("", |name| raw_names::of_token(&text[name]));
+    ws.is_known_at(&ws.resolved_reader_file_ids(file), (line, col_of(text, byte)), name)
+}
+
+/// The column of `byte` of `text`, in characters from 1.
+fn col_of(text: &str, byte: usize) -> u32 {
+    text[text[..byte].rfind('\n').map_or(0, |end| end + 1)..byte].chars().count() as u32 + 1
 }
 
 /// What the name at `byte` declares, if it does.
@@ -234,9 +272,8 @@ fn is_declared_at(text: &str, byte: usize) -> bool {
 
 pub(super) fn declared_at(file: &str, text: &str, byte: usize) -> LiveLocation {
     let name = raw_names::token_at(text, byte).unwrap_or(byte..byte);
-    let before = &text[..name.start];
-    let line = before.matches('\n').count() as u32 + 1;
-    let col = before[before.rfind('\n').map_or(0, |at| at + 1)..].chars().count() as u32 + 1;
+    let line = text[..name.start].matches('\n').count() as u32 + 1;
+    let col = col_of(text, name.start);
     LiveLocation { file: file.into(), line, col, end_line: line, end_col: col + text[name].chars().count() as u32, live: true }
 }
 

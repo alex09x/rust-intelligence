@@ -13,6 +13,7 @@
 //! its answer are taken to the text of now, and the uses in text that is new are added.
 
 mod calls;
+mod closed;
 mod places;
 mod requests;
 mod typed;
@@ -100,6 +101,7 @@ pub struct IndexView {
     indexed: HashMap<String, DocumentOverlay>,
     /// What was open under the names that they have now.
     aside: Vec<(String, Option<DocumentOverlay>)>,
+    sources: closed::Sources,
 }
 
 impl IndexView {
@@ -170,7 +172,12 @@ impl IndexView {
     }
 
     /// The answer of `handler`, a list of items or an item: implementations, a hierarchy, symbols, a code lens.
-    pub(super) fn items(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
+    pub(super) fn items(&mut self, msg: &Value, world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
+        self.items_and_files(msg, world, handler).0
+    }
+
+    /// The same, with the files known to have another text now: the ones that are edited, and those the answer leads into.
+    fn items_and_files(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>) -> (LspResult<Value>, Files) {
         let (asked, files) = (Asked::of(msg), edited(world.mr, world.ov));
         let question = match files.get(&asked.file) {
             None => Some(msg.clone()),
@@ -178,21 +185,23 @@ impl IndexView {
         };
         let Some(question) = question else {
             // The index has nothing of an item that is new.
-            return if msg["params"]["item"].is_object() { Ok(json!([])) } else { handler(msg, world.mr, world.ov, world.conv) };
+            let known = if msg["params"]["item"].is_object() { Ok(json!([])) } else { handler(msg, world.mr, world.ov, world.conv) };
+            return (known, files);
         };
-        let answer = self.ask(&question, files, &mut world, handler);
-        if answer.files.is_empty() {
-            return answer.value;
-        }
+        let Answer { value, files, .. } = self.ask(&question, files, &mut world, handler);
+        let value = match value {
+            Ok(value) if !files.is_empty() => value,
+            known => return (known, files),
+        };
         let uri = Asked::of(&question).uri;
-        let moved = |uri: &str| answer.files.get(&uri_to_path(uri)).map(|moved| &**moved);
-        let mut value = Walk { uri: &uri, moved: &moved, is_strict: false }.walk(&answer.value?).unwrap_or(Value::Null);
+        let moved = |uri: &str| files.get(&uri_to_path(uri)).map(|moved| &**moved);
+        let mut value = Walk { uri: &uri, moved: &moved, is_strict: false }.walk(&value).unwrap_or(Value::Null);
         if msg["method"] == "codeLens/resolve" {
             for key in ["range", "data"] {
                 value[key] = msg["params"][key].clone();
             }
         }
-        Ok(value)
+        (Ok(value), files)
     }
 }
 

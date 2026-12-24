@@ -40,6 +40,9 @@ pub(super) enum Same {
     Unknown,
 }
 
+/// Places of a name, each with what it is there.
+pub(super) type Told = Vec<((Place, Place), Same)>;
+
 /// The name of a file as the documents of messages have it.
 pub(super) fn name_of(path: &Path) -> String {
     uri_to_path(&path_to_uri(&path.to_string_lossy()))
@@ -169,14 +172,19 @@ impl Uses<'_> {
     }
 
     /// The places of `moved`, the file `file`, on lines that are new or changed and have the name: with what it is there.
-    pub fn in_new_text(&self, file: &str, moved: &Moved, conv: &mut PositionConverter) -> Vec<((Place, Place), Same)> {
+    pub fn in_new_text(&self, file: &str, moved: &Moved, conv: &mut PositionConverter) -> Told {
+        self.told(file, moved, |line, _| moved.line_before(line).is_none(), conv)
+    }
+
+    /// The places of `moved`, the file `file`, that have the name and `is_asked` holds for, given the line from 0 and the column in
+    /// characters from 1: with what the name is there.
+    pub fn told(&self, file: &str, moved: &Moved, is_asked: impl Fn(u32, u32) -> bool, conv: &mut PositionConverter) -> Told {
         let mut found = Vec::new();
         let mut start = 0;
         for (number, line) in moved.now.split_inclusive('\n').enumerate() {
-            if moved.line_before(number as u32).is_none() {
-                let place = |at: usize| (number as u32, character_of(line, at));
-                found.extend(raw_names::places(line, self.name).map(|name| ((place(name.start), place(name.end)), start + name.start)));
-            }
+            let place = |at: usize| (number as u32, character_of(line, at));
+            let names = raw_names::places(line, self.name).filter(|name| is_asked(number as u32, raw_names::columns(line, name).0));
+            found.extend(names.map(|name| ((place(name.start), place(name.end)), start + name.start)));
             start += line.len();
         }
         if found.is_empty() {

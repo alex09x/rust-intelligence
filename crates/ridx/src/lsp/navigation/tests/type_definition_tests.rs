@@ -277,3 +277,25 @@ fn test_type_definition_answers_in_the_open_buffer_lines() {
     ov.update(edited_s, 3, "// one\n// two\nmod left { pub struct T; }\n".to_string());
     assert!(now(at(&uri, 2), &ov).is_null(), "its line was edited: no longer known to be there");
 }
+
+/// The columns of the index are those of the line it was made from, also while the file has another line at that number.
+#[test]
+fn test_columns_of_the_index_are_read_in_the_indexed_text() {
+    use crate::lsp::navigation::place::from_index;
+    let dir = tempfile::tempdir().unwrap();
+    let (file, index) = (dir.path().join("lib.rs"), dir.path().join("test.ridx"));
+    let (indexed, now) = ("/* 🦀🦀 */ struct S;\n", "// new\n/* 🦀🦀 */ struct S;\n");
+    fs::write(&file, now).unwrap();
+    IndexWriter::new("wide", "").write_to(&mut fs::File::create(&index).unwrap()).unwrap();
+    let ws = WorkspaceIndex::open(&index).unwrap();
+    let file = file.to_str().unwrap();
+    let uri = crate::lsp::protocol::path_to_uri(file);
+    let mut ov = OverlayManager::new();
+    ov.open_document(&uri, file, 1, indexed.to_string());
+    ov.update(file, 2, now.to_string());
+    let found = from_index(&ws, &ov, &mut PositionConverter::new(), |conv| {
+        let [start, end] = [17, 18].map(|col| json!({ "line": 0, "character": conv.char_col_to_utf16_col(file, 1, col) }));
+        Some(json!({ "uri": uri, "range": { "start": start, "end": end } }))
+    });
+    assert_eq!(found.unwrap()["range"], json!({ "start": { "line": 1, "character": 18 }, "end": { "line": 1, "character": 19 } }));
+}

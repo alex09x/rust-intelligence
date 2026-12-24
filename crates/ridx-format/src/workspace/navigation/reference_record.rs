@@ -15,6 +15,7 @@
 use super::*;
 use crate::format::RefEntry;
 use memmap2::Mmap;
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 /// The definition a lookup targets: its file as the index spells it, its full path, its line.
@@ -116,8 +117,21 @@ pub(super) fn points_at_definition(reader: &IndexReader<Mmap>, r: &RefEntry, coo
 impl WorkspaceIndex {
     /// Whether the index knows the name `name` at this place of a file, which its readers have as `files`, for that of another item
     /// than the one with the full path `path`.
-    pub(super) fn is_of_another(&self, files: &[(usize, u32)], (line, col): (u32, u32), name: &str, path: &str) -> bool {
-        let mut is_known = false;
+    pub(super) fn is_of_another(&self, files: &[(usize, u32)], place: (u32, u32), name: &str, path: &str) -> bool {
+        let there = self.named_at(files, place, name);
+        let is_it = |(kind, there): &(DefKind, Cow<'_, str>)| !matches!(kind, DefKind::Local | DefKind::TyParam | DefKind::ConstParam) && there == path;
+        !there.is_empty() && !there.iter().any(is_it)
+    }
+
+    /// Whether the index knows what the name `name` is at this place (a line and a column from 1) of a file, which its readers have as
+    /// `files`.
+    pub fn is_known_at(&self, files: &[(usize, u32)], place: (u32, u32), name: &str) -> bool {
+        !self.named_at(files, place, name).is_empty()
+    }
+
+    /// The kinds and full paths of what the index has under the name `name` at this place.
+    fn named_at(&self, files: &[(usize, u32)], (line, col): (u32, u32), name: &str) -> Vec<(DefKind, Cow<'_, str>)> {
+        let mut all = Vec::new();
         for &(idx, fid) in files {
             let reader = &self.readers[idx];
             let last = |path: &str| path.rsplit("::").next() == Some(name);
@@ -131,15 +145,9 @@ impl WorkspaceIndex {
             let defs = self.unit_match.defs_in_file_up_to(idx, fid, line).iter().rev().take_while(|&&(_, start, _)| start == line);
             let defs = defs.filter_map(|&(_, _, def)| reader.definitions().get(def as usize));
             let defs = defs.filter(|def| def.span().start_col() == col && reader.get_str(def.name_offset()) == name).map(|def| (def.kind, def.path_offset()));
-            for (kind, there) in uses.chain(defs) {
-                let is_item = !matches!(DefKind::from(kind), DefKind::Local | DefKind::TyParam | DefKind::ConstParam);
-                if is_item && reader.complete(reader.get_str(there)) == path {
-                    return false;
-                }
-                is_known = true;
-            }
+            all.extend(uses.chain(defs).map(|(kind, path)| (DefKind::from(kind), reader.complete(reader.get_str(path)))));
         }
-        is_known
+        all
     }
 }
 
