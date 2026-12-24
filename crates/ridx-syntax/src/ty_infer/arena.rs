@@ -194,6 +194,7 @@ impl InferTyArena {
                 match self.kind(st) {
                     InferTyKind::Array { elem, len: c_len } if elem == InferTyId::NEVER => return c_len,
                     InferTyKind::Infer(v) => return ARRAY_LEN_VAR_TAG | u64::from(v.0),
+                    InferTyKind::Param { idx, .. } => return ARRAY_LEN_PARAM_TAG | u64::from(idx),
                     _ => {}
                 }
             }
@@ -205,8 +206,9 @@ impl InferTyArena {
     pub fn extract_array_const_param(&self, pat_ty: InferTyId, act_ty: InferTyId) -> Option<(usize, u64)> {
         match (self.kind(pat_ty), self.kind(act_ty)) {
             (InferTyKind::Ref { inner: p, .. }, InferTyKind::Ref { inner: a, .. }) => self.extract_array_const_param(p, a),
-            (InferTyKind::Array { len: plen, .. }, InferTyKind::Array { len: alen, .. }) if (plen & 0xFFFF_FFFF_0000_0000) == ARRAY_LEN_PARAM_TAG && alen < ARRAY_LEN_PARAM_TAG => {
-                Some(((plen & 0xFFFF) as usize, alen))
+            // A length that is a parameter of the caller stands for one of the callee as a number does.
+            (InferTyKind::Array { len: plen, .. }, InferTyKind::Array { len: alen, .. }) => {
+                (plen >> 32 == ARRAY_LEN_PARAM_TAG >> 32 && alen >> 32 <= ARRAY_LEN_PARAM_TAG >> 32).then_some(((plen & 0xFFFF) as usize, alen))
             }
             _ => None,
         }

@@ -46,6 +46,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - Completion after a dot knows the fields of a type that another open file declares, as they are in its unsaved text.
 - In unsaved text, hover and completion failed with `index out of bounds` in functions that use a trait implemented for every type with some bound, as the parsers of `nom` are.
 - The inlay hint of a closure's parameter inside a macro call (`println!("{:?}", list.map(|x| x))`) shows the type of the parameter. In unsaved text it showed that of the closure.
+- In unsaved text, an array whose length is a constant parameter is shown with the name of the parameter, `[u8; N]`. It was `[u8; 18446744065119617024]` or `[u8; _]`.
 
 The index writes names differently than before, so the first run after the update builds it anew.
 

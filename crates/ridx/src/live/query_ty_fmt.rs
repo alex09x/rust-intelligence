@@ -15,6 +15,7 @@ use std::path::Path;
 
 use ridx_format::WorkspaceIndex;
 use ridx_syntax::name_res::{CrateDefMap, FileId};
+use ridx_syntax::ty_infer::arena::{ARRAY_LEN_PARAM_TAG, ARRAY_LEN_VAR_TAG};
 use ridx_syntax::ty_infer::{FnInferResult, FrozenTyArena, InferTyArena, InferTyId, InferTyKind, LocalCstDefs, TySliceRange};
 use ridx_syntax::{NodeId, SyntaxKind as K};
 
@@ -276,10 +277,11 @@ impl<A: TyReader> TyFmt<'_, A> {
             InferTyKind::Array { elem, len } => {
                 out.write_char('[')?;
                 self.write_ty(elem, depth + 1, out)?;
-                if len == u64::MAX {
-                    out.write_str("; _]")
-                } else {
-                    write!(out, "; {len}]")
+                let param = (len >> 32 == ARRAY_LEN_PARAM_TAG >> 32).then(|| lookup_cst_param_name(self.parsed, self.fn_node, len as u16)).flatten();
+                match param {
+                    Some(param) => write!(out, "; {param}]"),
+                    None if len >= ARRAY_LEN_VAR_TAG => out.write_str("; _]"),
+                    None => write!(out, "; {len}]"),
                 }
             }
             InferTyKind::Tuple(r) => {

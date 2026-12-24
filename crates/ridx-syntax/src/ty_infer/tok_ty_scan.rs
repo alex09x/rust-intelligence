@@ -11,9 +11,12 @@
 //! Zero-allocation token-slice delimiter & literal helpers shared by [`super::lower_ty`]
 //! and [`super::local_defs`] when inspecting `TokenTree`-backed CST fields and `fn(...)` types.
 
-use super::ty::InferTyId;
+use super::arena::ARRAY_LEN_PARAM_TAG;
+use super::lower_ty::LowerTyEnv;
+use super::ty::{InferTyId, InferTyKind};
+use super::InferenceTable;
 use crate::name_res::mbe_expand::ExpandedSpanMap;
-use crate::name_res::PrimTy;
+use crate::name_res::{PrimTy, ResTarget};
 use crate::syntax_kind::SyntaxKind as K;
 use crate::token::{Token, TokenKind as T};
 use crate::tree::{NodeId, SyntaxTree};
@@ -53,6 +56,23 @@ impl<'a> SubInferEnv<'a> {
     pub fn callsite_node(self) -> NodeId {
         match self {
             Self::StdSlice { callsite_node } | Self::Expanded { callsite_node, .. } => callsite_node,
+        }
+    }
+}
+
+impl LowerTyEnv<'_, '_> {
+    /// The length that the expression `len` gives an array: a number, or a constant parameter in scope.
+    pub(super) fn array_len(&self, table: &mut InferenceTable, len: NodeId) -> u64 {
+        if let Some(number) = eval_const_uint_expr(self.st, len) {
+            return number;
+        }
+        let path = Some(len).filter(|&n| self.st.kind(n) == K::PathExpr).and_then(|n| self.st.child(n, K::Path));
+        let named = path.and_then(|path| self.file_res.path_tail_ref_in_st(self.st, path)).map(|r| r.target);
+        let Some(ResTarget::Generic(param)) = named else { return u64::MAX };
+        let param = self.resolve_generic_param(table, param);
+        match table.arena.kind(param) {
+            InferTyKind::Param { idx, .. } => ARRAY_LEN_PARAM_TAG | u64::from(idx),
+            _ => u64::MAX,
         }
     }
 }
