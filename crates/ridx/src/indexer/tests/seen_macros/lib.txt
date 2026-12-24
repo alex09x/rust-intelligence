@@ -43,7 +43,10 @@ mod level {
         fn deep_hidden() {}
         pub(super) fn deep_for_level() {}
         pub(crate) fn deep_shown() {}
-        mod within {}
+        pub(crate) mod within {
+            pub(in crate::level) fn within_for_level() {}
+            pub(super) fn within_for_deep() {}
+        }
     }
 }
 macro_rules! twins {

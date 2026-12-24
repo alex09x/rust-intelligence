@@ -261,7 +261,11 @@ fn macros_with_a_path(asked: &mut Asked) {
     for (text, expected) in [
         (format!("{LIB}mod beside {{ fn t() {{ crate::level::deep::dee¦; }} }}\n"), "deep_shown"),
         (lib("mod level {\n", "mod level {\n    fn t() { deep::dee¦; }\n"), "deep_for_level, deep_shown"),
-        (lib("        mod within {}\n", "        mod within { fn t() { crate::level::deep::dee¦; } }\n"), "deep_for_level, deep_hidden, deep_shown, deep_used"),
+        (
+            lib("        pub(crate) mod within {\n", "        pub(crate) mod within {\n            fn t() { crate::level::deep::dee¦; }\n"),
+            "deep_for_level, deep_hidden, deep_shown, deep_used",
+        ),
+        (lib("mod level {\n", "mod level {\n    fn t() { deep::within::wit¦; }\n"), "within_for_level"),
     ] {
         assert_eq!(asked.seen("app/src/lib.rs", &text), expected, "{text}");
     }

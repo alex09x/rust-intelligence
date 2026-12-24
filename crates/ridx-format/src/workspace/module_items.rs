@@ -18,6 +18,8 @@ use crate::format::{DefEntry, DefKind, ItemVis, UseOwner};
 use crate::item_path;
 use crate::reader::{IndexReader, ResolvedDefinition};
 use crate::ty_arena::UseView;
+use std::cell::RefCell;
+use std::path::PathBuf;
 
 /// The code of a file that has a path to a module.
 pub struct PathIn<'a> {
@@ -29,6 +31,8 @@ pub struct PathIn<'a> {
     is_module_known: bool,
     /// The path goes to a module around the code, as `super::` does: nothing is hidden there.
     is_from_around: bool,
+    /// The last file that was read for its items, with its text.
+    read: RefCell<(PathBuf, String)>,
 }
 
 impl<'a> PathIn<'a> {
@@ -38,22 +42,34 @@ impl<'a> PathIn<'a> {
         let around = krate.zip(module.and_then(|module| module.strip_prefix("crate"))).map(|(krate, rest)| format!("{krate}{rest}"));
         let is_module_known = around.is_some();
         let modules = around.map_or_else(|| ws.module_paths_of_file(file).into_iter().map(|(module, _)| module).collect(), |module| vec![module]);
-        Self { ws, file, krate, modules, is_module_known, is_from_around }
+        Self { ws, file, krate, modules, is_module_known, is_from_around, read: RefCell::default() }
     }
 
-    /// Whether the code sees an item with the visibility `vis` of the module at `module`, a path with the crate of reader `idx`, that is
-    /// written in the file `written_in` of the reader.
-    fn sees(&self, idx: usize, module: &str, vis: ItemVis, written_in: Option<u32>) -> bool {
+    /// Whether the code sees what has the visibility `vis` in the module at `module`, a path with the crate of reader `idx`: `written`, an
+    /// item or a `use`, or one of the names of a glob.
+    fn sees(&self, idx: usize, module: &str, vis: ItemVis, written: Option<&DefEntry>) -> bool {
         let is_inside = |module: &str| self.modules.iter().any(|here| here.strip_prefix(module).is_some_and(|rest| rest.is_empty() || rest.starts_with("::")));
         let is_around = |module: &str| self.is_from_around || self.modules.is_empty() || is_inside(module);
         match vis {
             ItemVis::Public => true,
             _ if self.krate != Some(self.ws.readers[idx].crate_name()) => false,
             ItemVis::Crate => true,
-            // `pub(super)`. The index does not tell a `pub(in path)` from it.
-            ItemVis::Restricted => is_around(module.rsplit_once("::").map_or(module, |(above, _)| above)),
-            ItemVis::Private => is_around(module) || (!self.is_module_known && written_in.is_some_and(|file| self.ws.reader_find_file_id(idx, self.file) == Some(file))),
+            // `pub(super)`, or `pub(in path)`, of which only the text tells the path: it is taken for one around the code.
+            ItemVis::Restricted => is_around(module.rsplit_once("::").map_or(module, |(above, _)| above)) || written.is_some_and(|def| self.is_pub_in(idx, def)),
+            ItemVis::Private => {
+                let is_in_this_file = || written.is_some_and(|def| self.ws.reader_find_file_id(idx, self.file) == Some(def.span().file_id()));
+                is_around(module) || (!self.is_module_known && is_in_this_file())
+            }
         }
+    }
+
+    fn is_pub_in(&self, idx: usize, def: &DefEntry) -> bool {
+        let def = self.ws.make_resolved_definition(idx, def);
+        let (file, mut read) = (def.resolved_path(), self.read.borrow_mut());
+        if read.0 != *file {
+            *read = (file.to_path_buf(), std::fs::read_to_string(&file).unwrap_or_default());
+        }
+        read.1.lines().nth((def.start_line as usize).saturating_sub(1)).is_some_and(|line| line.contains("pub(in "))
     }
 
     /// Whether the path goes on from the module of `def` to it.
@@ -68,7 +84,7 @@ impl<'a> PathIn<'a> {
             // It is seen by what stands below it, and with `#[macro_export]` it has a path at the root of its crate. A `use` that names it
             // is an item of its own.
             Some(made) if made.is_macro_rules() && !def.is_reexport => made.is_exported() && module == reader.crate_name(),
-            _ => self.sees(idx, module, entry.item_vis(), Some(entry.span().file_id())),
+            _ => self.sees(idx, module, entry.item_vis(), Some(entry)),
         }
     }
 
@@ -80,8 +96,8 @@ impl<'a> PathIn<'a> {
         for idx in self.ws.candidate_reader_indices_for_file(self.file).into_iter().filter(|&idx| self.ws.readers[idx].crate_name() == krate) {
             let reader = &self.ws.readers[idx];
             let Some(module) = reader.definitions_at_path(&reader.recorded(path)).find(is_module).map(|(number, _)| UseOwner::Def(number)) else { continue };
-            let written_in = |import: &UseView<'_>| Some(reader.definitions().get(import.def_index? as usize)?.span().file_id());
-            items.extend(self.ws.items_named_by_uses(idx, module, |import| self.sees(idx, path, import.vis, written_in(import))));
+            let written = |import: &UseView<'_>| reader.definitions().get(import.def_index? as usize);
+            items.extend(self.ws.items_named_by_uses(idx, module, |import| self.sees(idx, path, import.vis, written(import))));
         }
         items
     }
