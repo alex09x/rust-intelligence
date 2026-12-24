@@ -16,7 +16,9 @@ use super::direct::{coverage::Selection, try_direct_crate_indexing};
 use super::driver::find_driver_binary;
 use super::last_good::{settle_after_check, Checked};
 use super::manifest::{publish_manifest, ManifestParams};
+use super::not_indexed::{Notes, Run};
 use super::required_features::SkippedTargets;
+use super::run_report::{print_end, Start};
 use super::types::{IndexOptions, PublishedVariant};
 use super::variant::compute_variant_id;
 use colored::*;
@@ -135,27 +137,7 @@ fn run(opts: IndexOptions, cache_dir: &Path) -> Result<PublishedVariant, String>
     }
     super::unused::note_use_of(&cargo_target_dir);
 
-    eprintln!("{}", "═══════════════════════════════════════════════════════════════════════".dimmed());
-    eprintln!("  {} {}", "RIDX Workspace Indexer:".bold(), work_dir.display().to_string().cyan());
-    eprintln!("{}", "═══════════════════════════════════════════════════════════════════════".dimmed());
-    eprintln!("  Work Directory : {}", work_dir.display().to_string().green());
-    eprintln!("  Manifest Path  : {}", manifest_path.display().to_string().green());
-    eprintln!("  Driver Binary  : {}", driver_bin.display().to_string().green());
-    eprintln!("  Index Output   : {}", variant_out_dir.display().to_string().green());
-    eprintln!("  Active Variant : {}", variant_id.cyan().bold());
-    eprintln!("  Build Profile  : {}", profile_name.cyan());
-    if let Some(ref feats) = features {
-        eprintln!("  Features       : {}", feats.cyan());
-    }
-    if no_default_features {
-        eprintln!("  No Default Feat: true");
-    }
-    if all_features {
-        eprintln!("  All Features   : true");
-    }
-    if let Some(ref tgt) = target {
-        eprintln!("  Target Triple  : {}", tgt.cyan());
-    }
+    Start { work_dir: &work_dir, manifest_path: &manifest_path, driver_bin: &driver_bin, variant_out_dir: &variant_out_dir, variant_id: &variant_id, profile_name }.print(&opts);
     let _ = fs::create_dir_all(cache_dir.join("objects"));
 
     let ld_path = super::cargo::compute_sysroot_ld_path();
@@ -256,6 +238,8 @@ fn run(opts: IndexOptions, cache_dir: &Path) -> Result<PublishedVariant, String>
     envs.push((ridx_format::UNIT_ENV.to_string(), super::cargo::config_env_names(&work_dir).join(",")));
     let kept_files = super::kept_files::KeptFiles::new(builder, &cargo_target_dir, &base_out_dir, &work_dir);
     envs.extend(kept_files.envs());
+    let notes = Notes::start(&variant_out_dir);
+    envs.push(notes.env());
 
     let selection = Selection { features: features.as_deref(), no_default: no_default_features, all: all_features, target: target.as_deref() };
     let left_out = SkippedTargets::of(&manifest_path, selection);
@@ -315,6 +299,16 @@ fn run(opts: IndexOptions, cache_dir: &Path) -> Result<PublishedVariant, String>
     let every_target_indexed =
         || super::direct::coverage::every_target_indexed(&manifest_path, &deps_dir, &work_dir, selection, &stand_ins, &not_built_here, |record| left_out.have_library(record));
     let complete = ok || (package.is_none() && every_target_indexed());
+    let failed_scripts = checked.units.as_ref().map(|units| units.failed_scripts().clone()).unwrap_or_default();
+    let of = |graph| Run {
+        graph,
+        package: package.as_deref(),
+        failed_scripts: &failed_scripts,
+        stand_ins: &stand_ins,
+        is_told: ok || checked.units.is_some(),
+        without_scripts: super::no_build::enabled(),
+    };
+    let not_indexed = feature_graph.as_ref().map(|graph| of(graph).not_indexed(&deps_dir, &notes));
 
     publish_manifest(ManifestParams {
         variant_id: &variant_id,
@@ -337,6 +331,7 @@ fn run(opts: IndexOptions, cache_dir: &Path) -> Result<PublishedVariant, String>
         cargo_lock_hash: final_lock_hash.as_deref(),
         crate_features,
         complete,
+        not_indexed: not_indexed.as_deref(),
     })?;
     // The sources no unit compiled: an edit of one later is no change for the fast path.
     if complete {
@@ -346,20 +341,7 @@ fn run(opts: IndexOptions, cache_dir: &Path) -> Result<PublishedVariant, String>
     super::direct::after_cargo::record(&variant_out_dir, &work_dir, check_started, ok, &told);
     kept_files.sweep(&variant_out_dir);
 
-    eprintln!("\n{} Indexed workspace in {:.2} s (active variant: {})", "Success:".green().bold(), elapsed.as_secs_f64(), variant_id.cyan().bold());
-
-    eprintln!(
-        "Indexed {} crate(s), {} total definitions, {} references, {} types ({:.2} KB total index size)",
-        stats.total_crates.to_string().bold(),
-        stats.total_defs.to_string().green(),
-        stats.total_refs.to_string().green(),
-        stats.total_types.to_string().green(),
-        stats.total_bytes as f64 / 1024.0
-    );
-
-    if !dep_shards.is_empty() {
-        eprintln!("Linked {} external dependency shard(s) from global cache", dep_shards.len().to_string().cyan().bold());
-    }
+    print_end(&stats, dep_shards.len(), elapsed, &variant_id);
 
     Ok(PublishedVariant { base_out_dir, variant_out_dir, variant_id })
 }

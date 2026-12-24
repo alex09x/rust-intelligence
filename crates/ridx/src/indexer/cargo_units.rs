@@ -41,42 +41,59 @@ struct Named {
     is_fresh: bool,
 }
 
-/// The units Cargo named, by the hash in the name of each.
+/// The units Cargo named.
 #[derive(Debug, Default)]
-pub(super) struct Units(HashMap<String, Named>);
+pub(super) struct Units {
+    /// Each by the hash in its name.
+    named: HashMap<String, Named>,
+    /// The ids of the packages whose build script did not run to its end.
+    failed_scripts: HashSet<String>,
+}
 
 impl Units {
     /// Those in the messages of a check; `None` when Cargo gave up before it compiled anything.
     pub(super) fn read(stdout: &[u8]) -> Option<Self> {
         let messages = stdout.split(|byte| *byte == b'\n').filter_map(|line| serde_json::from_slice::<Value>(line).ok());
-        let (mut units, mut is_whole) = (HashMap::new(), false);
+        let (mut units, mut ran, mut is_whole) = (Self::default(), HashSet::new(), false);
         for message in messages {
+            let package = message["package_id"].as_str().map(str::to_string);
             match message["reason"].as_str() {
-                Some("compiler-artifact") => units.extend(named(&message)),
+                Some("compiler-artifact") => {
+                    units.failed_scripts.extend(package.filter(|_| message["target"]["kind"][0] == "custom-build"));
+                    units.named.extend(named(&message));
+                }
+                Some("build-script-executed") => ran.extend(package),
                 Some("build-finished") => is_whole = true,
                 _ => {}
             }
         }
-        is_whole.then_some(Self(units))
+        units.failed_scripts.retain(|package| !ran.contains(package));
+        is_whole.then_some(units)
     }
 
     /// Adds the units of another check.
     pub(super) fn extend(&mut self, other: Self) {
-        self.0.extend(other.0);
+        self.named.extend(other.named);
+        self.failed_scripts.extend(other.failed_scripts);
+    }
+
+    /// The ids of the packages whose build script was compiled and did not run to its end.
+    pub(super) fn failed_scripts(&self) -> &HashSet<String> {
+        &self.failed_scripts
     }
 
     /// Whether the unit of `record` is one of them.
     pub(super) fn have(&self, record: &Value) -> bool {
         match hash_of(record) {
-            Some(hash) => self.0.contains_key(&hash),
+            Some(hash) => self.named.contains_key(&hash),
             // A build script that the fast path compiled. Its record has one name in all configurations.
-            None => run_of(record).is_none() && self.0.values().any(|named| ["target_kind", "name", "source_root"].iter().all(|field| named.record[field] == record[field])),
+            None => run_of(record).is_none() && self.named.values().any(|named| ["target_kind", "name", "source_root"].iter().all(|field| named.record[field] == record[field])),
         }
     }
 
     /// Those that Cargo found compiled: the hash of each, and what its record would say of it.
     pub(super) fn found_compiled(&self) -> impl Iterator<Item = (&str, &Value)> {
-        self.0.iter().filter(|(_, named)| named.is_fresh).map(|(hash, named)| (hash.as_str(), &named.record))
+        self.named.iter().filter(|(_, named)| named.is_fresh).map(|(hash, named)| (hash.as_str(), &named.record))
     }
 
     /// The units that Cargo found compiled and that the driver has to see again for the index in `dir`: those of the packages
@@ -104,7 +121,7 @@ impl Units {
     /// Has Cargo compile the units `hashes` again: it finds one compiled by its fingerprint.
     pub(super) fn forget(&self, hashes: &[String]) {
         let mut before = HashSet::new();
-        for (hash, named) in hashes.iter().filter_map(|hash| self.0.get_key_value(hash)) {
+        for (hash, named) in hashes.iter().filter_map(|hash| self.named.get_key_value(hash)) {
             // In `build/<package>/<hash>/out`. Before Cargo 1.100 in `deps`, `examples` or `build/<package>-<hash>`.
             for dir in named.file.ancestors().skip(1).take(3) {
                 if dir.file_name() == Some(OsStr::new(hash)) {

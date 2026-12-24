@@ -17,14 +17,14 @@ use crate::lsp::MultiRootWorkspace;
 use std::collections::HashSet;
 
 /// A Cargo package at `root` with `src/lib.rs`.
-fn package(root: &Path) {
+pub(super) fn package(root: &Path) {
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"w\"\nversion = \"0.1.0\"\n").unwrap();
     std::fs::write(root.join("src/lib.rs"), "pub fn a() {}\n").unwrap();
 }
 
 /// A published index of `root` holding `src/lib.rs`, as `ridx index` leaves it.
-fn publish_index(root: &Path) {
+pub(super) fn publish_index(root: &Path) {
     let variant = root.join("target/ridx/variants/dev");
     std::fs::create_dir_all(variant.join(".deps")).unwrap();
     let mut w = ridx_format::IndexWriter::new("w", "0.1.0");
@@ -45,13 +45,13 @@ fn references(root: &Path, id: u64, min_version: Option<i64>) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "method": "textDocument/references", "params": params })
 }
 
-fn answers(out: &[u8]) -> Vec<Value> {
+pub(super) fn answers(out: &[u8]) -> Vec<Value> {
     let text = String::from_utf8_lossy(out);
     text.split("Content-Length:").filter_map(|m| m.find('{').map(|i| serde_json::from_str(m[i..].trim()).unwrap())).collect()
 }
 
 /// A loop at the point a request arrives: initialized on the folder `root`.
-struct Loop {
+pub(super) struct Loop {
     gate: Gate,
     lifecycle: crate::lsp::LifecycleManager,
     mr: MultiRootWorkspace,
@@ -61,7 +61,7 @@ struct Loop {
 }
 
 impl Loop {
-    fn new(root: &Path) -> Self {
+    pub(super) fn new(root: &Path) -> Self {
         let mut lifecycle = crate::lsp::LifecycleManager::new();
         let init = json!({ "id": 1, "method": "initialize", "params": { "capabilities": {}, "workspaceFolders": [{ "uri": format!("file://{}", root.display()), "name": "w" }] } });
         lifecycle.handle_initialize(&init).unwrap();
@@ -70,7 +70,7 @@ impl Loop {
         Self { gate, lifecycle, mr: MultiRootWorkspace::new(), ov: crate::overlay::OverlayManager::new(), session: SessionIndexer::default(), cancelled: Mutex::default() }
     }
 
-    fn intercept(&mut self, msg: Value, out: &mut Vec<u8>) -> Option<Value> {
+    pub(super) fn intercept(&mut self, msg: Value, out: &mut Vec<u8>) -> Option<Value> {
         intercept(msg, &mut self.gate, out, &mut self.lifecycle, &mut self.mr, &mut self.ov, &self.session, &self.cancelled).unwrap()
     }
 }

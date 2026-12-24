@@ -10,6 +10,7 @@
 
 //! Feature/cfg graph resolution (`cargo metadata`) and `Cargo.lock` fingerprinting.
 
+use ridx_format::TargetKind;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -53,6 +54,40 @@ pub struct ResolvedPackageNode {
     pub normal_or_build_deps: Vec<String>,
     pub all_deps: Vec<String>,
     pub feature_activated_deps: Vec<String>,
+    /// Those of its build script.
+    pub build_deps: Vec<String>,
+    /// Of a package of the workspace: what can be compiled of it.
+    pub targets: Vec<PackageTarget>,
+}
+
+impl ResolvedPackageNode {
+    /// Whether `spec`, as `--package` takes it, is this package: `my-app`, `my-app@0.1.0` or the id.
+    pub fn is(&self, spec: &str) -> bool {
+        let (name, version) = spec.split_once(['@', ':']).unwrap_or((spec, &self.version));
+        let is_version = self.version == version || self.version.strip_prefix(version).is_some_and(|rest| rest.starts_with('.'));
+        spec == self.id || (name == self.name || name == self.crate_name) && is_version
+    }
+}
+
+/// A target of a package, as Cargo tells of it.
+#[derive(Debug, Clone)]
+pub struct PackageTarget {
+    pub name: String,
+    pub kind: TargetKind,
+    /// The root file.
+    pub src: PathBuf,
+    /// Whether `cargo test` compiles it, as it does a library, a program and a test unless their `test = false`.
+    pub test: bool,
+    pub required_features: Vec<String>,
+}
+
+fn targets_of(package: &serde_json::Value) -> Vec<PackageTarget> {
+    let read = |target: &serde_json::Value| {
+        let kind = TargetKind::parse(target["kind"][0].as_str()?)?;
+        let required_features = target["required-features"].as_array().into_iter().flatten().filter_map(|feature| feature.as_str().map(str::to_string)).collect();
+        Some(PackageTarget { name: target["name"].as_str()?.to_string(), kind, src: target["src_path"].as_str()?.into(), test: target["test"] == true, required_features })
+    };
+    package["targets"].as_array().into_iter().flatten().filter_map(read).collect()
 }
 
 #[derive(Debug, Clone)]
@@ -109,6 +144,7 @@ impl ResolvedFeatureGraph {
         let ws_members: HashSet<String> = meta.get("workspace_members")?.as_array()?.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
 
         let mut pkg_meta: HashMap<String, (String, String, PathBuf, HashSet<String>)> = HashMap::new();
+        let mut targets: HashMap<String, Vec<PackageTarget>> = HashMap::new();
         for pkg in meta.get("packages")?.as_array()? {
             let id = pkg.get("id")?.as_str()?.to_string();
             let name = pkg.get("name")?.as_str()?.to_string();
@@ -132,6 +168,9 @@ impl ResolvedFeatureGraph {
                     }
                 }
             }
+            if ws_members.contains(&id) {
+                targets.insert(id.clone(), targets_of(pkg));
+            }
             pkg_meta.insert(id, (name, version, mdir, subfeat_pkgs));
         }
 
@@ -150,6 +189,7 @@ impl ResolvedFeatureGraph {
             let mut all_deps = Vec::new();
             let mut normal_or_build_deps = Vec::new();
             let mut feature_activated_deps = Vec::new();
+            let mut build_deps = Vec::new();
             if let Some(deps) = n.get("deps").and_then(|d| d.as_array()) {
                 for d in deps {
                     let Some(dep_id) = d.get("pkg").and_then(|p| p.as_str()).map(str::to_string) else {
@@ -163,6 +203,9 @@ impl ResolvedFeatureGraph {
                         .and_then(|dk| dk.as_array())
                         .map(|arr| arr.is_empty() || arr.iter().any(|k| k.get("kind").and_then(|v| v.as_str()) != Some("dev")))
                         .unwrap_or(true);
+                    if d["dep_kinds"].as_array().into_iter().flatten().any(|kind| kind["kind"] == "build") {
+                        build_deps.push(dep_id.clone());
+                    }
                     if is_non_dev && !normal_or_build_deps.contains(&dep_id) {
                         normal_or_build_deps.push(dep_id.clone());
                     }
@@ -173,6 +216,7 @@ impl ResolvedFeatureGraph {
             }
             let crate_name = name.replace('-', "_");
             let is_workspace_member = ws_members.contains(&id);
+            let targets = targets.remove(&id).unwrap_or_default();
             nodes.insert(
                 id.clone(),
                 ResolvedPackageNode {
@@ -187,6 +231,8 @@ impl ResolvedFeatureGraph {
                     normal_or_build_deps,
                     all_deps,
                     feature_activated_deps,
+                    build_deps,
+                    targets,
                 },
             );
         }
@@ -194,8 +240,7 @@ impl ResolvedFeatureGraph {
         let mut active_ids = BTreeSet::new();
         let mut queue = VecDeque::new();
         for (id, node) in &nodes {
-            let is_root =
-                if let Some(pkg_filter) = package { node.is_workspace_member && (node.name == pkg_filter || node.crate_name == pkg_filter) } else { node.is_workspace_member };
+            let is_root = node.is_workspace_member && package.is_none_or(|spec| node.is(spec));
             if is_root && active_ids.insert(id.clone()) {
                 queue.push_back((id.clone(), true));
             }

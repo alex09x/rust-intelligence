@@ -7,6 +7,8 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 ### Added
 
 - What nothing uses any more is deleted, once a day after a run: the indexes and build directories of a workspace after 7 days without a run that used them, the files of the shared cache after 30 days. All of it stayed for good so far. A workspace has an index for each `Cargo.lock`, set of features and compiler it had, about 150 MB each in the one of ridx, and the shared cache kept every version of every dependency, 12.7 GB on one Mac. `RIDX_CLEAN=0` keeps everything (#110).
+- `ridx/status` names the targets that the loaded index has no data for (`notIndexed`), each with the reason: it does not compile, a crate it needs does not, a build script failed, or it needs a crate for another platform. `ridx_manifest.json` has the same list. References in such targets are missing from an answer, and a client could not tell (#156).
+- `ridx scip` names the targets that are not in the file because they have no index.
 
 ### Fixed
 
@@ -94,6 +96,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - Completion offers a function beside a module of the same name (`pub use self::select::select;`), what a `use` inside a block brings in also at the end of that block, and with a `use` the items of a private module that is written inline.
 - A file that was created after the last index has types in hover, inlay hints and completion before the next one. Its `mod` line can be in an open or a saved file, and until there is one, the file is read as the module that its folder and its name make of it. The first test or example of a package can name the library too. Traits of the crate and macros by their place are known there as well (#152).
 - On Windows, answers about code under `#[cfg(test)]` come from the tests of the crate that the file is in. In a package that has a library and a program of the same name they could come from the other one, and hover, inlay hints and completion knew no types there.
+- A target with `required-features` is in the index also when another one with the same features does not compile. The check of these targets stopped at the first failure, and the rest was left out or not, as the jobs came.
 
 The index writes names differently than before, so the first run after the update builds it anew.
 

@@ -91,6 +91,7 @@ impl WorkspaceIndex {
                 manifest_generation: None,
                 manifest_ino: None,
                 active_variant_id: None,
+                not_indexed: None,
                 sysroot_cas_key: None,
                 instance_id: next_workspace_instance_id(),
                 generation: 1,
@@ -105,7 +106,7 @@ impl WorkspaceIndex {
         let search_dir = if p.is_dir() && p.join("target/ridx").is_dir() { p.join("target/ridx") } else { p.to_path_buf() };
 
         // Check if an active build variant manifest exists
-        let (scan_dir, manifest_info) = Self::resolve_open_manifest(&search_dir)?;
+        let (scan_dir, mut manifest_info) = Self::resolve_open_manifest(&search_dir)?;
 
         let mut ridx_files = Vec::new();
         if scan_dir.is_dir() {
@@ -283,6 +284,7 @@ impl WorkspaceIndex {
             return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Failed to open any valid .ridx index files in {:?}", p)));
         }
 
+        let not_indexed = manifest_info.as_mut().and_then(|info| info.not_indexed.take());
         let (manifest_path, manifest_mtime, manifest_len, manifest_hash, manifest_generation, manifest_ino, active_variant_id, manifest_ws_root, sysroot_cas_key) =
             match manifest_info {
                 Some(info) => {
@@ -329,6 +331,7 @@ impl WorkspaceIndex {
             manifest_generation,
             manifest_ino,
             active_variant_id,
+            not_indexed,
             sysroot_cas_key: sysroot_cas_key.clone(),
             instance_id: next_workspace_instance_id(),
             generation: 1,

@@ -264,6 +264,8 @@ fn test_dual_host_target_sidecars_seeded_unless_subfeature_toggled() {
                 normal_or_build_deps: vec![],
                 all_deps: vec![],
                 feature_activated_deps: vec![],
+                build_deps: vec![],
+                targets: vec![],
             },
         );
         nodes.insert(
@@ -280,6 +282,8 @@ fn test_dual_host_target_sidecars_seeded_unless_subfeature_toggled() {
                 normal_or_build_deps: vec!["dep_dual".into()],
                 all_deps: vec!["dep_dual".into()],
                 feature_activated_deps: activated,
+                build_deps: vec![],
+                targets: vec![],
             },
         );
         ResolvedFeatureGraph {

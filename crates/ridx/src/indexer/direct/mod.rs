@@ -291,7 +291,7 @@ pub fn try_direct_crate_indexing(
     if let Some(key) = &sysroot_cas_key {
         super::shared_cache::make_library(key, driver_bin, target.as_deref(), cache_dir);
     }
-    let prev_crate_features = previous.map(|m| m.crate_features).unwrap_or_default();
+    let (prev_crate_features, not_indexed) = previous.map(|m| (m.crate_features, m.not_indexed)).unwrap_or_default();
 
     let params = ManifestParams {
         variant_id,
@@ -316,6 +316,8 @@ pub fn try_direct_crate_indexing(
         // Reached only from a complete index, and every unit still has its sidecar: rebuilt, or the last one of a unit
         // with errors or left out behind one, whose next change is compiled here too.
         complete: true,
+        // Nor did a target get its first index here.
+        not_indexed: not_indexed.as_deref(),
     };
 
     if publish_manifest(params).is_err() {

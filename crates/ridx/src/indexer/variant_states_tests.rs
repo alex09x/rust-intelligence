@@ -42,6 +42,8 @@ impl Ws {
                 normal_or_build_deps: deps.clone(),
                 all_deps: deps,
                 feature_activated_deps: vec![],
+                build_deps: vec![],
+                targets: vec![],
             };
             (name.to_string(), node)
         };

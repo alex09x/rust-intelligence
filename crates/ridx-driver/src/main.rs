@@ -44,6 +44,7 @@ mod callable_hints;
 pub(crate) mod cfg_extract;
 mod crate_items;
 pub(crate) mod expr_ty_dump;
+mod failed;
 mod hir_visitor;
 mod item_path;
 mod keep;
@@ -166,7 +167,7 @@ pub fn run_driver(args: Vec<String>) -> Result<(), ()> {
 }
 
 #[allow(clippy::result_unit_err)]
-pub fn run_driver_with_env(mut args: Vec<String>, mut env: DriverEnv) -> Result<(), ()> {
+pub fn run_driver_with_env(mut args: Vec<String>, env: DriverEnv) -> Result<(), ()> {
     let is_direct_version = args.len() == 2 && (args[1] == "--version" || args[1] == "-V");
     if is_direct_version || args.iter().any(|a| a == "--ridx-version") {
         println!("ridx-driver {} (commit: {}, dirty: {})", env!("CARGO_PKG_VERSION"), env!("RIDX_BUILD_COMMIT"), env!("RIDX_BUILD_DIRTY"),);
@@ -218,6 +219,12 @@ pub fn run_driver_with_env(mut args: Vec<String>, mut env: DriverEnv) -> Result<
         return res.map_err(|_| ());
     }
 
+    let note = failed::Note::of(&args, env.manifest_dir.as_deref());
+    note.settle(compile_crate(args, env))
+}
+
+/// Compiles the crate that `args` are for, and indexes it.
+fn compile_crate(mut args: Vec<String>, mut env: DriverEnv) -> Result<(), ()> {
     // Build scripts of registry and git dependencies are compiled without indexing; those of local packages are
     // indexed like any other target, under a shard name carrying the package (every build script is the crate
     // `build_script_build`).

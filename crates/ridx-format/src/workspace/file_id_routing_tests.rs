@@ -79,6 +79,7 @@ fn workspace(shards: &[(PathBuf, Option<&str>, bool)], ws_root: &str) -> Workspa
         manifest_generation: None,
         manifest_ino: None,
         active_variant_id: None,
+        not_indexed: None,
         sysroot_cas_key: None,
         instance_id: 1,
         generation: 1,

@@ -81,6 +81,8 @@ fn many_targets(name: &str, stale: bool) -> (TestDir, PathBuf, PathBuf, PathBuf,
         normal_or_build_deps: vec![],
         all_deps: vec![],
         feature_activated_deps: vec![],
+        build_deps: vec![],
+        targets: vec![],
     };
     let graph = ResolvedFeatureGraph {
         effective_target: TGT.into(),

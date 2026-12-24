@@ -10,7 +10,7 @@
 
 //! Manifest resolution, workspace auto-discovery, and bounded `.ridx` file collection.
 
-use super::{DependencyShardInfo, VariantManifest, WorkspaceIndex};
+use super::{DependencyShardInfo, NotIndexed, VariantManifest, WorkspaceIndex};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,6 +23,7 @@ pub(super) struct OpenManifestInfo {
     pub hash: Option<u64>,
     pub generation: Option<u64>,
     pub active_variant_id: String,
+    pub not_indexed: Option<Vec<NotIndexed>>,
     pub dependency_shards: Vec<DependencyShardInfo>,
     pub workspace_root: Option<PathBuf>,
     pub sysroot_cas_key: Option<String>,
@@ -114,6 +115,7 @@ impl WorkspaceIndex {
                         hash,
                         generation: Some(manifest.generation),
                         active_variant_id: manifest.active_variant_id,
+                        not_indexed: manifest.not_indexed,
                         dependency_shards: manifest.dependency_shards,
                         workspace_root: if !manifest.workspace_root.is_empty() { Some(PathBuf::from(manifest.workspace_root)) } else { None },
                         sysroot_cas_key: manifest.sysroot_cas_key,
@@ -162,6 +164,7 @@ impl WorkspaceIndex {
                     hash,
                     generation: Some(manifest.generation),
                     active_variant_id: manifest.active_variant_id,
+                    not_indexed: manifest.not_indexed,
                     dependency_shards: manifest.dependency_shards,
                     workspace_root: if !manifest.workspace_root.is_empty() { Some(PathBuf::from(manifest.workspace_root)) } else { None },
                     sysroot_cas_key: manifest.sysroot_cas_key,
