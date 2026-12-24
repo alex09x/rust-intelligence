@@ -37,6 +37,29 @@ impl Project {
         Some(Self { server: Server::start(&root), src, dir })
     }
 
+    /// The same project by another path: the index and the client know it by a link. On Windows each project is one like that, with
+    /// `C:\app` for its path and `\\?\C:\app` for the one without links.
+    #[cfg(unix)]
+    pub fn by_a_link(mut self) -> Self {
+        let _ = self.server.send(json!({ "method": "shutdown" }));
+        let (root, link) = (self.src.parent().unwrap().to_path_buf(), self.dir.0.join("link"));
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        let mut dirs = vec![root.join("target/ridx")];
+        while let Some(dir) = dirs.pop() {
+            for path in fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()) {
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|extension| extension == "json") {
+                    let text = fs::read_to_string(&path).unwrap();
+                    fs::write(&path, text.replace(root.to_str().unwrap(), link.to_str().unwrap())).unwrap();
+                }
+            }
+        }
+        self.src = link.join("src");
+        self.server = Server::start(&link);
+        self
+    }
+
     fn index(dir: &TestDir, src: &Path) {
         let driver = find_driver_binary().expect("driver");
         try_run_indexing(index_opts(src.parent().unwrap(), &dir.0.join("cas"), &driver)).expect("index");

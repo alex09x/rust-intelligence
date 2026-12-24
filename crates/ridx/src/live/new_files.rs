@@ -87,8 +87,13 @@ impl LiveEngine {
     /// Whether a unit of the index has `file`, a path without links. Of one that declares nothing it has the hash alone.
     fn is_in_index(&self, ws: &WorkspaceIndex, file: &Path) -> bool {
         let units = &self.state.units_by_file;
-        let is_listed = || file.strip_prefix(&self.src.canon_root).is_ok_and(|inside| units.contains_key(&self.src.ws_root.join(inside)));
-        units.contains_key(file) || is_listed() || ws.source_hash_for_file(&file.to_string_lossy()).is_some()
+        units.contains_key(file) || units.contains_key(&self.as_listed(file)) || ws.source_hash_for_file(&file.to_string_lossy()).is_some()
+    }
+
+    /// `file`, a path without links, as the index spells it: by the path of the workspace that it was made with. On Windows that one
+    /// does not start with `\\?\`.
+    fn as_listed(&self, file: &Path) -> PathBuf {
+        file.strip_prefix(&self.src.canon_root).map_or_else(|_| file.to_path_buf(), |inside| self.src.ws_root.join(inside))
     }
 
     /// The text of `file` as it is now, open or on disk.
@@ -132,7 +137,8 @@ impl LiveEngine {
                     }
                     continue;
                 };
-                let unit = if is_indexed { Some(find_best_unit(ws, &mut self.state, &parent, &parent, false)?) } else { None };
+                let listed = self.as_listed(&parent);
+                let unit = if is_indexed { Some(find_best_unit(ws, &mut self.state, &listed, &parent, false)?) } else { None };
                 // The line was there and compiled, but the index does not have the file: something else has left it out.
                 let before = unit.and_then(|unit| Some((unit, lines_of(&indexed, name)?)));
                 if before.is_some_and(|(unit, at)| self.unit_with(ws, unit, &[(Arc::clone(&indexed), at)]).is_some()) {

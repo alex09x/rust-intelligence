@@ -152,7 +152,8 @@ impl LiveDb {
             // A new file: it may be the one of a module that a text declares already.
             (_, None) if path.extension().is_some_and(|extension| extension == "rs") => {
                 engine.loaded_dirs.retain(|dir| !canon.starts_with(dir));
-                engine.dirty_crates.retain(|&unit, _| engine.state.metas[unit].source_root.as_deref().is_none_or(|root| !canon.starts_with(root)));
+                let is_around = |root: &Path| canon.starts_with(canonicalize_cached(root));
+                engine.dirty_crates.retain(|&unit, _| !engine.state.metas[unit].source_root.as_deref().is_some_and(is_around));
             }
             _ => {}
         }

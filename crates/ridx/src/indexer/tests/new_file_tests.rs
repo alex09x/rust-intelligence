@@ -85,7 +85,19 @@ fn asks(items: &[&str]) -> String {
 #[test]
 fn a_new_module_belongs_to_the_crate_that_declares_it() {
     let _lock = lock_indexer_test();
-    let Some(mut project) = package() else { return };
+    let Some(project) = package() else { return };
+    ask_for_new_modules(project);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_module_belongs_to_the_crate_that_the_index_knows_by_another_path() {
+    let _lock = lock_indexer_test();
+    let Some(project) = package() else { return };
+    ask_for_new_modules(project.by_a_link());
+}
+
+fn ask_for_new_modules(mut project: Project) {
     let text = asks(&["own.0", "crate::make()", "crate::Mine('c').0"]);
     // By its folder it is one of the library.
     assert_eq!(project.types("made.rs", &text), ["asked0: i8", "asked1: Of<u8>", "asked2: ?"]);
