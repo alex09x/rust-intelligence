@@ -37,13 +37,18 @@ impl WorkspaceIndex {
         }
         let (mut uses, mut seen) = (Vec::new(), HashSet::new());
         for target in &targets {
-            uses.extend(match self.is_crate_root(target) {
-                true => self.uses_of_crate(target),
-                false => self.find_references_for_unit_with_target(target.path, target.unit_key, Some((target.file, target.start_line, target.kind, target.name))),
-            });
+            uses.extend(self.references_of_item(target));
         }
         uses.retain(|r| seen.insert((r.resolved_path(), r.span.start_line(), r.span.start_col())));
         uses
+    }
+
+    /// The uses of `item`, by whatever name, without those that go with it in a rename.
+    pub fn references_of_item<'a>(&'a self, item: &ResolvedDefinition<'a>) -> Vec<WorkspaceReference<'a>> {
+        match self.is_crate_root(item) {
+            true => self.uses_of_crate(item),
+            false => self.find_references_for_unit_with_target(item.path, item.unit_key, Some((item.file, item.start_line, item.kind, item.name))),
+        }
     }
 
     /// The module that the name at this place stands for, by its path with the crate.

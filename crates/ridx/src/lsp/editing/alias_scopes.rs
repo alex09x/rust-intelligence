@@ -203,7 +203,7 @@ impl<'a, 't> Scopes<'a, 't> {
 }
 
 /// The path of the module that the keyword `word` leads to from the one at `from`.
-fn step(from: &str, word: &str) -> Option<String> {
+pub(in crate::lsp) fn step(from: &str, word: &str) -> Option<String> {
     match word {
         "self" => Some(from.to_string()),
         "super" => from.rsplit_once("::").map(|(above, _)| above.to_string()),
@@ -213,6 +213,19 @@ fn step(from: &str, word: &str) -> Option<String> {
 }
 
 impl Parsed<'_> {
+    /// The paths of the module around `byte` of `file`, one for each crate that has the file.
+    pub fn modules_around(&self, ws: &WorkspaceIndex, file: &str, byte: usize) -> Vec<String> {
+        let tree = &self.tree;
+        let node = tree.covering(byte);
+        let modules = std::iter::once(node).chain(tree.ancestors(node)).filter(|&node| tree.kind(node) == SyntaxKind::Module);
+        // The name of a module is not in it.
+        let is_in = |module: &_| tree.child(*module, SyntaxKind::ItemList).is_some_and(|items| tree.range(items).start < byte && byte < tree.range(items).end);
+        let mut names: Vec<&str> = modules.filter(is_in).filter_map(|module| Some(self.text.plain(&tree.range(tree.child(module, SyntaxKind::Name)?)))).collect();
+        names.reverse();
+        let below = names.iter().map(|name| format!("::{name}")).collect::<String>();
+        ws.module_paths_of_file(file).into_iter().map(|(path, _)| format!("{path}{below}")).collect()
+    }
+
     /// The places of `name`, as far as the text tells, where the closest `use` of it is one that `is_given` takes, with that `use`, and those
     /// with a path in front that `is_from_there` takes.
     pub(super) fn same_name(&self, name: &str, is_given: impl Fn(&Import) -> bool, is_from_there: impl Fn(&[usize]) -> bool) -> Vec<usize> {

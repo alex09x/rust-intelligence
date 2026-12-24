@@ -168,7 +168,9 @@ impl Uses<'_> {
         let (Some(crates), false) = (crates, of == file) else { return of == file };
         let here: Vec<usize> = ws.reader_indices_for_file(file);
         let name = |reader: &usize| ws.readers()[*reader].crate_name();
-        here.is_empty() || crates.is_empty() || crates.iter().any(|of| here.iter().any(|reader| name(reader) == name(of)) || ws.is_reader_in_dep_graph(&here, *of))
+        let is_seen =
+            |of: &usize| matches!(name(of), "core" | "alloc" | "std" | "proc_macro") || here.iter().any(|reader| name(reader) == name(of)) || ws.is_reader_in_dep_graph(&here, *of);
+        here.is_empty() || crates.is_empty() || crates.iter().any(is_seen)
     }
 
     /// The places of `moved`, the file `file`, on lines that are new or changed and have the name: with what it is there.
@@ -246,12 +248,12 @@ impl Uses<'_> {
             [K::Name, ..] | [K::TokenTree, K::Struct | K::Enum | K::Union, ..] => Look::Known(self.declares(file, moved, span)),
             _ if is_in(K::Attr) && !self.is_kind(&[DefKind::Macro, DefKind::Mod]) => Look::Known(Same::No),
             // Behind `as` it is the item in front.
-            [K::Use, ..] => {
-                let leaves = use_leaves(tree, node);
+            _ => {
+                let item = std::iter::once(node).chain(tree.ancestors(node)).find(|&n| tree.kind(n) == K::Use);
+                let leaves = item.map(|item| use_leaves(tree, item)).unwrap_or_default();
                 let given = leaves.iter().find(|leaf| leaf.alias.as_ref().is_some_and(|alias| alias.start == at)).and_then(|leaf| leaf.path.last());
                 Look::Name(given.map_or(at, |item| item.start))
             }
-            _ => Look::Name(at),
         }
     }
 

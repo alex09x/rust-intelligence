@@ -40,6 +40,9 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
     let pre = disk_text.as_deref();
     let full_text = overlay_opt.map(|o| o.text.as_str()).or(pre);
     let cur_line = full_text.and_then(|t| t.lines().nth(line_0based as usize));
+    if let Some((msg, _)) = full_text.and_then(|text| super::alias_again::about_item(msg, text)) {
+        return handle_rename(&msg, workspace, overlay_mgr, conv);
+    }
 
     let col_1based = if let Some(overlay) = overlay_opt {
         overlay.utf16_col_to_char_col(line_1based, utf16_col_0based)
@@ -326,6 +329,12 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                     });
                     if !edits.iter().any(|e| e["range"] == edit["range"]) {
                         edits.push(edit);
+                    }
+                    let text = cached_entry.as_deref().map(|entry| entry.0.as_str()).or(ref_ov.map(|open| open.text.as_str())).unwrap_or_default();
+                    let of_line = cached_line.or_else(|| text.lines().nth(sl as usize)).unwrap_or_default();
+                    if let Some((start, end)) = super::alias_again::named_again(text, mapped_line, of_line, end_col, target_name) {
+                        let (sc, ec) = utf16_cols_on_line(of_line, start, end);
+                        edits.push(json!({ "range": { "start": { "line": sl, "character": sc }, "end": { "line": sl, "character": ec } }, "newText": new_name }));
                     }
                 }
 

@@ -11,15 +11,15 @@
 //! The uses of a name: references, highlights and rename. The index knows those in the indexed texts, new text is searched for more.
 
 use super::closed::add_changed;
-use super::given::{given, item_before, Given};
-use super::places::{byte_of, position, range, span, Place, Walk};
-use super::typed::{can_be_hidden, Same, Target, Texts, Told, Uses};
-use super::{byte_at, byte_of_place, edited, in_index, kept, Answer, Asked, Files, Handler, IndexView, World};
+use super::given::{given, rename_new, Given};
+use super::places::{byte_of, range, span, Place, Walk};
+use super::typed::{Same, Target, Texts, Told, Uses};
+use super::uses_now::{new_text, now};
+use super::{byte_at, byte_of_place, edited, in_index, kept, Asked, Files, Handler, IndexView, World};
 use crate::live::LiveLocation;
-use crate::lsp::editing::rename_special::{field_edit_new_text, local_edit_new_text};
 use crate::lsp::error::{LspError, LspResult};
-use crate::lsp::navigation::{handle_references, live_db_for};
-use crate::lsp::position_converter::{Moved, PositionConverter};
+use crate::lsp::navigation::handle_references;
+use crate::lsp::position_converter::Moved;
 use crate::lsp::protocol::{path_to_uri, uri_to_path};
 use crate::overlay::OverlayManager;
 use ridx_format::{raw_names, DefKind, WorkspaceIndex};
@@ -29,7 +29,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 /// The places that start a range of an answer: uses and declarations.
-fn starts(value: &Value, uri: &str, all: &mut HashSet<(String, Place)>) {
+pub(super) fn starts(value: &Value, uri: &str, all: &mut HashSet<(String, Place)>) {
     if let Some((start, _)) = span(value) {
         all.insert((uri_to_path(uri), start));
         return;
@@ -50,31 +50,31 @@ fn starts(value: &Value, uri: &str, all: &mut HashSet<(String, Place)>) {
 }
 
 /// The answer to a request about uses, to which those in new text are added.
-struct Found<'a> {
-    value: Value,
+pub(super) struct Found<'a> {
+    pub value: Value,
     method: &'a str,
     new_name: &'a str,
     has_declaration: bool,
 }
 
 impl<'a> Found<'a> {
-    fn new(msg: &'a Value, value: Value) -> Self {
+    pub fn new(msg: &'a Value, value: Value) -> Self {
         let method = msg["method"].as_str().unwrap_or_default();
         let has_declaration = method != "textDocument/references" || msg["params"]["context"]["includeDeclaration"] != false;
         Self { value, method, new_name: msg["params"]["newName"].as_str().unwrap_or_default(), has_declaration }
     }
 
-    fn is_rename(&self) -> bool {
+    pub fn is_rename(&self) -> bool {
         self.method == "textDocument/rename"
     }
 
     /// Whether uses in `file` are asked for, when the question is about a name of `asked`.
-    fn is_about(&self, file: &str, asked: &Asked) -> bool {
+    pub fn is_about(&self, file: &str, asked: &Asked) -> bool {
         self.method != "textDocument/documentHighlight" || file == asked.file
     }
 
     /// Takes in what the names of the file `file`, `moved`, are that have the place `found`.
-    fn add(&mut self, (file, uri, moved): (&str, &str, &Moved), kind: DefKind, name: &str, found: Told) -> LspResult<()> {
+    pub fn add(&mut self, (file, uri, moved): (&str, &str, &Moved), kind: DefKind, name: &str, found: Told) -> LspResult<()> {
         for ((start, end), same) in found {
             match same {
                 Same::Declared if !self.has_declaration => {}
@@ -147,12 +147,12 @@ impl IndexView {
                 return Err(LspError::request_failed(format!("Cannot rename `{name}`: {unknown} has another text than the one that was indexed, which is not known")));
             }
         }
-        let given = if method == "textDocument/rename" { given(msg, &asked, &files, &world) } else { None };
+        let given = if method == "textDocument/rename" { given(msg, &asked, &files, &world)? } else { None };
         let question = match (files.get(&asked.file), given) {
             // What a file uses that is not changed may be new too.
             (None, _) if files.is_empty() || is_known_at(ws, &asked.file, &text, place.start) => Some(msg.clone()),
             (None, _) => None,
-            (_, Some(Given::New)) => return handler(msg, world.mr, world.ov, world.conv),
+            (_, Some(Given::New)) => return rename_new(msg, &asked, (at, &text), &files, world, handler),
             (_, Some(Given::Indexed(question))) => Some(question),
             _ => in_index(msg, &asked, &files, &world),
         };
@@ -176,7 +176,7 @@ impl IndexView {
         if is_unindexed && is_nothing(&answer.value) {
             return self.uses_of_new(msg, &asked, (at, &text), answer.files, world, handler);
         }
-        now(msg, &asked, &question, ws, answer, &world)
+        now(msg, (&asked, at, &text), &question, ws, answer, &world)
     }
 
     /// The uses of an item that new text declares. The index has none.
@@ -294,105 +294,6 @@ pub(super) fn declared_at(file: &str, text: &str, byte: usize) -> LiveLocation {
 }
 
 /// The document that the client has `file` as.
-fn uri_of(file: &str, ov: &OverlayManager) -> String {
+pub(super) fn uri_of(file: &str, ov: &OverlayManager) -> String {
     ov.get(file).map_or_else(|| path_to_uri(file), |open| open.uri.clone())
-}
-
-/// The answer for the indexed texts, with its places in the text of now and the uses in new text.
-fn now(msg: &Value, asked: &Asked, question: &Value, ws: &WorkspaceIndex, answer: Answer, world: &World<'_>) -> LspResult<Value> {
-    let Answer { value, files, mut conv } = answer;
-    let value = value?;
-    let moved = |uri: &str| files.get(&uri_to_path(uri)).map(|moved| &**moved);
-    // The highlights are in the document asked about.
-    let mut found = Found::new(msg, Walk { uri: &asked.uri, moved: &moved, is_strict: true }.walk(&value).unwrap_or(Value::Null));
-    let of = Asked::of(question);
-    let (at, text) = (of.at.unwrap_or_default(), conv.text_of(&of.file).unwrap_or_default());
-    // The name asked about can be one that a `use … as` gives. A rename is about that one alone.
-    let written = raw_names::token_at(&text, byte_at(&text, at)).map(|word| raw_names::of_token(&text[word]).to_string());
-    let at = item_before(&text, at).unwrap_or(at);
-    let Some(def) = ws.find_definition_at(&of.file, at.0 + 1, conv.utf16_col_to_char_col(&of.file, at.0 + 1, at.1)) else { return Ok(found.value) };
-    let mut places = HashSet::new();
-    starts(&value, &asked.uri, &mut places);
-    let name = def.name.rsplit("::").next().unwrap_or(def.name).to_string();
-    let given = written.filter(|written| *written != name && !is_keyword(written) && can_be_hidden(def.kind));
-    let names: Vec<String> = if found.is_rename() && given.is_some() { given.into_iter().collect() } else { std::iter::once(name).chain(given).collect() };
-    let kind = def.kind;
-    let target = Target::Indexed(def, places);
-    for name in &names {
-        let uses = Uses { texts: Texts { ws, now: world.ov, files: &files }, name, target: &target };
-        for (file, moved) in files.iter().filter(|(file, _)| found.is_about(file, asked) && uses.can_be_in(file)).collect::<Vec<_>>() {
-            let uri = uri_of(file, world.ov);
-            let is_imported_anew = world.ov.get(file).is_some_and(|open| open.imports_changed_for(name));
-            let names = uses.in_new_text(file, moved, &mut conv);
-            let is_hidden = is_imported_anew || names.iter().any(|(_, same)| *same == Same::No);
-            found.add((file, &uri, moved), kind, name, names)?;
-            if is_hidden && can_be_hidden(kind) {
-                drop_others(&mut found.value, &uri, &uses, (file, moved, is_imported_anew), &mut conv);
-            }
-        }
-    }
-    Ok(found.value)
-}
-
-/// What a rename writes at a use: with the name of the field in front where the braces of a struct had only one name for both.
-fn new_text(kind: DefKind, moved: &Moved, start: Place, end: Place, new_name: &str) -> String {
-    if !matches!(kind, DefKind::Field | DefKind::Local) {
-        return new_name.to_string();
-    }
-    let lines: Vec<&str> = moved.now.lines().collect();
-    let line = lines.get(start.0 as usize).copied().unwrap_or_default();
-    let col = |character: u32| line[..byte_of(line, character)].chars().count() as u32 + 1;
-    let name = &line[byte_of(line, start.1)..byte_of(line, end.1)];
-    if kind == DefKind::Local {
-        return local_edit_new_text(&lines, start.0 + 1, col(start.1), col(end.1), name, new_name);
-    }
-    field_edit_new_text(&lines, start.0 + 1, col(start.1), col(end.1), false, name, new_name)
-}
-
-/// Takes out of `found` the places of `file` whose name stands for something else since: new text imports or declares another item of that
-/// name.
-fn drop_others(found: &mut Value, uri: &str, uses: &Uses<'_>, (file, moved, is_imported_anew): (&str, &Moved, bool), conv: &mut PositionConverter) {
-    let mut places = HashSet::new();
-    starts(found, uri, &mut places);
-    let of_file = places.into_iter().filter(|(of, place)| of == file && moved.line_before(place.0).is_some()).map(|(_, place)| place);
-    let of_file: Vec<(Place, u32)> = of_file.map(|place| (place, byte_at(&moved.now, place) as u32)).collect();
-    let bytes: Vec<u32> = of_file.iter().map(|(_, byte)| *byte).collect();
-    let texts = &uses.texts;
-    let targets = live_db_for(texts.ws).lock().unwrap_or_else(|e| e.into_inner()).name_targets(texts.ws, file, &bytes, Some(texts.now)).unwrap_or_default();
-    let mut others = Vec::new();
-    for ((place, _), target) in of_file.into_iter().zip(targets) {
-        // Without a new import only what new text declares can hide the item.
-        let is_other = match target.and_then(|target| texts.known_target(target)) {
-            Some(Err(place)) => texts.is_new(&place),
-            Some(found) => is_imported_anew && uses.is_target(found, conv) == Same::No,
-            None => false,
-        };
-        if is_other {
-            others.push(position(place));
-        }
-    }
-    if !others.is_empty() {
-        without(found, uri, uri, &others);
-    }
-}
-
-/// Takes the ranges that start at one of `others` in the document `uri` out of the lists of `value`.
-fn without(value: &mut Value, uri: &str, of: &str, others: &[Value]) {
-    match value {
-        Value::Array(items) => {
-            let is_there = |of: &str| of == uri || uri_to_path(of) == uri_to_path(uri);
-            items.retain(|item| !others.contains(&item["range"]["start"]) || !is_there(item["uri"].as_str().unwrap_or(of)));
-            items.iter_mut().for_each(|item| without(item, uri, of, others));
-        }
-        Value::Object(object) => {
-            let of = object.get("textDocument").and_then(|document| document["uri"].as_str()).unwrap_or(of).to_string();
-            for (key, value) in object.iter_mut() {
-                match value.as_object_mut().filter(|_| key == "changes") {
-                    Some(changes) => changes.iter_mut().for_each(|(of, edits)| without(edits, uri, of, others)),
-                    None => without(value, uri, &of, others),
-                }
-            }
-        }
-        _ => {}
-    }
 }

@@ -19,6 +19,7 @@ mod places;
 mod requests;
 mod typed;
 mod uses;
+mod uses_now;
 
 use super::error::LspResult;
 use super::position_converter::{Moved, OnDisk, PositionConverter};
@@ -249,8 +250,7 @@ fn byte_of_place(text: &str, place: &LiveLocation) -> usize {
 /// The file and the place in it, as they were indexed, of the item that the name asked about stands for.
 fn named(asked: &Asked, at: Place, files: &Files, world: &World<'_>) -> Option<(String, Place)> {
     let texts = Texts { ws: world.mr.find_workspace_for_path(Path::new(&asked.file))?, now: world.ov, files };
-    let now = &files.get(&asked.file)?.now;
-    let def = texts.target_at(&asked.file, now, byte_at(now, at))?.ok()?;
+    let def = given::item_now(asked, (at, &files.get(&asked.file)?.now), &texts)?.ok()?;
     Some(place_of(&def, &mut of_index(files)))
 }
 

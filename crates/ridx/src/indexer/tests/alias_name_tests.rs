@@ -25,6 +25,7 @@ mod store {
     pub fn made() -> Record {
         Record(1)
     }
+    pub struct Spare(pub u8);
 }
 pub use store::Record as ¹Item;
 pub use store::made;
@@ -216,6 +217,58 @@ fn a_name_given_by_a_use_is_renamed_in_text_that_is_not_saved() {
     for (mark, name) in [('³', "build"), ('⁴', "trade")] {
         rename_from_everywhere(&mut project, &[("lib.rs", &lib)], mark, name);
     }
+}
+
+/// What the index has of a name counts, however the text around it was edited.
+#[test]
+fn a_name_given_by_a_use_is_renamed_after_its_use_was_edited() {
+    let _lock = lock_indexer_test();
+    let Some(mut project) = project() else { return };
+    let given = "pub use store::Record as ¹Item;\npub use store::made;\n";
+    let edited = |new: &str| {
+        assert!(LIB.contains(given));
+        LIB.replacen(given, new, 1)
+    };
+    let user =
+        USER.replacen("mod inner {", "fn more(item: app::¹Item) -> (u8, app::shop::²Item) {\n    (app::¹Item(item.0).0, app::shop::²Item { price: 1 })\n}\n\nmod inner {", 1);
+    let files = |project: &mut Project, lib: &str, user: &str| {
+        project.open("lib.rs", &plain(lib));
+        project.server.open_with(&project.src.join("../tests/user.rs").canonicalize().unwrap(), &plain(user));
+    };
+    // On a line with more, on another one, and for another item than before.
+    let moved = edited("pub use store::made;\n") + "pub fn anew(item: crate::¹Item) -> self::¹Item {\n    item\n}\npub use store::Record as ¹Item;\n";
+    let other = edited("pub use store::{made, Spare as ¹Item};\n").replacen("$crate::¹Item($e)", "$crate::made($e)", 1);
+    let more = edited("pub use store::{made, Record as ¹Item};\n");
+    for (lib, user, marks) in [(&more, &user[..], &['¹', '²'][..]), (&moved, &user, &['¹', '²']), (&other, USER, &['¹'])] {
+        files(&mut project, lib, user);
+        for &mark in marks {
+            rename_from_everywhere(&mut project, &[("lib.rs", lib), ("../tests/user.rs", user)], mark, "Item");
+        }
+    }
+    // New text of another crate still has the name for the item before.
+    files(&mut project, &other, &user);
+    let other = plain(&other);
+    let answer = ask(&mut project, "textDocument/rename", ("lib.rs", &other, other.find("Item").unwrap()), "renamed");
+    assert!(answer["error"]["message"].as_str().is_some_and(|why| why.starts_with("Cannot tell whether `Item` in line 9 of ")), "{answer}");
+    // A new name, in two files that are not saved. A module of one has such a name for the item already.
+    let lib = format!("{LIB}pub use store::made as ³build;\n");
+    let many = format!("{MANY}pub mod fifth {{\n    use crate::³build;\n    pub fn fifth() -> u8 {{\n        ³build().0 + crate::³build().0\n    }}\n}}\n");
+    files(&mut project, &lib, USER);
+    project.open("many.rs", &plain(&many));
+    rename_from_everywhere(&mut project, &[("lib.rs", &lib), ("many.rs", &many)], '³', "build");
+}
+
+/// `use made as made` gives the item its own name again.
+#[test]
+fn a_name_that_a_use_gives_again_is_that_of_the_item() {
+    let _lock = lock_indexer_test();
+    let lib =
+        "mod store {\n    pub struct ¹Record(pub u8);\n}\npub use store::¹Record as ¹Record;\npub fn sell(item: ¹Record) -> crate::¹Record {\n    store::¹Record(item.0)\n}\n";
+    let Some(mut project) = Project::new(&[("lib.rs", &plain(lib))]) else { return };
+    rename_from_everywhere(&mut project, &[("lib.rs", lib)], '¹', "Record");
+    let lib = format!("{}pub fn more() -> ¹Record {{\n    ¹Record(1)\n}}\n", lib.replacen("pub use store::¹Record as ¹Record;", "pub use store::{¹Record as ¹Record};", 1));
+    project.open("lib.rs", &plain(&lib));
+    rename_from_everywhere(&mut project, &[("lib.rs", &lib)], '¹', "Record");
 }
 
 #[test]

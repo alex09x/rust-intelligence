@@ -165,7 +165,7 @@ pub(super) fn is_given_at(ws: Option<&WorkspaceIndex>, at: (&str, u32, u32), ov:
     Ok(!ws.is_some_and(|ws| is_known(ws, at, ov, conv)) && places_in_text(at, ov, conv).is_some())
 }
 
-pub(super) fn not_given(name: &str) -> String {
+pub(in crate::lsp) fn not_given(name: &str) -> String {
     format!("Cannot rename `{name}`: no `use … as {name}` in the workspace gives this name")
 }
 
