@@ -127,6 +127,10 @@ impl LiveEngine {
         if !is_source || !self.state.units_complete || self.is_in_index(ws, file) {
             return None;
         }
+        // One that was deleted, with nobody telling.
+        if !file.is_file() && lookup_live_text(file, file, open.0, open.1).is_none() {
+            return None;
+        }
         let (mut module, mut lines) = (file.to_path_buf(), Vec::new());
         let unit = loop {
             let Some(declared) = self.declared(ws, &module, open)?.filter(|_| lines.len() < MAX_DEPTH) else { break self.unit_by_folder(ws, file)? };

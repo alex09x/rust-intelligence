@@ -85,15 +85,17 @@ impl ClosedFiles {
         let Some(uri) = documents.into_iter().find_map(|document| document["uri"].as_str()) else { return };
         let file = uri_to_path(uri);
         let Some(ws) = mr.find_workspace_for_path(Path::new(&file)).filter(|_| ov.get(&file).is_none()) else { return };
+        // One that the index does not have yet is a new module, or none that is known.
+        let is_new = ws.source_hash_for_file(&file).is_none() && is_new_file(ws, &file, ov);
         let moved = match conv.on_disk(ws, &file) {
             OnDisk::Moved(moved) => Some(moved),
             OnDisk::Unknown => None,
-            // One that the index does not have yet is a new module, or none that is known.
-            OnDisk::Indexed if ws.source_hash_for_file(&file).is_none() && is_new_file(ws, &file, ov) => None,
+            OnDisk::Indexed if is_new => None,
             OnDisk::Indexed => return,
         };
         let Some(text) = moved.as_ref().map(|moved| moved.now.clone()).or_else(|| std::fs::read_to_string(&file).ok()) else { return };
-        let is_of_index = |document: &DocumentOverlay| moved.as_ref().is_none_or(|moved| document.compiled_text.as_ref() == Some(&moved.indexed));
+        // Where the indexed text is not known, that of the last question can be of an index before.
+        let is_of_index = |document: &DocumentOverlay| moved.as_ref().map_or(is_new, |moved| document.compiled_text.as_ref() == Some(&moved.indexed));
         match self.last.take_if(|(last, document)| *last == file && document.text == text && is_of_index(document)) {
             Some((_, document)) => ov.insert_overlay(&file, document),
             None => open_document(uri, &text, DocumentOverlay::NOT_OPEN, mr, ov),
