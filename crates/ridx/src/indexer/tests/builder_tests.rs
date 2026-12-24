@@ -114,6 +114,7 @@ fn test_build_check_command_cargo_and_mitts_parity() {
             ("RIDX_CACHE_DIR".to_string(), "/cache/ridx".to_string()),
             ("RIDX_WORKSPACE_ROOT".to_string(), "/ws".to_string()),
             ("CARGO_TARGET_DIR".to_string(), "/ws/target/ridx_cargo/dev".to_string()),
+            ("CARGO_BUILD_BUILD_DIR".to_string(), "/ws/target/ridx_cargo/dev".to_string()),
             ("RUSTC_BOOTSTRAP".to_string(), "1".to_string()),
             ("RIDX_TARGET_KINDS_FILE".to_string(), "/ws/target/ridx/variants/dev/target_kinds.json".to_string()),
             ("RUSTC_WRAPPER".to_string(), "/bin/ridx-driver".to_string()),

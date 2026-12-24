@@ -239,6 +239,7 @@ where
 
     // Use isolated target directory to prevent lock contention and fingerprint invalidation
     let target_dir = workspace_root.join("target").join("ridx-flycheck");
+    cmd.env("CARGO_BUILD_BUILD_DIR", &target_dir);
     cmd.env("CARGO_TARGET_DIR", target_dir);
 
     // Only use the indexing driver for diagnostics on explicit opt-in.
