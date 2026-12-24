@@ -23,7 +23,10 @@ use crate::tree::SyntaxTree;
 impl Builder<'_, '_> {
     pub(super) fn attach_strays(&mut self) {
         let sources = self.sources;
-        for &file in sources.strays() {
+        // The module that another one of them is in goes before it.
+        let mut strays = sources.strays().to_vec();
+        strays.sort_by_key(|&file| sources.file_path(file).trim_end_matches("/mod.rs").matches('/').count());
+        for file in strays {
             if self.tree.file_to_modules.iter().any(|&(known, _)| known == file) {
                 continue;
             }

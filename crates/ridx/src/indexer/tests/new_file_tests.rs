@@ -139,4 +139,21 @@ fn a_file_that_is_left_out_is_no_new_module() {
     assert_eq!(before, ["made: Of<u8>", "left: ?"]);
     project.open("left_out.rs", LEFT_OUT);
     assert_eq!(project.types("lib.rs", &uses), before);
+    // Until its line is compiled.
+    let shown = uses.replace("#[cfg(any())]\n", "");
+    assert_eq!(project.types("lib.rs", &shown), ["made: Of<u8>", "left: u8"]);
+    assert_eq!(project.types("left_out.rs", LEFT_OUT), ["zero: u8", "of: Of<u8>"]);
+}
+
+#[test]
+fn a_new_module_of_the_tests_is_none_of_the_library() {
+    let _lock = lock_indexer_test();
+    let Some(mut project) = package() else { return };
+    let checks = "impl crate::Of<u8> {\n    pub fn checked(&self) -> u64 {\n        1\n    }\n}\n#[test]\nfn check() {\n    let known = crate::make().checked();\n    let shown = crate::uses();\n}\n";
+    let lib = format!(
+        "#[cfg(test)]\nmod checks;\n{ROOT}pub fn uses() {{\n    let hidden = make().checked();\n}}\n#[cfg(test)]\nfn in_tests() {{\n    let seen = make().checked();\n}}\n"
+    );
+    project.open("lib.rs", &lib);
+    assert_eq!(project.types("checks.rs", checks), ["known: u64", "shown: ()"]);
+    assert_eq!(project.types("lib.rs", &lib), ["hidden: ?", "seen: u64"]);
 }

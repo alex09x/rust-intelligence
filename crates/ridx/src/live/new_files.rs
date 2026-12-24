@@ -14,17 +14,17 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fs;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ridx_format::{canonicalize_cached, raw_names, WorkspaceIndex};
-use ridx_syntax::name_res::{FileId, ModuleTree};
-use ridx_syntax::parse;
+use ridx_syntax::name_res::{CrateId, FileId, ModuleTree};
+use ridx_syntax::sema_fn::norm_ident;
+use ridx_syntax::SyntaxKind;
 
 use super::parsed::CachedParsed;
 use super::query::LiveDb;
-use super::query_cfg::unit_enabling_cursor;
+use super::query_cfg::is_enabled_in;
 use super::query_loc::lookup_live_text;
 use super::query_state::LiveEngine;
 use super::query_unit::{find_best_unit, score_unit};
@@ -46,15 +46,32 @@ fn place_of(file: &Path) -> Option<(&Path, &str)> {
     Some((place.parent()?, place.file_stem()?.to_str()?))
 }
 
-/// Where `text` has the `name` of `mod name;`.
-fn line_of(text: &str, name: &str) -> Option<usize> {
-    let is_line = |place: &Range<usize>| {
+/// The `mod` line of a module: the text that has it, and the byte of the name there.
+type Line = (Arc<CachedParsed>, u32);
+
+/// Where a file belongs that the index does not have.
+pub(super) struct NewFile {
+    /// The unit that will compile it.
+    pub unit: usize,
+    /// The lines that lead to it from a file that the index has, and none while it has no line.
+    lines: Vec<Line>,
+}
+
+/// Where `text` has the name of `mod name;`.
+fn line_of(text: &CachedParsed, name: &str) -> Option<u32> {
+    let st = text.tree();
+    let lines = st.children(st.root()).filter(|&item| st.kind(item) == SyntaxKind::Module && st.child(item, SyntaxKind::ItemList).is_none());
+    let mut names = lines.filter_map(|item| st.child(item, SyntaxKind::Name));
+    names.find(|&known| norm_ident(st.text(known)) == name).map(|known| st.range(known).start as u32)
+}
+
+/// Whether `text` has the words `mod name;` somewhere, as in the call of `cfg_if!`.
+fn has_words(text: &str, name: &str) -> bool {
+    raw_names::places(text, name).any(|place| {
         let line = text[..place.start].rfind('\n').map_or(0, |end| end + 1);
         let before = text[line..place.start].trim_end();
-        let is_mod = before.strip_suffix("mod").is_some_and(|before| !before.ends_with(|c: char| c.is_alphanumeric() || c == '_'));
-        is_mod && !before.contains("//") && text[place.end..].trim_start().starts_with(';')
-    };
-    raw_names::places(text, name).find(is_line).map(|place| place.start)
+        before.ends_with("mod") && !before.contains("//") && text[place.end..].trim_start().starts_with(';')
+    })
 }
 
 /// The folder that makes `file` the root of a crate: `tests` for `tests/api.rs`, `examples` for `examples/demo/main.rs`.
@@ -77,48 +94,70 @@ impl LiveEngine {
         lookup_live_text(file, file, manual, overlays).or_else(|| fs::read_to_string(file).ok())
     }
 
-    /// The unit that will compile `file`, a path without links that the index does not have: by its `mod` line in the texts as they
-    /// are now, or by its folder while it has none. None of a file that the index has left out, as one for another platform.
-    pub(super) fn unit_of_new_file(&mut self, ws: &WorkspaceIndex, file: &Path, open: Open<'_>) -> Option<usize> {
+    /// The files that can declare the modules of `folder`, as they can be called.
+    fn parents_in(folder: &Path) -> Vec<PathBuf> {
+        let beside = folder.file_name().map(|name| folder.with_file_name(format!("{}.rs", name.to_string_lossy())));
+        let mut parents: Vec<PathBuf> = PARENTS.iter().map(|parent| folder.join(parent)).chain(beside).collect();
+        if folder_of_target(&folder.join(PARENTS[2])) == Some(folder) {
+            let inside = fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
+            parents.extend(inside.filter(|path| path.extension().is_some_and(|extension| extension == "rs")));
+        }
+        parents
+    }
+
+    /// Where `file` belongs, a path without links that the index does not have: by its `mod` line in the texts as they are now, or by
+    /// its folder while it has none. None of a file that is left out, as one for another platform.
+    pub(super) fn place_of_new_file(&mut self, ws: &WorkspaceIndex, file: &Path, open: Open<'_>) -> Option<NewFile> {
         let is_source = file.extension().is_some_and(|extension| extension == "rs") && file.starts_with(&self.src.canon_root);
         if !is_source || !self.state.units_complete || self.is_in_index(ws, file) {
             return None;
         }
-        let mut module = file.to_path_buf();
-        for _ in 0..MAX_DEPTH {
+        let (mut module, mut lines) = (file.to_path_buf(), Vec::new());
+        let unit = loop {
             let (folder, name) = place_of(&module)?;
-            let beside = folder.file_name().map(|name| folder.with_file_name(format!("{}.rs", name.to_string_lossy())));
-            let mut parents: Vec<PathBuf> = PARENTS.iter().map(|parent| folder.join(parent)).chain(beside).collect();
-            if folder_of_target(&folder.join(PARENTS[2])) == Some(folder) {
-                let inside = fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
-                parents.extend(inside.filter(|path| path.extension().is_some_and(|extension| extension == "rs")));
+            let mut declaring = None;
+            for parent in Self::parents_in(folder).into_iter().filter(|parent| *parent != module) {
+                let Some(text) = self.text_now(&parent, open).filter(|text| text.contains(name)) else { continue };
+                let (is_indexed, id) = (self.is_in_index(ws, &parent), self.ensure_file_id(ws, &parent, &parent, open.0, open.1, None)?);
+                if !is_indexed {
+                    self.mark_new(id);
+                }
+                let indexed = self.indexed(id, None);
+                let now = if *indexed.src == text { Arc::clone(&indexed) } else { self.changed(id, &text) };
+                let Some(at) = line_of(&now, name) else {
+                    if is_indexed && has_words(&text, name) {
+                        return None;
+                    }
+                    continue;
+                };
+                let unit = if is_indexed { Some(find_best_unit(ws, &mut self.state, &parent, &parent, false)?) } else { None };
+                // The line was there and compiled, but the index does not have the file: something else has left it out.
+                let before = unit.and_then(|unit| Some((unit, line_of(&indexed, name)?)));
+                if before.is_some_and(|(unit, at)| self.unit_with(ws, unit, &[(Arc::clone(&indexed), at)]).is_some()) {
+                    return None;
+                }
+                lines.push((now, at));
+                declaring = Some((parent, unit));
+                break;
             }
-            let line_in = |parent: PathBuf| {
-                let text = self.text_now(&parent, open).filter(|_| parent != module)?;
-                line_of(&text, name).map(|at| (parent, text, at))
-            };
-            let Some((parent, text, at)) = parents.into_iter().find_map(line_in) else { return self.unit_by_folder(ws, file) };
-            if !self.is_in_index(ws, &parent) {
-                module = parent;
-                continue;
+            match declaring {
+                Some((_, Some(unit))) => break unit,
+                Some((parent, None)) if lines.len() < MAX_DEPTH => module = parent,
+                _ => break self.unit_by_folder(ws, file)?,
             }
-            let known = self.ensure_file_id(ws, &parent, &parent, open.0, open.1, None)?;
-            let is_left_out = line_of(&self.src.files[known.0 as usize].text, name).is_some();
-            return if is_left_out { None } else { self.unit_with_line(ws, &parent, &text, at) };
-        }
-        None
+        };
+        Some(NewFile { unit: self.unit_with(ws, unit, &lines)?, lines })
     }
 
-    /// The unit that compiles the byte `at` of `text`, the one that `file` has now: `#[cfg(test)] mod name;` is a line of the tests.
-    fn unit_with_line(&mut self, ws: &WorkspaceIndex, file: &Path, text: &str, at: usize) -> Option<usize> {
-        let best = find_best_unit(ws, &mut self.state, file, file, false)?;
-        if !text.contains("cfg") {
-            return Some(best);
-        }
-        for (unit, _) in self.state.units_by_file.get(file).cloned().unwrap_or_default() {
-            self.state.ensure_meta(ws, unit);
-        }
-        unit_enabling_cursor(&parse(text), at as u32, &RidxV5ItemDb::view(ws, &self.src, &self.state), best, file)
+    /// The first unit that compiles all of `lines`, of the crate that `best` is a unit of: `#[cfg(test)] mod name;` is one of its tests.
+    fn unit_with(&mut self, ws: &WorkspaceIndex, best: usize, lines: &[Line]) -> Option<usize> {
+        let units = std::iter::once(best).chain((0..self.state.metas.len()).filter(|&unit| unit != best)).collect::<Vec<_>>();
+        units.into_iter().find(|&unit| self.is_same_crate(ws, best, unit) && self.compiles(ws, unit, lines))
+    }
+
+    fn compiles(&self, ws: &WorkspaceIndex, unit: usize, lines: &[Line]) -> bool {
+        let (db, krate) = (RidxV5ItemDb::view(ws, &self.src, &self.state), CrateId(unit as u32));
+        lines.iter().all(|(text, at)| !text.src.contains("cfg") || is_enabled_in(text.tree(), *at, &db, krate))
     }
 
     /// The unit whose root is in the closest folder around `file`, the library first. For the root of a crate of its own, as a new test is,
@@ -146,10 +185,13 @@ impl LiveEngine {
 
     /// Whether both units compile the same crate, as a library and its tests are.
     fn is_same_crate(&mut self, ws: &WorkspaceIndex, one: usize, other: usize) -> bool {
+        if one == other || self.state.metas[one].source_root != self.state.metas[other].source_root {
+            return one == other;
+        }
         self.state.ensure_meta(ws, one);
         self.state.ensure_meta(ws, other);
         let root = |unit: usize| self.state.metas[unit].root_rs_abs.as_deref();
-        one == other || (root(one).is_some() && root(one) == root(other))
+        root(one).is_some() && root(one) == root(other)
     }
 
     /// Whether one of the new files `files` is the root of a crate by its folder, which can name the library.
@@ -173,8 +215,8 @@ impl LiveEngine {
         let mut texts = Vec::new();
         for path in paths.collect::<Vec<_>>() {
             let canon = canonicalize_cached(&path);
-            let Some(unit) = self.unit_of_new_file(ws, &canon, open) else { continue };
-            if !self.is_same_crate(ws, unit, r_idx) {
+            let Some(place) = self.place_of_new_file(ws, &canon, open) else { continue };
+            if place.unit != r_idx && !(self.is_same_crate(ws, place.unit, r_idx) && self.compiles(ws, r_idx, &place.lines)) {
                 continue;
             }
             let Some((file, text)) = self.ensure_file_id(ws, &canon, &canon, manual, overlays, None).zip(lookup_live_text(&path, &canon, manual, overlays)) else { continue };
@@ -219,12 +261,13 @@ impl LiveDb {
     pub fn is_new_file(&mut self, ws: &WorkspaceIndex, file: &str, overlays: Option<&OverlayManager>) -> bool {
         self.sync_engine(ws);
         let canon = canonicalize_cached(Path::new(file));
-        self.engine.as_mut().is_some_and(|engine| engine.unit_of_new_file(ws, &canon, (&self.manual_overlays, overlays)).is_some())
+        self.engine.as_mut().is_some_and(|engine| engine.place_of_new_file(ws, &canon, (&self.manual_overlays, overlays)).is_some())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::meta::LineIndex;
     use super::*;
 
     #[test]
@@ -232,20 +275,23 @@ mod tests {
         for (file, place) in [("src/made.rs", ("src", "made")), ("src/made/mod.rs", ("src", "made")), ("src/a/b.rs", ("src/a", "b"))] {
             assert_eq!(place_of(Path::new(file)), Some((Path::new(place.0), place.1)), "{file}");
         }
-        for (text, expected) in [
-            ("mod made;", true),
-            ("use a;\n    pub(crate) mod  made ;\n", true),
-            ("#[cfg(test)] mod made;", true),
-            ("// mod made;\n", false),
-            ("mod made { }", false),
-            ("use mod_made; mod other;", false),
-            ("a_mod made;", false),
+        let parsed = |text: &str| CachedParsed::indexed(FileId(0), Arc::new(text.to_string()), LineIndex::new(text), None);
+        for (text, line, words) in [
+            ("mod made;", true, true),
+            ("use a;\n    pub(crate) mod  made ;\n", true, true),
+            ("#[cfg(test)] mod made;", true, true),
+            ("// mod made;\n", false, false),
+            ("/* mod made; */", false, true),
+            ("cfg_if! { if #[cfg(unix)] { mod made; } }", false, true),
+            ("mod other { mod made; }", false, true),
+            ("mod made { }", false, false),
+            ("use mod_made; mod other;", false, false),
         ] {
-            assert_eq!(line_of(text, "made").is_some(), expected, "{text}");
+            assert_eq!((line_of(&parsed(text), "made").is_some(), has_words(text, "made")), (line, words), "{text}");
         }
         for (file, folder) in [("tests/api.rs", Some("tests")), ("examples/demo/main.rs", Some("examples")), ("tests/common/mod.rs", None), ("src/bin/tool.rs", Some("src/bin"))] {
             assert_eq!(folder_of_target(Path::new(file)), folder.map(Path::new), "{file}");
         }
-        assert_eq!((line_of("mod r#type;", "type"), line_of("mod made;", "mad")), (Some(4), None));
+        assert_eq!((line_of(&parsed("mod r#type;"), "type"), line_of(&parsed("mod made;"), "mad")), (Some(4), None));
     }
 }

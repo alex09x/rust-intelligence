@@ -23,7 +23,7 @@ use crate::overlay::OverlayManager;
 
 use super::changed_texts::{ChangedText, CrateNow};
 use super::meta::CorpusSourceDb;
-use super::new_files::MAX_DEPTH;
+use super::new_files::{NewFile, MAX_DEPTH};
 pub(crate) use super::parsed::CachedParsed;
 use super::query_infer::{CachedFnInfer, FnKey};
 use super::query_loc::lookup_live_text;
@@ -155,7 +155,7 @@ impl LiveEngine {
             if self.src.canon_root == self.src.ws_root && self.state.units_by_file.contains_key(&abs) { abs.clone() } else { abs.canonicalize().unwrap_or_else(|_| abs.clone()) };
         // Which unit a new file belongs to can change with each text.
         let place = canonicalize_cached(&abs);
-        if let Some(unit) = self.unit_of_new_file(ws, &place, (manual, overlays)) {
+        if let Some(NewFile { unit, .. }) = self.place_of_new_file(ws, &place, (manual, overlays)) {
             let fid = self.ensure_file_id(ws, &place, &place, manual, overlays, clean_hint)?;
             self.mark_new(fid);
             return Some((unit, fid, place));

@@ -298,7 +298,7 @@ fn a_file_without_a_mod_line_is_a_module_of_its_folder() {
     for (file, text) in [("src/a.rs", "mod known;\n"), ("src/a/known.rs", ""), ("src/new/deep.rs", "")] {
         src.add_file(file, text);
     }
-    let files = ["src/new.rs", "src/a/b.rs", "src/c/mod.rs", "src/nowhere/d.rs", "src/a/known.rs", "src/taken.rs", "src/off.rs"];
+    let files = ["src/new/beside.rs", "src/new.rs", "src/a/b.rs", "src/c/mod.rs", "src/nowhere/d.rs", "src/a/known.rs", "src/taken.rs", "src/off.rs"];
     let mut texts = OverlaySourceDb::new(&src, src.len() as u32);
     let strays = files.map(|file| {
         texts.upsert_path(
@@ -316,7 +316,7 @@ fn a_file_without_a_mod_line_is_a_module_of_its_folder() {
     let tree = ModuleTree::build(&db, &texts, CrateId(0), root);
     let modules = strays.map(|file| tree.modules_for_file(file).map(|module| tree.crate_path(module)).collect::<Vec<_>>().join(" "));
     // The last two: a name that the crate has already, and a file for another platform.
-    assert_eq!(modules, ["crate::new crate::new::inline", "crate::a::b", "crate::c", "crate::d", "crate::a::known", "crate::taken_2", ""]);
+    assert_eq!(modules, ["crate::new::beside", "crate::new crate::new::inline", "crate::a::b", "crate::c", "crate::d", "crate::a::known", "crate::taken_2", ""]);
     let deep = tree.module(tree.find_by_path("crate::new::deep").unwrap());
     assert_eq!(texts.file_path(deep.file), "src/new/deep.rs");
     // Without them the crate has what its text declares.

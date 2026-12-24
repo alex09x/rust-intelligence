@@ -71,7 +71,7 @@ fn check_node_cfg_at(st: &SyntaxTree<'_>, nid: NodeId, b: usize, db: &RidxV5Item
 }
 
 #[inline]
-fn cursor_cfg_enabled_in_unit(st: &SyntaxTree<'_>, off: u32, db: &RidxV5ItemDb<'_>, krate: CrateId) -> bool {
+pub(super) fn is_enabled_in(st: &SyntaxTree<'_>, off: u32, db: &RidxV5ItemDb<'_>, krate: CrateId) -> bool {
     check_node_cfg_at(st, st.root(), off as usize, db, krate)
 }
 
@@ -83,13 +83,13 @@ pub(crate) fn is_inside_inactive_target_cfg(st: &SyntaxTree<'_>, off: u32, db: &
 /// The unit whose `cfg` compiles the code at `off`: `primary_r_idx` when it does, otherwise another workspace unit
 /// that compiles the same file (a test harness for `#[cfg(test)]` code), or `None` when no unit does.
 pub(crate) fn unit_enabling_cursor(st: &SyntaxTree<'_>, off: u32, db: &RidxV5ItemDb<'_>, primary_r_idx: usize, canon: &Path) -> Option<usize> {
-    if !st.src.contains("cfg") || cursor_cfg_enabled_in_unit(st, off, db, CrateId(primary_r_idx as u32)) {
+    if !st.src.contains("cfg") || is_enabled_in(st, off, db, CrateId(primary_r_idx as u32)) {
         return Some(primary_r_idx);
     }
     if let Some(units) = db.units_by_file.get(canon) {
         for &(u, _) in units {
             let meta = &db.metas[u];
-            if u != primary_r_idx && !meta.is_dependency && meta.target_kind != "custom-build" && cursor_cfg_enabled_in_unit(st, off, db, CrateId(u as u32)) {
+            if u != primary_r_idx && !meta.is_dependency && meta.target_kind != "custom-build" && is_enabled_in(st, off, db, CrateId(u as u32)) {
                 return Some(u);
             }
         }
@@ -106,7 +106,7 @@ pub(crate) fn unit_enabling_cursor(st: &SyntaxTree<'_>, off: u32, db: &RidxV5Ite
         }
         let shares_target = super::query_unit::reader_stores(db.ws, u, canon)
             || (meta.source_root.is_some() && meta.source_root == primary_meta.source_root && meta.crate_name == primary_meta.crate_name);
-        if shares_target && cursor_cfg_enabled_in_unit(st, off, db, CrateId(u as u32)) {
+        if shares_target && is_enabled_in(st, off, db, CrateId(u as u32)) {
             return Some(u);
         }
     }
