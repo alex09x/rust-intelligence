@@ -9,26 +9,15 @@
  */
 
 //! Targets whose `required-features` the indexed feature set does not enable. `cargo check --all-targets` skips
-//! them, while rust-analyzer analyzes every target; each is checked on its own with exactly its required features.
-//! Its own shard joins the variant, and with a program the library of its package as the program has it; the other
-//! crates keep the variant's feature set.
+//! them, while rust-analyzer analyzes every target; each is checked on its own (`left_out_check`).
 
-use super::adopt::adopt;
-use super::check::Check;
-use super::direct::{coverage::Selection, waiting::Waiting};
-use super::last_good::{delete, kept_from_elsewhere, object_of, pick_sidecars, rebuilt, sidecars, unit_of, Unit};
-use ridx_format::TargetKind;
+use super::direct::coverage::Selection;
+use super::last_good::{unit_of, Unit};
+use ridx_format::{normalize_path, TargetKind};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::SystemTime;
-
-/// Lets Mitts cache units compiled through a rustc wrapper (off by default: it cannot know the wrapper is deterministic).
-pub(super) const MITTS_WRAPPER_CACHE_ENV: &str = "MITTS_RUSTC_WRAPPER_CACHE";
-/// Namespaces Mitts's wrapper cache.
-const MITTS_WRAPPER_SALT_ENV: &str = "MITTS_RUSTC_WRAPPER_SALT";
 
 /// A target `cargo check` skips under the variant's features.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -49,13 +38,14 @@ pub struct SkippedTarget {
 }
 
 impl SkippedTarget {
-    /// Whether it is compiled as `unit`. Its package can have a library of its name.
-    fn is(&self, unit: &Unit) -> bool {
-        self.name.replace('-', "_") == unit.name && self.kind == unit.kind && self.is_in(Path::new(&unit.root))
+    /// Whether it is compiled as `unit`. Its package can have a library of its name, whose tests are of the kind of a test.
+    pub(super) fn is(&self, unit: &Unit) -> bool {
+        let has_its_source = unit.source.as_ref().is_none_or(|source| self.src.as_os_str().is_empty() || *source == normalize_path(&self.src));
+        has_its_source && self.name.replace('-', "_") == unit.name && self.kind == unit.kind && self.is_in(Path::new(&unit.root))
     }
 
     /// Whether it is a program, and `record` of the library of its package, compiled with the features it requires.
-    fn has_library(&self, record: &Value) -> bool {
+    pub(super) fn has_library(&self, record: &Value) -> bool {
         let features = record["enabled_features"].as_array().map(Vec::as_slice).unwrap_or_default();
         self.kind == "bin"
             && record["target_kind"] == "lib"
@@ -152,9 +142,9 @@ pub fn check_args(targets: &[SkippedTarget], manifest_path: &Path, features: &[S
 pub(super) struct SkippedTargets {
     pub(super) targets: Vec<SkippedTarget>,
     /// The features the check has.
-    features: Vec<String>,
+    pub(super) features: Vec<String>,
     /// The directories of the workspace's packages by their names.
-    members: BTreeMap<String, PathBuf>,
+    pub(super) members: BTreeMap<String, PathBuf>,
 }
 
 impl SkippedTargets {
@@ -183,110 +173,6 @@ impl SkippedTargets {
     /// Whether the check leaves `unit` out: it is one of them, or such a library.
     pub(super) fn have(&self, unit: &Unit) -> bool {
         unit.features.is_some() || self.targets.iter().any(|t| t.is(unit))
-    }
-
-    /// Those that were not compiled into `dir` since `started`.
-    fn missing_in(&self, dir: &Path, started: SystemTime) -> Self {
-        let compiled = rebuilt(&sidecars(&dir.join(".deps"), started), self);
-        let targets = self.targets.iter().filter(|t| !compiled.keys().any(|unit| t.is(unit))).cloned().collect();
-        Self { targets, features: self.features.clone(), members: self.members.clone() }
-    }
-
-    /// Has those indexed in `variant_out_dir` that the check that began at `started` left out.
-    pub(super) fn index(&self, check: &Check, manifest_path: &Path, variant_out_dir: &Path, started: SystemTime) {
-        Waiting::default().write(variant_out_dir);
-        // One that check compiled after all (another package enabled its features) keeps that shard.
-        let left_out = self.missing_in(variant_out_dir, started);
-        let missing = if left_out.targets.is_empty() { left_out } else { left_out.compile(check, manifest_path, variant_out_dir) };
-        // With other features than before, a library compiled now is not the unit that was kept for its program.
-        let superseded = |record: &Value| kept_from_elsewhere(record) && self.have_library(record) && !missing.have_library(record);
-        delete(variant_out_dir, &pick_sidecars(variant_out_dir, superseded));
-    }
-
-    /// Checks them with their features, puts their own shards into `variant_out_dir`, and returns those that did not
-    /// compile. They are reported, and keep the index they have there.
-    fn compile(&self, check: &Check, manifest_path: &Path, variant_out_dir: &Path) -> Self {
-        eprintln!("  Extra targets  : {} with required features", self.targets.len());
-        let scratch = variant_out_dir.with_file_name(format!(".required_features-{}", variant_out_dir.file_name().unwrap_or_default().to_string_lossy()));
-        // The driver knows the crates of a unit by their records, and what the main check compiled is not compiled again.
-        // The records of the targets themselves are written here.
-        let _ = fs::remove_dir_all(&scratch);
-        let _ = fs::create_dir_all(scratch.join(".deps"));
-        let _ = super::session::link_files(&variant_out_dir.join(".deps"), &scratch.join(".deps"));
-        let is_own = |record: &Value| unit_of(record).is_some_and(|unit| self.have(&unit));
-        for record in pick_sidecars(&scratch, is_own) {
-            let _ = fs::remove_file(record);
-        }
-        // The cache is scoped to this run: units cached by an earlier run (the variant was removed, the cache kept)
-        // would be served without running the driver and leave the targets without shards, and the uncached retry
-        // below would find them fresh and not compile them either.
-        let nonce = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let salt = format!("{}ridx-{}-{nonce}", std::env::var(MITTS_WRAPPER_SALT_ENV).unwrap_or_default(), std::process::id());
-        // Returns what the builder says when it fails without the cache.
-        let run = |args: &[String], cached: bool| -> String {
-            let mut cmd = Command::new(check.builder.as_str());
-            cmd.current_dir(check.work_dir).args(args).args(super::low_memory::job_args());
-            cmd.env_remove(MITTS_WRAPPER_CACHE_ENV).envs(check.envs.iter().map(|(name, value)| (name, value))).env("RIDX_OUT_DIR", &scratch);
-            if cached {
-                cmd.env(MITTS_WRAPPER_CACHE_ENV, "1");
-                cmd.env(MITTS_WRAPPER_SALT_ENV, &salt);
-            }
-            super::kept_files::tell_given(&mut cmd);
-            match cmd.output() {
-                Ok(o) if o.status.success() || cached => {}
-                Ok(o) => {
-                    eprintln!("  warning: check of required-feature targets failed ({}): {}", o.status, args.join(" "));
-                    return String::from_utf8_lossy(&o.stderr).into_owned();
-                }
-                Err(e) => eprintln!("  warning: could not run check of required-feature targets: {e}"),
-            }
-            String::new()
-        };
-        // The feature sets share nearly all their dependencies, and only the targets' own shards are kept: Mitts may
-        // serve the rest from its cache. A cached unit does not run the driver, so a target whose own unit was cached
-        // gets no shard; it is checked again without the cache.
-        if check.builder == super::builder::IndexBuilder::Mitts {
-            for args in check_args(&self.targets, manifest_path, &self.features) {
-                run(&args, true);
-            }
-        }
-        let missing = self.missing_in(&scratch, SystemTime::UNIX_EPOCH);
-        // Its library is compiled again too, under another name when Mitts names units by their content.
-        let is_new = |record: &Value| object_of(record).is_some_and(|shard| shard.starts_with(&scratch));
-        for record in pick_sidecars(&scratch, |record| is_new(record) && missing.targets.iter().any(|t| t.has_library(record))) {
-            let _ = fs::remove_file(record);
-        }
-        let began = SystemTime::now();
-        let messages: String = check_args(&missing.targets, manifest_path, &self.features).iter().map(|args| run(args, false)).collect();
-
-        // Of the workspace libraries compiled again with the extra features only a program's own joins the variant: all of
-        // them would duplicate every library per feature set. What the feature adds to that library is in no other unit,
-        // and the fast path compiles the program against it.
-        adopt(&pick_sidecars(&scratch, |record| is_new(record) && self.targets.iter().any(|t| t.has_library(record))), variant_out_dir);
-        adopt(&pick_sidecars(&scratch, is_own), variant_out_dir);
-        // One that did not build has its last index, which names the libraries as the run of Mitts before did.
-        adopt(&pick_sidecars(variant_out_dir, |record| kept_from_elsewhere(record) && self.have_library(record)), variant_out_dir);
-        adopt(&pick_sidecars(variant_out_dir, |record| kept_from_elsewhere(record) && is_own(record)), variant_out_dir);
-        let missing = self.missing_in(&scratch, SystemTime::UNIX_EPOCH);
-        let _ = fs::remove_dir_all(&scratch);
-        if !missing.targets.is_empty() && !messages.is_empty() {
-            let records: Vec<Value> = sidecars(&variant_out_dir.join(".deps"), began).into_iter().map(|(_, record, _)| record).collect();
-            Waiting::new(&missing.targets, &missing.failed(&messages), &records, began).write(variant_out_dir);
-        }
-        missing
-    }
-
-    /// The packages of the workspace whose errors kept these targets from compiling, by what the builder says in `messages`:
-    /// the directory of each, and whether its library has the errors.
-    fn failed(&self, messages: &str) -> Vec<(PathBuf, bool)> {
-        let failed = |line: &str| {
-            // error: could not compile `tool` (lib) due to 1 previous error
-            let (package, unit) = line.split_once("could not compile `")?.1.split_once('`')?;
-            let library = unit.trim_start().starts_with("(lib)");
-            let of_these = library || self.targets.iter().any(|t| t.package == package);
-            Some((self.members.get(package).filter(|_| of_these)?.clone(), library))
-        };
-        messages.lines().filter_map(failed).collect()
     }
 }
 
@@ -334,18 +220,5 @@ mod tests {
         assert!(!is_other("my_app", "lib", "/w/app", &["default", "slow", "std"]), "a test has it");
         assert!(!is_other("my_app", "test", "/w/app", &["default", "std", "ui"]) && !is_other("my_app", "lib", "/w/other", &["std", "ui"]));
         assert!(!is_other("app", "lib", "/w/app", &["std", "ui"]), "the library had this name before");
-    }
-
-    #[test]
-    fn test_which_packages_did_not_compile() {
-        let members = ["app", "dep", "other"].map(|name| (name.to_string(), Path::new("/w").join(name))).into();
-        let targets = vec![SkippedTarget { package: "app".into(), ..SkippedTarget::default() }];
-        let left_out = SkippedTargets { targets, members, ..SkippedTargets::default() };
-        let messages = "error[E0425]: cannot find function `x` in this scope\n\
-            error: could not compile `dep` (lib) due to 1 previous error; 2 warnings emitted\n\
-            error: could not compile `app` (bin \"ui\") due to 1 previous error\n\
-            error: could not compile `other` (bin \"tool\") due to 3 previous errors\n\
-            error: could not compile `gtk-sys` (lib) due to 2 previous errors\n";
-        assert_eq!(left_out.failed(messages), [("/w/dep".into(), true), ("/w/app".into(), false)]);
     }
 }

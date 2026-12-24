@@ -87,6 +87,8 @@ pub struct DriverEnv {
     pub buffers: Option<PathBuf>,
     /// Where to keep the files the builder deletes; `None` when it deletes none, as Cargo.
     pub keep: Option<keep::Keep>,
+    /// Whether a workspace crate is recorded and not indexed.
+    pub record_only: bool,
 }
 
 impl DriverEnv {
@@ -100,6 +102,7 @@ impl DriverEnv {
             driver_hash: ridx_format::get_driver_hash(),
             buffers: std::env::var_os(buffers::ENV).map(PathBuf::from),
             keep: keep::Keep::from_process_env(),
+            record_only: std::env::var_os(ridx_format::RECORD_ONLY_ENV).is_some_and(|value| value == "1"),
         }
     }
 
@@ -114,6 +117,7 @@ impl DriverEnv {
             driver_hash: ridx_format::get_driver_hash(),
             buffers: None,
             keep: None,
+            record_only: false,
         }
     }
 }
@@ -240,24 +244,24 @@ pub fn run_driver_with_env(mut args: Vec<String>, mut env: DriverEnv) -> Result<
         Some(keep) => keep.unit(&mut args, &mut env),
         None => args.clone(),
     };
-    let mut callbacks = IndexCallbacks { env, disambiguator, compiler_args, crate_cfg: Vec::new() };
-    let res = run_with_callbacks(&args, &mut callbacks);
-    if res.is_err() {
-        // A dependency that does not compile must not keep cargo from building (and indexing) its dependents.
     let mut disambiguator = extract_target_disambiguator(&compiler_args);
     if build_script {
         let pkg = std::env::var("CARGO_PKG_NAME").unwrap_or_default().replace('-', "_");
         disambiguator = Some(format!("_{pkg}{}", disambiguator.unwrap_or_default()));
     }
+    let mut callbacks = IndexCallbacks { env, disambiguator, compiler_args, crate_cfg: Vec::new() };
+    let res = run_with_callbacks(&args, &mut callbacks);
+    if res.is_err() {
+        // A dependency that does not compile must not keep cargo from building (and indexing) its dependents.
         if let Some(stand_in) = stand_in::compile(&args, manifest_dir.as_deref(), keep.as_ref()) {
             return stand_in;
         }
+    } else if let Some(keep) = keep.filter(|_| local_package && metadata::determine_target_kind(&args) == ridx_format::TargetKind::Lib) {
+        keep.compiled(&args, &callbacks.compiler_args);
     }
     res
 }
 
-    } else if let Some(keep) = keep.filter(|_| local_package && metadata::determine_target_kind(&args) == ridx_format::TargetKind::Lib) {
-        keep.compiled(&args, &callbacks.compiler_args);
 #[allow(clippy::result_unit_err)]
 pub fn run_with_callbacks<C: Callbacks + Send>(args: &[String], callbacks: &mut C) -> Result<(), ()> {
     let res = rustc_driver::catch_fatal_errors(|| rustc_driver::run_compiler(args, callbacks));

@@ -15,7 +15,7 @@ mod unit_env;
 mod workspace;
 
 use dependency::build_immutable_dependency_index;
-use workspace::build_workspace_crate_index;
+use workspace::{build_workspace_crate_index, record_workspace_crate};
 
 struct CrateIndexBuildContext<'a> {
     start: Instant,
@@ -26,7 +26,11 @@ struct CrateIndexBuildContext<'a> {
     manifest_dir: Option<PathBuf>,
     suffix: String,
     unit_key: String,
+    /// What a crate of the workspace is compiled from besides its text.
+    inputs: String,
     deps_dir: PathBuf,
+    /// Where the records of the libraries are that the index does not hold.
+    extra_dir: PathBuf,
     dep_keys_or_names: Vec<String>,
     extern_units: std::collections::HashMap<String, String>,
     krate_to_unit: std::collections::HashMap<rustc_span::def_id::CrateNum, String>,
@@ -37,15 +41,35 @@ struct CrateIndexBuildContext<'a> {
     crate_cfg: &'a [String],
 }
 
+fn read_record(path: &Path) -> Option<serde_json::Value> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+/// The unit that the record at `path` is of: its key, and the name of its crate.
+fn recorded_unit(path: &Path) -> Option<(String, Option<String>)> {
+    let record = read_record(path)?;
+    Some((record["unit_key"].as_str()?.to_string(), record["name"].as_str().map(str::to_string)))
+}
+
+/// The unit whose library is the file at `library`, by the records in `dirs`.
+fn unit_of_file(dirs: &[&Path], library: &Path) -> Option<(String, Option<String>)> {
+    let stem = library.file_stem()?.to_str()?;
+    let names = [stem.strip_prefix("lib").unwrap_or(stem), stem];
+    dirs.iter().flat_map(|dir| names.map(|name| dir.join(format!("{name}.json")))).find_map(|path| recorded_unit(&path))
+}
+
 fn resolve_extern_and_crate_units(
     tcx: TyCtxt<'_>,
     compiler_args: &[String],
     deps_dir: &Path,
+    extra_dir: &Path,
     unit_key: &str,
 ) -> (Vec<String>, std::collections::HashMap<String, String>, std::collections::HashMap<rustc_span::def_id::CrateNum, String>) {
-    let unit_key = unit_key.to_string();
     let mut dep_keys_or_names = Vec::new();
     let mut extern_units = std::collections::HashMap::new();
+    // The file tells the library, one that the index does not hold too: by its name it was another of the crate, with other
+    // features.
+    let of_file = |library: &Path| unit_of_file(&[deps_dir, extra_dir], library);
 
     for i in 0..compiler_args.len() {
         let arg = &compiler_args[i];
@@ -64,39 +88,11 @@ fn resolve_extern_and_crate_units(
                 dep_keys_or_names.push(clean_alias.to_string());
             }
 
-            // Look up disambiguated .deps/<dep_stem>.json for this extern
-            let mut resolved_unit = None;
-            if let Some(p_str) = path_opt {
-                let p = Path::new(p_str);
-                let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-                let stem_without_lib = stem.strip_prefix("lib").unwrap_or(stem);
-                let cand_files = [deps_dir.join(format!("{stem_without_lib}.json")), deps_dir.join(format!("{stem}.json")), deps_dir.join(format!("{clean_alias}.json"))];
-                for c in &cand_files {
-                    if c.is_file() {
-                        if let Ok(content) = fs::read(c) {
-                            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&content) {
-                                if let Some(uk) = val.get("unit_key").and_then(|v| v.as_str()) {
-                                    resolved_unit = Some(uk.to_string());
-                                    let dep_name = val.get("name").and_then(|v| v.as_str()).unwrap_or(clean_alias);
-                                    if !dep_keys_or_names.contains(&dep_name.to_string()) {
-                                        dep_keys_or_names.push(dep_name.to_string());
-                                    }
-                                    break;
-                                }
-                            }
-                        }
-                    }
+            let resolved = path_opt.and_then(|p| of_file(Path::new(p))).or_else(|| recorded_unit(&deps_dir.join(format!("{clean_alias}.json"))));
+            if let Some((uk, name)) = resolved {
+                if let Some(dep_name) = name.filter(|name| path_opt.is_some() && !dep_keys_or_names.contains(name)) {
+                    dep_keys_or_names.push(dep_name);
                 }
-            } else {
-                let c = deps_dir.join(format!("{clean_alias}.json"));
-                if let Ok(content) = fs::read(&c) {
-                    if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&content) {
-                        resolved_unit = val.get("unit_key").and_then(|v| v.as_str()).map(ToString::to_string);
-                    }
-                }
-            }
-
-            if let Some(uk) = resolved_unit {
                 extern_units.insert(clean_alias.to_string(), uk.clone());
                 if let Some(p_str) = path_opt {
                     let p = Path::new(p_str);
@@ -113,55 +109,19 @@ fn resolve_extern_and_crate_units(
     }
 
     let mut krate_to_unit: std::collections::HashMap<rustc_span::def_id::CrateNum, String> = std::collections::HashMap::new();
-    krate_to_unit.insert(rustc_span::def_id::LOCAL_CRATE, unit_key.clone());
+    krate_to_unit.insert(rustc_span::def_id::LOCAL_CRATE, unit_key.to_string());
 
     for &cnum in tcx.crates(()) {
         let stable_id = tcx.stable_crate_id(cnum).as_u64();
         let cname = tcx.crate_name(cnum).to_string();
         let csource = tcx.used_crate_source(cnum);
         let cand_path = csource.rmeta.as_deref().or_else(|| csource.rlib.as_deref()).or_else(|| csource.dylib.as_deref());
-        let mut found_unit = None;
 
-        // 1. Check stable crate ID first (exact disambiguation for duplicate crate versions e.g. syn 2 vs 3)
-        let stable_id_file = deps_dir.join(format!("{cname}_{stable_id:016x}.json"));
-        if stable_id_file.is_file() {
-            if let Ok(content) = fs::read(&stable_id_file) {
-                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&content) {
-                    if let Some(uk) = val.get("unit_key").and_then(|v| v.as_str()) {
-                        found_unit = Some(uk.to_string());
-                    }
-                }
-            }
-        }
-
-        // 2. Check stem from csource (rmeta/rlib/dylib)
-        if found_unit.is_none() {
-            if let Some(p) = cand_path {
-                let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-                let stem_without_lib = stem.strip_prefix("lib").unwrap_or(stem);
-                let cand_files = [deps_dir.join(format!("{stem_without_lib}.json")), deps_dir.join(format!("{stem}.json"))];
-                for c in &cand_files {
-                    if c.is_file() {
-                        if let Ok(content) = fs::read(c) {
-                            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&content) {
-                                if let Some(uk) = val.get("unit_key").and_then(|v| v.as_str()) {
-                                    found_unit = Some(uk.to_string());
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Fallback to extern_units
-        if found_unit.is_none() {
-            if let Some(uk) = extern_units.get(&cname) {
-                found_unit = Some(uk.clone());
-            }
-        }
-        if let Some(uk) = found_unit {
+        // The stable crate id first (it tells versions of one crate apart, e.g. syn 2 and 3), then the file, then the
+        // name.
+        let of_id = recorded_unit(&deps_dir.join(format!("{cname}_{stable_id:016x}.json")));
+        let found = of_id.or_else(|| of_file(cand_path?)).map(|(unit, _)| unit).or_else(|| extern_units.get(&cname).cloned());
+        if let Some(uk) = found {
             krate_to_unit.insert(cnum, uk);
         }
     }
@@ -186,13 +146,19 @@ pub(crate) fn build_crate_index(tcx: TyCtxt<'_>, env: &DriverEnv, disambiguator:
         _ => String::new(),
     };
 
-    let unit_key =
-        compute_dependency_unit_key_with_env(&crate_name, &crate_version, disambiguator, manifest_dir.as_deref(), compiler_args, env.build_out_dir.as_deref(), env.driver_hash);
+    let (package, build_out_dir) = (manifest_dir.as_deref(), env.build_out_dir.as_deref());
+    let (unit_key, inputs) = if is_immutable {
+        (compute_dependency_unit_key_with_env(&crate_name, &crate_version, disambiguator, package, compiler_args, build_out_dir, env.driver_hash), String::new())
+    } else {
+        let unit_key = workspace_unit_key(&crate_name, &crate_version, disambiguator, package, compiler_args);
+        (unit_key, workspace_inputs(package, compiler_args, build_out_dir, env.driver_hash))
+    };
 
     let deps_dir = out_dir.join(".deps");
     let _ = fs::create_dir_all(&deps_dir);
+    let extra_dir = out_dir.join(ridx_format::EXTRA_DIR).join(".deps");
 
-    let (dep_keys_or_names, extern_units, krate_to_unit) = resolve_extern_and_crate_units(tcx, compiler_args, &deps_dir, &unit_key);
+    let (dep_keys_or_names, extern_units, krate_to_unit) = resolve_extern_and_crate_units(tcx, compiler_args, &deps_dir, &extra_dir, &unit_key);
     let ctx = CrateIndexBuildContext {
         start,
         local_stable_crate_id,
@@ -202,7 +168,9 @@ pub(crate) fn build_crate_index(tcx: TyCtxt<'_>, env: &DriverEnv, disambiguator:
         manifest_dir,
         suffix,
         unit_key,
+        inputs,
         deps_dir,
+        extra_dir,
         dep_keys_or_names,
         extern_units,
         krate_to_unit,
@@ -214,7 +182,9 @@ pub(crate) fn build_crate_index(tcx: TyCtxt<'_>, env: &DriverEnv, disambiguator:
     };
     if is_immutable {
         build_immutable_dependency_index(tcx, ctx);
-        return;
+    } else if env.record_only {
+        record_workspace_crate(tcx, ctx);
+    } else {
+        build_workspace_crate_index(tcx, ctx);
     }
-    build_workspace_crate_index(tcx, ctx);
 }

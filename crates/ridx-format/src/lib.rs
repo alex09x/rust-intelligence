@@ -60,6 +60,15 @@ pub fn is_run_variable(name: &str) -> bool {
     name.starts_with("RIDX_") && !name.starts_with("RIDX_BUILD_")
 }
 
+/// `=1` in the driver's environment: of a workspace crate only the record is written, in [`EXTRA_DIR`].
+pub const RECORD_ONLY_ENV: &str = "RIDX_RECORD_ONLY";
+/// The directory of an index with the records of the libraries that are not in it: a target behind features has a library
+/// compiled with them, and the index has the one without.
+pub const EXTRA_DIR: &str = ".extra";
+/// The directory of an index with the records of the units that a run of the builder compiles again. Their indexes stay where
+/// they are.
+pub const STALE_DIR: &str = ".stale";
+
 /// The start of the name of the source the driver compiles in place of a dependency that did not compile
 /// (`ridx-stand-in-<crate><extra-filename>.rs`, next to the crate's outputs in the Cargo target directory).
 pub const STAND_IN_PREFIX: &str = "ridx-stand-in-";

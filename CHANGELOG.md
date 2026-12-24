@@ -22,6 +22,18 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - A call by another name (`use tools::make as build;`) leads to the function when a module or a macro is called `make` too. It led to the module.
 - Hover on a field keeps its docs while the file has unsaved edits.
 - After `let content_type = Mime::`, completion offers everything `Mime` has. It read the end of `content_type` as the keyword `type` and offered only types.
+- A save that changes what a library offers runs without Cargo again when a target has `required-features`. 0.5.2 ran the full check for each such save: 32 to 45 s in a workspace of 300 crates, where 0.5.1 took 5 s. Code that only such a target uses gets into the index with its save; it waited for the next full check (#126, reported in #119).
+- While a crate has errors, a save of a crate that depends on it is compiled against the last version without errors. Each such save ran the full check, which stopped at the same error. A text that cannot be parsed starts no check any more, and a target that did not compile keeps its index through the saves of its library (#127).
+- After an error is mended, the index has all uses of the code again. A function added together with the error, code behind a feature, and a program that could not be parsed lost theirs until the next full check (#128).
+- After `cargo update`, a new dependency, or a change in `[profile]` or `crate-type`, the index holds each crate of the workspace once. The units of before stayed beside the new ones, each save compiled both, and the old ones printed errors such as `cannot find module or crate` that the code does not have (#129).
+- A crate that is not compiled again after changes in the crates below it still leads to them. After a change inside a function of one crate and then of the crate above it, the crates that use the second one refused a rename (`Cannot rename external symbol`), Go to Definition led to a file that does not exist, and completion and hover in unsaved text did not know its types (#130).
+- Find References and Rename find the uses in every crate that reaches an item: through a re-export after two saves, in a crate more than six libraries away, and in a target with `required-features` of a crate it gets only by that feature. A rename left the old name there, and the code did not compile (#131).
+- Going back to an earlier `Cargo.toml` takes a crate from the index made before only if it was compiled there against the code as it is now (#132).
+- A typo in a `Cargo.toml` no longer deletes the build directory of the index. All dependencies were compiled again after it was mended (#133).
+- The unit tests of a library, those of the program in the same package and a test `tests/<package>.rs` are told apart. When one of them did not compile, another lost its index (#134).
+- The name of a crate leads to the start of its text after a test module was put in front of everything else. It led to the item that was the first before.
+- `ridx index` and the check on save stay in their own directories under `target/` when Cargo's configuration has a `build.build-dir`.
+- `ridx def` and `ridx hover` print the full path of an item with its crate.
 
 The index writes names differently than before, so the first run after the update builds it anew.
 

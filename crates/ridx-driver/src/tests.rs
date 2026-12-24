@@ -15,6 +15,7 @@ mod buffers;
 mod cache_and_workspace;
 mod cas_and_owner_bounds;
 mod cfg_and_features;
+mod extra_library;
 mod fields;
 mod fn_sigs;
 mod generics;
@@ -28,6 +29,7 @@ mod self_variant_paths;
 mod supertrait_and_impl_links;
 mod sysroot_core;
 mod trait_fn_paths;
+mod unit_identity;
 mod uses_and_vis;
 mod variant_fields;
 

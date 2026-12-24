@@ -9,7 +9,7 @@
  */
 
 use super::*;
-use crate::indexer::last_good::{settle_after_check, STALE_DIR};
+use crate::indexer::last_good::{settle_after_check, Checked, STALE_DIR};
 use serde_json::json;
 use std::time::SystemTime;
 
@@ -60,7 +60,7 @@ fn test_a_unit_is_in_the_index_once_whatever_mitts_names_it() {
     };
     let settle = |run: &KeptFiles, ok: bool| {
         run.set_older_aside(&variant);
-        settle_after_check(&variant, SystemTime::UNIX_EPOCH, ok, &Default::default(), &stale, None);
+        settle_after_check(&variant, &Checked::since(SystemTime::UNIX_EPOCH, ok), &Default::default(), &stale, None);
         let _ = fs::remove_dir_all(&stale);
         let mut shards = names(&variant);
         shards.retain(|name| name.ends_with(".ridx"));

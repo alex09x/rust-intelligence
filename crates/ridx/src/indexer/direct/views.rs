@@ -29,10 +29,13 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Metadata {
     /// When it was written, in the count of compiles: one run of the builder has one number.
     pub made: u64,
-    /// The digest of the sources it was compiled from.
+    /// The digest of the sources it was compiled from, or of a later text with the same interface.
     pub sources: u64,
     /// Whether it is in `target/ridx-direct/deps`, else where the builder puts it.
     pub here: bool,
+    /// Whether it is of a text before those sources: the positions in it are of that text. Only a library beside the index,
+    /// whose own positions are in no shard, is left so.
+    pub is_behind: bool,
 }
 
 /// A unit's view of its dependencies.
@@ -103,7 +106,7 @@ impl Records {
         // A view without it was recorded by an older version.
         let metadata = match v.get("metadata")? {
             Value::Null => None,
-            m => Some(Metadata { made: m["made"].as_u64()?, sources: hex(&m["sources"])?, here: m["here"].as_bool()? }),
+            m => Some(Metadata { made: m["made"].as_u64()?, sources: hex(&m["sources"])?, here: m["here"].as_bool()?, is_behind: m["is_behind"].as_bool()? }),
         };
         Some(UnitView { deps, built: v["built"].as_u64()?, metadata })
     }
@@ -112,7 +115,7 @@ impl Records {
         let state = fs::read(sidecar).ok().and_then(|bytes| state_of(&bytes, &serde_json::from_slice(&bytes).ok()?));
         let Some((sidecar, shard)) = state else { return };
         let deps: serde_json::Map<String, Value> = view.deps.iter().map(|(d, s)| (d.clone(), json!(format!("{s:016x}")))).collect();
-        let metadata = view.metadata.map(|m| json!({ "made": m.made, "sources": format!("{:016x}", m.sources), "here": m.here }));
+        let metadata = view.metadata.map(|m| json!({ "made": m.made, "sources": format!("{:016x}", m.sources), "here": m.here, "is_behind": m.is_behind }));
         let v = json!({ "sidecar": sidecar, "shard": shard, "deps": deps, "built": view.built, "metadata": metadata });
         if let Ok(bytes) = serde_json::to_vec(&v) {
             write_atomically(&self.path("views", unit), &bytes);
@@ -194,7 +197,7 @@ mod tests {
         let view = UnitView { deps: [("b-1".to_string(), 7)].into(), built: 3, metadata: None };
         records.store_view("a-1", &sidecar, &view);
         assert_eq!(recorded(), Some(view.clone()));
-        let view = UnitView { metadata: Some(Metadata { made: 2, sources: u64::MAX, here: true }), ..view };
+        let view = UnitView { metadata: Some(Metadata { made: 2, sources: u64::MAX, here: true, is_behind: true }), ..view };
         records.store_view("a-1", &sidecar, &view);
         assert_eq!(recorded(), Some(view.clone()));
         fs::write(&sidecar, "{\"rewritten\":1}").unwrap();

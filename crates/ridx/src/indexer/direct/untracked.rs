@@ -154,7 +154,7 @@ pub(crate) struct Snapshot {
 /// out, even one moved in with an old time: it may be a new target. Beside a module outside the workspace root, which
 /// the snapshot does not walk, a file is known when it was last modified before the check (review of PR #33).
 pub(crate) fn record_after_cargo(variant_out_dir: &Path, base_out_dir: &Path, work_dir: &Path, before: &Snapshot) {
-    let Some((_, crates, _)) = units::read_units(&variant_out_dir.join(".deps"), work_dir) else { return };
+    let Some((_, crates, _)) = units::read_all(variant_out_dir, work_dir) else { return };
     let mut tracked: HashSet<String> = crates.iter().flat_map(|(_, _, _, _, hashes, _)| hashes.keys().cloned()).collect();
     add_config_files(&mut tracked, work_dir);
     let not_built_here = coverage::not_built_here(&base_out_dir.join(coverage::NOT_BUILT_HERE));

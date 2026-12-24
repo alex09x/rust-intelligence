@@ -17,6 +17,7 @@ use super::cutoff::UnitEntry;
 use super::libraries::{file_stem, is_lib};
 use super::unit_interface::sources_digest;
 use super::views::{Metadata, Records, UnitView};
+use crate::indexer::extra_libraries;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -62,10 +63,11 @@ impl States {
                     seen.insert(unit.clone(), view.deps);
                     State { built: view.built, metadata: view.metadata, is_broken: recorded.has_errors }
                 }
-                // Compiled here by a run that was stopped before it recorded what it left, it is compiled again.
+                // Compiled here by a run that was stopped before it recorded what it left, it is compiled again. So is a
+                // library beside the index: the builder may have compiled it for another variant since.
                 (None, None) => {
-                    let by_builder = recorded_out_dir(args) != Some(direct_deps);
-                    let metadata = (by_builder && !recorded.has_errors).then(|| Metadata { made: 0, sources: sources_digest(own), here: false });
+                    let by_builder = recorded_out_dir(args) != Some(direct_deps) && !extra_libraries::is_one(sidecar);
+                    let metadata = (by_builder && !recorded.has_errors).then(|| Metadata { made: 0, sources: sources_digest(own), here: false, is_behind: false });
                     State { built: 0, metadata, is_broken: recorded.has_errors }
                 }
             };
@@ -100,12 +102,13 @@ impl States {
         self.upstream(unit).iter().map(String::as_str).find(|dep| self.is_broken(dep))
     }
 
-    /// Whether a unit that depends on `unit` waits for a compile of it: one of its own dependencies has newer metadata. One
-    /// with errors has them still, or its turn in this run comes before that of its dependents.
+    /// Whether a unit that depends on `unit` waits for a compile of it: its metadata is of a text before, or one of its own
+    /// dependencies has newer metadata. One with errors has them still, or its turn in this run comes before that of its
+    /// dependents.
     pub(super) fn needs_compile(&self, unit: &str) -> bool {
         let state = self.of(unit);
         let is_newer = |dep: &String| self.metadata(dep).is_some_and(|m| m.made > state.built);
-        !state.is_broken && !self.kept_from.contains_key(unit) && (state.metadata.is_none() || self.upstream(unit).iter().any(is_newer))
+        !state.is_broken && !self.kept_from.contains_key(unit) && (state.metadata.is_none_or(|m| m.is_behind) || self.upstream(unit).iter().any(is_newer))
     }
 
     /// Whether a unit can be compiled against `unit`: it has metadata, and that is newer than that of all it depends on.
@@ -127,7 +130,14 @@ impl States {
         let state = states.entry(unit.to_string()).or_default();
         state.built = number;
         state.is_broken = sources.is_none();
-        state.metadata = sources.map(|sources| Metadata { made: number, sources, here: true }).or(state.metadata);
+        state.metadata = sources.map(|sources| Metadata { made: number, sources, here: true, is_behind: false }).or(state.metadata);
+    }
+
+    /// The sources of `unit` have the digest `sources` now, and it is not compiled for them.
+    pub(super) fn moved_on(&self, unit: &str, sources: u64) {
+        let mut states = self.states.lock().unwrap();
+        let state = states.entry(unit.to_string()).or_default();
+        state.metadata = state.metadata.map(|m| Metadata { sources, is_behind: true, ..m });
     }
 
     /// The compiler could not read the text of `unit`.

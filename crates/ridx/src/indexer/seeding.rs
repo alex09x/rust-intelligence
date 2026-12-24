@@ -10,12 +10,12 @@
 
 //! Taking over from earlier variants what a new one shares with them, and having Cargo check the rest again.
 
+use super::extra_libraries::Behind;
 use super::feature_graph::{ResolvedFeatureGraph, ResolvedPackageNode};
-use super::feature_seed::{
-    copy_seeded_group, is_of_this_build, propagate_invalidation, prune_invalidated_artifacts, sidecar_matches_node, variant_node_feature_state, SourceHashes,
-};
+use super::feature_seed::{copy_seeded_group, propagate_invalidation, prune_invalidated_artifacts};
 use super::last_good::{pick_sidecars, run_of, set_aside};
 use super::orchestrate::variant_has_shards;
+use super::variant_states::{Candidate, Earlier, Variants};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,18 +32,18 @@ pub struct SeedSummary {
     pub reasons: BTreeMap<String, String>,
     /// Packages of the graph no earlier variant indexed, neither seeded nor invalidated: Cargo builds them if it needs to.
     pub left_to_cargo: usize,
+    /// The sidecars taken over from another variant, each with that variant.
+    pub taken: HashMap<PathBuf, PathBuf>,
+    /// Whether the index has nothing yet, and nothing says which packages changed: it needs every unit from the driver.
+    pub needs_all: bool,
 }
 
-/// Has Cargo check every package again when the graph that says which ones changed is not known (`cargo metadata` failed):
-/// for a variant without an index, or with one Mitts made, whose units Cargo would add its own to.
-pub(super) fn check_all_again(variant_out_dir: &Path, cargo_target_dir: &Path) {
+/// Readies a variant for a check without the graph that says which packages changed (`cargo metadata` failed), and says
+/// whether the index needs every unit from the driver: it has none, or those of Mitts, which Cargo would add its own to.
+pub(super) fn start_without_graph(variant_out_dir: &Path) -> bool {
     let of_mitts = pick_sidecars(variant_out_dir, |record| run_of(record).is_some());
-    if of_mitts.is_empty() && variant_has_shards(variant_out_dir) {
-        return;
-    }
     set_aside(variant_out_dir, &of_mitts);
-    let _ = fs::remove_dir_all(cargo_target_dir);
-    let _ = fs::create_dir_all(cargo_target_dir);
+    !of_mitts.is_empty() || !variant_has_shards(variant_out_dir)
 }
 
 /// Seeds unaffected workspace shards and `.deps` sidecars into `variant_out_dir` from existing
@@ -77,9 +77,8 @@ pub fn seed_unaffected_and_prune_invalidated(
     }
 
     // Index candidate sidecars by canonical `source_root`
-    #[allow(clippy::type_complexity)]
-    let mut sidecars_by_root: HashMap<PathBuf, Vec<(PathBuf, PathBuf, serde_json::Value)>> = HashMap::new();
-    let mut vm_by_vdir: HashMap<PathBuf, ridx_format::VariantManifest> = HashMap::new();
+    let mut sidecars_by_root: HashMap<PathBuf, Vec<Candidate>> = HashMap::new();
+    let mut vm_by_vdir: HashMap<PathBuf, Earlier> = HashMap::new();
     // What Mitts compiled is no start for Cargo, which names the units otherwise: each crate was in the index twice.
     let mut of_mitts: HashSet<PathBuf> = HashSet::new();
     let mut of_mitts_here = Vec::new();
@@ -87,6 +86,7 @@ pub fn seed_unaffected_and_prune_invalidated(
     for vdir in &cand_dirs {
         let Ok(vm_bytes) = fs::read(vdir.join("variant_manifest.json")) else { continue };
         let Ok(vm) = serde_json::from_slice::<ridx_format::VariantManifest>(&vm_bytes) else { continue };
+        let text = serde_json::from_slice(&vm_bytes).unwrap_or_default();
         if vm.driver_toolchain != driver
             || vm.profile != profile_name
             || vm.format_version != ridx_format::CURRENT_FORMAT_VERSION
@@ -99,7 +99,7 @@ pub fn seed_unaffected_and_prune_invalidated(
         }
         let ddir = vdir.join(".deps");
         let Ok(entries) = fs::read_dir(&ddir) else { continue };
-        vm_by_vdir.insert(vdir.clone(), vm);
+        vm_by_vdir.insert(vdir.clone(), (vm, text));
         for entry in entries.flatten() {
             let sp = entry.path();
             if sp.extension().and_then(|s| s.to_str()) != Some("json") {
@@ -119,20 +119,20 @@ pub fn seed_unaffected_and_prune_invalidated(
     }
     set_aside(variant_out_dir, &of_mitts_here);
 
-    let mut matched: HashMap<String, Vec<(PathBuf, PathBuf, serde_json::Value)>> = HashMap::new();
+    // The variant each package is taken from.
+    let mut matched: HashMap<&str, PathBuf> = HashMap::new();
     let mut dirty: HashSet<String> = HashSet::new();
     let mut feat_dirty: HashSet<String> = HashSet::new();
-    let mut hashes = SourceHashes::default();
-    let mut sidecar_checks = 0;
     let mut reasons: BTreeMap<String, String> = BTreeMap::new();
     let mut unindexed: HashSet<String> = HashSet::new();
 
     // Without any earlier variant to read, a package without a sidecar says nothing about what Cargo built: the target
     // directory may hold it fresh from another output directory, and the driver must run on it (review of #13).
     let history = !vm_by_vdir.is_empty();
+    let mut earlier = Variants::new(graph, vm_by_vdir, sidecars_by_root);
     for pkg_id in &graph.active_ids {
         let Some(node) = graph.nodes.get(pkg_id) else { continue };
-        let Some(cands) = sidecars_by_root.get(&node.manifest_dir) else {
+        let Some(variants) = earlier.of(node) else {
             let of_mitts = of_mitts.contains(&node.manifest_dir);
             if history && !node.is_workspace_member && !of_mitts {
                 // No earlier variant indexed this dependency: `cargo metadata` resolves packages `cargo check` never
@@ -154,39 +154,16 @@ pub fn seed_unaffected_and_prune_invalidated(
             reasons.insert(pkg_id.clone(), why.into());
             continue;
         };
-        let mut chosen_vdir: Option<PathBuf> = None;
         let mut any_feats_matched = false;
         let mut is_gone = false;
-        // Each variant's group once: `cands` holds one entry per sidecar, and a variant whose group did not match was
-        // checked again for every sidecar it has (Bevy's root package: 1,391 times, hours of reading).
-        let mut tried: HashSet<&PathBuf> = HashSet::new();
-        for (vdir, _, _) in cands {
-            if !tried.insert(vdir) {
-                continue;
-            }
-            let fstate = variant_node_feature_state(vm_by_vdir.get(vdir), node, &graph.effective_target, graph.host_triple.as_deref());
-            if fstate == Some(false) {
-                continue;
-            }
-            let feats_matched = fstate == Some(true);
-            any_feats_matched |= feats_matched;
-            let group: Vec<&(PathBuf, PathBuf, serde_json::Value)> = cands.iter().filter(|(vd, _, _)| vd == vdir).collect();
-            if group.iter().all(|(_, _, val)| {
-                sidecar_checks += 1;
-                sidecar_matches_node(val, node, &graph.effective_target, feats_matched, &mut hashes)
-            }) {
-                chosen_vdir = Some(vdir.clone());
-                break;
-            }
-            // One that would do if its file were there.
-            is_gone |= group.iter().any(|(_, _, val)| {
-                let file = val["object_path"].as_str().filter(|_| val["is_dependency"] == true && is_of_this_build(val, node, &graph.effective_target, feats_matched));
-                file.is_some_and(|file| !Path::new(file).is_file())
-            });
-        }
-        if let Some(vdir) = chosen_vdir {
-            let group: Vec<(PathBuf, PathBuf, serde_json::Value)> = cands.iter().filter(|(vd, _, _)| vd == &vdir).cloned().collect();
-            matched.insert(pkg_id.clone(), group);
+        let chosen = variants.into_iter().find(|variant| {
+            let fit = earlier.fit(variant, node);
+            any_feats_matched |= fit.has_features;
+            is_gone |= fit.is_gone;
+            fit.is_same
+        });
+        if let Some(variant) = chosen {
+            matched.insert(pkg_id, variant);
         } else {
             dirty.insert(pkg_id.clone());
             if !any_feats_matched {
@@ -202,10 +179,31 @@ pub fn seed_unaffected_and_prune_invalidated(
     }
 
     propagate_invalidation(graph, &mut dirty, &mut feat_dirty, &mut reasons);
+    // All that is left has its text in one of the variants, but not always in one that had the crates it uses as they are.
+    let is_left = |node: &&ResolvedPackageNode| node.is_workspace_member && !dirty.contains(&node.id);
+    let left: Vec<&ResolvedPackageNode> = graph.active_ids.iter().filter_map(|id| graph.nodes.get(id)).filter(is_left).collect();
+    for node in left {
+        if let Some(variant) = earlier.pick(node) {
+            matched.insert(&node.id, variant);
+        } else {
+            dirty.insert(node.id.clone());
+            reasons.insert(node.id.clone(), "every earlier index has it with another text of a crate it depends on".into());
+        }
+    }
+    propagate_invalidation(graph, &mut dirty, &mut feat_dirty, &mut reasons);
+
+    // A target behind features that was compiled against another text of a library only such targets use waits beside the
+    // index for its own check, like one that did not compile. All are told before the first record is copied.
+    let mut behind: HashMap<&Path, Behind> = HashMap::new();
+    let mut waiting: HashSet<PathBuf> = HashSet::new();
+    for (node, variant) in matched.iter().filter_map(|(id, variant)| Some((graph.nodes.get(*id)?, variant))) {
+        let behind = behind.entry(variant).or_insert_with(|| Behind::new(variant));
+        waiting.extend(earlier.group(variant, node).filter(|(.., record)| behind.has(record)).map(|(_, sidecar, _)| sidecar.clone()));
+    }
 
     let dst_deps = variant_out_dir.join(".deps");
     let _ = fs::create_dir_all(&dst_deps);
-    let mut summary = SeedSummary { source_reads: hashes.reads, sidecar_checks, ..SeedSummary::default() };
+    let mut summary = SeedSummary { source_reads: earlier.reads(), sidecar_checks: earlier.checks, ..SeedSummary::default() };
 
     summary.left_to_cargo = unindexed.len();
     for pkg_id in &graph.active_ids {
@@ -216,14 +214,22 @@ pub fn seed_unaffected_and_prune_invalidated(
             summary.invalidated_pkg_ids.insert(pkg_id.clone());
             continue;
         }
-        let Some(group) = matched.get(pkg_id) else {
+        let Some((node, variant)) = graph.nodes.get(pkg_id).zip(matched.get(pkg_id.as_str())) else {
             summary.invalidated_pkg_ids.insert(pkg_id.clone());
             continue;
         };
-        if copy_seeded_group(group, variant_out_dir, &dst_deps, cargo_lock_hash) {
+        let is_taken = variant != variant_out_dir;
+        // What this variant has of a package taken from another one is of another text, and may have other names.
+        let own = earlier.group(variant_out_dir, node).map(|(_, sidecar, _)| sidecar).filter(|sidecar| is_taken || waiting.contains(*sidecar));
+        set_aside(variant_out_dir, &own.cloned().collect::<Vec<_>>());
+        let group: Vec<Candidate> = earlier.group(variant, node).filter(|(_, sidecar, _)| !waiting.contains(sidecar)).cloned().collect();
+        if copy_seeded_group(&group, variant_out_dir, &dst_deps, cargo_lock_hash) {
             summary.seeded_pkg_ids.insert(pkg_id.clone());
+            let taken = group.iter().filter(|_| is_taken);
+            summary.taken.extend(taken.filter_map(|(variant, sidecar, _)| Some((dst_deps.join(sidecar.file_name()?), variant.clone()))));
         } else {
-            reasons.insert(pkg_id.clone(), "its shard could not be copied".into());
+            let why = if group.is_empty() { "a library that only targets behind features use differs from every earlier index" } else { "its shard could not be copied" };
+            reasons.insert(pkg_id.clone(), why.into());
             summary.invalidated_pkg_ids.insert(pkg_id.clone());
         }
     }

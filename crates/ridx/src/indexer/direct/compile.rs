@@ -14,8 +14,9 @@ use super::args::{incremental_dir, sanitize_compiler_args_for_direct};
 use super::cutoff::UnitEntry;
 use super::waiting::Waiting;
 use super::{libraries, messages, units, UnitOutcome};
+use crate::indexer::extra_libraries;
 use crate::indexer::low_memory::Turn;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -38,6 +39,8 @@ pub(super) struct Compiler<'a> {
     pub cache_dir: &'a Path,
     pub lock_hash: Option<&'a str>,
     pub waiting: &'a Waiting,
+    /// The units whose text the compiler could not read in the last run.
+    pub was_unread: BTreeSet<String>,
     pub turn: &'a Turn,
     /// How many units have an index of this run.
     pub compiled: AtomicUsize,
@@ -60,15 +63,18 @@ impl Compiler<'_> {
         // from nothing (prod-code, issue #7). A Cargo run after this one finds the cache updated.
         let own_incr = self.direct_dir.join("incremental");
         let incr = incremental_dir(args, self.work_dir, &own_incr);
-        let args = messages::in_json(sanitize_compiler_args_for_direct(args, &self.direct_dir.join("deps"), incr, here));
-        let deps_dir = self.variant_out_dir.join(".deps");
-        if let Some(why) = libraries::gone(crate_name, &args, self.work_dir).or_else(|| libraries::outdated(crate_name, &args, here, &deps_dir)) {
+        let deps = self.direct_dir.join("deps");
+        let args = messages::in_json(sanitize_compiler_args_for_direct(args, &deps, incr, here));
+        if let Some(why) = libraries::gone(crate_name, &args, self.work_dir).or_else(|| libraries::outdated(crate_name, &args, here, &deps, self.variant_out_dir)) {
             return to_cargo(&why);
         }
         let mut cmd = self.command(&args, env_vars);
+        if extra_libraries::is_one(sidecar) {
+            cmd.env(ridx_format::RECORD_ONLY_ENV, "1");
+        }
         // Compared with its time after the compile, not with the clock: Linux stamps a file with a coarser clock.
         let written = || fs::metadata(sidecar).and_then(|m| m.modified()).ok();
-        let is_waited_for = self.waiting.are_for(env_vars.get("CARGO_MANIFEST_DIR"), sidecar);
+        let is_waited_for = self.waiting.are_for(env_vars.get("CARGO_MANIFEST_DIR"), sidecar, self.was_unread.contains(unit));
         let (started, before) = (Instant::now(), written());
         let ran = messages::run(&mut cmd, &self.direct_dir.join(format!("{unit}.stderr")), &self.printed);
         eprintln!("[ridx-direct] compiled {unit} in {:.1} s", started.elapsed().as_secs_f64());

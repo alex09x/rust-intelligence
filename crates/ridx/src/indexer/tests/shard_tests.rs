@@ -237,14 +237,17 @@ fn test_indexer_dependency_shards_and_cargo_config() {
     let _ld_guard = EnvGuard::set("LD_LIBRARY_PATH", "/usr/lib");
     let _dyld_guard = EnvGuard::set("DYLD_FALLBACK_LIBRARY_PATH", "/usr/local/lib");
 
+    let units = |shards: &[ridx_format::DependencyShardInfo]| shards.iter().map(|shard| shard.unit_key.clone()).collect::<Vec<_>>();
+    let (dependencies, own) = crate::indexer::shards::collect_shards_from_deps_dir(&deps_dir);
+    assert_eq!(units(&dependencies), ["dep_crate_key", "dep_matching_key", "dep_mismatch_gen_key", "missing_obj_key"]);
+    assert_eq!(units(&own), ["ws_shard_key"]);
+
     if find_driver_binary().is_some() {
         let res = try_run_indexing(opts.clone());
         assert!(res.is_ok());
         let published = res.unwrap();
         let mf = fs::read_to_string(published.base_out_dir.join("ridx_manifest.json")).unwrap();
-        assert!(mf.contains("dep_crate"));
-        assert!(mf.contains("dep_mismatch"));
-        assert!(mf.contains("dep_matching"));
+        assert!(!["dep_crate_key", "dep_matching_key", "dep_mismatch_gen_key"].iter().any(|unit| mf.contains(unit)), "the package uses none of them: {mf}");
 
         // Test atomic manifest write temp file failure (lines 610-616)
         let tmp_manifest_blocker = out_dir.join(format!("ridx_manifest.json.tmp.{}", std::process::id()));

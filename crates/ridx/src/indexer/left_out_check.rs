@@ -1,0 +1,257 @@
+/*
+ * Rust Intelligence — compiler-backed Rust code intelligence
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/rust-intelligence
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
+//! The check of the targets behind features (`required_features`), each on its own with exactly those it requires. Its own
+//! shard joins the variant, and with a program the library of its package as the program has it; the other crates keep the
+//! variant's feature set, and what they are with these features is only recorded (`extra_libraries`).
+
+use super::adopt::adopt;
+use super::builder::IndexBuilder;
+use super::cargo_units::{hash_of, is_of, Units, NAME_UNITS};
+use super::check::Check;
+use super::direct::{after_cargo::Told, units::read_record, waiting::Waiting};
+use super::extra_libraries::{self, is_on_disk, Left, Records};
+use super::last_good::{delete, kept_from_elsewhere, object_of, pick_sidecars, rebuilt, rewrite, settle_after_check, sidecars, unit_of, Checked, STALE_DIR};
+use super::required_features::{check_args, SkippedTargets};
+use ridx_format::{EXTRA_DIR, KEEP_RUN_ENV};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::SystemTime;
+
+/// Lets Mitts cache units compiled through a rustc wrapper (off by default: it cannot know the wrapper is deterministic).
+pub(super) const MITTS_WRAPPER_CACHE_ENV: &str = "MITTS_RUSTC_WRAPPER_CACHE";
+/// Namespaces Mitts's wrapper cache.
+const MITTS_WRAPPER_SALT_ENV: &str = "MITTS_RUSTC_WRAPPER_SALT";
+
+/// What the check of the targets left.
+struct Compiled {
+    /// Those that did not compile.
+    missing: SkippedTargets,
+    /// The libraries compiled for them.
+    libraries: Records,
+    /// The names of the units that Cargo found compiled.
+    found: HashSet<String>,
+    /// What the builder said of the ones that did not compile, when it tried them last.
+    messages: String,
+    /// When that was.
+    began: SystemTime,
+}
+
+impl SkippedTargets {
+    /// Those that were not compiled into `dir` since `started`.
+    fn missing_in(&self, dir: &Path, started: SystemTime) -> Self {
+        let compiled = rebuilt(&sidecars(&dir.join(".deps"), started), self);
+        let targets = self.targets.iter().filter(|t| !compiled.keys().any(|unit| t.is(unit))).cloned().collect();
+        Self { targets, features: self.features.clone(), members: self.members.clone() }
+    }
+
+    /// Has those indexed in `variant_out_dir` that the check `checked` of the run that began at `started` left out. `older` are
+    /// the names of the units that this check has as they were before.
+    pub(super) fn index(&self, check: &Check, manifest_path: &Path, variant_out_dir: &Path, checked: &Checked, started: SystemTime, mut older: HashSet<String>) -> Told {
+        Waiting::default().write(variant_out_dir);
+        if self.targets.is_empty() {
+            extra_libraries::forget(variant_out_dir);
+            return Told { older, found: HashSet::new() };
+        }
+        // One that check compiled after all (another package enabled its features) keeps that shard.
+        let left_out = self.missing_in(variant_out_dir, started);
+        let done = if left_out.targets.is_empty() {
+            Compiled { missing: left_out, libraries: Records::new(), found: HashSet::new(), messages: String::new(), began: started }
+        } else {
+            left_out.compile(check, manifest_path, variant_out_dir, &checked.taken)
+        };
+        let missing = &done.missing;
+        // With other features than before, a library compiled now is not the unit that was kept for its program.
+        let superseded = |record: &Value| kept_from_elsewhere(record) && self.have_library(record) && !missing.have_library(record);
+        delete(variant_out_dir, &pick_sidecars(variant_out_dir, superseded));
+        // Such a target got its last index back after the check, and may be here under another name now.
+        settle_after_check(variant_out_dir, &Checked::since(started, true), self, &variant_out_dir.join(STALE_DIR), None);
+
+        let records_in = |dir: &Path| sidecars(dir, started).into_iter().map(|(_, record, _)| record).collect::<Vec<Value>>();
+        let mut records = records_in(&variant_out_dir.join(".deps"));
+        let users: Vec<&Value> = records.iter().filter(|record| self.have_one(record)).collect();
+        let run = check.envs.iter().find(|(name, _)| name == KEEP_RUN_ENV).map(|(_, run)| run.as_str());
+        older.extend(extra_libraries::collect(variant_out_dir, Left { users: &users, made: &done.libraries, is_incomplete: !missing.targets.is_empty(), run }));
+        older.extend(users.iter().filter(|user| self.have_library(user)).filter_map(|user| extra_libraries::name_of(user)).filter(|name| !done.libraries.contains_key(name)));
+        older.retain(|name| !done.found.contains(name));
+        if !missing.targets.is_empty() && !done.messages.is_empty() {
+            records.extend(records_in(&extra_libraries::dir(variant_out_dir)));
+            Waiting::new(&missing.targets, &missing.failed(&done.messages), &records, done.began).write(variant_out_dir);
+        }
+        Told { older, found: done.found }
+    }
+
+    /// Checks them with their features, and puts their own shards into `variant_out_dir`. Those that do not compile are
+    /// reported, and keep the index they have there. `taken` are the records this run took over from other variants.
+    fn compile(&self, check: &Check, manifest_path: &Path, variant_out_dir: &Path, taken: &HashMap<PathBuf, PathBuf>) -> Compiled {
+        eprintln!("  Extra targets  : {} with required features", self.targets.len());
+        let scratch = variant_out_dir.with_file_name(format!(".required_features-{}", variant_out_dir.file_name().unwrap_or_default().to_string_lossy()));
+        // The driver knows the crates of a unit by their records, and what the main check compiled is not compiled again.
+        // The records of the targets themselves are written here.
+        let _ = fs::remove_dir_all(&scratch);
+        for records in [Path::new(".deps"), &Path::new(EXTRA_DIR).join(".deps")] {
+            let _ = fs::create_dir_all(scratch.join(records));
+            let _ = super::session::link_files(&variant_out_dir.join(records), &scratch.join(records));
+        }
+        let is_own = |record: &Value| unit_of(record).is_some_and(|unit| self.have(&unit));
+        for record in pick_sidecars(&scratch, is_own) {
+            let _ = fs::remove_file(record);
+        }
+        // The cache is scoped to this run: units cached by an earlier run (the variant was removed, the cache kept)
+        // would be served without running the driver and leave the targets without shards, and the uncached retry
+        // below would find them fresh and not compile them either.
+        let nonce = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let salt = format!("{}ridx-{}-{nonce}", std::env::var(MITTS_WRAPPER_SALT_ENV).unwrap_or_default(), std::process::id());
+        let is_of_cargo = check.builder == IndexBuilder::Cargo;
+        // Returns what the builder says when it fails without the cache, and the units Cargo names.
+        let run = |args: &[String], cached: bool| -> (String, Units) {
+            let mut cmd = Command::new(check.builder.as_str());
+            cmd.current_dir(check.work_dir).args(args).args(super::low_memory::job_args()).args(is_of_cargo.then_some(NAME_UNITS));
+            cmd.env_remove(MITTS_WRAPPER_CACHE_ENV).envs(check.envs.iter().map(|(name, value)| (name, value))).env("RIDX_OUT_DIR", &scratch);
+            if cached {
+                cmd.env(MITTS_WRAPPER_CACHE_ENV, "1");
+                cmd.env(MITTS_WRAPPER_SALT_ENV, &salt);
+            }
+            super::kept_files::tell_given(&mut cmd);
+            let output = match cmd.output() {
+                Ok(output) => output,
+                Err(e) => {
+                    eprintln!("  warning: could not run check of required-feature targets: {e}");
+                    return Default::default();
+                }
+            };
+            let units = is_of_cargo.then(|| Units::read(&output.stdout)).flatten().unwrap_or_default();
+            if output.status.success() || cached {
+                return (String::new(), units);
+            }
+            eprintln!("  warning: check of required-feature targets failed ({}): {}", output.status, args.join(" "));
+            (String::from_utf8_lossy(&output.stderr).into_owned(), units)
+        };
+        // The feature sets share nearly all their dependencies, and only the targets' own shards are kept: Mitts may
+        // serve the rest from its cache. A cached unit does not run the driver, so a target whose own unit was cached
+        // gets no shard; it is checked again without the cache.
+        if check.builder == IndexBuilder::Mitts {
+            for args in check_args(&self.targets, manifest_path, &self.features) {
+                run(&args, true);
+            }
+        }
+        let missing = self.missing_in(&scratch, SystemTime::UNIX_EPOCH);
+        // Its library is compiled again too, under another name when Mitts names units by their content.
+        let is_new = |record: &Value| object_of(record).is_some_and(|shard| shard.starts_with(&scratch));
+        for record in pick_sidecars(&scratch, |record| is_new(record) && missing.targets.iter().any(|t| t.has_library(record))) {
+            let _ = fs::remove_file(record);
+        }
+        let began = SystemTime::now();
+        let run_all = || {
+            let (mut messages, mut units) = (String::new(), Units::default());
+            for (said, named) in check_args(&missing.targets, manifest_path, &self.features).iter().map(|args| run(args, false)) {
+                messages.push_str(&said);
+                units.extend(named);
+            }
+            (messages, units)
+        };
+        let (mut messages, mut units) = run_all();
+        let lost = self.lost(&units, &scratch, variant_out_dir, taken);
+        if !lost.is_empty() {
+            units.forget(&lost);
+            (messages, units) = run_all();
+        }
+        self.take_back(&units, &scratch, taken);
+
+        // Of the workspace libraries compiled again with the extra features only a program's own joins the variant: all of
+        // them would duplicate every library per feature set. What the feature adds to that library is in no other unit. A
+        // program that asks for a feature of another package has a library with the features the index has it with.
+        let libraries = extra_libraries::made_in(&scratch);
+        let beside = extra_libraries::all(variant_out_dir, &libraries);
+        adopt(&pick_sidecars(&scratch, |record| is_new(record) && self.have_library(record)), variant_out_dir, &beside);
+        adopt(&pick_sidecars(&scratch, is_own), variant_out_dir, &beside);
+        // One that did not build has its last index, which names the libraries as the run of Mitts before did.
+        adopt(&pick_sidecars(variant_out_dir, |record| kept_from_elsewhere(record) && self.have_library(record)), variant_out_dir, &beside);
+        adopt(&pick_sidecars(variant_out_dir, |record| kept_from_elsewhere(record) && is_own(record)), variant_out_dir, &beside);
+        let missing = self.missing_in(&scratch, SystemTime::UNIX_EPOCH);
+        let _ = fs::remove_dir_all(&scratch);
+        let found = units.found_compiled().map(|(hash, record)| name_of(hash, record)).collect();
+        Compiled { missing, libraries, found, messages, began }
+    }
+
+    /// Those of `units` that Cargo found compiled and that no record tells of: one of these targets, the library of a program
+    /// among them, whose index is needed, or another library. The variant that had it went. One that did not compile the last
+    /// time has the index of before, which can be of another text of the crates it uses.
+    fn lost(&self, units: &Units, scratch: &Path, variant_out_dir: &Path, taken: &HashMap<PathBuf, PathBuf>) -> Vec<String> {
+        let is_lost = |hash: &str, record: &Value| {
+            let (name, is_needed) = (name_of(hash, record), self.have_one(record));
+            let paths = [scratch, variant_out_dir].map(|dir| dir.join(".deps").join(format!("{name}.json")));
+            let in_index = || paths.iter().any(|path| read_record(path).is_some_and(|record| is_on_disk(&record) && (!kept_from_elsewhere(&record) || taken.contains_key(path))));
+            (is_needed || record["target_kind"] == "lib") && is_of(record, &self.members) && !in_index() && (is_needed || !extra_libraries::is_recorded(variant_out_dir, &name))
+        };
+        units.found_compiled().filter(|(hash, record)| is_lost(hash, record)).map(|(hash, _)| hash.to_string()).collect()
+    }
+
+    /// Those of `units` that Cargo found compiled are as the records of them say that were `taken` from another variant.
+    fn take_back(&self, units: &Units, scratch: &Path, taken: &HashMap<PathBuf, PathBuf>) {
+        let found: HashSet<&str> = units.found_compiled().map(|(hash, _)| hash).collect();
+        let is_found = |record: &Value| hash_of(record).is_some_and(|hash| found.contains(hash.as_str()));
+        for path in taken.keys() {
+            let record = read_record(path).filter(|record| kept_from_elsewhere(record) && self.have_one(record) && is_found(record) && is_on_disk(record));
+            let Some(mut record) = record else { continue };
+            record.as_object_mut().map(|record| record.remove("kept_from"));
+            rewrite(path, &record);
+            let there = scratch.join(".deps").join(path.file_name().unwrap_or_default());
+            if !there.exists() {
+                rewrite(&there, &record);
+            }
+        }
+    }
+
+    /// Whether `record` is of one of them, or of the library that a program among them has.
+    fn have_one(&self, record: &Value) -> bool {
+        self.unit_of(record).is_some_and(|unit| self.have(&unit))
+    }
+
+    /// The packages of the workspace whose errors kept these targets from compiling, by what the builder says in `messages`:
+    /// the directory of each, and whether its library has the errors.
+    fn failed(&self, messages: &str) -> Vec<(PathBuf, bool)> {
+        let failed = |line: &str| {
+            // error: could not compile `tool` (lib) due to 1 previous error
+            let (package, unit) = line.split_once("could not compile `")?.1.split_once('`')?;
+            let library = unit.trim_start().starts_with("(lib)");
+            let of_these = library || self.targets.iter().any(|t| t.package == package);
+            Some((self.members.get(package).filter(|_| of_these)?.clone(), library))
+        };
+        messages.lines().filter_map(failed).collect()
+    }
+}
+
+/// The name of the unit that Cargo gave `hash`, of which `record` says the crate: that of its record and its shard.
+fn name_of(hash: &str, record: &Value) -> String {
+    format!("{}-{hash}", record["name"].as_str().unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::indexer::required_features::SkippedTarget;
+
+    #[test]
+    fn test_which_packages_did_not_compile() {
+        let members = ["app", "dep", "other"].map(|name| (name.to_string(), Path::new("/w").join(name))).into();
+        let targets = vec![SkippedTarget { package: "app".into(), ..SkippedTarget::default() }];
+        let left_out = SkippedTargets { targets, members, ..SkippedTargets::default() };
+        let messages = "error[E0425]: cannot find function `x` in this scope\n\
+            error: could not compile `dep` (lib) due to 1 previous error; 2 warnings emitted\n\
+            error: could not compile `app` (bin \"ui\") due to 1 previous error\n\
+            error: could not compile `other` (bin \"tool\") due to 3 previous errors\n\
+            error: could not compile `gtk-sys` (lib) due to 2 previous errors\n";
+        assert_eq!(left_out.failed(messages), [("/w/dep".into(), true), ("/w/app".into(), false)]);
+    }
+}

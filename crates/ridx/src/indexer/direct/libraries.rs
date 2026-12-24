@@ -13,6 +13,7 @@
 //! takes from it, and a save published that index, with the references gone, as a success. Such a unit is Cargo's to
 //! compile, which builds its libraries first.
 
+use crate::indexer::extra_libraries;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::fs;
@@ -66,7 +67,7 @@ pub(super) fn is_proc_macro(args: &[String]) -> bool {
 
 /// The crates the unit compiled with `args` uses (`--extern`): the name it has for each, and the file of the library. A crate
 /// of the sysroot has no file.
-pub(super) fn externs(args: &[String]) -> Vec<(&str, Option<&Path>)> {
+pub(crate) fn externs(args: &[String]) -> Vec<(&str, Option<&Path>)> {
     let mut found = Vec::new();
     let mut args = args.iter().map(String::as_str);
     while let Some(arg) = args.next() {
@@ -91,15 +92,21 @@ pub(crate) fn file_stem(name: &str, args: &[String]) -> String {
     format!("lib{name}{extra}")
 }
 
-/// Which library the unit `name`, compiled with `args`, takes from another check than the index's (`deps` has no record of it:
-/// it has other features, or an earlier run of Mitts named it otherwise) and has as it was before an edit: its crate is one of
-/// `recompiled`, the files of those compiled without the builder since. Only the builder makes it again.
-pub(super) fn outdated(name: &str, args: &[String], recompiled: &HashSet<String>, deps: &Path) -> Option<String> {
+/// Which library the unit `name`, compiled with `args`, has as it was before an edit. Only the builder makes it again. Of
+/// `recompiled`, the files of those compiled without the builder since, the last is in `direct_deps`. Another one there is of a
+/// text before. One of an earlier run of Mitts, which named it otherwise, is it when its crate is one of `recompiled`: neither
+/// the index in `variant_out_dir` nor what lies beside it has a record of it.
+pub(super) fn outdated(name: &str, args: &[String], recompiled: &HashSet<String>, direct_deps: &Path, variant_out_dir: &Path) -> Option<String> {
     let of_crate = |file: &str| file.split('-').next().unwrap_or(file).to_string();
+    let recorded = [variant_out_dir.join(".deps"), extra_libraries::dir(variant_out_dir)];
     let as_before = |file: &&Path| {
         let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) else { return false };
-        let in_index = recompiled.contains(stem) || deps.join(format!("{}.json", stem.strip_prefix("lib").unwrap_or(stem))).is_file();
-        !in_index && recompiled.iter().any(|other| of_crate(other) == of_crate(stem))
+        if file.parent() == Some(direct_deps) {
+            return !recompiled.contains(stem);
+        }
+        let record = format!("{}.json", stem.strip_prefix("lib").unwrap_or(stem));
+        let is_known = recompiled.contains(stem) || recorded.iter().any(|dir| dir.join(&record).is_file());
+        !is_known && recompiled.iter().any(|other| of_crate(other) == of_crate(stem))
     };
     let library = externs(args).into_iter().filter_map(|(_, file)| file).find(as_before)?;
     Some(format!("'{name}' needs {}, which is older than its crate", library.display()))
@@ -147,20 +154,25 @@ mod tests {
 
     #[test]
     fn test_a_library_of_another_check_is_outdated_by_a_save_of_its_crate() {
-        let deps = tempfile::tempdir().unwrap();
-        for unit in ["base-1", "util-1", "util-9"] {
-            fs::write(deps.path().join(format!("{unit}.json")), "").unwrap();
+        let variant = tempfile::tempdir().unwrap();
+        for file in [".deps/base-1.json", ".deps/util-1.json", ".deps/util-9.json", ".extra/.deps/base-3.json"] {
+            let file = variant.path().join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "").unwrap();
         }
-        let named = |recompiled: &[&str], library: &str| {
+        let in_dir = |dir: &str, recompiled: &[&str], library: &str| {
             let recompiled = recompiled.iter().map(|file| file.to_string()).collect();
-            let args = ["rustc", "--extern", "std", "--extern", &format!("other=/deps/{library}.rmeta")].map(str::to_string);
-            outdated("app", &args, &recompiled, deps.path()).is_some()
+            let args = ["rustc", "--extern", "std", "--extern", &format!("other={dir}/{library}.rmeta")].map(str::to_string);
+            outdated("app", &args, &recompiled, Path::new("/direct"), variant.path()).is_some()
         };
-        assert!(named(&["libbase-1"], "libbase-2"), "with another feature");
+        let named = |recompiled: &[&str], library: &str| in_dir("/deps", recompiled, library);
+        assert!(named(&["libbase-1"], "libbase-2"), "of another run");
+        assert!(!named(&["libbase-1"], "libbase-3"), "with another feature");
         assert!(!named(&["libbase-1"], "libbase-1"), "the one compiled here");
         assert!(!named(&[], "libbase-1") && !named(&[], "libbase-2"), "none was compiled here");
         assert!(!named(&["libutil-1"], "libutil-9"), "another crate of the index with that name");
         assert!(!named(&["libbase-1"], "libbase_more-2") && !named(&["libbase_more-1"], "libbase-2"));
+        assert!(!in_dir("/direct", &["libbase-1"], "libbase-1") && in_dir("/direct", &["libutil-1"], "libbase-1"), "the builder compiled it since");
     }
 
     #[test]

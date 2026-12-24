@@ -13,19 +13,29 @@
 use super::cutoff::{upstream_of, UnitEntry};
 use super::graph::{build_workspace_dependency_graphs, topo_sort_crates};
 use super::unit_interface::{read_interface, sources_digest};
-use super::units::{hash_matches, read_units, source_hashes};
+use super::units::{hash_matches, read_all, source_hashes};
 use super::views::{Metadata, Recorded, Records, UnitView};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::time::{Instant, SystemTime};
 
+/// What a run of the builder tells of units by their names.
+#[derive(Debug, Default)]
+pub(crate) struct Told {
+    /// The libraries of targets behind features that it neither compiled nor found compiled. Where nothing is recorded of
+    /// one, its library may be of another text.
+    pub older: HashSet<String>,
+    /// The units of these targets that it found compiled, with all they use as it is now.
+    pub found: HashSet<String>,
+}
+
 /// After a check that began at `since` and ended `ok` or not. A unit it compiled was compiled against its dependencies as
 /// they are now: the interface of each unit another depends on is recorded, and for each unit a view of them. After a
-/// complete check that holds for the units it did not compile too. The others are behind one with errors, and what is
-/// recorded of them stays.
-pub(crate) fn record(variant_out_dir: &Path, work_dir: &Path, since: SystemTime, ok: bool) {
+/// complete check that holds for those taken over from another variant too. The others are as they were, some of them behind
+/// one with errors, and what is recorded of them stays.
+pub(crate) fn record(variant_out_dir: &Path, work_dir: &Path, since: SystemTime, ok: bool, told: &Told) {
     let started = Instant::now();
-    let Some((_, units, _)) = read_units(&variant_out_dir.join(".deps"), work_dir) else { return };
+    let Some((_, units, _)) = read_all(variant_out_dir, work_dir) else { return };
     let (dependencies_of, rdeps_of) = build_workspace_dependency_graphs(&units);
     let units: HashMap<String, UnitEntry> = units.into_iter().map(|(t, n, a, e, f, p)| (t, (n, a, e, f, p))).collect();
     let upstream = upstream_of(&units, &dependencies_of);
@@ -36,6 +46,8 @@ pub(crate) fn record(variant_out_dir: &Path, work_dir: &Path, since: SystemTime,
     let made = recorded.values().filter_map(|unit| unit.view.as_ref()).map(|view| view.metadata.map_or(0, |m| m.made).max(view.built)).max().unwrap_or(0) + 1;
     let is_new = |sidecar: &Path| ok || std::fs::metadata(sidecar).and_then(|meta| meta.modified()).is_ok_and(|at| at >= since);
     let mut count = 0;
+    // When the library of each was made.
+    let mut numbers: HashMap<String, u64> = HashMap::new();
     // The units others are not compiled behind, and those of them whose text the compiler could not read.
     let (mut held, mut unread) = (BTreeSet::new(), BTreeSet::new());
     for unit in topo_sort_crates(&units.keys().cloned().collect(), &dependencies_of).unwrap_or_default() {
@@ -46,11 +58,18 @@ pub(crate) fn record(variant_out_dir: &Path, work_dir: &Path, since: SystemTime,
             held.insert(unit);
             continue;
         }
-        if !is_new(sidecar) {
+        let is_older = told.older.contains(&unit);
+        let is_current = !is_older && (told.found.contains(&unit) || is_new(sidecar));
+        let newest = upstream[&unit].iter().filter_map(|dep| numbers.get(dep)).max().copied().unwrap_or(0);
+        if !is_current || view.as_ref().is_some_and(|view| holds(view, *has_errors, newest)) {
+            numbers.insert(unit.clone(), view.as_ref().and_then(|view| view.metadata).map_or(0, |metadata| metadata.made));
+            if view.is_none() && is_older {
+                records.store_view(&unit, sidecar, &UnitView::default());
+            }
             let is_on_disk = |(file, &hash): (&String, &u64)| std::fs::read(work_dir.join(file)).is_ok_and(|text| hash_matches(source_hashes(&text), hash));
             if *has_errors {
                 held.insert(unit);
-            } else if !upstream[&unit].iter().any(|dep| held.contains(dep)) && !own.iter().all(is_on_disk) {
+            } else if (is_older || !ok) && !upstream[&unit].iter().any(|dep| held.contains(dep)) && !own.iter().all(is_on_disk) {
                 unread.insert(unit.clone());
                 held.insert(unit);
             }
@@ -64,14 +83,27 @@ pub(crate) fn record(variant_out_dir: &Path, work_dir: &Path, since: SystemTime,
                 records.store_interface(&unit, &interface);
             }
         }
-        let deps = match view {
-            Some(view) => view.deps.clone(),
-            None => upstream[&unit].iter().map(|dep| (dep.clone(), sources[dep.as_str()])).collect(),
-        };
-        let metadata = (!has_errors).then_some(Metadata { made, sources: own_sources, here: false });
-        records.store_view(&unit, sidecar, &UnitView { deps, built: made, metadata });
+        // With errors, it has the library it had.
+        let view = view.clone().filter(|_| *has_errors).map(|view| UnitView { built: made, ..view }).unwrap_or_else(|| {
+            let deps = upstream[&unit].iter().map(|dep| (dep.clone(), sources[dep.as_str()])).collect();
+            let metadata = (!has_errors).then_some(Metadata { made, sources: own_sources, here: false, is_behind: false });
+            UnitView { deps, built: made, metadata }
+        });
+        numbers.insert(unit.clone(), view.metadata.map_or(0, |metadata| metadata.made));
+        records.store_view(&unit, sidecar, &view);
         count += 1;
     }
     records.store_unread(&unread);
     eprintln!("[ridx-direct] interfaces and views of {count} units recorded in {:.0} ms", started.elapsed().as_secs_f64() * 1000.0);
+}
+
+/// Whether `view` says of a unit what it is after a run that has it as it is now, and the libraries it uses, the `newest` of
+/// which has this number. One compiled again with nothing new in it has the record it had, and so the view. What the fast
+/// path compiled last stays: to the builder its text is an old one, by the date of the file.
+fn holds(view: &UnitView, has_errors: bool, newest: u64) -> bool {
+    match view.metadata {
+        _ if has_errors => view.built >= newest,
+        Some(metadata) => metadata.here || !metadata.is_behind && metadata.made >= newest,
+        None => false,
+    }
 }

@@ -101,17 +101,22 @@ impl Waiting {
         self.files.is_empty()
     }
 
-    /// Whether a target waits for the unit of the package in `dir` to compile, which has errors in its record at `sidecar`.
-    pub(super) fn are_for(&self, dir: Option<&String>, sidecar: &Path) -> bool {
+    /// Whether a target waits for the unit of the package in `dir` to compile: a library that has errors by its record at
+    /// `sidecar`, or whose text the compiler could not read when it saw it last (`is_unread`).
+    pub(super) fn are_for(&self, dir: Option<&String>, sidecar: &Path, is_unread: bool) -> bool {
         !self.packages.is_empty()
             && dir.is_some_and(|dir| self.packages.contains(&canonical(Path::new(dir))))
-            && read_record(sidecar).is_some_and(|record| is_library_with_errors(&record))
+            && read_record(sidecar).is_some_and(|record| is_library(&record) && (is_unread || has_errors(&record)))
     }
+}
+
+fn is_library(record: &Value) -> bool {
+    record["target_kind"] == "lib"
 }
 
 /// Whether `record` is of a library that was indexed with its errors.
 fn is_library_with_errors(record: &Value) -> bool {
-    record["target_kind"] == "lib" && has_errors(record)
+    is_library(record) && has_errors(record)
 }
 
 fn hash_of(file: &Path) -> Option<u64> {
@@ -163,9 +168,10 @@ mod tests {
         let sidecar = ws.join("unit.json");
         let waits_for = |package: &str, record: &Value| {
             fs::write(&sidecar, record.to_string()).unwrap();
-            waiting.are_for(Some(&ws.join(package).display().to_string()), &sidecar)
+            [false, true].map(|is_unread| waiting.are_for(Some(&ws.join(package).display().to_string()), &sidecar, is_unread))
         };
-        assert!(waits_for("broken", &records[3]) && !waits_for("broken", &records[1]) && !waits_for("user", &records[3]));
+        assert_eq!((waits_for("broken", &records[3]), waits_for("broken", &records[0])), ([true; 2], [false, true]));
+        assert_eq!((waits_for("broken", &records[1]), waits_for("user", &records[3])), ([false; 2], [false; 2]));
 
         // All were written while such a check ran.
         assert!(of(SystemTime::UNIX_EPOCH).changed().is_some());

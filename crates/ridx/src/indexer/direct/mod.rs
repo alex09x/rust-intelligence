@@ -67,7 +67,7 @@ pub fn try_direct_crate_indexing(
         return None;
     }
 
-    let (dep_shards, workspace_crates, aliases) = units::read_units(deps_dir, work_dir)?;
+    let (dep_shards, workspace_crates, aliases) = units::read_all(variant_out_dir, work_dir)?;
 
     if workspace_crates.is_empty() {
         eprintln!("[ridx-direct] fallback to Cargo: no workspace crates found in .deps");
@@ -126,6 +126,12 @@ pub fn try_direct_crate_indexing(
         }
     }
 
+    let is_gone = |unit: &&WorkspaceCrateEntry| changed_units.contains(&unit.0) && coverage::crate_root(&unit.2, work_dir).is_some_and(|root| !root.exists());
+    if let Some((_, name, ..)) = workspace_crates.iter().find(is_gone) {
+        eprintln!("[ridx-direct] fallback to Cargo: the file of '{name}' is gone");
+        return None;
+    }
+
     // Also include tracked workspace configuration files (Cargo.toml, build.rs, Cargo.lock, etc.) in all_checked_files
     untracked::add_config_files(&mut all_checked_files, work_dir);
 
@@ -147,6 +153,14 @@ pub fn try_direct_crate_indexing(
     let records = views::Records::new(&direct_dir);
     let unread = records.unread();
     let taken_back: HashSet<String> = workspace_crates.iter().map(|unit| &unit.0).filter(|unit| unread.contains(*unit) && !changed_units.contains(*unit)).cloned().collect();
+    let compiled_before = |sidecar: &Path| units::read_record(sidecar).is_some_and(|record| !units::has_errors(&record));
+    let is_waited_for = |(unit, _, _, env, _, sidecar): &&WorkspaceCrateEntry| {
+        taken_back.contains(unit) && waiting.are_for(env.get("CARGO_MANIFEST_DIR"), sidecar, true) && compiled_before(sidecar)
+    };
+    if let Some((_, name, ..)) = workspace_crates.iter().find(is_waited_for) {
+        eprintln!("[ridx-direct] fallback to Cargo: '{name}' can be read again, and a target behind features waits for it");
+        return None;
+    }
 
     // Nothing to do when no source, no build configuration and no option changed since the published index: Zed reports
     // the whole tree changed after a rescan, and each such report cost a full `cargo check` (~70 s, rustc and ridx-driver
@@ -229,15 +243,25 @@ pub fn try_direct_crate_indexing(
         cache_dir,
         lock_hash: lock_hash.as_deref(),
         waiting: &waiting,
+        was_unread: unread,
         turn: &turn,
         compiled: Default::default(),
         printed: Default::default(),
     };
-    let run =
-        cutoff::Run { units: &crate_map, changed: &changed_units, dependencies_of: &dependencies_of, records, work_dir, variant: variant_id, not_built_here: &not_built_here };
-    let cutoff = cutoff::Cutoff::new(run);
+    let cutoff = cutoff::Cutoff::new(cutoff::Run {
+        units: &crate_map,
+        aliases: &aliases,
+        changed: &changed_units,
+        dependencies_of: &dependencies_of,
+        records,
+        work_dir,
+        variant: variant_id,
+        not_built_here: &not_built_here,
+    });
     // Each affected target once its dependencies are done, several at once.
     let ran = graph::run_in_parallel(&sorted_target_ids, &dependencies_of, graph::direct_jobs(), |unit| cutoff.visit(unit, &|unit, here| compiler.compile(unit, here)));
+    // Also of a run that ends here: the builder's may take such a unit over as it is.
+    cutoff.join();
     let compiled = compiler.compiled.into_inner();
     drop(turn);
     // Units compiled before a fallback have their new hashes: a run stopped before Cargo is done would find them up to

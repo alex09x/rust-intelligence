@@ -10,7 +10,7 @@
 
 use super::super::after_cargo;
 use super::super::graph::build_workspace_dependency_graphs;
-use super::super::units::{hash_matches, read_units, source_hashes};
+use super::super::units::{hash_matches, read_all, source_hashes};
 use super::*;
 use ridx_format::{DefKind, IndexReader, IndexWriter, RawReference};
 use std::fs;
@@ -19,23 +19,27 @@ use std::time::SystemTime;
 /// A workspace of three units, with those each uses.
 const UNITS: [(&str, &[&str]); 3] = [("a", &[]), ("b", &["a"]), ("c", &["a", "b"])];
 const A: &str = "pub fn f() -> u32 {\n    1\n}\n";
-const B: &str = "pub fn g() -> u32 {\n    a::f()\n}\n";
-const C: &str = "pub fn h() -> u32 {\n    b::g()\n}\n";
+pub(super) const B: &str = "pub fn g() -> u32 {\n    a::f()\n}\n";
+pub(super) const C: &str = "pub fn h() -> u32 {\n    b::g()\n}\n";
 /// `B` with an error in the body.
-const B_WITH_ERROR: &str = "pub fn g() -> u32 {\n    a::missing()\n}\n";
+pub(super) const B_WITH_ERROR: &str = "pub fn g() -> u32 {\n    a::missing()\n}\n";
 const VARIANT: &str = "dev-1";
 
 /// Indexed by the builder, which recorded nothing for the fast path. The shard of `b` references `a::f`.
-struct Ws {
-    root: PathBuf,
+pub(super) struct Ws {
+    pub(super) root: PathBuf,
     /// How the compile of a unit ends, when it does not succeed.
-    ends: HashMap<&'static str, UnitOutcome>,
+    pub(super) ends: HashMap<&'static str, UnitOutcome>,
+    /// The library beside the index, if one is.
+    beside: Option<&'static str>,
 }
 
 impl Ws {
-    fn new(dir: &Path) -> Self {
-        let ws = Self { root: dir.canonicalize().unwrap(), ends: HashMap::new() };
-        fs::create_dir_all(ws.root.join(VARIANT).join(".deps")).unwrap();
+    pub(super) fn new(dir: &Path) -> Self {
+        let ws = Self { root: dir.canonicalize().unwrap(), ends: HashMap::new(), beside: None };
+        for deps in [".deps", ".extra/.deps"] {
+            fs::create_dir_all(ws.variant().join(deps)).unwrap();
+        }
         for ((unit, _), text) in UNITS.into_iter().zip([A, B, C]) {
             fs::create_dir_all(ws.root.join(unit)).unwrap();
             ws.edit(unit, text);
@@ -44,6 +48,17 @@ impl Ws {
         }
         ws.shard("b", Some(("a/lib.rs", 1, 8)));
         ws
+    }
+
+    pub(super) fn variant(&self) -> PathBuf {
+        self.root.join(VARIANT)
+    }
+
+    /// Has the library `unit` out of the index, with only its record.
+    pub(super) fn put_beside(&mut self, unit: &'static str) {
+        fs::remove_file(self.sidecar(unit)).unwrap();
+        fs::remove_file(self.variant().join(format!("{unit}.ridx"))).unwrap();
+        self.beside = Some(unit);
     }
 
     /// The shard of `unit`, with one reference to `a::f` at a place in a file.
@@ -70,12 +85,12 @@ impl Ws {
         shard.write_to(&mut fs::File::create(self.root.join(VARIANT).join(format!("{unit}.ridx"))).unwrap()).unwrap();
     }
 
-    fn edit(&self, unit: &str, text: &str) {
+    pub(super) fn edit(&self, unit: &str, text: &str) {
         fs::write(self.root.join(unit).join("lib.rs"), text).unwrap();
     }
 
     fn sidecar(&self, unit: &str) -> PathBuf {
-        self.root.join(VARIANT).join(".deps").join(format!("{unit}.json"))
+        self.variant().join(if self.beside == Some(unit) { ".extra/.deps" } else { ".deps" }).join(format!("{unit}.json"))
     }
 
     /// What the driver leaves of `unit`, whose metadata goes to `out_dir`: its sidecar, with the hashes of the text it read.
@@ -86,7 +101,7 @@ impl Ws {
         for dep in UNITS.into_iter().filter(|u| u.0 == unit).flat_map(|u| u.1) {
             args.extend(["--extern".to_string(), format!("{dep}=/builder/deps/lib{dep}.rmeta")]);
         }
-        let record = serde_json::json!({
+        let mut record = serde_json::json!({
             "name": unit,
             "compiler_args": args,
             "own_sources": [path],
@@ -94,18 +109,21 @@ impl Ws {
             "object_path": self.root.join(VARIANT).join(format!("{unit}.ridx")),
             "generation": if outcome == UnitOutcome::Built { "1" } else { "1-errors" },
         });
+        if self.beside == Some(unit) {
+            record.as_object_mut().unwrap().remove("object_path");
+        }
         fs::write(self.sidecar(unit), record.to_string()).unwrap();
     }
 
     /// Marks `unit` as one that keeps the index of `variant`.
-    fn keep(&self, unit: &str, variant: &str) {
+    pub(super) fn keep(&self, unit: &str, variant: &str) {
         let mut record: serde_json::Value = serde_json::from_slice(&fs::read(self.sidecar(unit)).unwrap()).unwrap();
         record["kept_from"] = variant.into();
         fs::write(self.sidecar(unit), record.to_string()).unwrap();
     }
 
     /// What a run of the builder records, which compiled `units`; the others are behind one of them that has errors.
-    fn builder(&self, units: &[&'static str]) {
+    pub(super) fn builder(&self, units: &[&'static str]) {
         let since = SystemTime::now();
         // Past the resolution of file times.
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -113,13 +131,13 @@ impl Ws {
         for unit in units.iter().filter(|unit| how(unit) != UnitOutcome::LeftOut) {
             self.compiled(unit, "/builder/deps", how(unit));
         }
-        after_cargo::record(&self.root.join(VARIANT), &self.root, since, self.ends.is_empty());
+        after_cargo::record(&self.root.join(VARIANT), &self.root, since, self.ends.is_empty(), &after_cargo::Told::default());
     }
 
     /// One run after the edits made since the last: the units it compiled, in order, each with the libraries it took from
     /// the directory of this path, and how the turn of each affected unit ended.
-    fn run(&self) -> (Vec<String>, HashMap<String, UnitOutcome>) {
-        let (_, read, _) = read_units(&self.root.join(VARIANT).join(".deps"), &self.root).unwrap();
+    pub(super) fn run(&self) -> (Vec<String>, HashMap<String, UnitOutcome>) {
+        let (_, read, aliases) = read_all(&self.root.join(VARIANT), &self.root).unwrap();
         let (dependencies_of, _) = build_workspace_dependency_graphs(&read);
         let units: HashMap<String, UnitEntry> = read.into_iter().map(|(t, n, a, e, f, p)| (t, (n, a, e, f, p))).collect();
         let is_on_disk = |own: &HashMap<String, u64>| own.iter().all(|(file, &hash)| hash_matches(source_hashes(&fs::read(self.root.join(file)).unwrap()), hash));
@@ -139,15 +157,17 @@ impl Ws {
             outcome
         };
         let records = Records::new(&direct_dir);
-        let run = Run { units: &units, changed: &changed, dependencies_of: &dependencies_of, records, work_dir: &self.root, variant: VARIANT, not_built_here: &[] };
+        let run =
+            Run { units: &units, aliases: &aliases, changed: &changed, dependencies_of: &dependencies_of, records, work_dir: &self.root, variant: VARIANT, not_built_here: &[] };
         let cutoff = Cutoff::new(run);
         let outcomes = affected.map(|unit| (unit.to_string(), cutoff.visit(unit, &compile))).collect();
+        cutoff.join();
         cutoff.finish();
         (log.into_inner().unwrap(), outcomes)
     }
 
     /// The units compiled by the run after `unit` got the text `text`.
-    fn saved(&self, unit: &str, text: &str) -> Vec<String> {
+    pub(super) fn saved(&self, unit: &str, text: &str) -> Vec<String> {
         self.edit(unit, text);
         self.run().0
     }

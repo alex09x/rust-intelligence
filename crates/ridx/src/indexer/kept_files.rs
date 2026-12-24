@@ -121,7 +121,7 @@ impl KeptFiles {
     fn named_in(&self, variant_out_dir: &Path) -> HashSet<PathBuf> {
         let name = self.dir.file_name().unwrap_or_default().to_string_lossy();
         let mut named = HashSet::new();
-        for sidecar in files(&variant_out_dir.join(".deps")) {
+        for sidecar in files(&variant_out_dir.join(".deps")).chain(files(&super::extra_libraries::dir(variant_out_dir))) {
             let Ok(record) = fs::read_to_string(&sidecar) else { continue };
             // JSON writes the separator of Windows twice.
             let mentions = record.split(&*name).skip(1);

@@ -12,14 +12,18 @@
 
 use super::libraries::{externs, file_stem, is_lib};
 use super::WorkspaceCrateEntry;
+use crate::indexer::extra_libraries;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Builds direct dependency and reverse-dependency (rdep) graphs among workspace targets.
 pub fn build_workspace_dependency_graphs(workspace_crates: &[WorkspaceCrateEntry]) -> (HashMap<String, HashSet<String>>, HashMap<String, HashSet<String>>) {
     let (mut by_file, mut by_name) = (HashMap::new(), HashMap::<&str, Vec<&str>>::new());
-    for (library, name, args, ..) in workspace_crates.iter().filter(|(_, _, args, ..)| is_lib(args)) {
+    for (library, name, args, .., sidecar) in workspace_crates.iter().filter(|(_, _, args, ..)| is_lib(args)) {
         by_file.insert(file_stem(name, args), library.as_str());
-        by_name.entry(name).or_default().push(library);
+        // One beside the index is of the units that name its file.
+        if !extra_libraries::is_one(sidecar) {
+            by_name.entry(name).or_default().push(library);
+        }
     }
 
     let mut dependencies_of: HashMap<String, HashSet<String>> = HashMap::new();
@@ -86,6 +90,8 @@ mod tests {
             let args = ["rustc", "-C", &extra].iter().chain(args).map(|arg| arg.to_string()).collect();
             (id.into(), name.into(), args, HashMap::new(), HashMap::new(), std::path::PathBuf::new())
         };
+        let mut beside = unit("base-4", "base", &[]);
+        beside.5 = "/variant/.extra/.deps/base-4.json".into();
         let units = [
             unit("base-1", "base", &[]),
             unit("base-2", "base", &["--cfg", "feature=\"cli\""]),
@@ -95,6 +101,8 @@ mod tests {
             unit("kept-6", "kept", &["--extern", "base=/before/libbase-9.rmeta"]),
             unit("old-7", "old", &["--extern", "core_base=/before/libbase-9.rmeta"]),
             unit("win-8", "win", &["--extern", "core_base=/deps/base-2.dll"]),
+            unit("it-9", "it", &["--test", "--extern", "base=/deps/libbase-4.rmeta"]),
+            beside,
         ];
         let (dependencies, dependents) = build_workspace_dependency_graphs(&units);
         let of = |graph: &HashMap<String, HashSet<String>>, unit: &str| {
@@ -107,6 +115,7 @@ mod tests {
         assert_eq!(of(&dependencies, "kept-6"), "base-1 base-2", "of an earlier run");
         assert_eq!(of(&dependencies, "old-7"), "base-1 base-2", "of an earlier run, under another name");
         assert_eq!(of(&dependencies, "win-8"), "base-2", "a macro on Windows");
+        assert_eq!(of(&dependencies, "it-9"), "base-4", "one beside the index");
         assert_eq!((of(&dependents, "base-1"), of(&dependents, "base-2")), ("app-4 kept-6 old-7".into(), "kept-6 old-7 ui-5 win-8".into()));
     }
 

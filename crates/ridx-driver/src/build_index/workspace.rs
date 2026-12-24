@@ -9,69 +9,99 @@
  */
 
 use super::*;
+use std::collections::HashMap;
 
-pub(super) fn build_workspace_crate_index(tcx: TyCtxt<'_>, ctx: CrateIndexBuildContext<'_>) {
-    let CrateIndexBuildContext {
-        start,
-        local_stable_crate_id,
-        caught_panics,
-        crate_name,
-        crate_version,
-        manifest_dir,
-        suffix,
-        unit_key,
-        deps_dir,
-        dep_keys_or_names,
-        extern_units,
-        krate_to_unit,
-        out_dir,
-        cache_dir: _,
-        driver_hash: _,
-        compiler_args,
-        crate_cfg,
-    } = ctx;
+impl CrateIndexBuildContext<'_> {
+    /// The record of the crate as it was compiled from the sources in `file_hashes`, for `target` with `features`. It does
+    /// not say where the index is.
+    fn record(&self, tcx: TyCtxt<'_>, file_hashes: &HashMap<String, u64>, generation: &str, target: &str, features: &[String]) -> serde_json::Value {
+        let manifest_dir = self.manifest_dir.as_deref();
+        serde_json::json!({
+            "name": self.crate_name,
+            "version": self.crate_version,
+            "unit_key": self.unit_key,
+            "inputs": self.inputs,
+            "generation": generation,
+            "source_root": manifest_dir.map(|p| p.display().to_string()),
+            "target_kind": determine_target_kind(self.compiler_args).as_str(),
+            "is_dependency": false,
+            "dependencies": self.dep_keys_or_names,
+            "extern_units": self.extern_units,
+            "file_hashes": file_hashes,
+            "own_sources": own_source_files(tcx),
+            "compiler_args": self.compiler_args,
+            "env": unit_env::set_by_cargo(std::env::vars_os()),
+            "enabled_features": features,
+            "target": target,
+            "cargo_lock_hash": cfg_extract::resolve_workspace_cargo_lock_hash(manifest_dir),
+            "stable_crate_id": format!("{:016x}", self.local_stable_crate_id),
+            "caught_panics": self.caught_panics,
+            "sysroot_cas_key": sysroot::compute_sysroot_cas_key(tcx),
+        })
+    }
+
+    /// Publishes `record`, of the crate whose index is at `index`.
+    fn publish(&self, tcx: TyCtxt<'_>, mut record: serde_json::Value, index: &Path) {
+        // The index of an installed one is made alone (`sysroot::alone`): it names types as the crate sees them that is
+        // compiled, and in one made here for all workspaces `ExitCode` was `test::ExitCode` when a test came first.
+        if !sysroot::is_installed(tcx) {
+            sysroot::ensure_sysroot_indexed(tcx, sysroot::discover_rust_src_path(tcx).as_deref());
+        }
+        record["object_path"] = index.display().to_string().into();
+        write_sidecar_metadata(&self.deps_dir, &self.crate_name, &self.suffix, self.local_stable_crate_id, record);
+    }
+}
+
+/// Which text the index of a crate is of, compiled from the sources with the digest `snapshot`. The index of a compile
+/// that ended in errors is not taken again for the same text: what stopped the compiler may not be in the text (a library
+/// whose file was gone, a variable that was not set). One written without errors stays when the same text has some.
+fn generation_of(tcx: TyCtxt<'_>, snapshot: &str) -> String {
+    let errors = if tcx.dcx().has_errors_excluding_lint_errors().is_some() { "-errors" } else { "" };
+    format!("{snapshot}{errors}")
+}
+
+fn snapshot_of(file_hashes: &HashMap<String, u64>) -> String {
+    format!("{:016x}", ridx_format::compute_source_snapshot_digest(file_hashes))
+}
+
+/// Records a library that is not in the index (`ridx_format::RECORD_ONLY_ENV`).
+pub(super) fn record_workspace_crate(tcx: TyCtxt<'_>, ctx: CrateIndexBuildContext<'_>) {
+    let file_hashes = collect_file_hashes(tcx, None, ctx.manifest_dir.as_deref());
+    let mut writer = IndexWriter::new(&ctx.crate_name, &ctx.crate_version);
+    let (target, features) = cfg_extract::populate_crate_cfgs(tcx, ctx.crate_cfg, ctx.compiler_args, &mut writer, true);
+    let record = ctx.record(tcx, &file_hashes, &generation_of(tcx, &snapshot_of(&file_hashes)), &target, &features);
+    write_extra_record(&ctx.extra_dir, &ctx.crate_name, &ctx.suffix, record);
+    eprintln!("ridx: recorded {} (in {:.1} ms), which the index does not hold", ctx.crate_name, ctx.start.elapsed().as_secs_f64() * 1000.0);
+}
+
+pub(super) fn build_workspace_crate_index(tcx: TyCtxt<'_>, mut ctx: CrateIndexBuildContext<'_>) {
+    let (out_dir, start, caught_panics) = (ctx.out_dir, ctx.start, ctx.caught_panics);
     // Workspace crate: write to out_dir
     if let Err(e) = fs::create_dir_all(out_dir) {
         eprintln!("ridx-driver: failed to create out_dir {:?}: {e}", out_dir);
         return;
     }
 
+    let krate_to_unit = std::mem::take(&mut ctx.krate_to_unit);
+    let (crate_name, suffix, unit_key) = (&ctx.crate_name, &ctx.suffix, &ctx.unit_key);
     let out_file_path = out_dir.join(format!("{crate_name}{suffix}.ridx"));
-    let file_hashes = collect_file_hashes(tcx, None, manifest_dir.as_deref());
-    let snapshot = format!("{:016x}", ridx_format::compute_source_snapshot_digest(&file_hashes));
-    // The index of a compile that ended in errors is not taken again for the same text: what stopped the compiler may not
-    // be in the text (a library whose file was gone, a variable that was not set). One written without errors stays when
-    // the same text has some.
-    let generation = if tcx.dcx().has_errors_excluding_lint_errors().is_some() { format!("{snapshot}-errors") } else { snapshot.clone() };
-    let cargo_lock_hash = crate::cfg_extract::resolve_workspace_cargo_lock_hash(manifest_dir.as_deref());
+    let file_hashes = collect_file_hashes(tcx, None, ctx.manifest_dir.as_deref());
+    let snapshot = snapshot_of(&file_hashes);
+    let generation = generation_of(tcx, &snapshot);
 
     let need_exprty = crate::expr_ty_dump::dump_enabled() && !crate::expr_ty_dump::exprty_sidecar_path(&out_file_path).is_file();
+    // Its record tells whether the index there was compiled against the same libraries, which the key does not. A run of the
+    // builder has set it aside.
+    let record_in = |dir: &Path| read_record(&dir.join(".deps").join(format!("{crate_name}{suffix}.json")));
+    let has_these_inputs = || record_in(out_dir).or_else(|| record_in(&out_dir.join(ridx_format::STALE_DIR))).is_some_and(|record| record["inputs"] == *ctx.inputs);
     if out_file_path.is_file() && !need_exprty {
         if let Ok(existing) = ridx_format::IndexReader::open(&out_file_path) {
-            if existing.header().version == ridx_format::CURRENT_FORMAT_VERSION && existing.unit_key() == unit_key && existing.generation() == snapshot {
+            let is_of_this_text = existing.header().version == ridx_format::CURRENT_FORMAT_VERSION && existing.unit_key() == unit_key && existing.generation() == snapshot;
+            if is_of_this_text && has_these_inputs() {
                 let target_triple = existing.target_triple().to_string();
                 let enabled_features: Vec<String> = existing.enabled_features().map(str::to_string).collect();
                 drop(existing);
-                publish_workspace_sidecar(
-                    tcx,
-                    &crate_name,
-                    &crate_version,
-                    &suffix,
-                    local_stable_crate_id,
-                    caught_panics,
-                    &unit_key,
-                    &snapshot,
-                    &out_file_path,
-                    manifest_dir.as_deref(),
-                    &deps_dir,
-                    &dep_keys_or_names,
-                    &extern_units,
-                    &file_hashes,
-                    compiler_args,
-                    &enabled_features,
-                    &target_triple,
-                    cargo_lock_hash.as_deref(),
-                );
+                ctx.publish(tcx, ctx.record(tcx, &file_hashes, &snapshot, &target_triple, &enabled_features), &out_file_path);
                 let file_size = fs::metadata(&out_file_path).map(|m| m.len()).unwrap_or(0);
                 eprintln!(
                     "ridx: cache hit for workspace crate {} ({} KB, unit: {}) in {:.1} ms",
@@ -90,13 +120,13 @@ pub(super) fn build_workspace_crate_index(tcx: TyCtxt<'_>, ctx: CrateIndexBuildC
         typeck: None,
         current_body_owner: None,
         package_root: None,
-        writer: IndexWriter::new(&crate_name, &crate_version),
+        writer: IndexWriter::new(crate_name, &ctx.crate_version),
         krate_to_unit,
         seen_refs: std::collections::HashSet::new(),
         in_derived_impl: false,
     };
-    visitor.writer.set_unit_key(&unit_key);
-    let (target_triple, enabled_features) = crate::cfg_extract::populate_crate_cfgs(tcx, crate_cfg, compiler_args, &mut visitor.writer, true);
+    visitor.writer.set_unit_key(unit_key);
+    let (target_triple, enabled_features) = cfg_extract::populate_crate_cfgs(tcx, ctx.crate_cfg, ctx.compiler_args, &mut visitor.writer, true);
 
     let expr_ty_dump = extract_crate_items(tcx, &mut visitor, None);
     crate::notes::record_adt_layouts(tcx, &mut visitor);
@@ -126,26 +156,7 @@ pub(super) fn build_workspace_crate_index(tcx: TyCtxt<'_>, ctx: CrateIndexBuildC
                     if let Some(ref dump) = expr_ty_dump {
                         crate::expr_ty_dump::write_exprty_sidecar(&out_file_path, dump);
                     }
-                    publish_workspace_sidecar(
-                        tcx,
-                        &crate_name,
-                        &crate_version,
-                        &suffix,
-                        local_stable_crate_id,
-                        caught_panics,
-                        &unit_key,
-                        &generation,
-                        &out_file_path,
-                        manifest_dir.as_deref(),
-                        &deps_dir,
-                        &dep_keys_or_names,
-                        &extern_units,
-                        &file_hashes,
-                        compiler_args,
-                        &enabled_features,
-                        &target_triple,
-                        cargo_lock_hash.as_deref(),
-                    );
+                    ctx.publish(tcx, ctx.record(tcx, &file_hashes, &generation, &target_triple, &enabled_features), &out_file_path);
 
                     let file_size = fs::metadata(&out_file_path).map(|m| m.len()).unwrap_or(0);
                     if caught_panics > 0 {
@@ -177,58 +188,4 @@ pub(super) fn build_workspace_crate_index(tcx: TyCtxt<'_>, ctx: CrateIndexBuildC
             eprintln!("ridx-driver: failed to create temporary index {:?}: {e}", tmp_file_path);
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn publish_workspace_sidecar(
-    tcx: TyCtxt<'_>,
-    crate_name: &str,
-    crate_version: &str,
-    suffix: &str,
-    local_stable_crate_id: u64,
-    caught_panics: usize,
-    unit_key: &str,
-    generation: &str,
-    out_file_path: &Path,
-    manifest_dir: Option<&Path>,
-    deps_dir: &Path,
-    dep_keys_or_names: &[String],
-    extern_units: &std::collections::HashMap<String, String>,
-    file_hashes: &std::collections::HashMap<String, u64>,
-    compiler_args: &[String],
-    enabled_features: &[String],
-    target_triple: &str,
-    cargo_lock_hash: Option<&str>,
-) {
-    let cas_key = sysroot::compute_sysroot_cas_key(tcx);
-    // The index of an installed one is made alone (`sysroot::alone`): it names types as the crate sees them that is compiled,
-    // and in one made here for all workspaces `ExitCode` was `test::ExitCode` when a test came first.
-    if !sysroot::is_installed(tcx) {
-        sysroot::ensure_sysroot_indexed(tcx, sysroot::discover_rust_src_path(tcx).as_deref());
-    }
-
-    let target_kind = determine_target_kind(compiler_args);
-    let dep_info = serde_json::json!({
-        "name": crate_name,
-        "version": crate_version,
-        "unit_key": unit_key,
-        "generation": generation,
-        "object_path": out_file_path.display().to_string(),
-        "source_root": manifest_dir.map(|p| p.display().to_string()),
-        "target_kind": target_kind.as_str(),
-        "is_dependency": false,
-        "dependencies": dep_keys_or_names,
-        "extern_units": extern_units,
-        "file_hashes": file_hashes,
-        "own_sources": crate::metadata::own_source_files(tcx),
-        "compiler_args": compiler_args,
-        "env": super::unit_env::set_by_cargo(std::env::vars_os()),
-        "enabled_features": enabled_features,
-        "target": target_triple,
-        "cargo_lock_hash": cargo_lock_hash,
-        "stable_crate_id": format!("{:016x}", local_stable_crate_id),
-        "caught_panics": caught_panics,
-        "sysroot_cas_key": cas_key,
-    });
-    write_sidecar_metadata(deps_dir, crate_name, suffix, local_stable_crate_id, dep_info);
 }

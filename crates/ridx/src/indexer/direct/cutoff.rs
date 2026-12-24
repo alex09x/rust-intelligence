@@ -25,12 +25,17 @@ use super::coverage::canonical;
 use super::graph::topo_sort_crates;
 use super::states::States;
 use super::unit_interface::{read_interface, sources_digest, UnitInterface};
+use super::units::{read_record, recorded_own_hashes};
 use super::views::{Metadata, Records};
 use super::UnitOutcome;
+use crate::indexer::extra_libraries;
 use ridx_format::relocate::{relocate_reference_targets, Placement};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+#[path = "cutoff_extra.rs"]
+mod extra;
 
 /// A definition's position before an edit to its position after (line and column).
 type PositionMap = HashMap<(u32, u32), (u32, u32)>;
@@ -44,6 +49,8 @@ pub(crate) type UnitEntry = (String, Vec<String>, HashMap<String, String>, HashM
 /// What a run is of.
 pub(crate) struct Run<'a> {
     pub units: &'a HashMap<String, UnitEntry>,
+    /// The other sidecars of each unit.
+    pub aliases: &'a HashMap<String, Vec<PathBuf>>,
     /// Those with an edited source.
     pub changed: &'a HashSet<String>,
     pub dependencies_of: &'a HashMap<String, HashSet<String>>,
@@ -70,6 +77,13 @@ pub(crate) struct Cutoff<'a> {
     left_out: Mutex<BTreeMap<String, BTreeSet<String>>>,
     /// The units whose text the compiler could not read.
     unread: Mutex<BTreeSet<String>>,
+    /// Those of the last run.
+    was_unread: BTreeSet<String>,
+    /// The libraries beside the index, and those of them that a unit may be compiled against (see [`extra`]).
+    extras: HashSet<&'a str>,
+    used: HashSet<String>,
+    /// The units compiled against such libraries, with their views.
+    joined: Mutex<BTreeMap<String, HashMap<String, u64>>>,
 }
 
 impl<'a> Cutoff<'a> {
@@ -83,13 +97,20 @@ impl<'a> Cutoff<'a> {
             now.extend(current.map(|interface| (unit.to_string(), interface)));
         }
         let locks = run.units.keys().map(|unit| (unit.as_str(), Mutex::new(()))).collect();
-        Self { run, depended_on, states, before, now: Mutex::new(now), locks, left_out: Mutex::default(), unread: Mutex::default() }
+        let extras: HashSet<&str> = run.units.iter().filter(|(_, (.., sidecar))| extra_libraries::is_one(sidecar)).map(|(unit, _)| unit.as_str()).collect();
+        let was_unread = run.records.unread();
+        let used = extra::used(&run, &states, &extras, &was_unread);
+        let (now, left_out, unread, joined) = (Mutex::new(now), Mutex::default(), Mutex::default(), Mutex::default());
+        Self { run, depended_on, states, before, now, locks, left_out, unread, was_unread, extras, used, joined }
     }
 
     /// Indexes a unit of the run, its dependencies done: compiles it, moves its references, or leaves it. `compile` is
     /// given the files of the libraries to take from where this path puts them.
     pub(crate) fn visit(&self, unit: &str, compile: &(impl Fn(&str, &HashSet<String>) -> UnitOutcome + Sync)) -> UnitOutcome {
         let Some((.., sidecar)) = self.run.units.get(unit) else { return UnitOutcome::Failed };
+        if self.extras.contains(unit) {
+            return self.visit_extra(unit, compile);
+        }
         let seen = self.states.seen.get(unit).filter(|_| !self.run.changed.contains(unit));
         let Some((seen, moved)) = seen.and_then(|seen| Some((seen, self.moved_dependencies(unit, seen)?))) else { return self.compile_fresh(unit, compile) };
         if moved.is_empty() {
@@ -199,20 +220,31 @@ impl<'a> Cutoff<'a> {
                 return outcome;
             }
         }
+        let upstream = self.states.upstream(unit);
+        // Of one with errors that is behind, the interface is of a later text than the library the unit was compiled against.
+        let is_behind = |dep: &str| self.states.metadata(dep).is_some_and(|metadata| metadata.is_behind);
         let now = self.now.lock().unwrap();
-        let deps = self.states.upstream(unit).iter().filter_map(|dep| Some((dep.clone(), now.get(dep)?.sources))).collect();
+        let deps = upstream.iter().filter(|dep| !is_behind(dep)).filter_map(|dep| Some((dep.clone(), now.get(dep)?.sources))).collect();
         drop(now);
-        let (.., sidecar) = &self.run.units[unit];
-        self.run.records.store_view(unit, sidecar, &self.states.view(unit, deps));
+        if !self.extras.contains(unit) && upstream.iter().any(|dep| self.extras.contains(dep.as_str())) {
+            self.joined.lock().unwrap().insert(unit.to_string(), deps);
+        } else {
+            let (.., sidecar) = &self.run.units[unit];
+            self.run.records.store_view(unit, sidecar, &self.states.view(unit, deps));
+        }
         outcome
     }
 
     /// `unit` has new metadata, of the sources the driver recorded that it compiled.
     fn built(&self, unit: &str) {
         let (.., sidecar) = &self.run.units[unit];
-        let own = super::units::recorded_own_hashes(sidecar, self.run.work_dir);
+        let own = read_record(sidecar).and_then(|record| recorded_own_hashes(&record, self.run.work_dir));
         self.states.compiled(unit, Some(own.as_ref().map_or(0, sources_digest)));
-        let interface = own.filter(|_| self.depended_on.contains(unit)).and_then(|own| read_interface(self.run.work_dir, &own));
+        self.know(unit, own.filter(|_| self.depended_on.contains(unit)).and_then(|own| read_interface(self.run.work_dir, &own)));
+    }
+
+    /// `unit` has this interface now for those that depend on it.
+    fn know(&self, unit: &str, interface: Option<UnitInterface>) {
         if let Some(interface) = &interface {
             self.run.records.store_interface(unit, interface);
         }

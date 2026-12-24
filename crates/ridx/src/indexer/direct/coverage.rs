@@ -259,7 +259,7 @@ pub(crate) fn missing_units<'a>(expected: &'a [ExpectedUnit], indexed: &Indexed)
 
 /// The crate root a unit was compiled from: its first argument naming a `.rs` file, relative to the workspace root
 /// (where Cargo runs rustc) unless absolute.
-fn crate_root(args: &[String], work_dir: &Path) -> Option<PathBuf> {
+pub(super) fn crate_root(args: &[String], work_dir: &Path) -> Option<PathBuf> {
     let arg = args.iter().find(|a| a.ends_with(".rs") && !a.starts_with('-'))?;
     Some(canonical(&work_dir.join(arg)))
 }
