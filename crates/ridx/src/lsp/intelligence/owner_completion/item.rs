@@ -12,8 +12,9 @@
 //! type is not imported carries `(use path)`. The note goes to `labelDetails` when the client supports it and into
 //! the label otherwise, so the label a client shows is the one rust-analyzer would show.
 
+use crate::lsp::intelligence::completion_edits::DECL_KEY;
 use crate::lsp::intelligence::completion_macro::kind_of;
-use ridx_format::{item_path, ResolvedDefinition, WorkspaceIndex};
+use ridx_format::{item_path, raw_names, ResolvedDefinition, WorkspaceIndex};
 use serde_json::{json, Value};
 use std::cell::Cell;
 
@@ -56,7 +57,11 @@ pub fn with_decl(mut item: Value, d: &ResolvedDefinition<'_>) -> Value {
 pub fn of_module(ws: &WorkspaceIndex, here: Option<&str>, name: &str, def: &ResolvedDefinition<'_>) -> Value {
     let krate = def.reader_idx.and_then(|i| ws.readers().get(i)).map_or("", |r| r.crate_name());
     let detail = format!("{} (in {})", def.signature.unwrap_or(def.name), item_path::full(def.path, krate));
-    with_decl(item(name, def_note(def, None).as_deref(), kind_of(def.kind, def.signature, here != Some(krate)), &detail), def)
+    let mut item = with_decl(item(name, def_note(def, None).as_deref(), kind_of(def.kind, def.signature, here != Some(krate)), &detail), def);
+    if raw_names::of_token(def.name) != name && item["data"].is_object() {
+        item["data"][DECL_KEY]["name"] = json!(def.name);
+    }
+    item
 }
 
 /// An `iter().name` item: filtered by the method name, inserting the call through `iter()`.

@@ -15,7 +15,7 @@
 use super::action_parse::{is_ident_byte, mask_comments_and_strings};
 use ridx_format::raw_names;
 use ridx_syntax::sema_fn::norm_ident;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Whether byte `p` of a module's masked text is at that module's own level: inside no braces but a macro call's
 /// (`cfg_rt! { pub mod task; }`), not in a nested `mod prelude { … }`, `fn` or `impl`.
@@ -91,86 +91,86 @@ fn reexports_all_of(masked: &str, m: &str) -> bool {
     })
 }
 
-/// Where the names end by which `masked` declares module `m` at its own level (each `#[cfg]` can have a declaration): those of
-/// `pub mod m`, or, `in_crate`, also of `pub(crate) mod m` and friends, and of a private `mod m` when `private_ok` (a module of the
-/// crate root is seen by the whole crate). Beside a public one the others do not count.
-fn seen_declarations(masked: &str, m: &str, in_crate: bool, private_ok: bool) -> Vec<usize> {
-    let vis_of = |p: usize| {
+/// Where `masked` declares module `m` at its own level: the byte of the `mod` and the one behind the name, for each declaration (every
+/// `#[cfg]` can have one) with `pub mod m`, or, `in_crate`, also `pub(crate) mod m` and friends, and a private `mod m` when
+/// `private_ok` (a module of the crate root is seen by the whole crate).
+fn seen_declarations(masked: &str, m: &str, in_crate: bool, private_ok: bool) -> Vec<(usize, usize)> {
+    let is_seen = |&(p, _): &(usize, usize)| {
         let line_start = masked[..p].rfind('\n').map_or(0, |i| i + 1);
         let vis = masked[line_start..p].trim();
-        vis.rsplit(']').next().unwrap_or(vis).trim() // after an attribute on the same line
+        let vis = vis.rsplit(']').next().unwrap_or(vis).trim(); // after an attribute on the same line
+        at_module_level(masked, p) && (vis == "pub" || in_crate && vis.starts_with("pub(") || private_ok && vis.is_empty())
     };
-    let declared = declarations(masked, m).filter(|&(p, _)| at_module_level(masked, p)).map(|(p, name_end)| (vis_of(p), name_end));
-    let (public, others): (Vec<_>, Vec<_>) = declared.partition(|(vis, _)| *vis == "pub");
-    let is_seen = |(vis, _): &(&str, usize)| in_crate && vis.starts_with("pub(") || private_ok && vis.is_empty();
-    let seen = if public.is_empty() { others.into_iter().filter(is_seen).collect() } else { public };
-    seen.into_iter().map(|(_, name_end)| name_end).collect()
+    declarations(masked, m).filter(is_seen).collect()
+}
+
+/// A module on the way to an item.
+struct OnTheWay {
+    text: String,
+    /// Where the files of its modules are, and where a `#[path]` of theirs starts.
+    dir: PathBuf,
+    file_dir: PathBuf,
+}
+
+impl OnTheWay {
+    /// The module `m`, declared by the `mod` at the byte `at` of the text with its name up to `name_end`. `masked` is the text with
+    /// comments and strings blanked.
+    fn step(&self, masked: &str, m: &str, (at, name_end): (usize, usize)) -> Option<Self> {
+        // The file has no `r#` in its name: `mod r#type;` is in `type.rs`.
+        let file_name = norm_ident(m);
+        let sub = self.dir.join(file_name);
+        if let Some(text) = inline_module_body(&self.text, masked, name_end) {
+            return Some(Self { text, dir: sub.clone(), file_dir: sub });
+        }
+        // A file a `#[path = "…"]` names (`#[path = "../../../src/api/mod.rs"] pub mod api;`, a crate taking its
+        // modules from another package's sources) holds its own submodules beside it.
+        let named = path_attribute(&self.text, masked, at).map(|path| self.file_dir.join(path)).filter(|file| file.is_file());
+        let is_named = named.is_some();
+        let file = named.or_else(|| [self.dir.join(format!("{file_name}.rs")), sub.join("mod.rs")].into_iter().find(|file| file.is_file()))?;
+        let file_dir = file.parent()?.to_path_buf();
+        Some(Self { text: std::fs::read_to_string(&file).ok()?, dir: if is_named { file_dir.clone() } else { sub }, file_dir })
+    }
 }
 
 fn reachable_path(root_file: &Path, full: &str, in_crate: bool) -> Option<String> {
     let segs: Vec<&str> = full.split("::").collect();
-    let (krate, item) = (*segs.first()?, *segs.last()?);
     if segs.len() <= 2 {
         return Some(full.to_string());
     }
-    let root_text = std::fs::read_to_string(root_file).ok()?;
-    if reexports(&mask_comments_and_strings(&root_text), item) {
-        return Some(format!("{krate}::{item}"));
-    }
-    let (mut dir, mut text) = (root_file.parent()?.to_path_buf(), root_text);
-    // The directory of the file being read: a `#[path]` of a module it declares is relative to it.
-    let mut file_dir = dir.clone();
-    for (k, m) in segs[1..segs.len() - 1].iter().enumerate() {
-        let masked = mask_comments_and_strings(&text);
-        // A module that re-exports the item by name (`pub use join_set::JoinSet;`) gives the shortest public path,
-        // whichever `cfg` makes the module below public (`mod join_set;` in one branch, `pub mod` in another).
-        if k > 0 && reexports(&masked, item) {
-            return Some(format!("{}::{item}", segs[..=k].join("::")));
-        }
-        let declared = seen_declarations(&masked, m, in_crate, in_crate && k == 0);
-        if declared.is_empty() {
-            // A private module whose items the module above re-exports (`mod access; pub use access::*;`, or by
-            // name): the item is reached there.
-            return (reexports_all_of(&masked, m) || reexports(&masked, item)).then(|| format!("{}::{item}", segs[..=k].join("::")));
-        }
-        // The module's text: its body when declared inline (`pub mod shown { … }`), else its file, which has no `r#` in
-        // its name: `mod r#type;` is in `type.rs`.
-        let file_name = norm_ident(m);
-        if let Some(body) = declared.iter().find_map(|&name_end| inline_module_body(&text, &masked, name_end)) {
-            text = body;
-            dir = dir.join(file_name);
-            file_dir = dir.clone();
-            continue;
-        }
-        // A file a `#[path = "…"]` names (`#[path = "../../../src/api/mod.rs"] pub mod api;`, a crate taking its
-        // modules from another package's sources) holds its own submodules beside it.
-        let named = path_attribute(&text, &masked, m).map(|p| file_dir.join(p)).filter(|f| f.is_file()).map(|f| {
-            let beside = f.parent().map(Path::to_path_buf).unwrap_or_default();
-            (f, beside)
-        });
-        let (file, sub) = named.or_else(|| {
-            let sub = dir.join(file_name);
-            [dir.join(format!("{file_name}.rs")), sub.join("mod.rs")].into_iter().find(|file| file.is_file()).map(|file| (file, sub))
-        })?;
-        text = std::fs::read_to_string(&file).ok()?;
-        file_dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
-        dir = sub;
-    }
-    Some(full.to_string())
+    let dir = root_file.parent()?.to_path_buf();
+    let root = OnTheWay { text: std::fs::read_to_string(root_file).ok()?, file_dir: dir.clone(), dir };
+    path_through(&root, &segs, 1, in_crate)
 }
 
-/// The file the attribute `#[path = "…"]` of the declaration `mod m;` in `text` names (`masked`: `text` with comments
-/// and strings blanked, at the same offsets).
-fn path_attribute<'a>(text: &'a str, masked: &str, m: &str) -> Option<&'a str> {
-    declarations(masked, m).find_map(|(p, name_end)| {
-        if !masked[name_end..].trim_start().starts_with(';') {
-            return None;
-        }
-        // The item with its attributes: from the end of the one before.
-        let start = masked[..p].rfind([';', '}', '{']).map_or(0, |i| i + 1);
-        let at = masked[start..p].find("#[path")? + start;
-        text[at..p].split('"').nth(1)
-    })
+/// The path to the item at the end of `segs` through `module`, which is that of the first `k` of them.
+fn path_through(module: &OnTheWay, segs: &[&str], k: usize, in_crate: bool) -> Option<String> {
+    if k + 1 == segs.len() {
+        return Some(segs.join("::"));
+    }
+    let (m, item, masked) = (segs[k], segs[segs.len() - 1], mask_comments_and_strings(&module.text));
+    let here = || format!("{}::{item}", segs[..k].join("::"));
+    // A module that re-exports the item by name (`pub use join_set::JoinSet;`) gives the shortest public path,
+    // whichever `cfg` makes the module below public (`mod join_set;` in one branch, `pub mod` in another).
+    if reexports(&masked, item) {
+        return Some(here());
+    }
+    let declared = seen_declarations(&masked, m, in_crate, in_crate && k == 1);
+    if declared.is_empty() {
+        // A private module whose items the module above re-exports (`mod access; pub use access::*;`): the item is
+        // reached there.
+        return reexports_all_of(&masked, m).then(here);
+    }
+    // The item can be behind any of the declarations.
+    declared.into_iter().find_map(|declaration| path_through(&module.step(&masked, m, declaration)?, segs, k + 1, in_crate))
+}
+
+/// The file the attribute `#[path = "…"]` of the `mod` at the byte `p` of `text` names (`masked`: `text` with comments and
+/// strings blanked, at the same offsets).
+fn path_attribute<'a>(text: &'a str, masked: &str, p: usize) -> Option<&'a str> {
+    // The item with its attributes: from the end of the one before.
+    let start = masked[..p].rfind([';', '}', '{']).map_or(0, |i| i + 1);
+    let at = masked[start..p].find("#[path")? + start;
+    text[at..p].split('"').nth(1)
 }
 
 #[cfg(test)]
@@ -213,11 +213,15 @@ mod tests {
             assert_eq!(public_path(&root, path).as_deref(), Some(path));
         }
         assert_eq!(public_path(&root, "app::r#fn::Hidden").as_deref(), Some("app::Hidden"));
-        // One declaration for each `#[cfg]`: the item is in the public one.
-        std::fs::write(&root, "#[cfg(not(feature = \"api\"))]\nmod gen {}\n#[cfg(feature = \"api\")]\npub mod gen;\n").unwrap();
+        // One declaration for each `#[cfg]`: the item can be behind any of them.
         std::fs::write(dir.path().join("gen.rs"), "pub mod deep { pub struct Made; }\n").unwrap();
-        for path_of in [public_path, super::crate_path] {
-            assert_eq!(path_of(&root, "app::gen::deep::Made").as_deref(), Some("app::gen::deep::Made"));
+        for other in ["mod gen {}", "pub mod gen {}", "pub mod gen { pub mod other {} }"] {
+            for (first, second) in [(other, "pub mod gen;"), ("pub mod gen;", other)] {
+                std::fs::write(&root, format!("#[cfg(not(feature = \"api\"))]\n{first}\n#[cfg(feature = \"api\")]\n{second}\n")).unwrap();
+                for path_of in [public_path, super::crate_path] {
+                    assert_eq!(path_of(&root, "app::gen::deep::Made").as_deref(), Some("app::gen::deep::Made"), "{first} {second}");
+                }
+            }
         }
         assert_eq!(public_path(&root, "app::r#match::None"), None);
     }

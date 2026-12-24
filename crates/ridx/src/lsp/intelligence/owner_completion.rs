@@ -13,7 +13,7 @@
 use super::super::protocol::lsp_completion_kind;
 use super::completion_spelling::starts_with;
 use super::scope_cache::{get_or_collect_file_referenced_traits, is_profile_completion_enabled};
-use ridx_format::{DefKind, ResolvedDefinition, WorkspaceIndex};
+use ridx_format::{DefKind, PathIn, ResolvedDefinition, WorkspaceIndex};
 use ridx_syntax::sema_fn::norm_ident;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -302,6 +302,7 @@ pub fn try_owner_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_
 
         let has_sysroot = ws.has_sysroot();
         let syntax_pos = super::syntax_pos::classify_colon_position(ctx.trimmed_before);
+        let path_here = PathIn::new(ws, ctx.file, qual.split("::").all(|name| matches!(name, "self" | "super")));
         let is_offered = |name: &str, kind: DefKind| starts_with(name, ctx.prefix) && super::syntax_pos::is_def_allowed_in_position(kind, syntax_pos);
         let mut fields = Vec::new();
         let mut inherent = Vec::new();
@@ -315,19 +316,19 @@ pub fn try_owner_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_
                 continue;
             }
             // The `use`s of a module are offered as what they bring in.
-            let brought_in = ws.items_used_in(ctx.file, target_owner);
+            let brought_in = path_here.items_used_in(target_owner);
             let here = ws.crate_name_for_file(ctx.file);
             used.extend(brought_in.iter().filter(|(name, def)| is_offered(name, def.kind)).map(|(name, def)| item::of_module(ws, here, name, def)));
             let names: HashSet<&str> = brought_in.iter().map(|(name, _)| *name).collect();
             for def in ws.find_definitions_by_owner_for_file(ctx.file, target_owner) {
-                if (def.kind == DefKind::Use || def.is_reexport) && names.contains(norm_ident(def.name)) {
+                if (matches!(def.kind, DefKind::Use | DefKind::ExternCrate) || def.is_reexport) && names.contains(norm_ident(def.name)) {
                     continue;
                 }
                 // Type parameters, impls and unnamed imports (`{use#1}`) are nothing a path can name.
                 if matches!(def.kind, DefKind::TyParam | DefKind::Impl) || !def.name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
                     continue;
                 }
-                if !is_offered(def.name, def.kind) || ws.is_macro_without_path(&def) {
+                if !is_offered(def.name, def.kind) || !path_here.leads_to(&def) {
                     continue;
                 }
 

@@ -90,6 +90,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - In an attribute, completion offers attribute macros, and in `derive(…)` derives and traits. Both had functions, types and macros that cannot stand there, and code had `derive` and `test`.
 - Completion items from the standard library have their docs, and the calls they write name the arguments: `copy_nonoverlapping(src, dst, count)`. The server looked for the sources in the workspace.
 - After the path of a module or a crate, completion offers all that its `use`s bring in. The names in a group (`pub use inner::{First, Second};`), those of a glob and, at the root of a crate, items of the standard library were left out.
+- What is private to another module is no longer offered after its path.
 - Completion offers a function beside a module of the same name (`pub use self::select::select;`), what a `use` inside a block brings in also at the end of that block, and with a `use` the items of a private module that is written inline.
 
 The index writes names differently than before, so the first run after the update builds it anew.

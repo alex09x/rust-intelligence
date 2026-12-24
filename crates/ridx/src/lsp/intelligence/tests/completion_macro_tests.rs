@@ -157,9 +157,26 @@ fn a_macro_of_an_attribute_is_no_call() {
 #[test]
 fn a_function_that_takes_tokens_is_a_macro_by_its_attribute() {
     with_snippets(true);
-    let declared = "#[proc_macro] pub fn made_short(input: TokenStream) -> TokenStream { input }\n#[inline] #[proc_macro_attribute] pub fn made_mark(_: TokenStream, item: TokenStream) -> TokenStream { item }\n\n/// Not `#[proc_macro]`.\npub fn made_from(tokens: TokenStream) -> Made { Made }\n";
-    let names = ["made_short", "made_mark", "made_from"];
-    assert_eq!(accepted("    ¦", declared, &names), ["    made_short!($0)", "    made_from(${1:tokens})$0"]);
+    let declared = "#[proc_macro] pub fn made_short(input: TokenStream) -> TokenStream { input }
+#[inline] #[proc_macro_attribute] pub fn made_mark(_: TokenStream, item: TokenStream) -> TokenStream { item }
+
+/// Not `#[proc_macro]`.
+pub fn made_from(tokens: TokenStream) -> Made { Made }
+
+#[proc_macro_derive(
+    Made
+)]
+// A note between them.
+#[doc = \"[\"]
+#[allow(clippy::all)]
+pub fn made_long(_: TokenStream) -> TokenStream { TokenStream::new() }
+#[proc_macro]
+pub const MADE: [u8; 0] = [];
+pub fn made_after(tokens: TokenStream) {}
+";
+    let names = ["made_short", "made_mark", "made_from", "made_long", "made_after"];
+    let expected = ["made_short!($0)", "made_from(${1:tokens})$0", "made_after(${1:tokens})$0"].map(|call| format!("    {call}"));
+    assert_eq!(accepted("    ¦", declared, &names), expected);
     assert_eq!(accepted("#[¦]", declared, &names), ["#[made_mark]"]);
     assert_eq!(accepted("    ¦!()", declared, &names), ["    made_short!()"]);
 }

@@ -15,6 +15,7 @@ use super::completion_call::client;
 use super::completion_edits::{item_decl, set_main_edit, EditSite, Word, DECL_KEY};
 use super::completion_keywords::KEYWORD_KIND;
 use super::fn_params::decl_line_near;
+use crate::lsp::editing::action_parse::mask_comments_and_strings;
 use crate::lsp::protocol::{lsp_completion_kind, MACRO_KIND};
 use ridx_format::{raw_names, DefKind};
 use serde_json::{json, Value};
@@ -186,11 +187,10 @@ fn votes(text: &str, name: &str) -> Votes {
 /// What the text says of the macro `name` declared from its 1-based `line` on.
 fn declared_in(text: &str, line: u32, name: &str) -> Option<Declared> {
     let line = decl_line_near(text, line, name).unwrap_or(line);
-    let lines: Vec<&str> = text.lines().take(line as usize).collect();
-    let (declaration, above) = lines.split_last()?;
+    let declaration = text.lines().nth((line as usize).checked_sub(1)?)?;
     let has_word = |word: &str| raw_names::keywords(declaration, word).next().is_some();
     let (keyword, sort) = match declaration.contains("$item:item") {
-        _ if has_word("fn") => ("proc_macro", sort_of_function(declaration, above)),
+        _ if has_word("fn") => ("proc_macro", sort_of_function(text, line)),
         _ if !has_word("macro") => ("macro_rules!", Sort::Call),
         // `pub macro Debug($item:item) { /* compiler built-in */ }`
         true if name.starts_with(char::is_uppercase) => ("macro", Sort::Derive),
@@ -201,18 +201,32 @@ fn declared_in(text: &str, line: u32, name: &str) -> Option<Declared> {
     Some(Declared { keyword, sort, in_docs: votes(&docs, name), in_file: votes(text, name) })
 }
 
-/// What the attributes on its line and in the lines `above` it make of a function.
-fn sort_of_function(declaration: &str, above: &[&str]) -> Sort {
-    let attached = above.iter().rev().map(|line| line.trim()).take_while(|line| line.starts_with("#[") || line.starts_with("//") || line.ends_with([']', ',', ')']));
-    let lines = std::iter::once(declaration).chain(attached).filter(|line| !line.starts_with("//"));
-    let mut attributes = lines.flat_map(|line| line.split("#[").skip(1)).filter_map(|rest| Some(rest.split(['(', ']']).next()?.trim()));
-    let sort = attributes.find_map(|attribute| match attribute {
-        "proc_macro" => Some(Sort::Call),
-        "proc_macro_attribute" => Some(Sort::Attribute),
-        "proc_macro_derive" => Some(Sort::Derive),
-        _ => None,
-    });
-    sort.unwrap_or(Sort::Function)
+/// What its attributes make of the function that is declared in the 1-based `line` of `text`.
+fn sort_of_function(text: &str, line: u32) -> Sort {
+    let code = mask_comments_and_strings(text);
+    let start: usize = code.split_inclusive('\n').take(line as usize - 1).map(str::len).sum();
+    let Some(at) = raw_names::keywords(&code[start..], "fn").next() else { return Sort::Function };
+    let mut before = &code[..start + at];
+    // Between the last attribute and the `fn` stands `pub` or the like, which has no brackets, and between two attributes nothing.
+    while let Some(end) = before.rfind(['[', ']', '{', '}', ';']).filter(|&end| before[end..].starts_with(']')) {
+        let mut depth = 0usize;
+        let open = before[..=end].char_indices().rev().find(|&(_, c)| {
+            match c {
+                ']' => depth += 1,
+                '[' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        });
+        let Some((open, head)) = open.and_then(|(open, _)| Some((open, before[..open].trim_end().strip_suffix('#')?))) else { break };
+        match before[open + 1..end].split(['(', '=']).next().unwrap_or_default().trim() {
+            "proc_macro" => return Sort::Call,
+            "proc_macro_attribute" => return Sort::Attribute,
+            "proc_macro_derive" => return Sort::Derive,
+            _ => before = head,
+        }
+    }
+    Sort::Function
 }
 
 fn declared_at(site: &EditSite<'_>, file: &Path, line: u32, name: &str) -> Option<Declared> {

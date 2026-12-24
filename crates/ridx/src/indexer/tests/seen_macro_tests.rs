@@ -189,7 +189,7 @@ fn macros_seen_by_their_place(asked: &mut Asked) {
     assert_eq!(asked.seen("app/src/user.rs", &TYPED.replace("make", "hand")), "hand_over!");
     // Of the macros of a module those have a path that it names in a `use`, by their own names.
     let other = asked.offered(&[], "app/src/user.rs", &TYPED.replace("make", "other"));
-    assert_eq!(other, Offered { seen: String::new(), by_use: "other_first! crate::again::other_first".into() });
+    assert_eq!(other, Offered { seen: String::new(), by_use: "other_first! crate::again::other_first, other_seen crate::again::other_seen".into() });
     // Of two blocks the outer one has declared its macro, and the inner one does so below.
     let inner = lib("    make_block!()\n", "    {\n        make_blo¦;\n        macro_rules! make_block {\n            () => { 6u8 };\n        }\n    }\n");
     let declared = asked.ask(&[], "app/src/lib.rs", &inner, |server, uri, line, column| {
@@ -244,14 +244,19 @@ fn macros_with_a_path(asked: &mut Asked) {
     ] {
         assert_eq!(asked.seen("app/src/user.rs", &format!("fn t() {{\n    {path}make¦\n}}\n")), expected, "{path}");
     }
-    // What a `use` brings in has a path by it, also one of a group and one of the standard library. A struct that has it is not taken
-    // for the macro that is made with it.
-    for (path, expected) in
-        [("crate::again::other", "other_first!, other_name!, other_out!, other_swap"), ("crate::again::Other", "OtherMap, OtherTwin"), ("one::other", "other_take")]
-    {
+    // What a `use` brings in has a path by it, also one of a group and one of the standard library, but not what is private to the
+    // module. A struct is not taken for the macro that is made with it.
+    for (path, expected) in [
+        ("crate::again::other", "other_call!, other_first!, other_name!, other_out!, other_seen, other_swap"),
+        ("crate::again::Other", "OtherMap, OtherTwin"),
+        ("one::other", "other_take"),
+    ] {
         assert_eq!(asked.seen("app/src/user.rs", &format!("fn t() {{\n    {path}¦\n}}\n")), expected, "{path}");
         assert_eq!(asked.seen("app/src/user.rs", &format!("use {path}¦;\n")), expected.replace('!', ""), "{path} in a use");
     }
+    let private = lib("    pub(crate) mod inner {}\n", "    pub(crate) mod inner { fn t() { super::other¦; } }\n");
+    assert_eq!(asked.seen("app/src/lib.rs", &private), "other_call!, other_first!, other_hidden, other_name!, other_out!, other_private, other_seen, other_swap");
+    assert_eq!(asked.seen("app/src/user.rs", "fn t() {\n    crate::allo¦\n}\n"), "alloc");
 }
 
 /// The docs and the parameters of what the standard library has are read from its sources.

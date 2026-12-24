@@ -57,6 +57,11 @@ mod again {
     pub(crate) use {crate::make_out as other_out, other_first};
     pub(crate) use other_second as other_name;
     pub(crate) use std::{collections::BTreeMap as OtherMap, mem::swap as other_swap};
+    pub(crate) use tokens::make_call as other_call;
+    use std::mem::{replace as other_hidden};
+    fn other_private() {}
+    pub(super) fn other_seen() {}
+    pub(crate) mod inner {}
 }
 #[cfg(any())]
 macro_rules! make_never {
