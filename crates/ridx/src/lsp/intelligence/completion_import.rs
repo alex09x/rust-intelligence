@@ -69,7 +69,7 @@ pub(super) fn import_path<'a>(s: &WorkspaceSymbol<'_>, current_crate: Option<&st
     }
     let via_lib = || {
         let lib = lib_root(&def)?;
-        match visibility(s, &def) {
+        match visibility(ws, s, &def) {
             Vis::ExportedMacro => Some(format!("{krate}::{}", s.name)),
             Vis::Pub => public_path(&lib, &full),
             _ => None,
@@ -80,7 +80,7 @@ pub(super) fn import_path<'a>(s: &WorkspaceSymbol<'_>, current_crate: Option<&st
         _ if current_in_bin && !def_in_bin => via_lib(),
         _ if def_in_bin && !current_in_bin => None,
         _ => {
-            let vis = visibility(s, &def);
+            let vis = visibility(ws, s, &def);
             // Within a binary its root is the file the binary starts at (`src/main.rs`, `src/bin/*`, a `[[bin]]`
             // path); it must be the binary that defines the item (a package's binaries do not see each other), and
             // from a module of a binary, whose root is not known, nothing is offered.

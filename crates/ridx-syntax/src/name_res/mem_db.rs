@@ -342,7 +342,7 @@ impl ItemDb for MemItemDb {
 
     fn module_defs<'a>(&'a self, module_def: GlobalDefId, out: &mut Vec<IndexedDef<'a>>) {
         if let Some(list) = self.module_defs.get(&module_def) {
-            out.extend(list.iter().map(|d| IndexedDef { id: d.id, name: &d.name, kind: d.kind, vis: d.vis, has_value_ctor: d.has_value_ctor }));
+            out.extend(list.iter().map(|d| IndexedDef { id: d.id, name: &d.name, kind: d.kind, vis: d.vis, has_value_ctor: d.has_value_ctor, is_by_place: false }));
         }
     }
 
@@ -355,6 +355,7 @@ impl ItemDb for MemItemDb {
                 kind: d.kind,
                 vis: d.vis,
                 has_value_ctor: d.has_value_ctor,
+                is_by_place: false,
             }));
         }
     }
@@ -378,7 +379,7 @@ impl ItemDb for MemItemDb {
 
     fn assoc_items<'a>(&'a self, owner_def: GlobalDefId, out: &mut Vec<IndexedDef<'a>>) {
         if let Some(list) = self.assoc_items.get(&owner_def) {
-            out.extend(list.iter().map(|d| IndexedDef { id: d.id, name: &d.name, kind: d.kind, vis: d.vis, has_value_ctor: d.has_value_ctor }));
+            out.extend(list.iter().map(|d| IndexedDef { id: d.id, name: &d.name, kind: d.kind, vis: d.vis, has_value_ctor: d.has_value_ctor, is_by_place: false }));
         }
     }
 

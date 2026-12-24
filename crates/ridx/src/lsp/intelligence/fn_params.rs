@@ -89,13 +89,14 @@ pub(crate) fn decl_line_near(text: &str, line: u32, name: &str) -> Option<u32> {
     (1..=400usize).find_map(|d| [at.checked_sub(d), Some(at + d)].into_iter().flatten().find(|&i| declares(i))).map(|i| i as u32 + 1)
 }
 
-/// Whether `line` declares `name`: an item (`fn name`, `struct name`, …) or a field or variant (`name: T`, `Name(..)`).
+/// Whether `line` declares `name`: an item (`fn name`, `macro_rules! name`, …) or a field or variant (`name: T`, `Name(..)`).
 fn declares_name(line: &str, name: &str) -> bool {
     let line = line.trim_start();
     raw_names::places(line, name).any(|place| {
         let (before, rest) = (&line[..place.start], line[place.end..].trim_start());
         let ends_word = |text: &str| text.ends_with(|c: char| c.is_alphanumeric() || c == '_');
-        let is_item = ["fn ", "struct ", "enum ", "union ", "trait ", "type ", "const ", "static ", "mod "].iter().any(|kw| before.strip_suffix(kw).is_some_and(|b| !ends_word(b)));
+        const ITEMS: [&str; 11] = ["fn ", "struct ", "enum ", "union ", "trait ", "type ", "const ", "static ", "mod ", "macro_rules! ", "macro "];
+        let is_item = ITEMS.iter().any(|kw| before.strip_suffix(kw).is_some_and(|b| !ends_word(b)));
         let is_member = rest.is_empty() || rest.starts_with(['(', '{', ',']) || (rest.starts_with(':') && !rest.starts_with("::"));
         is_item || (is_member && matches!(before, "" | "pub " | "pub(crate) "))
     })

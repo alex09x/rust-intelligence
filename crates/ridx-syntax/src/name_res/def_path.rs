@@ -115,7 +115,7 @@ pub(super) fn resolve_segments(
 }
 
 fn lookup_first_bare_segment(map: &CrateDefMap, mod_tree: &ModuleTree, from_mod: ModuleId, seg: &str) -> PerNs {
-    let mut pns = map.scopes[from_mod.0 as usize].get(seg).filter_visible(mod_tree, from_mod);
+    let mut pns = map.scopes[from_mod.0 as usize].get_within(seg, mod_tree, from_mod);
     if !mod_tree.module(from_mod).has_no_implicit_prelude() {
         if let Some(&pre) = map.prelude.get(seg) {
             pns = pns.or_else_ns(pre);

@@ -80,6 +80,18 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - Types in unsaved text are written as in Rust: `Box<dyn Fn(u8) -> i8>`, `impl Iterator<Item = u8>`, `Arr<4>`, and `Held<Far>` when the other parameter has its default. They were `Box<dyn Fn<(u8,), i8>>`, `impl Iterator<u8>`, `Arr<[!; 4]>` and `Held<Far, u8>`.
 - Hover on an item of unsaved text shows its path and its docs too, those of the trait for a method without its own. On an edited constant of another file it showed a whole part of that file, and on an edited method it could show the one of the next type.
 - Signature help for a tuple struct or variant shows its fields: `struct Pair(u8, char)`, `enum Option::Some(T)`. It showed `struct Pair(_)` and `enum Some(_)`, and nothing for one that is not saved. For `Type::name(…)` with a name that `Type` does not have it no longer shows another function called so.
+- Accepting a macro in completion writes its call, with the brackets that its docs and uses have and the cursor between them: `println!(…)`, `vec![…]`, `thread_local! {…}`. It wrote the bare name, and a procedural macro as the call of a function. Where a `!` follows already, and in a `use`, only the name is written (#145).
+- Completion offers the crates that code can name, `std` and `core` among them, where a path can begin (#145).
+- In a `use`, completion offers what can stand there: crates, modules, enums and macros at its start, and in a group what follows the path before it, so `use std::{io, fm` gives `fmt`. It offered items of every kind, each with a second `use` (#145).
+- Completion offers the macros that code sees by their place, without a `use`: a `macro_rules!` above in the text, also in the file of a module around it, those that a `#[macro_use]` module hands on, and those of a `#[macro_use] extern crate`. They were left out or came with a `use`. At 141 random places in the sources of twelve libraries it offers 697 of the 698 macros that the compiler finds there, all but one that is unstable, and no other (#145).
+- After a path, a macro is offered only where the path leads to it. `crate::` had macros without `#[macro_export]` (#145).
+- In unsaved text, `pub(crate) use name;` beside `macro_rules! name` makes the macro known to other modules. The private macro hid the `use`: the import led nowhere, and the call had no type (#145).
+- Go to Definition and hover work in unsaved text on a macro that another open file declares, and on the call of a procedural macro of the workspace.
+- In an attribute, completion offers attribute macros, and in `derive(…)` derives and traits. Both had functions, types and macros that cannot stand there, and code had `derive` and `test`.
+- Completion items from the standard library have their docs, and the calls they write name the arguments: `copy_nonoverlapping(src, dst, count)`. The server looked for the sources in the workspace.
+- After the path of a module or a crate, completion offers all that its `use`s bring in. The names in a group (`pub use inner::{First, Second};`), those of a glob and, at the root of a crate, items of the standard library were left out.
+- What is private to another module is no longer offered after its path.
+- Completion offers a function beside a module of the same name (`pub use self::select::select;`), what a `use` inside a block brings in also at the end of that block, and with a `use` the items of a private module that is written inline.
 
 The index writes names differently than before, so the first run after the update builds it anew.
 

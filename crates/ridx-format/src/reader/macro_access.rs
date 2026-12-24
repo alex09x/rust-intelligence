@@ -69,4 +69,10 @@ impl<B: AsRef<[u8]>> IndexReader<B> {
         let idx = entries.binary_search_by_key(&def_index, |raw| raw.def_index()).ok()?;
         Some(self.decode_macro_def(&entries[idx]))
     }
+
+    /// Whether the definition is a `macro_rules!` without `#[macro_export]`: what stands below it in the text sees it, and no path
+    /// leads to it unless a `use` names it.
+    pub fn is_macro_by_place(&self, def_index: u32) -> bool {
+        self.macro_def_for_def(def_index).is_some_and(|made| made.is_macro_rules() && !made.is_exported())
+    }
 }

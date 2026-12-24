@@ -16,7 +16,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ridx_format::WorkspaceIndex;
+use ridx_format::{join_resolving_overlap, WorkspaceIndex};
 use ridx_syntax::name_res::{join_norm_into, join_norm_path, Edition, FileId, SourceDb};
 
 /// Fast `(1-based line, 1-based char_col)` <-> UTF-8 byte offset converter for one source file.
@@ -206,6 +206,8 @@ pub struct ReaderMeta {
     pub source_root: Option<PathBuf>,
     pub root_rs_abs: Option<PathBuf>,
     pub extern_units: BTreeMap<String, String>,
+    /// The crates of the toolchain that Cargo hands to it by their names alone: `proc_macro`.
+    pub named_crates: Vec<String>,
     pub env: BTreeMap<String, String>,
 }
 
@@ -227,6 +229,7 @@ pub(crate) fn load_reader_meta_at(ws: &WorkspaceIndex, idx: usize, has_core_sysr
     let mut root_rs_abs: Option<PathBuf> = None;
     let mut extern_units: BTreeMap<String, String> = BTreeMap::new();
     let mut env: BTreeMap<String, String> = BTreeMap::new();
+    let mut named_crates = Vec::new();
 
     if parse_sidecar {
         if let Some(raw) = ws.meta_path_at(idx).and_then(|mp| fs::read_to_string(mp).ok()) {
@@ -264,13 +267,20 @@ pub(crate) fn load_reader_meta_at(ws: &WorkspaceIndex, idx: usize, has_core_sysr
                     }
                 }
                 if let Some(args) = val.get("compiler_args").and_then(|v| v.as_array()) {
-                    let strs: Vec<&str> = args.iter().filter_map(|x| x.as_str()).collect();
-                    parse_compiler_args(&strs, source_root.as_deref(), &mut edition, &mut is_test_harness, &mut root_rs_abs);
+                    let args = parse_compiler_args(args.iter().filter_map(|x| x.as_str()), source_root.as_deref());
+                    edition = args.edition.unwrap_or(edition);
+                    is_test_harness |= args.is_test;
+                    root_rs_abs = args.root;
+                    named_crates = args.named_crates;
+                    // The record has "lib" for this too.
+                    if args.makes_macros {
+                        target_kind = "proc-macro".to_string();
+                    }
                 }
             }
         }
     }
-    ReaderMeta { crate_name, edition, is_dependency, is_sysroot, target_kind, is_test_harness, source_root, root_rs_abs, extern_units, env }
+    ReaderMeta { crate_name, edition, is_dependency, is_sysroot, target_kind, is_test_harness, source_root, root_rs_abs, extern_units, named_crates, env }
 }
 
 #[inline]
@@ -311,23 +321,38 @@ pub fn include_bytes_len_in_corpus(src: &CorpusSourceDb, from_file: FileId, rel_
     fs::metadata(&fs_path).ok().map(|m| m.len())
 }
 
-fn parse_compiler_args(args: &[&str], source_root: Option<&Path>, edition: &mut Edition, is_test: &mut bool, root_rs: &mut Option<PathBuf>) {
-    let mut i = 1usize;
-    while i < args.len() {
-        let a = args[i];
-        if a == "--test" {
-            *is_test = true;
-        } else if a == "--edition" && i + 1 < args.len() {
-            *edition = parse_edition(args[i + 1]);
-            i += 1;
-        } else if let Some(ed) = a.strip_prefix("--edition=") {
-            *edition = parse_edition(ed);
-        } else if !a.starts_with('-') && a.ends_with(".rs") && root_rs.is_none() {
-            let p = PathBuf::from(a);
-            *root_rs = Some(if p.is_absolute() { p } else { source_root.map_or_else(|| p.clone(), |sr| sr.join(&p)) });
+/// What the command line of a compilation tells about the crate.
+#[derive(Debug, Default)]
+struct CompilerArgs {
+    edition: Option<Edition>,
+    is_test: bool,
+    root: Option<PathBuf>,
+    makes_macros: bool,
+    named_crates: Vec<String>,
+}
+
+/// Reads the command line `args`, the compiler first.
+fn parse_compiler_args<'a>(args: impl Iterator<Item = &'a str>, source_root: Option<&Path>) -> CompilerArgs {
+    let (mut args, mut found) = (args.skip(1), CompilerArgs::default());
+    // A crate with a file is `name=path`.
+    let named = |krate: &str| (!krate.contains('=')).then(|| krate.to_string());
+    while let Some(arg) = args.next() {
+        match arg {
+            "--test" => found.is_test = true,
+            "--edition" => found.edition = args.next().map(parse_edition),
+            "--crate-type" => found.makes_macros |= args.next() == Some("proc-macro"),
+            "--extern" => found.named_crates.extend(args.next().and_then(named)),
+            _ if arg.starts_with("--extern=") => found.named_crates.extend(arg.strip_prefix("--extern=").and_then(named)),
+            _ if arg.starts_with("--edition=") => found.edition = arg.strip_prefix("--edition=").map(parse_edition),
+            _ if !arg.starts_with('-') && arg.ends_with(".rs") && found.root.is_none() => {
+                // Cargo runs the compiler in the workspace: the path has the folder of the package, `app/src/lib.rs`.
+                let path = Path::new(arg);
+                found.root = Some(source_root.map_or_else(|| path.to_path_buf(), |folder| join_resolving_overlap(folder, path)));
+            }
+            _ => {}
         }
-        i += 1;
     }
+    found
 }
 
 fn parse_edition(s: &str) -> Edition {
@@ -336,5 +361,17 @@ fn parse_edition(s: &str) -> Edition {
         "2018" => Edition::Edition2018,
         "2024" => Edition::Edition2024,
         _ => Edition::Edition2021,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_line_names_the_crates_without_a_file() {
+        let args = ["rustc", "--extern", "serde=/deps/libserde.rmeta", "--extern", "proc_macro", "--extern=test", "--extern=log=/deps/liblog.rmeta", "app/src/lib.rs"];
+        let found = parse_compiler_args(args.into_iter(), None);
+        assert_eq!((found.named_crates, found.root), (vec!["proc_macro".to_string(), "test".into()], Some("app/src/lib.rs".into())));
     }
 }

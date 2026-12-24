@@ -1,0 +1,97 @@
+#[macro_use]
+extern crate one;
+extern crate alloc;
+
+macro_rules! make_top {
+    () => { 1u8 };
+}
+#[macro_use]
+mod macros;
+mod inside;
+mod handing;
+#[cfg(any())]
+mod left_out;
+mod deriving;
+pub mod user;
+macro_rules! make_late {
+    () => { 2u8 };
+}
+macro_rules! make_maker {
+    ($name:ident) => {
+        macro_rules! $name { () => { 3u8 }; }
+    };
+}
+make_maker! { make_made }
+pub mod late {
+    pub fn f() -> u8 {
+        make_late!() + make_made!() + make_inside!()
+    }
+}
+#[macro_export]
+macro_rules! make_out {
+    () => { 3u8 };
+}
+mod named {
+    macro_rules! make_named {
+        () => { 'n' };
+    }
+    pub(crate) use make_named;
+}
+mod level {
+    pub(crate) mod deep {
+        use std::mem::drop as deep_used;
+        fn deep_hidden() {}
+        pub(super) fn deep_for_level() {}
+        pub(crate) fn deep_shown() {}
+        pub(crate) mod within {
+            pub(in crate::level) fn within_for_level() {}
+            pub(super) fn within_for_deep() {}
+        }
+    }
+}
+macro_rules! twins {
+    ($name:ident) => {
+        pub struct $name;
+        macro_rules! $name { () => { 1u8 }; }
+    };
+}
+mod again {
+    twins! { OtherTwin }
+    macro_rules! other_first {
+        () => { 1u8 };
+    }
+    macro_rules! other_second {
+        () => { 1u8 };
+    }
+    macro_rules! other_third {
+        () => { 1u8 };
+    }
+    pub(crate) use {crate::make_out as other_out, other_first};
+    pub(crate) use other_second as other_name;
+    pub(crate) use std::{collections::BTreeMap as OtherMap, mem::swap as other_swap};
+    pub(crate) use tokens::make_call as other_call;
+    use std::mem::{replace as other_hidden};
+    fn other_private() {}
+    pub(super) fn other_seen() {}
+    pub(crate) mod inner {}
+}
+#[cfg(any())]
+macro_rules! make_never {
+    () => { 3u8 };
+}
+fn blocks() -> u8 {
+    macro_rules! make_block {
+        () => { 5u8 };
+    }
+    make_block!()
+}
+#[cfg(test)]
+mod tests {
+    macro_rules! make_test {
+        () => { 4u8 };
+    }
+    #[test]
+    fn t() {
+        make_test!();
+    }
+}

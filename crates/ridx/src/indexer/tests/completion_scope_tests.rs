@@ -66,7 +66,8 @@ fn in_scope(server: &mut Server, file: &Path, text: &str) -> Vec<String> {
         let (file, line) = (item["data"]["ridxDecl"]["file"].as_str().unwrap_or("?").replace('\\', "/"), &item["data"]["ridxDecl"]["line"]);
         format!("{} {}:{line}", item["label"].as_str().unwrap(), file.rsplit("/ws/").next().unwrap().replace("/src/", "/").replace("/lib.rs", ""))
     };
-    let mut names: Vec<String> = items.iter().filter(is_name).filter(|item| item.get("additionalTextEdits").is_none()).map(declared).collect();
+    let is_crate = |item: &&Value| item["label"] == "maker";
+    let mut names: Vec<String> = items.iter().filter(is_name).filter(|item| item.get("additionalTextEdits").is_none() && !is_crate(item)).map(declared).collect();
     names.sort();
     names
 }
@@ -126,6 +127,11 @@ fn names_are_offered_as_the_module_or_block_has_them() {
             "after an edit in the block",
             format!("{LIB}fn typed() {{\n    let _ = 1;\n    use maker::make;\n    fn make_inner() {{}}\n    let _ = make¦;\n}}\n"),
             &["make maker:2", "make_here app:2", "make_inner app:16"],
+        ),
+        (
+            "a function and the module it comes from",
+            format!("{LIB}mod make_it {{\n    pub fn make_it() {{}}\n}}\nuse self::make_it::make_it;\n{}", typed.replace("make", "make_i")),
+            &["make_it app:13", "make_it app:14"],
         ),
         // A function leaves the name free for a type: another crate's struct comes with its `use`.
         ("a type", format!("use maker::make as MakeBox;\n{LIB}fn typed(_: MakeB¦) {{}}\n"), &[]),

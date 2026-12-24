@@ -22,6 +22,7 @@ use super::ext_scope::{indexed_use_to_per_ns, ExtScopeCache};
 use super::ident_key::IdentKey;
 use super::mod_tree::ModuleTree;
 use super::per_ns::{compute_vis_mod, BindingOrigin, LocalItemId, PerNs, ResolvedBinding};
+use super::snapshot_seed::{add_macros_of_crates, seed_textual_macros};
 use super::use_tree::{FlatUseKind, PathAnchor};
 
 pub(super) const MAX_FIXED_POINT_ROUNDS: usize = 64;
@@ -58,6 +59,7 @@ impl ImportSolver {
                 prelude.insert(k.clone(), pns.rebind(VisKind::Public, ModuleId::NONE, BindingOrigin::Prelude));
             }
         }
+        add_macros_of_crates(db, mod_tree.krate, &collected.uses, ext_cache, &mut prelude);
 
         let mut diagnostics = Vec::new();
 
@@ -88,35 +90,17 @@ impl ImportSolver {
                 ambiguous: false,
             };
             let mask = it.kind.ns_mask(it.has_value_ctor);
-            scopes[it.module.0 as usize].entries.entry(IdentKey::new(name)).or_insert(PerNs::EMPTY).merge_explicit(PerNs::from_binding(b, mask));
+            // A module has its macros by their place, as below.
+            if it.kind != ItemKind::Macro {
+                scopes[it.module.0 as usize].entries.entry(IdentKey::new(name)).or_insert(PerNs::EMPTY).merge_explicit(PerNs::from_binding(b, mask));
+            }
             if it.macro_export && !scopes.is_empty() {
                 let exp_b = b.rebind(VisKind::Public, ModuleId::NONE, BindingOrigin::Explicit);
                 scopes[ModuleId::ROOT.0 as usize].entries.entry(IdentKey::new(name)).or_insert(PerNs::EMPTY).merge_explicit(PerNs::from_binding(exp_b, NsMask::MACRO));
             }
         }
 
-        // Seed `#[macro_use]` textual macros into descendant / parent module scopes.
-        for (midx, tlist) in collected.textual_macros.iter().enumerate() {
-            for &(lid, gdef) in tlist {
-                let it = &collected.items[lid.0 as usize];
-                let mname = &collected.strings[it.name_start as usize..it.name_end as usize];
-                let mb = ResolvedBinding {
-                    def: gdef,
-                    local: lid,
-                    local_mod: ModuleId::NONE,
-                    vis_mod: ModuleId(midx as u32),
-                    kind: ItemKind::Macro,
-                    vis: VisKind::Private,
-                    origin: BindingOrigin::Prelude,
-                    prim_ty: 0,
-                    ambiguous: false,
-                };
-                let slot = &mut scopes[midx].entries.entry(IdentKey::new(mname)).or_insert(PerNs::EMPTY).macros;
-                if slot.is_none() {
-                    *slot = Some(mb);
-                }
-            }
-        }
+        seed_textual_macros(&collected, None, &mut scopes);
 
         for ec in &collected.uses.extern_crates {
             let orig = collected.uses.extern_orig(ec);
@@ -293,6 +277,10 @@ pub(super) fn seed_index_fallback_defs_for_mod<'a>(
             prim_ty: 0,
             ambiguous: false,
         };
+        if d.is_by_place {
+            scope.by_place.entry(IdentKey::new(d.name)).or_insert(b);
+            continue;
+        }
         let fb = PerNs::from_binding(b, d.kind.ns_mask(d.has_value_ctor));
         let slot = scope.entries.entry(IdentKey::new(d.name)).or_insert(PerNs::EMPTY);
         *slot = slot.or_else_ns(fb);

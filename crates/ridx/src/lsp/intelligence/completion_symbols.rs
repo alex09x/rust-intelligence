@@ -13,12 +13,12 @@
 use super::completion_builtin::is_value_kind;
 use super::completion_edits::mark_decl;
 use super::completion_import::{import_path, is_importable, ImportCache, PRELUDE};
-use super::completion_scope::NamesInScope;
+use super::completion_macro::kind_of;
+use super::completion_scope::{seen_as, NamesInScope};
 use super::imported_at::ImportedAt;
 use super::use_place::UsePlace;
 use crate::live::ModuleLevel;
 use crate::lsp::navigation::type_definition_parse::on_disk;
-use crate::lsp::protocol::lsp_completion_kind;
 use ridx_format::{is_type_or_module, DefKind, WorkspaceIndex};
 use ridx_syntax::sema_fn::norm_ident;
 use serde_json::{json, Value};
@@ -42,7 +42,7 @@ pub(super) struct Typed<'a> {
 }
 
 /// Adds the items that can be written at `typed` to `items`, in the module with the names of `level` and `scope`. A name in
-/// `seen`, without `r#`, is taken. Returns whether there are more.
+/// `seen` (see [`seen_as`]) is taken. Returns whether there are more.
 pub(super) fn add_symbols(
     ws: &WorkspaceIndex,
     typed: &Typed<'_>,
@@ -74,7 +74,7 @@ pub(super) fn add_symbols(
             // In the list already.
             Some(scope) if scope.has(&s) => continue,
             // A `use` that leads nowhere in the index is taken for one of the first item of the name.
-            Some(scope) => (is_same_file && s.kind == DefKind::Macro) || (!scope.knows(s.name) && imported_here.imports_item(&s)),
+            Some(scope) => !scope.knows(s.name) && imported_here.imports_item(&s),
             None => is_same_file || is_symbol_in_current_module(file, s.file) || imported_here.sees(&s, current_crate),
         };
         // A name from elsewhere comes with its `use`, by a path that surely reaches it; the item a `use` of the file names is
@@ -98,14 +98,15 @@ pub(super) fn add_symbols(
         // library the second is a macro that needs no `use` (`std::vec` and `vec!`, `Debug` and its derive).
         let of_std = matches!(s.crate_name, "std" | "core" | "alloc");
         let namespace = (!of_std).then_some((s.kind == DefKind::Macro, is_type_or_module(s.kind)));
-        let name = norm_ident(s.name);
-        let is_new = if in_scope { seen.insert(name.to_string()) } else { !seen.contains(name) && seen_imports.insert((path.clone(), namespace)) };
+        let name = seen_as(norm_ident(s.name), s.kind);
+        let is_new = if in_scope { seen.insert(name) } else { !seen.contains(&name) && seen_imports.insert((path.clone(), namespace)) };
         if !is_new {
             continue;
         }
         let path = path.unwrap_or_default();
         let detail = s.signature.unwrap_or(s.path);
-        let mut item = json!({ "label": s.name, "kind": lsp_completion_kind(s.kind), "detail": detail });
+        let kind = kind_of(s.kind, s.signature, current_crate != Some(s.crate_name));
+        let mut item = json!({ "label": s.name, "kind": kind, "detail": detail });
         mark_decl(&mut item, &on_disk(resolved), s.span.start_line());
         if let Some(edit) = use_place.as_ref().filter(|_| needs_use).map(|place| place.edit(&path)) {
             // The editor shows `detail` next to the name, so the same name by several paths reads `HashSet

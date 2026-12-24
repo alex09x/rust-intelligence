@@ -10,13 +10,13 @@
 
 //! Who sees an item, by the text of its declaration.
 
-use ridx_format::WorkspaceSymbol;
+use ridx_format::{DefKind, WorkspaceIndex, WorkspaceSymbol};
 use std::path::Path;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Vis {
     Pub,
-    /// `pub(crate)`, `pub(super)`, `pub(in …)`.
+    /// `pub(crate)`, `pub(super)`, `pub(in …)`. A `macro_rules!`, by a `use` in its module: `pub(crate) use name;`.
     Crate,
     ExportedMacro,
     Private,
@@ -24,7 +24,7 @@ pub(super) enum Vis {
 
 /// How `s` is declared in `file`: the text before its name, attributes on its line or the lines above (`#[inline] pub fn`,
 /// `#[macro_export]`) and a `pub` alone on the line before (`pub\nfn`) taken into account.
-pub(super) fn visibility(s: &WorkspaceSymbol<'_>, file: &Path) -> Vis {
+pub(super) fn visibility(ws: &WorkspaceIndex, s: &WorkspaceSymbol<'_>, file: &Path) -> Vis {
     let Ok(text) = std::fs::read_to_string(file) else { return Vis::Private };
     let lines: Vec<&str> = text.lines().collect();
     let at = s.span.start_line().saturating_sub(1) as usize;
@@ -34,11 +34,15 @@ pub(super) fn visibility(s: &WorkspaceSymbol<'_>, file: &Path) -> Vis {
         head = rest.split_once(']').map_or("", |(_, after)| after).trim_start();
     }
     let attrs_above = lines[..at].iter().rev().map(|l| l.trim()).take_while(|l| l.starts_with("#[") || l.starts_with("///") || *l == "pub").collect::<Vec<_>>();
-    if head.starts_with("macro_rules!") {
+    if s.kind == DefKind::Macro && head.contains("macro_rules!") {
         // `#[macro_export]` on the line above, or on the macro's own line before `macro_rules!`.
         let before_macro = line.split("macro_rules!").next().unwrap_or("");
         let exported = before_macro.contains("#[macro_export") || attrs_above.iter().any(|l| l.starts_with("#[macro_export"));
-        return if exported { Vis::ExportedMacro } else { Vis::Private };
+        return match exported {
+            true => Vis::ExportedMacro,
+            false if ws.is_macro_shown_by_a_use(s) => Vis::Crate,
+            false => Vis::Private,
+        };
     }
     if head.starts_with("pub(") {
         Vis::Crate

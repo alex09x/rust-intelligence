@@ -13,7 +13,7 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
 
-use super::attr::{eval_outer_attrs, EffectiveAttrs};
+use super::attr::eval_outer_attrs;
 use super::db::{FileId, ModuleId};
 use super::include_eval::{is_include_call_path, resolve_include_target};
 use super::mbe_parse::MacroRulesDef;
@@ -198,23 +198,10 @@ impl<'a, 't> Builder<'a, 't> {
     }
 }
 
-pub(super) fn finish_macro_scope(outer: &EffectiveAttrs<'_>, env_mark: usize, macro_env: &mut MacroEnv, defs: &[LazyMacro<'_>]) {
-    if !outer.macro_use {
+/// Forgets the macros of a module at its end, unless it hands them on: a module can name none for that, as `extern crate` can.
+pub(super) fn finish_macro_scope(hands_on_macros: bool, env_mark: usize, macro_env: &mut MacroEnv) {
+    if !hands_on_macros {
         macro_env.truncate(env_mark);
-        return;
-    }
-    if let Some(filter) = &outer.macro_use_filter {
-        let mut write = env_mark;
-        for read in env_mark..macro_env.len() {
-            let name = defs[macro_env[read] as usize].name.as_ref();
-            if filter.contains(&name) {
-                if write != read {
-                    macro_env.swap(write, read);
-                }
-                write += 1;
-            }
-        }
-        macro_env.truncate(write);
     }
 }
 

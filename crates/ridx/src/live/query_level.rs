@@ -19,10 +19,12 @@ use ridx_syntax::name_res::{extract_visibility, BindingOrigin, FileId, GlobalDef
 use ridx_syntax::sema_fn::norm_ident;
 use ridx_syntax::SyntaxKind;
 
+use super::query::LiveDb;
 use super::query_loc::map_item_kind_to_def_kind;
 use super::query_name::{declared, NameTarget};
 use super::query_state::LiveEngine;
 use super::v5_db::RidxV5ItemDb;
+use crate::overlay::OverlayManager;
 
 /// The names of one module that a new `use` in it has to go with, each without `r#`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -65,20 +67,33 @@ pub(super) fn query_module_level(ws: &WorkspaceIndex, engine: &LiveEngine, r_idx
     let parsed = engine.parsed.as_ref()?;
     let (snap, mod_tree, dm) = engine.active_def_map(r_idx)?;
     let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
-    let scope = dm.scope(mod_tree.unwrap_or(&snap.mod_tree).compiled_module_around(&db, parsed.tree(), fid, at)?);
+    // Code that is not compiled is in no module, but has the prelude.
+    let scope = mod_tree.unwrap_or(&snap.mod_tree).compiled_module_around(&db, parsed.tree(), fid, at).map(|module| dm.scope(module));
     let mut level = ModuleLevel::default();
-    for (name, found) in &scope.entries {
+    for (name, found) in scope.into_iter().flat_map(|scope| &scope.entries) {
         for (names, binding) in level.named.iter_mut().zip([found.types, found.values, found.macros]) {
             if binding.is_some_and(|b| b.origin == BindingOrigin::Explicit) {
                 names.insert(name.as_str().to_string());
             }
         }
     }
-    let hidden = dm.extern_prelude.iter().filter(|(name, (_, root))| scope.get(name.as_str()).types.is_some_and(|b| b.def != *root));
+    let hidden = dm.extern_prelude.iter().filter(|(name, (_, root))| scope.is_some_and(|scope| scope.get(name.as_str()).types.is_some_and(|b| b.def != *root)));
     level.hidden_crates = hidden.map(|(name, _)| name.as_str().to_string()).collect();
     let in_prelude = dm.prelude.values().flat_map(|found| [found.types, found.values, found.macros]).flatten();
     level.prelude = in_prelude.filter_map(|b| declared_at(ws, b.def)).map(str::to_string).collect();
     Some(level)
+}
+
+impl LiveDb {
+    /// The path of the module around `byte_offset` from the root of its crate, `crate::user::tests`. None of code that is not compiled.
+    pub fn module_path(&mut self, ws: &WorkspaceIndex, file: &str, byte_offset: u32, overlays: Option<&OverlayManager>) -> Option<String> {
+        let (r_idx, fid, _) = self.activate(ws, Path::new(file), byte_offset, overlays)?;
+        let engine = self.engine.as_ref()?;
+        let (snap, new_tree, _) = engine.active_def_map(r_idx)?;
+        let (tree, db) = (new_tree.unwrap_or(&snap.mod_tree), RidxV5ItemDb::view(ws, &engine.src, &engine.state));
+        let module = tree.compiled_module_around(&db, engine.parsed.as_ref()?.tree(), fid, byte_offset)?;
+        Some(tree.crate_path(module).to_string())
+    }
 }
 
 /// The path at which `def` is declared: of an export of the standard library, that of the original.

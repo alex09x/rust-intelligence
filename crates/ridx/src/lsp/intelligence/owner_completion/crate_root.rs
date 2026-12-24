@@ -14,8 +14,7 @@
 use super::{extract_colon_qualifier, item, BeforeColons, OwnerCompletionContext, MAX_COMPLETION_ITEMS};
 use crate::lsp::intelligence::completion_spelling::starts_with;
 use crate::lsp::intelligence::syntax_pos::{classify_colon_position, is_def_allowed_in_position};
-use crate::lsp::protocol::lsp_completion_kind;
-use ridx_format::{item_path, WorkspaceIndex};
+use ridx_format::WorkspaceIndex;
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -32,6 +31,7 @@ pub fn crate_root_items(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_>) -
         BeforeColons::Indexed(def) => def.reader_idx?,
         BeforeColons::Unknown => ws.crate_at_path_start(ctx.file, &path)?,
     };
+    let here = ws.crate_name_for_file(ctx.file);
     let inside = matches!(path.split("::").next(), Some("crate" | "self" | "super")) || ws.reader_index_for_file(ctx.file) == Some(root);
     let at_root = ws.items_at_root(root, inside);
     if at_root.is_empty() {
@@ -44,9 +44,7 @@ pub fn crate_root_items(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_>) -
         if !starts_with(name, ctx.prefix) || !is_def_allowed_in_position(def.kind, position) {
             continue;
         }
-        let krate = def.reader_idx.and_then(|i| ws.readers().get(i)).map_or("", |r| r.crate_name());
-        let detail = format!("{} (in {})", def.signature.unwrap_or(def.name), item_path::full(def.path, krate));
-        let item = item::with_decl(item::item(name, item::def_note(&def, None).as_deref(), lsp_completion_kind(def.kind), &detail), &def);
+        let item = item::of_module(ws, here, name, &def);
         if seen.insert(item::item_key(&item)) {
             if items.len() == MAX_COMPLETION_ITEMS {
                 return Some((items, true));

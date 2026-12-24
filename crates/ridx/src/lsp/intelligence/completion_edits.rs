@@ -57,6 +57,8 @@ pub struct EditSite<'a> {
     pub col_utf16: u32,
     /// Whether the cursor is inside a `use` item, where a function is named, not called.
     pub in_use_item: bool,
+    /// The document up to the cursor without its comments and strings.
+    pub above: &'a str,
     /// The whole document, for the imports a postfix snippet needs and the declarations it holds.
     pub doc_text: &'a str,
     /// The document's path.
@@ -96,6 +98,7 @@ pub fn apply(response: &mut Value, site: &EditSite<'_>) {
     };
     let word = word_at(site);
     super::completion_spelling::name_items(items, site.file, word.after_raw);
+    super::completion_macro::settle(items, site, &word);
     let is_postfix = |it: &Value| it["kind"].as_u64() == Some(SNIPPET_KIND);
     let receiver = items.iter().any(is_postfix).then(|| receiver_of(site.doc_text, site.line_start + word.start)).flatten();
     // A `let … else` is a statement.
@@ -156,7 +159,7 @@ fn written(item: &Value) -> &str {
     item["insertText"].as_str().or(item["label"].as_str()).unwrap_or_default()
 }
 
-/// The word under the cursor: its UTF-16 range on the line, with its `r#`, and whether a call already follows it.
+/// The word under the cursor: its UTF-16 range on the line, with its `r#`, and what of a call already follows it.
 pub(super) struct Word {
     /// The byte of the line it starts at.
     start: usize,
@@ -166,6 +169,9 @@ pub(super) struct Word {
     raw: bool,
     after_raw: bool,
     followed_by_call: bool,
+    pub(super) is_before_bang: bool,
+    /// The bracket that stands behind it.
+    pub(super) bracket: Option<char>,
 }
 
 pub(super) fn is_ident(c: char) -> bool {
@@ -178,13 +184,20 @@ fn word_at(site: &EditSite<'_>) -> Word {
     let (prefix, suffix, rest) = (&line[word.start..cursor], &line[cursor..word.end], line[word.end..].trim_start());
     let prefix_utf16: u32 = prefix.chars().map(|c| c.len_utf16() as u32).sum();
     let suffix_utf16: u32 = suffix.chars().map(|c| c.len_utf16() as u32).sum();
+    let is_open = |c: &char| matches!(c, '(' | '[' | '{');
+    let starts_open = |text: &str| text.trim_start().chars().next().filter(is_open);
+    // Not that of `!=`, and behind a blank only that of a call.
+    let bang = rest.strip_prefix('!').filter(|behind| !behind.starts_with('='));
+    let is_before_bang = bang.is_some_and(|behind| line[word.end..].starts_with('!') || starts_open(behind).is_some());
     Word {
         start: word.start,
         start_utf16: site.col_utf16.saturating_sub(prefix_utf16),
         end_utf16: site.col_utf16 + suffix_utf16,
         raw: line[word].starts_with("r#"),
         after_raw: prefix.starts_with("r#"),
-        followed_by_call: rest.starts_with('(') || rest.starts_with('!') || rest.starts_with("::<"),
+        followed_by_call: rest.starts_with('(') || is_before_bang || rest.starts_with("::<"),
+        is_before_bang,
+        bracket: starts_open(rest),
     }
 }
 
@@ -321,29 +334,6 @@ fn strip_placeholders(text: &str) -> String {
         }
     }
     out
-}
-
-/// Whether `offset` of a text without its comments (see [`mask_comments_and_strings`]) lies inside a `use` item: between
-/// it and the keyword before it stands only what a use tree can hold (`use a::{b::{c}, d`).
-///
-/// [`mask_comments_and_strings`]: crate::lsp::editing::action_parse::mask_comments_and_strings
-pub fn in_use_item(masked: &str, offset: usize) -> bool {
-    let of_a_tree = |c: char| c.is_alphanumeric() || c.is_whitespace() || matches!(c, '_' | '#' | ':' | ',' | '*' | '{' | '}');
-    for line in masked[..offset.min(masked.len())].rsplit('\n') {
-        let tree = line.rsplit(|c| !of_a_tree(c)).next().unwrap_or("");
-        let keyword = tree
-            .rmatch_indices("use")
-            .map(|(at, _)| (&tree[..at], &tree[at + 3..]))
-            .find(|(before, after)| (after.is_empty() || after.starts_with(char::is_whitespace)) && !before.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '#'));
-        if let Some((before, _)) = keyword {
-            let before = before.trim_end();
-            return before.is_empty() || before.ends_with(['{', '}']) || before.ends_with("pub");
-        }
-        if tree.len() < line.len() {
-            return false;
-        }
-    }
-    false
 }
 
 #[cfg(test)]

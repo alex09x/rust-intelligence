@@ -33,6 +33,9 @@ use crate::tree::SyntaxTree;
 pub struct ModuleScope {
     pub index_def: GlobalDefId,
     pub entries: HashMap<IdentKey, PerNs>,
+    /// The `macro_rules!` that the code of the module sees by their place in the text. No path leads to them: `entries` has those
+    /// that are exported, or named by a `use`, as well.
+    pub by_place: HashMap<IdentKey, ResolvedBinding>,
     /// Anonymous trait imports (`use Trait as _;`) visible for method lookup in this module.
     pub unnamed_traits: Vec<ResolvedBinding>,
     /// Precomputed in-order visible trait `GlobalDefId`s (`unnamed_traits` + `entries`).
@@ -50,6 +53,7 @@ impl Default for ModuleScope {
         Self {
             index_def: GlobalDefId::NONE,
             entries: HashMap::new(),
+            by_place: HashMap::new(),
             unnamed_traits: Vec::new(),
             visible_traits: Arc::clone(&empty),
             visible_traits_sorted: empty,
@@ -59,9 +63,16 @@ impl Default for ModuleScope {
 }
 
 impl ModuleScope {
+    /// What `name` is behind a path to the module.
     #[inline]
     pub fn get(&self, name: &str) -> PerNs {
         self.entries.get(name).copied().unwrap_or(PerNs::EMPTY)
+    }
+
+    /// What `name` is without a path in the code of `module`, which has this scope: a macro that is seen by its place goes first.
+    pub(crate) fn get_within(&self, name: &str, mod_tree: &ModuleTree, module: ModuleId) -> PerNs {
+        let found = self.get(name).filter_visible(mod_tree, module);
+        PerNs { macros: self.by_place.get(name).copied().or(found.macros), ..found }
     }
 }
 
@@ -156,7 +167,7 @@ impl CrateDefMap {
     /// namespaces (`module scope -> edition prelude -> extern crate prelude (2018+) -> primitives`).
     pub fn resolve_name_in_module(&self, mod_tree: &ModuleTree, module: ModuleId, raw_name: &str) -> PerNs {
         let name = norm_ident(raw_name);
-        let mut res = self.scope(module).get(name).filter_visible(mod_tree, module);
+        let mut res = self.scope(module).get_within(name, mod_tree, module);
 
         if !mod_tree.module(module).has_no_implicit_prelude() {
             if let Some(&pre) = self.prelude.get(name) {

@@ -49,6 +49,13 @@ use crate::reader::{IndexReader, ResolvedDefinition};
 use std::path::{Path, PathBuf};
 
 impl WorkspaceIndex {
+    /// The folder that the relative names of the files of `reader` start in. A dependency can have none: those of the standard library
+    /// (`library/core/…`) are not in the workspace.
+    pub(crate) fn folder_of(&self, reader: usize) -> Option<&Path> {
+        let recorded = self.source_roots.get(reader).and_then(|root| root.as_deref());
+        recorded.or_else(|| self.workspace_root.as_deref().filter(|_| !self.is_reader_dependency(reader)))
+    }
+
     pub(crate) fn make_resolved_definition<'a>(&'a self, reader_idx: usize, def: &DefEntry) -> ResolvedDefinition<'a> {
         let reader = &self.readers[reader_idx];
         let span = def.span();
@@ -64,11 +71,7 @@ impl WorkspaceIndex {
             end_col: span.end_col(),
             is_macro_expansion: def.is_macro_expansion(),
             is_reexport: def.is_reexport(),
-            source_root: if self.reader_is_dependency.get(reader_idx).copied().unwrap_or(false) {
-                self.source_roots.get(reader_idx).and_then(|r| r.as_deref())
-            } else {
-                self.source_roots.get(reader_idx).and_then(|r| r.as_deref()).or(self.workspace_root.as_deref())
-            },
+            source_root: self.folder_of(reader_idx),
             unit_key: self.unit_keys.get(reader_idx).and_then(|u| u.as_deref()),
             reader_idx: Some(reader_idx),
         }

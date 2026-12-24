@@ -25,6 +25,7 @@ use super::impl_collect::LocalImplArena;
 use super::mod_tree::{ModChild, ModuleData, ModuleTree};
 use super::per_ns::{is_descendant_or_eq, BindingOrigin, PerNs};
 use super::snapshot_indexed_pop::{expand_indexed_globs, indexed_vis_mod, populate_mod_items, ModPopBufs};
+use super::snapshot_seed::add_macros_of_crates;
 use super::use_tree::UseArena;
 use crate::sema_fn::norm_ident;
 use crate::syntax_kind::SyntaxKind as K;
@@ -191,6 +192,15 @@ impl CrateSnapshot {
         };
         finalize_nonleaf_trait_tables(&mut map, &mod_tree);
         Some(Self::from_parts(mod_tree, map, ext_cache))
+    }
+
+    /// Adds the macros that the `#[macro_use] extern crate`s of `root`, the text of the crate's root, bring into all its modules.
+    pub fn bind_macros_of_crates(&mut self, db: &dyn ItemDb, root: &SyntaxTree<'_>) {
+        let (krate, mut declared) = (self.mod_tree.krate, UseArena::default());
+        for item in root.children(root.root()).filter(|&item| root.kind(item) == K::ExternCrate) {
+            declared.lower_extern_crate(root, item, &self.mod_tree, ModuleId::ROOT, db, krate);
+        }
+        add_macros_of_crates(db, krate, &declared, &mut self.ext_cache.borrow_mut(), &mut self.clean_def_map.prelude);
     }
 
     /// Binds `file` and any inline `mod sub { ... }` declarations inside `st` onto an index-built [`ModuleTree`].

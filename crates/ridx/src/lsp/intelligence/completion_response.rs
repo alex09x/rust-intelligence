@@ -10,6 +10,7 @@
 
 //! Build insertions from the updated buffer signatures, including parameter snippets.
 use super::completion::{completion_list, CompletionList};
+use super::completion_macro::without_edits;
 use crate::lsp::{
     error::LspResult,
     live_move::Moves,
@@ -43,9 +44,9 @@ pub(crate) fn with_live_members(
         scopes = s;
         &scopes.text
     } else {
-        return Ok(response);
+        return Ok(without_edits(response));
     };
-    let Some(line_start) = line_start_byte(text, line_0based as usize) else { return Ok(response) };
+    let Some(line_start) = line_start_byte(text, line_0based as usize) else { return Ok(without_edits(response)) };
     let line_end = text[line_start..].find('\n').map_or(text.len(), |i| line_start + i);
     let line = &text[line_start..line_end];
     let cursor = utf16_to_byte(line, utf16_col_0based);
@@ -62,7 +63,8 @@ pub(crate) fn with_live_members(
         line_0based,
         line_start,
         col_utf16: utf16_col_0based,
-        in_use_item: super::completion_edits::in_use_item(&above, above.len()),
+        in_use_item: super::completion_use::in_use_item(&above, above.len()),
+        above: &above,
         doc_text: text,
         file: std::path::Path::new(&file),
     };

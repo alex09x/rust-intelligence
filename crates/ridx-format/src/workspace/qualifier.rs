@@ -18,7 +18,7 @@
 //! 6. Fallback: single unique workspace match.
 
 use super::prelude::prelude_candidate_paths;
-use super::root_items::is_type_or_module;
+use super::root_items::{is_type_or_module, Namespace};
 use super::WorkspaceIndex;
 use crate::format::{DefEntry, DefKind, ItemVis, UseOwner};
 use crate::item_path;
@@ -50,7 +50,7 @@ impl WorkspaceIndex {
                 UseOwner::Def(id)
             };
             let Some(binding) = reader.use_by_name(owner, name).filter(|u| u.vis == ItemVis::Public) else { continue };
-            if let Some(def) = binding.type_def.and_then(|target| self.use_target(idx, target)) {
+            if let Some(def) = binding.type_def.and_then(|target| self.use_target(idx, target, Namespace::Types)) {
                 return is_type_or_module(def.kind).then_some(def);
             }
         }

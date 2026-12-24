@@ -58,7 +58,9 @@ pub(super) fn populate_mod_items<'a>(
     b.defs.clear();
     db.module_defs(mdef, b.defs);
     for d in &*b.defs {
-        if (skip_private && d.vis == VisKind::Private) || (only_private && d.vis != VisKind::Private) {
+        // What is seen by its place concerns the module itself only, as what is private.
+        let is_private = d.vis == VisKind::Private || d.is_by_place;
+        if (skip_private && is_private) || (only_private && !is_private) {
             continue;
         }
         if d.name.is_empty() || matches!(d.kind, ItemKind::Mod | ItemKind::Use | ItemKind::Impl | ItemKind::Field) {
@@ -66,7 +68,12 @@ pub(super) fn populate_mod_items<'a>(
         }
         let (v, vmod) = indexed_vis_mod(mod_tree, mod_id, d.vis);
         let rb = idx_binding(d.id, vmod, d.kind, v);
-        b.scopes[midx].entries.entry(IdentKey::new(norm_ident(d.name))).or_insert(PerNs::EMPTY).merge_explicit(PerNs::from_binding(rb, d.kind.ns_mask(d.has_value_ctor)));
+        let (scope, name) = (&mut b.scopes[midx], IdentKey::new(norm_ident(d.name)));
+        if d.is_by_place {
+            scope.by_place.entry(name).or_insert(rb.rebind(VisKind::Private, mod_id, BindingOrigin::Explicit));
+        } else {
+            scope.entries.entry(name).or_insert(PerNs::EMPTY).merge_explicit(PerNs::from_binding(rb, d.kind.ns_mask(d.has_value_ctor)));
+        }
     }
     b.uses.clear();
     db.module_uses(mdef, b.uses);

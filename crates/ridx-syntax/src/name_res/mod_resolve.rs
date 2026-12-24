@@ -57,14 +57,15 @@ impl<'a, 't> Builder<'a, 't> {
             if outer.no_implicit_prelude || inner.no_implicit_prelude {
                 flags |= MOD_FLAG_NO_IMPLICIT_PRELUDE;
             }
-            if outer.macro_use {
+            let hands_on_macros = outer.macro_use || inner.macro_use;
+            if hands_on_macros {
                 flags |= MOD_FLAG_MACRO_USE;
             }
             let (inline_node, d_start, d_end) = if mbe_depth == 0 { (mod_node.0, decl_range.start as u32, decl_range.end as u32) } else { (u32::MAX, u32::MAX, u32::MAX) };
             let child_id = self.alloc_module(parent_id, decl_file, decl_file, inline_node, d_start, d_end, mod_name, vis, flags);
             let env_mark = macro_env.len();
             self.scan_container(child_id, decl_file, st, item_list, macro_env, mbe_depth);
-            finish_macro_scope(&outer, env_mark, macro_env, &self.macro_defs);
+            finish_macro_scope(hands_on_macros, env_mark, macro_env);
             return;
         }
 
@@ -96,7 +97,9 @@ impl<'a, 't> Builder<'a, 't> {
         if outer.no_implicit_prelude || inner.no_implicit_prelude {
             flags |= MOD_FLAG_NO_IMPLICIT_PRELUDE;
         }
-        if outer.macro_use {
+        // `#[macro_use]` on the declaration, or `#![macro_use]` in the file.
+        let hands_on_macros = outer.macro_use || inner.macro_use;
+        if hands_on_macros {
             flags |= MOD_FLAG_MACRO_USE;
         }
         let child_id = self.alloc_module(parent_id, target_file, decl_file, u32::MAX, decl_range.start as u32, decl_range.end as u32, mod_name, vis, flags);
@@ -104,7 +107,7 @@ impl<'a, 't> Builder<'a, 't> {
         let env_mark = macro_env.len();
         self.scan_container(child_id, target_file, child_st, child_st.root(), macro_env, 0);
         self.in_flight_files.pop();
-        finish_macro_scope(&outer, env_mark, macro_env, &self.macro_defs);
+        finish_macro_scope(hands_on_macros, env_mark, macro_env);
         if self.capture_trees {
             if let Some(t) = owned_child {
                 self.captured_trees.entry(target_file).or_insert(t);

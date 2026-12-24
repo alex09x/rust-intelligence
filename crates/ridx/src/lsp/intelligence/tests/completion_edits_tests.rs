@@ -9,6 +9,7 @@
  */
 
 use super::*;
+use crate::lsp::intelligence::completion_use::in_use_item;
 
 pub(crate) fn with_snippets(on: bool) {
     crate::lsp::intelligence::completion_call::set_client(&json!({ "capabilities": { "textDocument": { "completion": { "completionItem": { "snippetSupport": on } } } } }));
@@ -27,6 +28,7 @@ pub(crate) fn run(line: &str, items: Value, doc: Option<&str>) -> Vec<Value> {
         line_start: doc.map_or(0, |d| d.match_indices('\n').nth(2).unwrap().0 + 1),
         col_utf16: before.encode_utf16().count() as u32,
         in_use_item: in_use_item(&text, cursor),
+        above: before,
         doc_text: doc.unwrap_or(&text),
         file: Path::new("/w/src/lib.rs"),
     };
@@ -216,6 +218,7 @@ fn postfix(name: &str, detail: &str, body: &str) -> [String; 2] {
             line_start,
             col_utf16: text[line_start..cursor].encode_utf16().count() as u32,
             in_use_item: false,
+            above: &text[..cursor],
             doc_text: &text,
             file: Path::new("/w/src/lib.rs"),
         };

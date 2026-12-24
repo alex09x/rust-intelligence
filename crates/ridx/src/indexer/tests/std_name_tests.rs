@@ -158,14 +158,15 @@ fn imports(app: &mut Asked) {
     // One `Config` is there already: an import of the other would not compile.
     assert_eq!(import(&app.typed("app/src/uses.rs", USES, "Confi"), "Config"), [""]);
 
-    // What the prelude has is offered once and needs no `use`. A trait and its derive macro may be two things.
-    for (typed, name) in [("asser", "assert_eq"), ("printl", "println"), ("Ve", "Vec"), ("dro", "drop"), ("Clon", "Clone"), ("TryInt", "TryInto")] {
+    // What the prelude has is offered once and needs no `use`.
+    for (typed, name) in [("asser", "assert_eq!"), ("printl", "println!"), ("Ve", "Vec"), ("dro", "drop"), ("Clon", "Clone"), ("TryInt", "TryInto")] {
         assert_eq!(import(&app.typed("app/src/locals.rs", LOCALS, typed), name), [""], "{name}");
     }
-    assert_eq!(import(&app.typed("app/src/locals.rs", LOCALS, "Debu"), "Debug"), ["", "use std::fmt::Debug;"]);
+    // The trait, not the derive macro of its name: that has no use in code.
+    assert_eq!(import(&app.typed("app/src/locals.rs", LOCALS, "Debu"), "Debug"), ["use std::fmt::Debug;"]);
     // The prelude is that of the edition, and core's in a crate without std.
     assert_eq!(import(&app.typed("config/src/lib.rs", CONFIG, "TryInt"), "TryInto"), ["use std::convert::TryInto;"]);
-    for (typed, name, uses) in [("Ve", "Vec", ["use alloc::vec::Vec;"]), ("asser", "assert_eq", [""]), ("Cel", "Cell", ["use core::cell::Cell;"])] {
+    for (typed, name, uses) in [("Ve", "Vec", ["use alloc::vec::Vec;"]), ("asser", "assert_eq!", [""]), ("Cel", "Cell", ["use core::cell::Cell;"])] {
         assert_eq!(import(&app.typed("bare/src/lib.rs", BARE, typed), name), uses, "{name}");
     }
 }

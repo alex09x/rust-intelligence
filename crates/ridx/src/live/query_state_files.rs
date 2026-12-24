@@ -62,7 +62,39 @@ impl LiveEngine {
             CrateSnapshot::build_clean_for_query(&db, &self.src, krate, root_fid)
         };
         self.shared_ext_cache = snap.take_ext_cache();
+        let is_from_index = snap.is_indexed_only();
         self.snapshots.insert(r_idx, snap);
+        if is_from_index {
+            self.bind_macros_of_crates(ws, r_idx);
+        }
+    }
+
+    /// Takes in the file `path` of unit `r_idx`, with the places of its definitions.
+    pub(super) fn read_file_of(&mut self, ws: &WorkspaceIndex, r_idx: usize, path: &Path) -> Option<FileId> {
+        let canon = canonicalize_cached(path);
+        let file = self.ensure_file_id(ws, path, &canon, &HashMap::new(), None, None)?;
+        super::query_unit::register_single_file_spans(ws, &self.src, &mut self.state, r_idx, file, &canon);
+        Some(file)
+    }
+
+    /// The file that the crate of unit `r_idx` starts with.
+    pub(super) fn ensure_root_file(&mut self, ws: &WorkspaceIndex, r_idx: usize) -> Option<FileId> {
+        let root = self.state.metas[r_idx].root_rs_abs.clone()?;
+        self.read_file_of(ws, r_idx, &root)
+    }
+
+    /// Tells the map of unit `r_idx`, made from the index alone, which crates its root names with `#[macro_use]`.
+    fn bind_macros_of_crates(&mut self, ws: &WorkspaceIndex, r_idx: usize) {
+        let Some(file) = self.ensure_root_file(ws, r_idx) else { return };
+        if !self.src.files[file.0 as usize].text.contains("macro_use") {
+            return;
+        }
+        let text = self.indexed(file, None);
+        if let Some(snap) = self.snapshots.get_mut(&r_idx) {
+            snap.put_ext_cache(std::mem::take(&mut self.shared_ext_cache));
+            snap.bind_macros_of_crates(&RidxV5ItemDb::view(ws, &self.src, &self.state), text.tree());
+            self.shared_ext_cache = snap.take_ext_cache();
+        }
     }
 
     pub(super) fn ensure_file_id(

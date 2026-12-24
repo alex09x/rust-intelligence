@@ -25,7 +25,7 @@ use super::query_loc::resolve_def_location;
 use super::query_state::LiveEngine;
 use super::v5_db::{RidxV5ItemDb, IMPL_SYNTH_BIT, PROC_MACRO_SYNTH_BIT, TY_DEF_SYNTH_BIT};
 
-/// What a name stands for. At least one of the two is known.
+/// What a name stands for. At least one of the two is known, but for a crate that is not indexed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NameTarget {
     /// The definition the index has of it: its reader and its number there. The root module for the name of a crate.
@@ -136,6 +136,7 @@ pub(super) fn declared(
 ) -> Option<NameTarget> {
     let in_index = def.is_some() && def.krate != CrateId::LOCAL_OVERLAY && def.place_in_another_text().is_none();
     let canonical = if in_index { db.canonical_def(def) } else { def };
+    let canonical = db.function_making(canonical).unwrap_or(canonical);
     let numbered = in_index && canonical.index & (IMPL_SYNTH_BIT | PROC_MACRO_SYNTH_BIT | TY_DEF_SYNTH_BIT) == 0;
     let indexed = numbered.then_some((canonical.krate.0 as usize, canonical.index));
     let place = place_in_text(db, dm, canon, parsed, st, def, local).filter(|p| p.live || !in_index);

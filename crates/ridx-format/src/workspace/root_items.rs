@@ -30,7 +30,7 @@ pub fn is_type_or_module(kind: DefKind) -> bool {
 }
 
 /// Whether a definition of this kind is an item that a path can name in its module, not an import or a part of an item.
-fn is_item_of_module(kind: DefKind) -> bool {
+pub(super) fn is_item_of_module(kind: DefKind) -> bool {
     is_type_or_module(kind) || matches!(kind, DefKind::Fn | DefKind::Const | DefKind::Static | DefKind::Macro)
 }
 
@@ -210,7 +210,7 @@ impl WorkspaceIndex {
                 Some(def) => self.make_resolved_definition(idx, def),
                 None => {
                     let import = reader.use_by_name(module.map_or(UseOwner::CrateRoot, UseOwner::Def), name)?;
-                    self.use_target(idx, import.type_def.or(import.value_def).or(import.macro_def)?)?
+                    self.targets_of(idx, &import).next()?
                 }
             };
             let rest = segments.clone().collect::<Vec<_>>().join("::");
@@ -237,12 +237,15 @@ impl WorkspaceIndex {
         // An item called `r#type` is `type` among the `use`s.
         let bare = |name: &'_ str| -> String { name.strip_prefix("r#").unwrap_or(name).to_string() };
         let mut add = |name, def: &ResolvedDefinition<'_>| seen.insert((bare(name), def.kind as u8, def.file.to_string(), def.start_line, def.start_col));
-        for def in reader.definitions() {
-            let kind = DefKind::from(def.kind);
-            if !is_item_of_module(kind) || !seen_from_there(def.item_vis()) {
+        let used = self.items_named_by_uses(idx, UseOwner::CrateRoot, |import| seen_from_there(import.vis));
+        for (number, def) in reader.definitions().iter().enumerate() {
+            let (kind, name) = (DefKind::from(def.kind), reader.get_str(def.name_offset()));
+            // An `extern crate` is among the `use`s as the crate that it names.
+            let is_other =
+                (kind == DefKind::Macro && reader.is_macro_by_place(number as u32)) || (kind == DefKind::ExternCrate && used.iter().any(|(known, _)| *known == bare(name)));
+            if !is_item_of_module(kind) || !seen_from_there(def.item_vis()) || is_other {
                 continue;
             }
-            let name = reader.get_str(def.name_offset());
             // `#[macro_export]` puts a macro at the root, whatever module it is written in.
             let exported = kind == DefKind::Macro && def.item_vis() == ItemVis::Public;
             if !name.is_empty() && (exported || item_path::to_root(reader.get_str(def.path_offset()), krate) == name) {
@@ -252,7 +255,7 @@ impl WorkspaceIndex {
                 }
             }
         }
-        items.extend(self.items_named_by_uses(idx, UseOwner::CrateRoot, seen_from_there).into_iter().filter(|(name, def)| add(name, def)));
+        items.extend(used.into_iter().filter(|(name, def)| add(name, def)));
         if inside {
             let named: HashSet<(String, Namespace)> = items.iter().map(|(name, def)| (bare(name), Namespace::of(def.kind))).collect();
             // The names of the other globs are among those of the `use`s.
@@ -265,16 +268,23 @@ impl WorkspaceIndex {
     }
 
     /// The items that the `use`s of `owner` in the crate of reader `idx` name, under the names they have there.
-    fn items_named_by_uses(&self, idx: usize, owner: UseOwner, is_seen: impl Fn(ItemVis) -> bool) -> Vec<(&str, ResolvedDefinition<'_>)> {
-        let uses = self.readers[idx].uses_for_owner(owner).filter(|u| !u.is_glob() && !u.is_underscore() && is_seen(u.vis));
-        let targets = uses.flat_map(|u| [u.type_def, u.value_def, u.macro_def].into_iter().flatten().map(move |target| (u.name, target)));
-        targets.filter_map(|(name, target)| Some((name, self.use_target(idx, target)?))).collect()
+    pub(super) fn items_named_by_uses(&self, idx: usize, owner: UseOwner, is_seen: impl Fn(&UseView<'_>) -> bool) -> Vec<(&str, ResolvedDefinition<'_>)> {
+        // No code can name the standard library by what the compiler writes into every crate.
+        let is_of_compiler = |u: &UseView<'_>| u.def_index.is_none() && u.vis == ItemVis::Private && matches!(u.name, "std" | "core");
+        let uses = self.readers[idx].uses_for_owner(owner).filter(|u| !u.is_glob() && !u.is_underscore() && !is_of_compiler(u) && is_seen(u));
+        uses.flat_map(|u| self.targets_of(idx, &u).map(move |def| (u.name, def))).collect()
+    }
+
+    /// The items that `import`, a `use` of the crate of reader `idx`, names: a type or module, a value, a macro.
+    fn targets_of<'a>(&'a self, idx: usize, import: &UseView<'a>) -> impl Iterator<Item = ResolvedDefinition<'a>> {
+        let targets = [(import.type_def, Namespace::Types), (import.value_def, Namespace::Values), (import.macro_def, Namespace::Macros)];
+        targets.into_iter().filter_map(move |(target, namespace)| self.use_target(idx, target?, namespace))
     }
 
     /// What the glob `import` at the root of the crate of reader `idx` brings in: the items of a module or a crate that
     /// can be seen from there, or the variants of an enum.
     fn items_of_glob(&self, idx: usize, import: &UseView<'_>) -> Vec<(&str, ResolvedDefinition<'_>)> {
-        let Some(from) = import.type_def.and_then(|target| self.use_target(idx, target)) else { return Vec::new() };
+        let Some(from) = import.type_def.and_then(|target| self.use_target(idx, target, Namespace::Types)) else { return Vec::new() };
         let Some(other) = from.reader_idx else { return Vec::new() };
         if self.is_crate_root(&from) {
             // `use crate::*;` there brings in nothing new.
@@ -291,24 +301,33 @@ impl WorkspaceIndex {
         let declared = reader.find_definitions_by_owner(from.path).into_iter().filter(is_brought_in);
         let mut items: Vec<_> = declared.map(|def| (reader.get_str(def.name_offset()), self.make_resolved_definition(other, def))).collect();
         let module = reader.definitions_at_path(from.path).find(|(_, def)| DefKind::from(def.kind) == from.kind);
-        items.extend(module.into_iter().flat_map(|(number, _)| self.items_named_by_uses(other, UseOwner::Def(number), is_seen)));
+        items.extend(module.into_iter().flat_map(|(number, _)| self.items_named_by_uses(other, UseOwner::Def(number), |import| is_seen(import.vis))));
         items
     }
 
-    /// The definition that `target`, named by a `use` of the crate of reader `idx`, stands for.
-    pub(super) fn use_target(&self, idx: usize, target: TyDefId) -> Option<ResolvedDefinition<'_>> {
+    /// The definition that `target`, named by a `use` of the crate of reader `idx`, stands for: that of `namespace` where a path leads to
+    /// more than one.
+    pub(super) fn use_target(&self, idx: usize, target: TyDefId, namespace: Namespace) -> Option<ResolvedDefinition<'_>> {
         let reader = &self.readers[idx];
         let target = reader.ty_arena().def(target)?;
         if let Some(local) = target.local_def_idx {
             return reader.definitions().get(local as usize).map(|def| self.make_resolved_definition(idx, def));
         }
         let unit = target.extern_unit?;
+        let at = |other: usize, path: &str| {
+            let of_namespace = self.readers[other].definitions_at_path(path).map(|(_, def)| def).find(|def| Namespace::of(DefKind::from(def.kind)) == namespace);
+            of_namespace.or_else(|| self.readers[other].find_definition_by_path(path)).map(|def| self.make_resolved_definition(other, def))
+        };
+        if matches!(unit, "core" | "alloc" | "std") {
+            // These go by their names, which they write in every path of theirs.
+            return self.readers_for_crate_fast(unit).iter().find_map(|&other| if target.path == unit { self.crate_root(other) } else { at(other, target.path) });
+        }
         self.readers_for_unit_fast(unit).iter().find_map(|&other| {
             let dest = &self.readers[other];
             if target.path == dest.crate_name() {
                 return self.crate_root(other);
             }
-            dest.find_definition_by_path(&dest.recorded(target.path)).map(|def| self.make_resolved_definition(other, def))
+            at(other, &dest.recorded(target.path))
         })
     }
 }

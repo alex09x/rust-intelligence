@@ -50,6 +50,8 @@ pub struct ShardTables {
     pub reexport_sig_to_idx: HashMap<u64, (PoolStr, u32)>,
     /// Synthetic proc-macro export names (`#[proc_macro_derive(X)]`, `#[proc_macro]`) omitted from `DefEntry`.
     pub synth_macros: Vec<String>,
+    /// The `def_idx` of the function that makes each of them, where it is known.
+    pub synth_macro_fns: Vec<Option<u32>>,
     /// Synthetic proc-macro name -> `PROC_MACRO_SYNTH_BIT | sym_idx`.
     pub synth_macro_by_name: HashMap<String, u32>,
     /// `fnv1a_str(mac_name)` -> `def_index` (`u32::MAX` on hash/name collision) for `macro_rules!`.
@@ -59,6 +61,19 @@ pub struct ShardTables {
 }
 
 impl ShardTables {
+    /// Whether `module`, a `def_idx` or [`CRATE_ROOT_DEF_IDX`], is the root of the crate.
+    #[inline]
+    pub fn is_root(&self, module: u32) -> bool {
+        module == CRATE_ROOT_DEF_IDX || Some(module) == self.root_mod_def_idx
+    }
+
+    /// The items that the module `module` declares, and for the root also the exported macros of all modules.
+    #[inline]
+    pub fn items_of_module(&self, module: u32) -> &[u32] {
+        let module = if self.is_root(module) { self.root_mod_def_idx.unwrap_or(CRATE_ROOT_DEF_IDX) } else { module };
+        self.mod_children.get(&module).map_or(&[], Vec::as_slice)
+    }
+
     #[inline]
     pub fn lookup_impl_idx(&self, def_idx: u32) -> Option<u32> {
         self.impl_def_to_impl_idx.binary_search_by_key(&def_idx, |&(k, _)| k).ok().map(|i| self.impl_def_to_impl_idx[i].1)
@@ -347,6 +362,7 @@ pub fn build_shard_tables(r_idx: usize, reader: &IndexReader<Mmap>, meta: &Reade
         span_to_def_idx,
         reexport_sig_to_idx,
         synth_macros: Vec::new(),
+        synth_macro_fns: Vec::new(),
         synth_macro_by_name: HashMap::new(),
         macro_rules_by_name,
         synth_ty_def_by_path,

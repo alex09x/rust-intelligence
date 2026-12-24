@@ -12,6 +12,9 @@
 //! type is not imported carries `(use path)`. The note goes to `labelDetails` when the client supports it and into
 //! the label otherwise, so the label a client shows is the one rust-analyzer would show.
 
+use crate::lsp::intelligence::completion_edits::DECL_KEY;
+use crate::lsp::intelligence::completion_macro::kind_of;
+use ridx_format::{item_path, raw_names, ResolvedDefinition, WorkspaceIndex};
 use serde_json::{json, Value};
 use std::cell::Cell;
 
@@ -43,9 +46,20 @@ pub fn item(name: &str, note: Option<&str>, kind: u32, detail: &str) -> Value {
 
 /// `item` for the definition `d`, marked with where it is declared: a function's call names its arguments from
 /// there, and resolving the item reads its doc comment.
-pub fn with_decl(mut item: Value, d: &ridx_format::ResolvedDefinition<'_>) -> Value {
+pub fn with_decl(mut item: Value, d: &ResolvedDefinition<'_>) -> Value {
     if d.start_line > 0 && !d.is_macro_expansion {
         crate::lsp::intelligence::completion_edits::mark_decl(&mut item, &crate::lsp::intelligence::hover_render::def_file(d), d.start_line);
+    }
+    item
+}
+
+/// The item for `def`, which a module or the root of a crate has under the name `name`, for code of the crate `here`.
+pub fn of_module(ws: &WorkspaceIndex, here: Option<&str>, name: &str, def: &ResolvedDefinition<'_>) -> Value {
+    let krate = def.reader_idx.and_then(|i| ws.readers().get(i)).map_or("", |r| r.crate_name());
+    let detail = format!("{} (in {})", def.signature.unwrap_or(def.name), item_path::full(def.path, krate));
+    let mut item = with_decl(item(name, def_note(def, None).as_deref(), kind_of(def.kind, def.signature, here != Some(krate)), &detail), def);
+    if raw_names::of_token(def.name) != name && item["data"].is_object() {
+        item["data"][DECL_KEY]["name"] = json!(def.name);
     }
     item
 }
@@ -91,7 +105,7 @@ pub fn trait_note(trait_path: &str) -> String {
 
 /// The note rust-analyzer shows after a definition's name: its doc aliases, then the trait providing it
 /// (`(alias limit) (as Iterator)`).
-pub fn def_note(d: &ridx_format::ResolvedDefinition<'_>, trait_path: Option<&str>) -> Option<String> {
+pub fn def_note(d: &ResolvedDefinition<'_>, trait_path: Option<&str>) -> Option<String> {
     match (super::alias::alias_note(d), trait_path.map(trait_note)) {
         (Some(a), Some(t)) => Some(format!("{a} {t}")),
         (a, t) => a.or(t),

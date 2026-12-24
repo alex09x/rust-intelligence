@@ -14,7 +14,7 @@ use super::super::protocol::lsp_completion_kind;
 use super::completion_spelling::starts_with;
 use super::owner_completion::{extract_colon_qualifier, signature_takes_receiver, BeforeColons, OwnerCompletionContext};
 use crate::overlay::DocumentOverlay;
-use ridx_format::{item_path, raw_names, DefKind, WorkspaceIndex};
+use ridx_format::{item_path, raw_names, DefKind, ItemVis, WorkspaceIndex};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -168,7 +168,9 @@ pub fn try_fallback_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext
             return true;
         }
 
-        if !starts_with(name, ctx.prefix) {
+        // The path of a macro starts at the root of its crate, when it has one.
+        let is_no_path = || kind == DefKind::Macro && (def.item_vis() != ItemVis::Public || target_crate.as_deref() != Some(target_for_needle.as_str()));
+        if !starts_with(name, ctx.prefix) || is_no_path() {
             return true;
         }
 

@@ -126,7 +126,7 @@ impl ExtScopeCache {
         }
 
         for d in defs {
-            if d.vis != VisKind::Public {
+            if d.vis != VisKind::Public || d.is_by_place {
                 continue;
             }
             let b = ResolvedBinding {
