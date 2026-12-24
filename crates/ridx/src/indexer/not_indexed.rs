@@ -27,21 +27,30 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// The directory where the driver leaves its notes while a run of the builder goes on.
+/// The directory where the driver leaves its notes while a run of the builder goes on, and the one in it for the checks of the targets
+/// behind features: with these a library can fail that the check of the workspace compiles.
 pub(super) struct Notes(PathBuf);
+
+const BEHIND_FEATURES: &str = "behind_features";
 
 impl Notes {
     pub(super) fn start(variant_out_dir: &Path) -> Self {
         let dir = variant_out_dir.join(".failed");
         // A run that was stopped has left its own.
         let _ = fs::remove_dir_all(&dir);
-        let _ = fs::create_dir_all(&dir);
+        let _ = fs::create_dir_all(dir.join(BEHIND_FEATURES));
         Self(dir)
     }
 
     /// Has the driver leave them there.
     pub(super) fn env(&self) -> (String, String) {
         (FAILED_ENV.to_string(), self.0.display().to_string())
+    }
+
+    /// The same for the checks of the targets behind features, in a run that has `envs`.
+    pub(super) fn env_behind_features(envs: &[(String, String)]) -> Option<(&str, PathBuf)> {
+        let (_, dir) = envs.iter().find(|(name, _)| name == FAILED_ENV)?;
+        Some((FAILED_ENV, Path::new(dir).join(BEHIND_FEATURES)))
     }
 }
 
@@ -92,7 +101,7 @@ type Cause<'a> = (&'a str, bool);
 
 struct Search<'a> {
     run: &'a Run<'a>,
-    indexed: HashSet<Crate>,
+    indexed: &'a HashSet<Crate>,
     failed: HashSet<Crate>,
     /// What keeps the library of a package from being compiled, by the ids of the packages asked about.
     causes: RefCell<HashMap<&'a str, BTreeSet<Cause<'a>>>>,
@@ -102,14 +111,20 @@ impl Run<'_> {
     /// The targets of the workspace that the index with the records in `deps_dir` has no data for.
     pub(super) fn not_indexed(&self, deps_dir: &Path, notes: &Notes) -> Vec<NotIndexed> {
         let has_index = |record: &Value| record["is_dependency"] != true && object_of(record).is_some_and(|index| index.is_file());
-        let search = Search { run: self, indexed: crates_in(deps_dir, has_index), failed: crates_in(&notes.0, |_| true), causes: RefCell::default() };
+        let indexed = crates_in(deps_dir, has_index);
+        let search = |failed: &Path| Search { run: self, indexed: &indexed, failed: crates_in(failed, |_| true), causes: RefCell::default() };
+        let (search, behind_features) = (search(&notes.0), search(&notes.0.join(BEHIND_FEATURES)));
         let mut missing = Vec::new();
         for (id, package) in self.graph.nodes.iter().filter(|(_, package)| package.is_workspace_member) {
             for target in &package.targets {
                 let has_unit_tests = target.test && matches!(target.kind, TargetKind::Lib | TargetKind::Bin | TargetKind::Example);
                 for tests in [false, true].into_iter().filter(|&tests| !tests || has_unit_tests) {
-                    if !has(&search.indexed, package, target, tests) {
-                        let (reason, needs) = search.why(id, package, target, tests);
+                    if !has(&indexed, package, target, tests) {
+                        // One behind features is compiled by its name, whatever its package says of it, and without its unit tests.
+                        let has_own_check = !tests && target.required_features.iter().any(|feature| !package.enabled_features.contains(feature));
+                        let (reason, needs) = if has_own_check { behind_features.why(id, package, target, tests) } else { search.why(id, package, target, tests) };
+                        // Nothing keeps it from being compiled, and yet it was not.
+                        let reason = if has_own_check && reason == WhyNotIndexed::LeftOut { WhyNotIndexed::Unknown } else { reason };
                         let (package, target, kind) = (package.name.clone(), target.name.clone(), target.kind.to_string());
                         missing.push(NotIndexed { package, target, kind, tests, reason, needs });
                     }
@@ -143,9 +158,7 @@ impl<'a> Search<'a> {
         }
         let causes = self.causes_of(id, package, target, tests);
         if causes.is_empty() {
-            // One behind features is compiled by its name, whatever its package says of it, and without its unit tests.
-            let has_own_check = !tests && target.required_features.iter().any(|feature| !package.enabled_features.contains(feature));
-            let is_left_out = !has_own_check && (self.run.is_told || target.kind == TargetKind::Test && !target.test);
+            let is_left_out = self.run.is_told || target.kind == TargetKind::Test && !target.test;
             return (if is_left_out { WhyNotIndexed::LeftOut } else { WhyNotIndexed::Unknown }, Vec::new());
         }
         // A library that uses a crate for another platform was compiled without it, and that is why it failed. What else failed
@@ -170,23 +183,27 @@ impl<'a> Search<'a> {
     /// Whether the index is of another package, which does not need the target.
     fn is_of_another(&self, id: &str, package: &ResolvedPackageNode, target: &PackageTarget, tests: bool) -> bool {
         let is_used = || self.run.graph.active_ids.contains(id) && !tests && matches!(target.kind, TargetKind::Lib | TargetKind::CustomBuild);
-        // `my-app`, `my-app@0.1.0` or `path+file:///ws/app#my-app@0.1.0`
-        let asked_for = self.run.package.map(|spec| spec.rsplit('#').next().unwrap_or(spec).split(['@', ':']).next().unwrap_or(spec));
-        asked_for.is_some_and(|name| name != package.name && name != package.crate_name) && !is_used()
+        self.run.package.is_some_and(|spec| !package.is(spec)) && !is_used()
     }
 
     /// What keeps the target from being compiled.
     fn causes_of(&self, id: &'a str, package: &'a ResolvedPackageNode, target: &PackageTarget, tests: bool) -> BTreeSet<Cause<'a>> {
         let mut causes = BTreeSet::new();
-        if !matches!(target.kind, TargetKind::CustomBuild | TargetKind::Lib) {
+        let of_all = |dependencies: &'a [String]| dependencies.iter().flat_map(|dependency| self.of_library(dependency)).collect::<BTreeSet<_>>();
+        if target.kind == TargetKind::CustomBuild {
+            causes.extend(of_all(&package.build_deps));
+            // Mitts does not compile a script that nothing would run.
+            if causes.is_empty() && !self.run.is_told {
+                causes.extend(of_all(&package.normal_or_build_deps));
+            }
+            return causes;
+        }
+        if target.kind != TargetKind::Lib {
             causes.extend(self.of_library(id));
         }
-        let of_all = |dependencies: &'a [String]| dependencies.iter().flat_map(|dependency| self.of_library(dependency)).collect::<BTreeSet<_>>();
         let has_dev = tests || matches!(target.kind, TargetKind::Test | TargetKind::Bench | TargetKind::Example);
-        // Mitts does not compile a script that nothing would run.
-        let of_script = Some(of_all(&package.build_deps)).filter(|causes| target.kind == TargetKind::CustomBuild && !causes.is_empty());
-        causes.extend(of_script.unwrap_or_else(|| of_all(if has_dev { &package.all_deps } else { &package.normal_or_build_deps })));
-        if target.kind != TargetKind::CustomBuild && (causes.is_empty() || self.has_failed(package, true)) && self.has_failed_script(id, package) {
+        causes.extend(of_all(if has_dev { &package.all_deps } else { &package.normal_or_build_deps }));
+        if (causes.is_empty() || self.has_failed(package, true)) && self.has_failed_script(id, package) {
             causes.insert((id, true));
         }
         causes
@@ -209,7 +226,7 @@ impl<'a> Search<'a> {
                 causes.insert((id, true));
             }
             let is_library = |target: &&PackageTarget| target.kind == TargetKind::Lib;
-            if causes.is_empty() && package.targets.iter().find(is_library).is_some_and(|library| !has(&self.indexed, package, library, false)) {
+            if causes.is_empty() && package.targets.iter().find(is_library).is_some_and(|library| !has(self.indexed, package, library, false)) {
                 causes.insert((id, false));
             }
         }

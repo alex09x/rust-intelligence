@@ -72,8 +72,12 @@ impl Ws {
     }
 
     fn fail(&self, targets: &[&str]) {
+        self.fail_in(&self.notes.0, targets);
+    }
+
+    fn fail_in(&self, dir: &Path, targets: &[&str]) {
         for target in targets {
-            fs::write(self.notes.0.join(target.replace([' ', '.'], "_") + ".json"), self.record(target).to_string()).unwrap();
+            fs::write(dir.join(target.replace([' ', '.'], "_") + ".json"), self.record(target).to_string()).unwrap();
         }
     }
 
@@ -105,8 +109,7 @@ fn a_target_has_no_index_when_what_it_needs_does_not_compile() {
 
     // The library of the package itself. Its own unit tests do not use it.
     ws.index(&["base lib base lib.rs", "base lib base lib.rs+"]);
-    fs::remove_dir_all(&ws.notes.0).unwrap();
-    fs::create_dir_all(&ws.notes.0).unwrap();
+    let ws = Ws { notes: Notes::start(ws.dir.path()), ..ws };
     ws.fail(&["my-app lib my-app lib.rs", "helper lib helper lib.rs"]);
     let missing = ws.missing(ws.run());
     let expected = ["lib my-app DoesNotCompile", "lib my-app+ Dependency helper", "bin my-app Dependency my-app", "bin my-app+ Dependency helper my-app"];
@@ -161,19 +164,35 @@ fn the_reason_can_be_a_build_script_or_the_platform() {
 }
 
 #[test]
+fn what_fails_with_a_feature_is_no_failure_without_it() {
+    let app = ["lib my-app lib.rs", "test- off off.rs", "example behind behind.rs", "example also also.rs"];
+    let mut ws = Ws::new(&[("my-app", &app, &[]), ("user", &["lib user lib.rs", "test- off off.rs"], &["my-app"])]);
+    ws.graph.nodes.get_mut("my-app").unwrap().targets.iter_mut().skip(2).for_each(|target| target.required_features.push("extra".into()));
+    ws.index(&["my-app lib my-app lib.rs", "my-app lib my-app lib.rs+", "user lib user lib.rs", "user lib user lib.rs+"]);
+    let (_, dir) = Notes::env_behind_features(&[ws.notes.env()]).unwrap();
+    // The library that a check with the feature compiles, and an example that fails by itself.
+    ws.fail_in(&dir, &["my-app lib my-app lib.rs", "my-app example also also.rs"]);
+    let expected = ["my-app test off LeftOut", "my-app example behind Dependency my-app", "my-app example also DoesNotCompile", "user test off LeftOut"];
+    assert_eq!(ws.missing(ws.run()), expected);
+}
+
+#[test]
 fn a_build_script_has_dependencies_of_its_own() {
     let of_tool = ["bin tool main.rs", "custom-build build-script-build build.rs"];
     let packages: [(&str, &[&str], &[&str]); 3] = [("codegen", &["lib codegen lib.rs"], &[]), ("base", &["lib base lib.rs"], &[]), ("tool", &of_tool, &["-codegen", "base"])];
-    let script = |compiled: &[&str], failed: &[&str]| {
+    let script = |compiled: &[&str], failed: &[&str], is_told: bool| {
         let ws = Ws::new(&packages);
         ws.index(compiled);
         ws.fail(failed);
-        ws.missing(ws.run()).into_iter().find(|target| target.contains("custom-build")).unwrap()
+        ws.missing(Run { is_told, ..ws.run() }).into_iter().find(|target| target.contains("custom-build")).unwrap()
     };
     let (codegen, base) = ("codegen lib codegen lib.rs", "base lib base lib.rs");
-    assert_eq!(script(&[], &[codegen, base]), "tool custom-build build-script-build Dependency codegen");
+    for is_told in [true, false] {
+        assert_eq!(script(&[], &[codegen, base], is_told), "tool custom-build build-script-build Dependency codegen");
+    }
     // Mitts leaves it out when the program cannot be compiled.
-    assert_eq!(script(&[codegen], &[base]), "tool custom-build build-script-build Dependency base");
+    assert_eq!(script(&[codegen], &[base], false), "tool custom-build build-script-build Dependency base");
+    assert_eq!(script(&[codegen], &[base], true), "tool custom-build build-script-build LeftOut");
 }
 
 #[test]
@@ -202,9 +221,13 @@ fn a_target_that_nothing_keeps_from_compiling_is_left_out() {
     assert_eq!(ws.missing(Run { is_told: false, without_scripts: true, ..ws.run() }), expected("Unknown", "LeftOut", "Unknown"));
     // An index of one package.
     ws.graph.active_ids.remove("other");
-    for package in ["my-app", "my_app", "my-app@0.1.0", "path+file:///ws/app#my-app@0.1.0"] {
+    for package in ["my-app", "my_app", "my-app@0.1.0", "my-app@0.1", "my-app:0.1.0"] {
         assert_eq!(ws.missing(Run { package: Some(package), ..ws.run() }), expected("LeftOut", "LeftOut", "OtherPackage"), "{package}");
     }
+    let package = &ws.graph.nodes["my-app"];
+    let id = "path+file:///ws/app#my-app@0.1.0";
+    assert!(ResolvedPackageNode { id: id.into(), ..package.clone() }.is(id) && !package.is(id));
+    assert!(package.is("my-app@0") && !package.is("my-app@0.2") && !package.is("my-app@0.1.00") && !package.is("app"));
     // Of the package it uses, the library was compiled too.
     fs::remove_file(ws.dir.path().join("deps/base_lib_base_lib_rs.ridx")).unwrap();
     fs::remove_file(ws.dir.path().join("deps/base_lib_base_lib_rs+.ridx")).unwrap();

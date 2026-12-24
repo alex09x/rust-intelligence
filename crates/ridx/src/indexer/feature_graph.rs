@@ -60,6 +60,15 @@ pub struct ResolvedPackageNode {
     pub targets: Vec<PackageTarget>,
 }
 
+impl ResolvedPackageNode {
+    /// Whether `spec`, as `--package` takes it, is this package: `my-app`, `my-app@0.1.0` or the id.
+    pub fn is(&self, spec: &str) -> bool {
+        let (name, version) = spec.split_once(['@', ':']).unwrap_or((spec, &self.version));
+        let is_version = self.version == version || self.version.strip_prefix(version).is_some_and(|rest| rest.starts_with('.'));
+        spec == self.id || (name == self.name || name == self.crate_name) && is_version
+    }
+}
+
 /// A target of a package, as Cargo tells of it.
 #[derive(Debug, Clone)]
 pub struct PackageTarget {
@@ -231,8 +240,7 @@ impl ResolvedFeatureGraph {
         let mut active_ids = BTreeSet::new();
         let mut queue = VecDeque::new();
         for (id, node) in &nodes {
-            let is_root =
-                if let Some(pkg_filter) = package { node.is_workspace_member && (node.name == pkg_filter || node.crate_name == pkg_filter) } else { node.is_workspace_member };
+            let is_root = node.is_workspace_member && package.is_none_or(|spec| node.is(spec));
             if is_root && active_ids.insert(id.clone()) {
                 queue.push_back((id.clone(), true));
             }

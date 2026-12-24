@@ -19,6 +19,7 @@ use super::check::Check;
 use super::direct::{after_cargo::Told, units::read_record, waiting::Waiting};
 use super::extra_libraries::{self, is_on_disk, Left, Records};
 use super::last_good::{delete, kept_from_elsewhere, object_of, pick_sidecars, rebuilt, rewrite, settle_after_check, sidecars, unit_of, Checked, STALE_DIR};
+use super::not_indexed::Notes;
 use super::required_features::{check_args, SkippedTargets};
 use ridx_format::{EXTRA_DIR, KEEP_RUN_ENV};
 use serde_json::Value;
@@ -118,6 +119,7 @@ impl SkippedTargets {
             let mut cmd = Command::new(check.builder.as_str());
             cmd.current_dir(check.work_dir).args(args).args(super::low_memory::job_args()).args(is_of_cargo.then_some(NAME_UNITS));
             cmd.env_remove(MITTS_WRAPPER_CACHE_ENV).envs(check.envs.iter().map(|(name, value)| (name, value))).env("RIDX_OUT_DIR", &scratch);
+            cmd.envs(Notes::env_behind_features(check.envs));
             if cached {
                 cmd.env(MITTS_WRAPPER_CACHE_ENV, "1");
                 cmd.env(MITTS_WRAPPER_SALT_ENV, &salt);
