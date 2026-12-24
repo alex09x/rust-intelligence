@@ -65,6 +65,7 @@ mod mod_builder;
 mod mod_fingerprint;
 mod mod_macro_scope;
 mod mod_resolve;
+mod mod_strays;
 pub mod mod_tree;
 mod path_ctx_resolve;
 pub mod path_res;

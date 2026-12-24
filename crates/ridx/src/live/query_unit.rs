@@ -38,7 +38,7 @@ fn reader_stores_resolved(ws: &WorkspaceIndex, state: &LiveState, idx: usize, ab
     })
 }
 
-fn score_unit(ws: &WorkspaceIndex, state: &mut LiveState, idx: usize) -> Option<(u8, u8, u32)> {
+pub(super) fn score_unit(ws: &WorkspaceIndex, state: &mut LiveState, idx: usize) -> Option<(u8, u8, u32)> {
     state.ensure_meta(ws, idx);
     let meta = &state.metas[idx];
     if meta.is_dependency || meta.target_kind == "custom-build" {

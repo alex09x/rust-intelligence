@@ -92,6 +92,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - After the path of a module or a crate, completion offers all that its `use`s bring in. The names in a group (`pub use inner::{First, Second};`), those of a glob and, at the root of a crate, items of the standard library were left out.
 - What is private to another module is no longer offered after its path.
 - Completion offers a function beside a module of the same name (`pub use self::select::select;`), what a `use` inside a block brings in also at the end of that block, and with a `use` the items of a private module that is written inline.
+- A file that was created after the last index has types in hover, inlay hints and completion before the next one. Its `mod` line can be in an open or a saved file, and until there is one, the file is read as the module that its folder and its name make of it. The first test or example of a package can name the library too. Traits of the crate and macros by their place are known there as well (#152).
 
 The index writes names differently than before, so the first run after the update builds it anew.
 

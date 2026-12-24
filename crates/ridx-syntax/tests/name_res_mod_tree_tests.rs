@@ -10,7 +10,7 @@
 
 //! Unit and regression tests for Phase 2.1 (`ridx_syntax::name_res::mod_tree`).
 
-use ridx_syntax::name_res::{CrateId, Edition, MemItemDb, MemSourceDb, ModDiag, ModuleId, ModuleTree, SourceDb, VisKind};
+use ridx_syntax::name_res::{CrateId, Edition, MemItemDb, MemSourceDb, ModDiag, ModuleId, ModuleTree, OverlaySourceDb, SourceDb, VisKind};
 use ridx_syntax::parse;
 
 fn make_db(features: &[&str], flags: &[&str]) -> MemItemDb {
@@ -288,6 +288,40 @@ fn a_place_in_a_module_for_another_platform_is_in_no_module_of_its_name() {
         let at = text.find(name).unwrap() as u32;
         assert_eq!((tree.module_around(&db, &st, root, at), tree.compiled_module_around(&db, &st, root, at)), (Some(around), compiled), "{name}");
     }
+}
+
+#[test]
+fn a_file_without_a_mod_line_is_a_module_of_its_folder() {
+    let db = make_db(&[], &[]);
+    let mut src = MemSourceDb::new();
+    let root = src.add_file("src/lib.rs", "mod a;\nmod taken {}\n");
+    for (file, text) in [("src/a.rs", "mod known;\n"), ("src/a/known.rs", ""), ("src/new/deep.rs", "")] {
+        src.add_file(file, text);
+    }
+    let files = ["src/new.rs", "src/a/b.rs", "src/c/mod.rs", "src/nowhere/d.rs", "src/a/known.rs", "src/taken.rs", "src/off.rs"];
+    let mut texts = OverlaySourceDb::new(&src, src.len() as u32);
+    let strays = files.map(|file| {
+        texts.upsert_path(
+            file,
+            if file == "src/new.rs" {
+                "mod deep;\nmod inline {}\n"
+            } else if file == "src/off.rs" {
+                "#![cfg(windows)]"
+            } else {
+                ""
+            },
+        )
+    });
+    texts.set_strays(strays.to_vec());
+    let tree = ModuleTree::build(&db, &texts, CrateId(0), root);
+    let modules = strays.map(|file| tree.modules_for_file(file).map(|module| tree.crate_path(module)).collect::<Vec<_>>().join(" "));
+    // The last two: a name that the crate has already, and a file for another platform.
+    assert_eq!(modules, ["crate::new crate::new::inline", "crate::a::b", "crate::c", "crate::d", "crate::a::known", "crate::taken_2", ""]);
+    let deep = tree.module(tree.find_by_path("crate::new::deep").unwrap());
+    assert_eq!(texts.file_path(deep.file), "src/new/deep.rs");
+    // Without them the crate has what its text declares.
+    texts.set_strays(Vec::new());
+    assert_eq!(ModuleTree::build(&db, &texts, CrateId(0), root).modules.len(), 4);
 }
 
 #[test]

@@ -120,6 +120,7 @@ impl LiveEngine {
     /// The files under `root` that have other items on disk than in the index, of unit `r_idx` or of none. Not those in `open`.
     pub(super) fn files_changed_on_disk(&mut self, r_idx: usize, root: &Path, open: &HashSet<PathBuf>) -> Vec<Arc<CachedParsed>> {
         let files = self.src.files.iter().enumerate().filter_map(|(id, file)| Some((FileId(id as u32), file.newer.as_deref()?)));
+        let files = files.filter(|(file, _)| !self.new_files.contains(file));
         let files: Vec<(FileId, Arc<String>)> = files.filter(|(_, newer)| newer.has_indexed_items != Some(true)).map(|(id, newer)| (id, Arc::clone(&newer.text))).collect();
         let mut changed = Vec::new();
         for (file, text) in files {
@@ -147,14 +148,16 @@ impl LiveDb {
         let known = engine.src.by_abs.get(path).or_else(|| engine.src.by_abs.get(&*canon)).copied();
         let units = engine.state.units_by_file.get(path).or_else(|| engine.state.units_by_file.get(&*canon));
         match (known, units) {
-            (Some(file), _) => engine.src.refresh(file),
             (None, Some(units)) => units.iter().for_each(|&(unit, _)| engine.is_compared[unit] = false),
             // A new file: it may be the one of a module that a text declares already.
-            (None, None) if path.extension().is_some_and(|extension| extension == "rs") => {
+            (_, None) if path.extension().is_some_and(|extension| extension == "rs") => {
                 engine.loaded_dirs.retain(|dir| !canon.starts_with(dir));
                 engine.dirty_crates.retain(|&unit, _| engine.state.metas[unit].source_root.as_deref().is_none_or(|root| !canon.starts_with(root)));
             }
-            (None, None) => {}
+            _ => {}
+        }
+        if let Some(file) = known {
+            engine.src.refresh(file);
         }
     }
 }

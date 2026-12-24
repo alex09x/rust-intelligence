@@ -58,6 +58,9 @@ pub(super) fn open_document(uri: &str, text: &str, version: i32, mr: &MultiRootW
             ov.advance_compiled_baseline(&file, indexed);
         }
     }
+    if let Some(ws) = ws {
+        super::rebase_new_file(ws, &file, ov);
+    }
 }
 
 /// The files that were asked about while they were not open.

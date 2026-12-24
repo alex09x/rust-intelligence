@@ -95,11 +95,12 @@ pub struct OverlaySourceDb<'a> {
     added_files: Vec<(String, String)>,
     added_by_path: HashMap<String, FileId>,
     dirty_list: Vec<FileId>,
+    strays: Vec<FileId>,
 }
 
 impl<'a> OverlaySourceDb<'a> {
     pub fn new(base: &'a dyn SourceDb, base_file_count: u32) -> Self {
-        Self { base, base_file_count, overrides: HashMap::new(), added_files: Vec::new(), added_by_path: HashMap::new(), dirty_list: Vec::new() }
+        Self { base, base_file_count, overrides: HashMap::new(), added_files: Vec::new(), added_by_path: HashMap::new(), dirty_list: Vec::new(), strays: Vec::new() }
     }
 
     /// Overrides the text of an existing `file` and marks `file` dirty.
@@ -127,6 +128,11 @@ impl<'a> OverlaySourceDb<'a> {
         self.added_by_path.insert(norm, id);
         self.dirty_list.push(id);
         id
+    }
+
+    /// Sets [`SourceDb::strays`].
+    pub fn set_strays(&mut self, files: Vec<FileId>) {
+        self.strays = files;
     }
 
     /// Slice of all dirty [`FileId`]s modified or added in this overlay.
@@ -161,5 +167,9 @@ impl SourceDb for OverlaySourceDb<'_> {
     fn resolve_path(&self, rel_path: &str) -> Option<FileId> {
         let norm = join_norm_path("", rel_path);
         self.added_by_path.get(&norm).copied().or_else(|| self.base.resolve_path(&norm))
+    }
+
+    fn strays(&self) -> &[FileId] {
+        &self.strays
     }
 }

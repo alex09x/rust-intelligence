@@ -15,6 +15,7 @@ mod disk_text;
 mod kept;
 mod macros_by_place;
 pub mod meta;
+mod new_files;
 mod parsed;
 mod places;
 pub mod query;

@@ -77,6 +77,7 @@ impl<'a, 't> Builder<'a, 't> {
     pub(super) fn run(mut self, root_file: FileId) -> ModuleTree {
         self.build_root(root_file);
         self.supplement_indexed_submodules();
+        self.attach_strays();
         self.finalize().0
     }
 
@@ -84,6 +85,7 @@ impl<'a, 't> Builder<'a, 't> {
         self.capture_trees = true;
         self.build_root(root_file);
         self.supplement_indexed_submodules();
+        self.attach_strays();
         self.finalize()
     }
 

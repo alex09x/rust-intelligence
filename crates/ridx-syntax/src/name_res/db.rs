@@ -148,6 +148,11 @@ pub trait SourceDb {
 
     /// UTF-8 source text of `file` (including any unsaved editor overlay).
     fn file_text(&self, file: FileId) -> &str;
+
+    /// Files that are read as modules of the crate also while no `mod` leads to them.
+    fn strays(&self) -> &[FileId] {
+        &[]
+    }
 }
 
 /// Compiler-index query boundary (`v5` `.ridx` adapter or in-memory test database).

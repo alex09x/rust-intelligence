@@ -55,6 +55,8 @@ pub struct LiveState {
     pub valid_alias_leaf_pairs: HashSet<(String, String)>,
     pub ty_tables: V5TyTables,
     pub active_owner_def: AtomicDefCell,
+    /// The unit whose code can name its crate as another one can.
+    pub names_itself: Option<usize>,
     /// The texts of files with new items that the map of their crate has the places of.
     pub(crate) changed_texts: BTreeMap<(CrateId, FileId), ChangedText>,
 }

@@ -134,6 +134,9 @@ impl<'w> ItemDb for RidxV5ItemDb<'w> {
                 out.push((alias.as_str(), CrateId(r_idx as u32)));
             }
         }
+        if self.names_itself == Some(from_idx) {
+            out.push((meta.crate_name.as_str(), from_krate));
+        }
     }
 
     #[inline]

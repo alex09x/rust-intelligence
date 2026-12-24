@@ -146,7 +146,8 @@ fn what_a_function_and_its_type_are_called_is_told_apart() {
     let lib = "pub mod edited;\npub mod kept;\n";
     let mine = "use crate::edited::{Far, Named, Other, Tr};\npub fn bounded<T: Tr>(of: T) {\n    let first = of.first();\n}\n";
     let Some(mut project) = Project::new(&[("lib.rs", lib), ("edited.rs", text!("edited")), ("kept.rs", text!("kept")), ("mine.rs", "")]) else { return };
-    assert_eq!(project.types("mine.rs", mine), ["first: ?"]);
+    // Also while no `mod` line leads to it.
+    assert_eq!(project.types("mine.rs", mine), ["first: i8"]);
     let lib = "pub mod edited;\npub mod kept;\npub mod mine;\n";
     write(&project.src, "lib.rs", lib);
     write(&project.src, "mine.rs", mine);

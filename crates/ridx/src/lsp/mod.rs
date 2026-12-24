@@ -71,6 +71,19 @@ use std::sync::{Arc, Mutex};
 pub(crate) fn rebase_open_buffers(ws: &WorkspaceIndex, overlay_mgr: &mut crate::overlay::OverlayManager) {
     overlay_mgr.mark_recorded(|file| ws.source_hash_for_file(file).is_some());
     overlay_mgr.rebase_on_index(|file| ws.units_agree_on_source(file).then(|| ws.source_hash_for_file(file)).flatten());
+    for file in overlay_mgr.open_file_paths() {
+        rebase_new_file(ws, &file, overlay_mgr);
+    }
+}
+
+/// Takes the empty text as the base of the open buffer `file` when the index does not have it yet, as a module that is being written.
+pub(crate) fn rebase_new_file(ws: &WorkspaceIndex, file: &str, overlay_mgr: &mut crate::overlay::OverlayManager) {
+    if ws.source_hash_for_file(file).is_some() || overlay_mgr.get(file).is_none_or(|document| document.compiled_text.is_some()) {
+        return;
+    }
+    if navigation::live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).is_new_file(ws, file, Some(overlay_mgr)) {
+        overlay_mgr.advance_compiled_baseline(file, String::new());
+    }
 }
 
 pub(crate) fn sync_reloaded_index(ws: &mut WorkspaceIndex, overlay_mgr: &mut crate::overlay::OverlayManager) -> bool {
