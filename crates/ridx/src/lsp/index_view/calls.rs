@@ -10,6 +10,7 @@
 
 //! The calls of a call hierarchy that are in new text. The index knows those in the indexed texts.
 
+use super::closed::add_changed;
 use super::places::{character_of, place, range, span, Place};
 use super::typed::{place_of, Same, Target, Texts, Uses};
 use super::uses::declared_at;
@@ -45,6 +46,13 @@ fn is_called(tree: &SyntaxTree<'_>, at: usize) -> bool {
     }
 }
 
+/// Whether the name at byte `at` is that of a function taken as a value: `map(name)`.
+fn is_value(tree: &SyntaxTree<'_>, at: usize) -> bool {
+    let node = tree.covering(at);
+    let above = std::iter::once(node).chain(tree.ancestors(node)).find(|&n| !matches!(tree.kind(n), K::Name | K::PathSegment | K::Path));
+    above.is_some_and(|n| tree.kind(n) == K::PathExpr)
+}
+
 /// The function that byte `at` of `text` is in, as an item of a hierarchy.
 fn function_around(tree: &SyntaxTree<'_>, uri: &str, at: usize) -> Option<Value> {
     let node = tree.ancestors(tree.covering(at)).find(|&n| tree.kind(n) == K::Fn)?;
@@ -74,11 +82,14 @@ fn add(calls: &mut Vec<Value>, end: &str, item: Value, range: Value) {
 impl IndexView {
     /// The answer of `handler` to who calls the item of `msg`, or what it calls (`is_incoming` or not), with the calls in new text.
     pub(in crate::lsp) fn calls(&mut self, msg: &Value, mut world: World<'_>, is_incoming: bool, handler: &Handler<'_>) -> LspResult<Value> {
-        let (answer, files) = self.items_and_files(msg, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler);
+        let (answer, mut files) = self.items_and_files(msg, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler);
         let mut calls = answer?.as_array().cloned().unwrap_or_default();
         // Those on lines that were changed are looked for in new text.
         calls.retain(|call| call["fromRanges"].as_array().is_some_and(|ranges| !ranges.is_empty()));
         let asked = Asked::of(msg);
+        if let Some(ws) = world.mr.find_workspace_for_path(Path::new(&asked.file)).filter(|_| is_incoming) {
+            add_changed(&mut files, (ws, &self.sources.of(ws)), msg["params"]["item"]["name"].as_str().unwrap_or_default(), &mut world);
+        }
         let at = place(&msg["params"]["item"]["selectionRange"]["start"]).or_else(|| place(&msg["params"]["item"]["range"]["start"]));
         if let (Some(at), false) = (at, files.is_empty()) {
             if is_incoming {
@@ -113,7 +124,7 @@ fn incoming(msg: &Value, asked: &Asked, at: Place, files: &Files, world: &mut Wo
         let (tree, uri) = (ridx_syntax::parse(&moved.now), world.ov.get(file).map_or_else(|| path_to_uri(file), |open| open.uri.clone()));
         for (start, end) in used {
             let at = byte_at(&moved.now, start);
-            if let Some(caller) = is_called(&tree, at).then(|| function_around(&tree, &uri, at)).flatten() {
+            if let Some(caller) = (is_called(&tree, at) || is_value(&tree, at)).then(|| function_around(&tree, &uri, at)).flatten() {
                 add(calls, "from", caller, range(start, end));
             }
         }

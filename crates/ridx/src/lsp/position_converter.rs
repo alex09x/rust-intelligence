@@ -58,7 +58,7 @@ pub struct PositionConverter {
     pub(crate) cache: HashMap<String, (String, Vec<usize>)>,
     canon_to_key: HashMap<std::path::PathBuf, String>,
     on_disk: HashMap<String, (Stamp, OnDisk)>,
-    /// The files whose text was asked for as a whole.
+    /// The files that were read.
     read: BTreeSet<String>,
 }
 
@@ -118,9 +118,13 @@ impl PositionConverter {
         known.map(|(text, _)| text.clone()).or_else(|| std::fs::read_to_string(file).ok())
     }
 
-    /// The files that [`Self::text_of`] was asked for since the last call.
-    pub(crate) fn take_read(&mut self) -> BTreeSet<String> {
-        std::mem::take(&mut self.read)
+    /// What `answer` gives, with the files that it read here.
+    pub(crate) fn reads<T>(&mut self, answer: impl FnOnce(&mut Self) -> T) -> (T, BTreeSet<String>) {
+        let earlier = std::mem::take(&mut self.read);
+        let found = answer(self);
+        let read = self.read.clone();
+        self.read.extend(earlier);
+        (found, read)
     }
 
     pub fn invalidate(&mut self, file: &str) {
@@ -139,6 +143,9 @@ impl PositionConverter {
     }
 
     pub fn get_line(&mut self, file: &str, line_1based: u32) -> Option<&str> {
+        if !self.read.contains(file) {
+            self.read.insert(file.to_string());
+        }
         let resolved: std::borrow::Cow<'_, str> = if self.cache.contains_key(file) {
             std::borrow::Cow::Borrowed(file)
         } else {

@@ -135,9 +135,7 @@ impl IndexView {
         let mut own = of_index(&files);
         loop {
             let conv = if files.is_empty() { &mut *world.conv } else { &mut own };
-            conv.take_read();
-            let value = handler(question, world.mr, world.ov, conv);
-            let mut names = conv.take_read();
+            let (value, mut names) = conv.reads(|conv| handler(question, world.mr, world.ov, conv));
             let mut uris = BTreeSet::new();
             documents(value.as_ref().unwrap_or(&Value::Null), &mut uris);
             names.extend(uris.iter().map(|uri| uri_to_path(uri)));

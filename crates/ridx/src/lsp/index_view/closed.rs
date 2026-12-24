@@ -52,18 +52,21 @@ fn has_name(text: &str, name: &str) -> bool {
     raw_names::places(text, name).next().is_some()
 }
 
-/// Adds to `files` the ones that are not open, have the name `name` and another text on disk than the one that was indexed.
-pub(super) fn add_changed(files: &mut Files, (ws, sources): (&WorkspaceIndex, &[(String, u64)]), name: &str, world: &mut World<'_>) {
+/// Adds to `files` the ones that are not open, have the name `name` and another text on disk than the one that was indexed. Answers one
+/// that has the name and whose indexed text is not known.
+pub(super) fn add_changed<'s>(files: &mut Files, (ws, sources): (&WorkspaceIndex, &'s [(String, u64)]), name: &str, world: &mut World<'_>) -> Option<&'s str> {
+    let mut unknown = None;
     for (file, hash) in sources {
         if files.contains_key(file) || world.ov.get(file).is_some() {
             continue;
         }
-        if let OnDisk::Moved(moved) = world.conv.on_disk_beside(ws, file, *hash) {
-            if has_name(&moved.now, name) {
-                files.insert(file.clone(), moved);
-            }
+        match world.conv.on_disk_beside(ws, file, *hash) {
+            OnDisk::Moved(moved) if has_name(&moved.now, name) => _ = files.insert(file.clone(), moved),
+            OnDisk::Unknown if world.conv.text_of(file).is_some_and(|text| has_name(&text, name)) => unknown = Some(file.as_str()),
+            _ => {}
         }
     }
+    unknown
 }
 
 impl Uses<'_> {

@@ -142,9 +142,11 @@ impl IndexView {
         let text = text_of(&asked, &mut world);
         let Some(place) = raw_names::token_at(&text, byte_at(&text, at)) else { return handler(msg, world.mr, world.ov, world.conv) };
         let name = raw_names::of_token(&text[place.clone()]);
-        if method == "textDocument/rename" {
-            // A use that is left out breaks the code.
-            add_changed(&mut files, (ws, &self.sources.of(ws)), name, &mut world);
+        if method != "textDocument/documentHighlight" {
+            let sources = self.sources.of(ws);
+            if let Some(unknown) = add_changed(&mut files, (ws, &sources), name, &mut world).filter(|_| method == "textDocument/rename") {
+                return Err(LspError::request_failed(format!("Cannot rename `{name}`: {unknown} has another text than the one that was indexed, which is not known")));
+            }
         }
         let question = match files.get(&asked.file) {
             // What a file uses that is not changed may be new too.

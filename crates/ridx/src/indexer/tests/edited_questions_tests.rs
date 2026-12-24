@@ -297,11 +297,21 @@ fn a_rename_finds_the_uses_that_no_index_leads_to() {
     }
 
     // A file that is not open, changed on disk and has a new use.
-    let new_lib = LIB.replace("pub fn limit()", "pub fn more(shape: &Shape) -> u8 {\n    1 + area(shape)\n}\n\npub fn limit()") + BROKEN;
+    let new_lib = LIB
+        .replace("pub fn limit()", "pub fn more(shape: &Shape) -> u8 {\n    shape.side + area(shape)\n}\n\npub fn made() -> fn(&Shape) -> u8 {\n    area\n}\n\npub fn limit()")
+        + BROKEN;
     std::fs::write(&lib, &new_lib).unwrap();
     e.texts.insert(lib.clone(), new_lib.clone());
     let renamed = e.renamed(&shapes, "pub fn ar|ea", "surface");
     assert_eq!((&renamed[&lib], &renamed[&shapes]), (&new_lib.replace("area", "surface"), &new_shapes.replace("fn area", "fn surface")));
+    // The index knows no use of the field in it.
+    let found = e.ask("textDocument/references", &shapes, "pub si|de", json!({ "context": { "includeDeclaration": false } }))["result"].clone();
+    assert_eq!(e.lines(&found, &shapes, "side"), [lines_with(&new_lib, "lib", ".side"), lines_with(&new_shapes, "shapes", ".side")].concat());
+    let item = e.ask("textDocument/prepareCallHierarchy", &shapes, "pub fn ar|ea", json!({}))["result"][0].clone();
+    let calls = e.server.send(json!({ "method": "callHierarchy/incomingCalls", "params": { "item": item } }))["result"].clone();
+    let mut callers: Vec<&str> = calls.as_array().unwrap().iter().map(|call| call["from"]["name"].as_str().unwrap()).collect();
+    callers.sort();
+    assert_eq!(callers, ["made", "more", "second"]);
 }
 
 #[test]

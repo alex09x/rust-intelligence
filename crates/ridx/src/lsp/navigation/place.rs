@@ -122,9 +122,8 @@ pub(super) fn from_index(
     conv: &mut PositionConverter,
     answer: impl Fn(&mut PositionConverter) -> Option<Value>,
 ) -> Option<Value> {
-    let mut found = answer(conv)?;
-    let locations = found.as_array().map_or_else(|| std::slice::from_ref(&found), Vec::as_slice);
-    let files: std::collections::BTreeSet<String> = locations.iter().filter_map(|location| location["uri"].as_str()).map(uri_to_path).collect();
+    // It reads each file that it answers a place in.
+    let (mut found, files) = conv.reads(&answer);
     let mut indexed = |file: &str| match overlay_mgr.get(file) {
         Some(open) => open.compiled_text.clone().filter(|_| open.is_dirty()),
         None => match conv.on_disk(ws, file) {
@@ -134,9 +133,9 @@ pub(super) fn from_index(
     };
     let texts: Vec<(String, String)> = files.into_iter().filter_map(|file| indexed(&file).map(|text| (file, text))).collect();
     if !texts.is_empty() {
-        found = answer(&mut PositionConverter::with_texts(texts.into_iter()))?;
+        found = answer(&mut PositionConverter::with_texts(texts.into_iter()));
     }
-    Some(in_open_buffers(found, Some(ws), overlay_mgr, conv)).filter(|found| !found.is_null())
+    Some(in_open_buffers(found?, Some(ws), overlay_mgr, conv)).filter(|found| !found.is_null())
 }
 
 /// `found`, locations given in the indexed text, with each one in a buffer edited since moved to the line it is on now,

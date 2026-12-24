@@ -61,7 +61,8 @@ impl CorpusSourceDb {
     /// index was made from, it gets that text where ridx kept it.
     pub(super) fn add_file(&mut self, ws: &WorkspaceIndex, abs: &Path, canon: &Path, on_disk: String, recorded: Option<u64>) -> FileId {
         let changed = recorded.filter(|&hash| !is_source_of(hash, on_disk.as_bytes()));
-        let indexed = changed.and_then(|hash| ws.source_snapshot(Some(canon), hash));
+        // Without the text that was indexed, all of it is new.
+        let indexed = changed.map(|hash| ws.source_snapshot(Some(canon), hash).unwrap_or_default());
         let id = match indexed {
             Some(indexed) => {
                 let id = self.upsert_canonical_file(abs, canon, indexed);
