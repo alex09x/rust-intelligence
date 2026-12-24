@@ -59,6 +59,7 @@ pub mod tests;
 
 pub use auto_import::*;
 pub use completion::*;
+pub(crate) use completion_receiver::before_dot as receiver_before_dot;
 pub use fallback_completion::*;
 pub use hints::*;
 pub use hover::*;

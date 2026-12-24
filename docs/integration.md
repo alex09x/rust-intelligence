@@ -169,7 +169,13 @@ too), outside a loop, a closure or an `async` block, in a function with no `use`
 nothing in between naming what it reads and no other binding or item of the function sharing such a name, whose
 initializer has nothing to evaluate: typed literals and `Copy` locals whose type is written (a parameter, an annotated
 `let`), in parentheses, a tuple, an array or a cast to a primitive, and no operator (so `let area = size * scale` is
-not inlined); `promote_local_to_const` takes a lone literal whose type is written on the binding or spelled by the
+not inlined); `extract_variable` takes a selection that is exactly one expression with a value (**next release**; any
+text up to 0.5.2), not a name alone or a closure with parameters, also in the arguments of the standard library's
+printing and `assert!` macros, `vec!`, `dbg!` and `matches!`, and puts the `let` in front of its statement, or in a block
+around the match arm or closure body it is in; not where the value would be computed at another time or another number
+of times (the right side of `&&` and `||`, the condition of a `while` or an `else if`, a match guard, a message of
+`assert!`), in front of a call that may change what it reads, or where the types that tell how to hold the value are not
+known; a method that takes `&self` is taken to read; `promote_local_to_const` takes a lone literal whose type is written on the binding or spelled by the
 literal (`8u64`, `true`, `'c'`, `"hi"`), no operator (a constant evaluates it at compile time, where `1u8 / 0u8` no
 longer compiles), in a function with no generics and with no `Self` in the type, used outside macro arguments and
 raw borrows, in a file with no name beyond ASCII, and the literal's own type only where no glob import may rename it; `wrap_return_type_in_*` takes a

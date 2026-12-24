@@ -109,7 +109,7 @@ impl<'a, 's> LowerTyEnv<'a, 's> {
             }
             K::ArrayType => {
                 let elem = self.st.children(node).find(|&c| self.st.kind(c).is_type()).map_or(InferTyId::UNKNOWN, |c| self.lower_cst_ty_rec(table, c, depth + 1));
-                let len = self.st.children(node).find(|&c| self.st.kind(c).is_expr()).and_then(|e| eval_const_uint_expr(self.st, e)).unwrap_or(u64::MAX);
+                let len = self.st.children(node).find(|&c| self.st.kind(c).is_expr()).map_or(u64::MAX, |e| self.array_len(table, e));
                 table.arena.mk_array(elem, len)
             }
             K::FnPtrType => {

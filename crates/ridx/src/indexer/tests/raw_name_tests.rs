@@ -72,8 +72,9 @@ impl User {
     fn told(&self, text: &str) -> String {
         let text = text.replace(self.krate, "OWN").replace("user_a", "OTHER").replace("user_b", "OTHER").replace("old_a", "OLD").replace("old_b", "OLD");
         let bare = self.name.trim_start_matches("r#");
-        // The name of a new type alias for the function, `TypoFn`, and of a constant made from the variable, `TYPO`.
-        let made = [(format!("{}{}Fn", bare[..1].to_uppercase(), &bare[1..]), "§Fn"), (bare.to_uppercase(), "§CONST")];
+        // The name of a new type alias for the function, `TypoFn`, of a constant made from the variable, `TYPO`, and of a variable
+        // where that one is taken, `typo1`.
+        let made = [(format!("{}{}Fn", bare[..1].to_uppercase(), &bare[1..]), "§Fn"), (bare.to_uppercase(), "§CONST"), (format!("{bare}1"), "§1")];
         let is_keyword = raw_names::printed(bare, || 2015) != bare;
         let (mut out, mut copied) = (String::new(), 0);
         for token in raw_names::tokens(&text) {

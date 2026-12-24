@@ -72,7 +72,7 @@ pub fn handle_code_action_with_options(msg: &Value, workspace: Option<&Workspace
 
     let is_range_empty = range["start"] == range["end"];
     if !is_range_empty && matches_kind("refactor.extract") {
-        if let Some(action) = super::extract::try_extract_variable_action(&doc_text, uri, range, doc_version) {
+        if let Some(action) = super::action_extract_variable::extract_variable_action(&doc_text, uri, range, doc_version, workspace, overlay_mgr) {
             validate_workspace_edit(&action["edit"], workspace)?;
             actions.push(action);
         }
@@ -233,7 +233,8 @@ pub fn handle_code_action_resolve(msg: &Value, workspace: Option<&WorkspaceIndex
         resolved["edit"] = action["edit"].clone();
     } else if kind == "refactor.extract" {
         let range = data.get("range").ok_or_else(|| LspError::invalid_params("data missing range"))?;
-        let action = super::extract::try_extract_variable_action(&doc_text, uri, range, live_ver).ok_or_else(|| LspError::request_failed("Cannot extract variable at range"))?;
+        let action = super::action_extract_variable::extract_variable_action(&doc_text, uri, range, live_ver, workspace, overlay_mgr)
+            .ok_or_else(|| LspError::request_failed("Cannot extract variable at range"))?;
         resolved["edit"] = action["edit"].clone();
     } else if kind == "quickfix.auto_import" {
         let import_path = data.get("import_path").and_then(|p| p.as_str()).ok_or_else(|| LspError::invalid_params("data missing import_path"))?;

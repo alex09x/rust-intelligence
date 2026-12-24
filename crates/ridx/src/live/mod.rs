@@ -18,6 +18,7 @@ mod query_cfg;
 mod query_cursor;
 mod query_defs;
 mod query_dot;
+mod query_expr;
 mod query_hidden;
 mod query_infer;
 mod query_level;
@@ -56,6 +57,7 @@ mod query_tests;
 
 pub use meta::{load_reader_metas, CorpusFile, CorpusSourceDb, LineIndex, ReaderMeta};
 pub use query::{Cand, DotCompletion, LiveDb, LiveLocation, LiveTy};
+pub use query_expr::{ExprType, Method, Takes};
 pub use query_level::ModuleLevel;
 pub use query_name::NameTarget;
 pub(crate) use query_postfix::{place_of, with_operators};

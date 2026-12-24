@@ -57,6 +57,12 @@ pub mod inner {
         pub deep: i8,
     }
 }
+
+pub struct Rows<T, const N: usize>(pub [T; N]);
+
+pub fn same<const M: usize>(rows: [u8; M]) -> [u8; M] {
+    rows
+}
 "#;
 
 /// Typed below a function that is being edited.
@@ -67,6 +73,13 @@ pub fn below(near: Near, far: Far, wrap: Wrap<u8>, more: Wrap<i64>) {
     let z = wrap.map(|v| v);
     show!(near.one, more.map(|w| w).0);
     near.
+}
+
+fn lengths<const N: usize>(rows: [u8; N], all: Rows<u16, N>) {
+    let row = rows;
+    let zero = [0i8; N];
+    let whole = all.0;
+    let given = same(rows);
 }
 
 mod late {
@@ -195,7 +208,17 @@ fn edits_above_and_inside(server: &mut Server, file: &Path) {
         text("let q = [1, 2];", BELOW).replace("pub mod inner", "pub mod first {\n    pub struct Deep;\n}\n\npub mod inner"),
     ];
     for text in texts {
-        for (mark, expected) in [("let |x", "let x: u16"), ("let |y", "let y: u32"), ("let |z", "let z: Wrap<u8>"), ("let |d", "let d: i8")] {
+        for (mark, expected) in [
+            ("let |x", "let x: u16"),
+            ("let |y", "let y: u32"),
+            ("let |z ", "let z: Wrap<u8>"),
+            ("let |d", "let d: i8"),
+            // The length is a parameter.
+            ("let |row", "let row: [u8; N]"),
+            ("let |zero", "let zero: [i8; N]"),
+            ("let |whole", "let whole: [u16; N]"),
+            ("let |given", "let given: [u8; N]"),
+        ] {
             let hover = server.ask("hover", file, &text, mark);
             assert!(hover["contents"]["value"].as_str().is_some_and(|value| value.contains(expected)), "{mark}: {hover} in\n{text}");
         }

@@ -69,8 +69,8 @@ fn test_lsp_server_stream_stage5_safe_code_changes() {
         "params": {
             "textDocument": { "uri": &doc_uri },
             "range": {
-                "start": { "line": 1, "character": 4 },
-                "end": { "line": 1, "character": 20 }
+                "start": { "line": 1, "character": 22 },
+                "end": { "line": 1, "character": 23 }
             },
             "context": {
                 "diagnostics": [],

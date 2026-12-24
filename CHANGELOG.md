@@ -46,6 +46,9 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - Completion after a dot knows the fields of a type that another open file declares, as they are in its unsaved text.
 - In unsaved text, hover and completion failed with `index out of bounds` in functions that use a trait implemented for every type with some bound, as the parsers of `nom` are.
 - The inlay hint of a closure's parameter inside a macro call (`println!("{:?}", list.map(|x| x))`) shows the type of the parameter. In unsaved text it showed that of the closure.
+- "Extract variable" works on the selected expression. The `let` goes in front of its statement, or into braces around a match arm or the body of a closure, the variable is named after the value (`len` for `names.len()`), and it borrows what cannot be moved. It wrote the `let` into struct literals and arrays, was offered for selections that are no expression, and the result often did not compile. Where the value would be computed at another time or another number of times, as on the right side of `&&` or in the condition of a `while`, the action is not offered (#117).
+- "Inline into all callers" takes all of what the method is called on: a path (`Which::First.size()`), a struct literal. It took the last word before the dot, and the code did not compile (#118).
+- In unsaved text, an array whose length is a constant parameter is shown with the name of the parameter, `[u8; N]`. It was `[u8; 18446744065119617024]` or `[u8; _]`.
 
 The index writes names differently than before, so the first run after the update builds it anew.
 

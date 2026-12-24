@@ -238,7 +238,7 @@ pub(crate) fn macro_may_declare(tree: &SyntaxTree<'_>, within: NodeId, at: usize
 /// Whether the file of `tree` defines or imports a macro by the name `n`, or imports by a glob (`use types::println;`):
 /// then it is not the standard library's. An import counts in the module holding `user` only (issue #1: `use super::*`
 /// in `mod tests`); a `macro_rules!` anywhere, its textual scope reaching into modules after it.
-fn named_by_file(tree: &SyntaxTree<'_>, n: &str, user: NodeId) -> bool {
+pub(super) fn named_by_file(tree: &SyntaxTree<'_>, n: &str, user: NodeId) -> bool {
     let here = module_of(tree, user);
     tree.descendants(tree.root()).any(|d| {
         (tree.kind(d) == K::MacroRules && tree.child(d, K::Name).is_some_and(|m| ridx_syntax::sema_fn::norm_ident(tree.text(m)) == n))

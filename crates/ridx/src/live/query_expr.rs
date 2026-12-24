@@ -1,0 +1,240 @@
+/*
+ * rust-intelligence — Ultra-fast, zero-memory code intelligence for Rust
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/rust-intelligence
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
+//! What the types say about one expression of a function and about a method called in it, for an edit that moves the expression.
+
+use std::ops::Range;
+use std::path::Path;
+
+use ridx_format::{GenericArgView, TyKindView, WorkspaceIndex};
+use ridx_syntax::name_res::{CrateDefMap, GlobalDefId, PrimTy};
+use ridx_syntax::ty_infer::{InferTyArena, InferTyId, InferTyKind, InferenceTable, LocalCstDefs, TyDefDb, TyLangItem};
+use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree};
+
+use super::query::LiveDb;
+use super::query_cursor::ty_contains_placeholder;
+use super::query_infer::CachedFnInfer;
+use super::query_state::CachedParsed;
+use super::query_ty_fmt::build_live_ty;
+use super::v5_db::RidxV5ItemDb;
+use super::v5_ty_inst::{clone_reader_ty, instantiate_v5};
+use crate::overlay::OverlayManager;
+
+/// How a method takes what it is called on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Takes {
+    Value,
+    Shared,
+    Mut,
+}
+
+/// What a call of a method does with what it is called on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Method {
+    pub takes: Takes,
+    /// What it returns may hold a reference into it.
+    pub is_lending: bool,
+    /// It returns `()`: it is called for what it does.
+    pub returns_nothing: bool,
+}
+
+/// The type of an expression.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExprType {
+    /// As hover shows it.
+    pub display: String,
+    /// Reading a value of the type leaves it where it was. `false` also for one that is not known to be so.
+    pub is_copy: bool,
+    /// A value of the type can hold a reference.
+    pub may_borrow: bool,
+}
+
+/// A function and its types, where something in it is asked about.
+struct Body<'a> {
+    db: RidxV5ItemDb<'a>,
+    dm: &'a CrateDefMap,
+    parsed: &'a CachedParsed,
+    entry: &'a CachedFnInfer,
+    canon: &'a Path,
+    at: u32,
+}
+
+impl Body<'_> {
+    /// The type of the expression that takes the bytes `expr`, when all of it is known.
+    fn type_of(&self, expr: &Range<usize>) -> Option<InferTyId> {
+        let (st, types) = (self.parsed.tree(), &self.entry.result);
+        let in_tree = types.expr_tys.iter().filter(|&&(node, _)| st.range(node) == *expr).map(|&(_, ty)| ty);
+        let in_macros = types.macro_expr_tys.iter().filter(|m| (m.start as usize, m.end as usize) == (expr.start, expr.end)).map(|m| m.ty);
+        in_tree.chain(in_macros).find(|&ty| ty.is_some() && !ty_contains_placeholder(&self.entry.arena, ty, 0))
+    }
+
+    fn shown(&self, arena: &InferTyArena, ty: InferTyId) -> String {
+        // The types of the function are in another arena.
+        build_live_ty(&self.db, self.dm, self.canon, self.parsed, Some(&self.entry.local_defs), None, self.at, Some(self.entry.fn_node), arena, ty).display
+    }
+}
+
+impl LiveDb {
+    /// What `answer` finds in the function around the byte `at` of `file`.
+    fn in_body<R>(
+        &mut self,
+        ws: &WorkspaceIndex,
+        file: &Path,
+        at: usize,
+        overlays: Option<&OverlayManager>,
+        answer: impl FnOnce(&Body<'_>, &mut InferenceTable) -> Option<R>,
+    ) -> Option<R> {
+        let at = u32::try_from(at).ok()?;
+        let (r_idx, fid, canon) = self.activate(ws, file, at, overlays)?;
+        let engine = self.engine.as_mut()?;
+        let items = engine.dirty_crates.get(&r_idx).map_or(0, |krate| krate.number);
+        let key = engine.ensure_fn_inferred(ws, r_idx, fid, items, at)?;
+        let mut table = std::mem::take(&mut engine.infer_ctx.table);
+        table.clear();
+        let known = engine.parsed.as_ref().zip(engine.fn_cache.get(&key)).zip(engine.active_def_map(r_idx));
+        let found = known.and_then(|((parsed, entry), (_, _, dm))| {
+            let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state).reading(parsed);
+            answer(&Body { db, dm, parsed, entry, canon: &canon, at }, &mut table)
+        });
+        engine.infer_ctx.table = table;
+        found
+    }
+
+    /// The type of the expression that takes the bytes `expr` of `file`, also of one that is an argument of a macro.
+    pub fn expr_type(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, expr: Range<usize>, overlays: Option<&OverlayManager>) -> Option<ExprType> {
+        self.in_body(ws, file.as_ref(), expr.start, overlays, |body, table| {
+            let ty = clone_reader_ty(&body.entry.arena, body.type_of(&expr)?, &mut table.arena);
+            let owner = body.entry.local_defs.fn_def_for_node(body.entry.fn_node);
+            let may_borrow = may_borrow(&body.db, &body.entry.local_defs, &body.parsed.tree(), &table.arena, ty);
+            Some(ExprType { display: body.shown(&table.arena, ty), is_copy: is_copy(&body.db, owner, table, ty), may_borrow })
+        })
+    }
+
+    /// The types that the function named by the bytes `callee` of `file` takes in the call there, as [`ExprType::display`] has them,
+    /// each when it is a type parameter or a reference to one: what stands for that depends on the place of the call. Nothing for a
+    /// function without type parameters.
+    pub fn parameters(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, callee: Range<usize>, overlays: Option<&OverlayManager>) -> Option<Vec<Option<String>>> {
+        self.in_body(ws, file.as_ref(), callee.start, overlays, |body, table| {
+            let ty = clone_reader_ty(&body.entry.arena, body.type_of(&callee)?, &mut table.arena);
+            let InferTyKind::FnDef { def, args } = table.arena.kind(ty) else { return Some(Vec::new()) };
+            let (args, mut inputs) = (table.arena.slice(args).to_vec(), Vec::new());
+            if args.is_empty() {
+                return Some(Vec::new());
+            }
+            let (st, names, defs, db) = (body.parsed.tree(), &body.entry.file_res, &body.entry.local_defs, &body.db);
+            let of_function = |table: &mut InferenceTable, inputs: &mut Vec<InferTyId>| {
+                let of_text =
+                    defs.fn_sig(def, &st, names, db, table, inputs).or_else(|| defs.ctor_tuple_fields(def, &st, names, db, table, inputs).map(|n| (n, InferTyId::UNKNOWN)));
+                of_text.or_else(|| db.fn_sig(def, &mut table.arena, inputs)).map(|_| ()).or_else(|| db.ctor_tuple_fields(def, &mut table.arena, inputs).map(|_| ()))
+            };
+            of_function(table, &mut inputs)?;
+            let is_param = |arena: &InferTyArena, ty| matches!(arena.kind(ty), InferTyKind::Param { .. });
+            let taken = inputs.into_iter().map(|ty| {
+                let is_free = match table.arena.kind(ty) {
+                    InferTyKind::Ref { inner, .. } | InferTyKind::Ptr { inner, .. } => is_param(&table.arena, inner),
+                    _ => is_param(&table.arena, ty),
+                };
+                let ty = instantiate_v5(&mut table.arena, ty, &args, 0);
+                is_free.then(|| body.shown(&table.arena, ty))
+            });
+            Some(taken.collect())
+        })
+    }
+
+    /// The method whose name starts at the byte `name` of `file`, as it is called there.
+    pub fn method(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, name: usize, overlays: Option<&OverlayManager>) -> Option<Method> {
+        self.in_body(ws, file.as_ref(), name, overlays, |body, table| {
+            // The place of a raw name is that of the name behind `r#`.
+            let is_named = |start: u32| start == body.at || start == body.at + 2;
+            let method = body.entry.result.dot_refs.iter().find(|d| is_named(d.start) && d.def.is_some())?.def;
+            let (st, defs, mut inputs) = (body.parsed.tree(), &body.entry.local_defs, Vec::new());
+            let of_text = defs.fn_sig(method, &st, &body.entry.file_res, &body.db, table, &mut inputs);
+            let (_, returned) = of_text.or_else(|| body.db.fn_sig(method, &mut table.arena, &mut inputs))?;
+            let takes = match table.arena.kind(*inputs.first()?) {
+                InferTyKind::Ref { is_mut: true, .. } => Takes::Mut,
+                InferTyKind::Ref { .. } => Takes::Shared,
+                _ => Takes::Value,
+            };
+            let is_lending = takes != Takes::Value && may_borrow(&body.db, defs, &st, &table.arena, returned);
+            Some(Method { takes, is_lending, returns_nothing: returned == InferTyId::UNIT })
+        })
+    }
+}
+
+/// Whether a value of type `ty` can hold a reference, by what it is made of and by the lifetimes of the types.
+fn may_borrow(db: &RidxV5ItemDb<'_>, local_defs: &LocalCstDefs, st: &SyntaxTree<'_>, arena: &InferTyArena, ty: InferTyId) -> bool {
+    let any = |parts| arena.slice(parts).iter().any(|&part| may_borrow(db, local_defs, st, arena, part));
+    match arena.kind(ty) {
+        InferTyKind::Never | InferTyKind::Prim(_) | InferTyKind::Ptr { .. } | InferTyKind::FnPtr { .. } | InferTyKind::FnDef { .. } => false,
+        // What stands for a type outside of the function was chosen before anything in it was made.
+        InferTyKind::Param { .. } | InferTyKind::Alias { .. } => false,
+        InferTyKind::Tuple(parts) => any(parts),
+        InferTyKind::Slice(inner) | InferTyKind::Array { elem: inner, .. } => may_borrow(db, local_defs, st, arena, inner),
+        InferTyKind::Adt { def, args } => {
+            let in_text = local_defs.fn_node_for_def(def);
+            let has_lifetime = if in_text != u32::MAX {
+                st.child(NodeId(in_text), K::GenericParamList).is_some_and(|generics| st.child(generics, K::LifetimeParam).is_some())
+            } else {
+                let def = db.canonical_def(def);
+                let reader = db.ws.readers().get(def.krate.0 as usize);
+                let declared = reader.and_then(|reader| Some(reader.ty_arena().kind(reader.def_ty_for_def(def.index)?.ty())));
+                match declared {
+                    Some(TyKindView::Adt { mut args, .. }) => args.any(|arg| matches!(arg, GenericArgView::Lifetime(_))),
+                    _ => true,
+                }
+            };
+            has_lifetime || any(args)
+        }
+        _ => true,
+    }
+}
+
+/// Whether the parameter `idx` of the function `owner`, or of the item around it, has a bound that makes it `Copy`.
+fn is_copy_param(db: &RidxV5ItemDb<'_>, owner: GlobalDefId, idx: u16) -> bool {
+    let Some(copy) = db.lang_item(TyLangItem::Copy).map(|copy| db.canonical_def(copy)) else { return false };
+    let mut bounds = Vec::new();
+    db.param_trait_bounds(owner, idx, &mut bounds);
+    bounds.iter().map(|&bound| db.canonical_def(bound)).any(|bound| {
+        let mut above = Vec::new();
+        TyDefDb::trait_supertraits(db, bound, &mut above);
+        bound == copy || above.into_iter().any(|above| db.canonical_def(above) == copy)
+    })
+}
+
+/// Whether the parameters of `owner` that `ty` is made of, other than behind a `&`, are `Copy`.
+fn has_copy_params(db: &RidxV5ItemDb<'_>, owner: GlobalDefId, arena: &InferTyArena, ty: InferTyId) -> bool {
+    match arena.kind(ty) {
+        InferTyKind::Param { idx, .. } => is_copy_param(db, owner, idx),
+        InferTyKind::Alias { .. } => false,
+        InferTyKind::Adt { args, .. } | InferTyKind::Tuple(args) => arena.slice(args).iter().all(|&arg| has_copy_params(db, owner, arena, arg)),
+        InferTyKind::Slice(inner) | InferTyKind::Array { elem: inner, .. } => has_copy_params(db, owner, arena, inner),
+        _ => true,
+    }
+}
+
+fn is_copy(db: &RidxV5ItemDb<'_>, owner: GlobalDefId, table: &mut InferenceTable, ty: InferTyId) -> bool {
+    match table.arena.kind(ty) {
+        InferTyKind::Param { idx, .. } => is_copy_param(db, owner, idx),
+        InferTyKind::Prim(prim) => prim != PrimTy::Str,
+        InferTyKind::Ref { is_mut, .. } => !is_mut,
+        InferTyKind::Ptr { .. } | InferTyKind::FnPtr { .. } | InferTyKind::FnDef { .. } => true,
+        InferTyKind::Array { elem, .. } => is_copy(db, owner, table, elem),
+        InferTyKind::Tuple(parts) => {
+            let parts = table.arena.slice(parts).to_vec();
+            parts.into_iter().all(|part| is_copy(db, owner, table, part))
+        }
+        InferTyKind::Adt { args, .. } => {
+            // The solver takes a parameter to have any bound that is asked for.
+            let is_known = table.arena.slice(args).iter().all(|&arg| has_copy_params(db, owner, &table.arena, arg));
+            is_known && db.lang_item(TyLangItem::Copy).is_some_and(|copy| db.solve_trait_obligation(copy, ty, &[], &mut table.arena, &mut table.vars))
+        }
+        _ => false,
+    }
+}

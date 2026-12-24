@@ -263,7 +263,7 @@ impl<'a, 's> Runner<'a, 's> {
                 let lty = self.infer_expr(ln, Expectation::HasType(InferTyId::USIZE));
                 let _ = self.coerce_expr(lty, InferTyId::USIZE);
             }
-            let n = len_node.and_then(|ln| eval_const_uint_expr(self.st, ln)).unwrap_or(u64::MAX);
+            let n = len_node.map_or(u64::MAX, |ln| self.ty_env(true).array_len(&mut self.ctx.table, ln));
             return self.ctx.table.arena.mk_array(elem_ty, n);
         }
         let mut coercer = BranchCoercer::new(&mut self.ctx.table, elem_exp);

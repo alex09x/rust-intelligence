@@ -147,7 +147,7 @@ fn test_code_action_quickfix_filtered_out_by_only_refactor() {
     });
     let params = json!({
         "textDocument": { "uri": uri },
-        "range": { "start": { "line": 1, "character": 8 }, "end": { "line": 1, "character": 9 } },
+        "range": { "start": { "line": 1, "character": 12 }, "end": { "line": 1, "character": 13 } },
         "context": { "only": ["refactor.extract"], "diagnostics": [diag] }
     });
     let res = send_code_action_req(params, &mut mr, &mut ov, &mut lc, &can);
@@ -337,19 +337,21 @@ fn test_code_action_multiline_selection_range() {
     let (mut mr, mut ov, mut lc, can) = setup_initialized_server();
     let uri = "file:///tmp/multiline_action.rs";
     let file = "/tmp/multiline_action.rs";
-    ov.open_with_provenance(uri, file, 1, "fn f() {\n    let a = 1;\n    let b = 2;\n}\n".to_string(), true);
+    ov.open_with_provenance(uri, file, 1, "fn f() {\n    let a = 1 +\n        2;\n    let b = 2;\n}\n".to_string(), true);
 
-    let params = json!({
-        "textDocument": { "uri": uri },
-        "range": { "start": { "line": 1, "character": 4 }, "end": { "line": 2, "character": 14 } },
-        "context": { "diagnostics": [] }
-    });
-    let res = send_code_action_req(params, &mut mr, &mut ov, &mut lc, &can);
-    assert_eq!(res["id"], 100);
-    let actions = res["result"].as_array().expect("result array");
+    let mut actions_for = |start: Value, end: Value| {
+        let params = json!({ "textDocument": { "uri": uri }, "range": { "start": start, "end": end }, "context": { "diagnostics": [] } });
+        let res = send_code_action_req(params, &mut mr, &mut ov, &mut lc, &can);
+        assert_eq!(res["id"], 100);
+        res["result"].as_array().expect("result array").clone()
+    };
+    let actions = actions_for(json!({ "line": 1, "character": 12 }), json!({ "line": 2, "character": 9 }));
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0]["kind"], "refactor.extract");
     assert_eq!(actions[0]["title"], "Extract variable");
+    // Two statements are no expression.
+    let actions = actions_for(json!({ "line": 1, "character": 4 }), json!({ "line": 3, "character": 14 }));
+    assert!(actions.is_empty(), "{actions:?}");
 }
 
 #[test]

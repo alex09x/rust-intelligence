@@ -188,7 +188,8 @@ fn test_code_action_auto_import_filtered_out_by_only_refactor() {
 
     let range = json!({ "start": { "line": 0, "character": 11 }, "end": { "line": 0, "character": 18 } });
     let diag = json!({ "range": range, "message": "cannot find value `missing` in this scope", "code": "E0425" });
-    let res = send_code_action(uri, range, json!({ "only": ["refactor"], "diagnostics": [diag] }), &mut mr, &mut ov, &mut lc, &can);
+    let call = json!({ "start": { "line": 0, "character": 11 }, "end": { "line": 0, "character": 20 } });
+    let res = send_code_action(uri, call, json!({ "only": ["refactor"], "diagnostics": [diag] }), &mut mr, &mut ov, &mut lc, &can);
     assert_eq!(res["id"], 100);
     let actions = res["result"].as_array().expect("actions array");
     assert_eq!(actions.len(), 1);
@@ -219,7 +220,8 @@ fn test_code_action_combined_organize_and_quickfix() {
 
     let range = json!({ "start": { "line": 2, "character": 16 }, "end": { "line": 2, "character": 17 } });
     let diag = json!({ "range": range, "message": "unused variable: `x`", "code": "unused_variable" });
-    let res = send_code_action(uri, range, json!({ "diagnostics": [diag] }), &mut mr, &mut ov, &mut lc, &can);
+    let value = json!({ "start": { "line": 2, "character": 20 }, "end": { "line": 2, "character": 21 } });
+    let res = send_code_action(uri, value, json!({ "diagnostics": [diag] }), &mut mr, &mut ov, &mut lc, &can);
     assert_eq!(res["id"], 100);
     let actions = res["result"].as_array().expect("actions array");
     assert_eq!(actions.len(), 3);

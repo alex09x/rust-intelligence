@@ -8,9 +8,9 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! What a postfix snippet wraps: the expression before the dot, `tools::One { x: 1 }` of `tools::One { x: 1 }.dbg`. It
-//! is read from the syntax tree, so it may hold blocks and start on a line above. In a macro with a syntax of its own it
-//! is read from the characters before the dot.
+//! What a postfix snippet wraps, and an inlined method is called on: the expression before the dot, `tools::One { x: 1 }` of
+//! `tools::One { x: 1 }.dbg`. It is read from the syntax tree, so it may hold blocks and start on a line above. In a macro
+//! with a syntax of its own it is read from the characters before the dot.
 
 use super::completion_edits::is_ident;
 use crate::live::{place_of, with_operators, Place};
@@ -29,6 +29,8 @@ pub(crate) struct Receiver {
     pub has_comment: bool,
     /// It starts with a struct literal, which no `match` or `if` takes without parentheses.
     pub is_literal: bool,
+    /// A method is called in it, or a `?` stands behind a member: it may point into a value made for it.
+    pub is_chained: bool,
     /// Where it stands with these.
     pub place: Place,
 }
@@ -51,6 +53,11 @@ pub(crate) fn receiver_of(text: &str, name: usize) -> Option<Receiver> {
         open >= 0 && t.text(&text[found.range.clone()]).split('\n').skip(1).all(|line| line.starts_with(indent))
     });
     (is_whole && open == 0 && !found.range.is_empty()).then_some(found)
+}
+
+/// The expression before the dot at the byte `dot` of `text`.
+pub(crate) fn before_dot(text: &str, dot: usize) -> Option<Receiver> {
+    in_tree(text.to_string(), dot).or_else(|| on_line(text, dot)).filter(|found| !found.range.is_empty())
 }
 
 /// The whitespace at the start of the line that has byte `at` of `text`.
@@ -95,7 +102,9 @@ fn receiver(tree: &SyntaxTree<'_>, member: NodeId, dot: usize, arguments: usize)
     let range = tree.range(id);
     let whole = with_operators(tree, member);
     let is_member = |&n: &NodeId| matches!(tree.kind(n), K::FieldExpr | K::MethodCallExpr | K::AwaitExpr | K::CallExpr | K::IndexExpr | K::TryExpr);
-    let first = std::iter::successors(Some(id), |&n| Some(n).filter(is_member).and_then(|n| tree.children(n).next())).last()?;
+    let links = || std::iter::successors(Some(id), |&n| Some(n).filter(is_member).and_then(|n| tree.children(n).next()));
+    let first = links().last()?;
+    let is_of_member = |n: NodeId| tree.children(n).next().is_some_and(|inner| matches!(tree.kind(inner), K::FieldExpr | K::MethodCallExpr));
     // A macro's arguments that no call takes, as `vec![0; n]` has them, look like statements of the block around it.
     let block = tree.ancestors(whole).find(|&n| tree.kind(n) == K::BlockExpr).map_or(0, |block| tree.range(block).start);
     let place = Some(place_of(tree, whole)).filter(|&place| place != Place::Statement || block >= arguments);
@@ -104,6 +113,7 @@ fn receiver(tree: &SyntaxTree<'_>, member: NodeId, dot: usize, arguments: usize)
         dot,
         has_comment: !tree.src[range.end..dot].trim().is_empty(),
         is_literal: tree.kind(first) == K::RecordExpr,
+        is_chained: links().any(|n| tree.kind(n) == K::MethodCallExpr || (tree.kind(n) == K::TryExpr && is_of_member(n))),
         place: place.unwrap_or_default(),
         range,
     })
@@ -134,7 +144,8 @@ fn on_line(text: &str, dot: usize) -> Option<Receiver> {
     }
     // The type arguments before it are a part of its path: `Vec::<u8>::new()`.
     let is_whole = !(head[start..].starts_with("::") && head[..start].ends_with('>'));
-    is_whole.then(|| Receiver { range: line + start..line + head.len(), from: line + start, dot, has_comment: false, is_literal, place: Place::Other })
+    let is_chained = head[start..].contains('.') && head[start..].contains(['(', '?']);
+    is_whole.then(|| Receiver { range: line + start..line + head.len(), from: line + start, dot, has_comment: false, is_literal, is_chained, place: Place::Other })
 }
 
 /// Where the path of a struct literal starts, given the text up to the literal's `{`: `One` in `One { x: 1 }`, `tools::One`
