@@ -245,7 +245,7 @@ impl WorkspaceIndex {
                     return true;
                 }
                 let path = r.resolved_path();
-                let file = lines.entry(path.clone()).or_insert_with(|| std::fs::read_to_string(&path).ok().map(|s| s.lines().map(str::to_string).collect()));
+                let file = lines.entry(path.clone()).or_insert_with(|| self.read_source_file(&path.to_string_lossy()).map(|s| s.lines().map(str::to_string).collect()));
                 let Some(text) = file.as_ref().and_then(|f| f.get((r.span.start_line() as usize).wrapping_sub(1))) else { return true };
                 let at: String = text.chars().skip(r.span.start_col().saturating_sub(1) as usize).collect();
                 let at = at.strip_prefix("r#").unwrap_or(&at);

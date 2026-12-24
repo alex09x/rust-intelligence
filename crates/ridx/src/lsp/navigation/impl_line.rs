@@ -72,6 +72,8 @@ pub(super) fn self_type_range(tree: &ridx_syntax::SyntaxTree<'_>, start: usize, 
     if !line.contains(&start) {
         return None;
     }
+    // The index may have the start of the line, for an impl that is indented.
+    let start = line.end - tree.src[start..line.end].trim_start().len();
     let node = tree.covering(start);
     let imp = std::iter::once(node).chain(tree.ancestors(node)).find(|&n| tree.kind(n) == K::Impl)?;
     if tree.child(imp, K::ItemList).is_some_and(|items| start >= tree.range(items).start) {

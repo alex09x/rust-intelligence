@@ -78,7 +78,7 @@ impl DocumentOverlay {
         // across newlines or comments, the single-file lexical overlay lacks path/type semantics:
         // abstain (return None) so the compiled index can resolve it accurately.
         let prefix = strip_trailing_whitespace_and_comments(&self.text[..ident_start]);
-        if prefix.ends_with("::") || prefix.ends_with('.') {
+        if prefix.ends_with("::") || (prefix.ends_with('.') && !prefix.ends_with("..")) {
             return None;
         }
         let suffix = strip_leading_whitespace_and_comments(&self.text[ident_end..]);

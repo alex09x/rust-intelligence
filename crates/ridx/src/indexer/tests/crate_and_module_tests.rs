@@ -343,10 +343,14 @@ fn the_right_one_is_meant(project: &mut Project) {
             assert_eq!(start(if answer.is_array() { &answer[0] } else { &answer }), (file.to_string(), place(&texts[file], declared)), "unsaved: {unsaved}, {line}");
         }
 
-        // Three functions are called `load`, and each has its own uses (those of the index: a use typed since comes with
-        // the next one).
-        for (line, mut expected) in [
-            ("own = ITEM::|load()", vec!["let own = config::load();", "assert_eq!(run(), config::load().width + ::config::config(20));", "pub fn load() -> Config {"]),
+        // Three functions are called `load`, and each has its own uses, also in what is typed.
+        let typed = "own.width + ::config::config::load().size + ::config::load().depth";
+        for (line, mut expected, typed) in [
+            (
+                "own = ITEM::|load()",
+                vec!["let own = config::load();", "assert_eq!(run(), config::load().width + ::config::config(20));", "pub fn load() -> Config {"],
+                vec!["let own = config::load();"],
+            ),
             (
                 "root = ::config::|load()",
                 vec![
@@ -355,9 +359,15 @@ fn the_right_one_is_meant(project: &mut Project) {
                     "own.width + root.depth + module.size + made.grow(1) + read().depth",
                     "pub fn load() -> Config {",
                 ],
+                vec![typed],
             ),
-            ("module = ::config::ITEM::|load()", vec!["let module = ::config::config::load();", "Config { width: ::config::config::load().size }", "pub fn load() -> Config {"]),
+            (
+                "module = ::config::ITEM::|load()",
+                vec!["let module = ::config::config::load();", "Config { width: ::config::config::load().size }", "pub fn load() -> Config {"],
+                vec![typed, "Typed(super::config::load())"],
+            ),
         ] {
+            expected.extend(typed.into_iter().filter(|_| unsaved));
             expected.sort_unstable();
             let answer = at("references", line);
             let used = |location: &Value| {
@@ -369,12 +379,9 @@ fn the_right_one_is_meant(project: &mut Project) {
             assert_eq!(found, expected, "unsaved: {unsaved}, {line}");
         }
 
-        // Of a text not saved yet only the locals are renamed.
-        if !unsaved {
-            let refused = "Cannot rename crate 'config': its name comes from Cargo.toml";
-            assert_eq!(at("rename", "module = ::|config::ITEM::load()"), refused);
-            assert_eq!(at("prepareRename", "root = ::|config::load()"), refused);
-        }
+        let refused = "Cannot rename crate 'config': its name comes from Cargo.toml";
+        assert_eq!(at("rename", "module = ::|config::ITEM::load()"), refused);
+        assert_eq!(at("prepareRename", "root = ::|config::load()"), refused);
 
         for (line, has, has_not) in [("own.|width", "width", ["size", "depth"]), ("root.|depth", "depth", ["size", "width"]), ("module.|size", "size", ["width", "depth"])] {
             let items = at("completion", line);

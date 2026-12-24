@@ -12,7 +12,6 @@
 
 use ridx_format::DefKind;
 use serde_json::Value;
-use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -137,120 +136,7 @@ pub fn path_to_uri(file: &str) -> String {
     format!("file://{}", percent_encode_path(&abs_path))
 }
 
-/// Request-scoped line and position converter.
-///
-/// Converts between 1-based character/column coordinates and LSP 0-based UTF-16 code units.
-/// Caches read lines per file on-demand during the lifetime of a single request to avoid
-/// repeated full-file disk reads when formatting high-fanout reference/symbol responses,
-/// and drops all buffers when the request completes to maintain near-zero resident memory.
-#[derive(Default)]
-pub struct PositionConverter {
-    pub(crate) cache: HashMap<String, (String, Vec<usize>)>,
-    canon_to_key: HashMap<std::path::PathBuf, String>,
-}
-
-impl PositionConverter {
-    pub fn new() -> Self {
-        Self { cache: HashMap::new(), canon_to_key: HashMap::new() }
-    }
-
-    pub fn invalidate(&mut self, file: &str) {
-        self.cache.remove(file);
-        let canon = ridx_format::canonicalize_cached(std::path::Path::new(file));
-        if let Some(orig) = self.canon_to_key.remove(&canon) {
-            self.cache.remove(&orig);
-        }
-    }
-
-    pub fn clear(&mut self) {
-        self.cache.clear();
-        self.canon_to_key.clear();
-    }
-
-    pub fn get_line(&mut self, file: &str, line_1based: u32) -> Option<&str> {
-        let resolved: std::borrow::Cow<'_, str> = if self.cache.contains_key(file) {
-            std::borrow::Cow::Borrowed(file)
-        } else {
-            let canon = ridx_format::canonicalize_cached(std::path::Path::new(file));
-            if let Some(existing) = self.canon_to_key.get(&canon) {
-                std::borrow::Cow::Owned(existing.clone())
-            } else {
-                if self.cache.len() >= 2048 {
-                    self.clear();
-                }
-                if let Ok(c) = std::fs::read_to_string(file) {
-                    let mut starts = Vec::with_capacity(c.len() / 32 + 16);
-                    starts.push(0);
-                    for (idx, b) in c.bytes().enumerate() {
-                        if b == b'\n' {
-                            starts.push(idx + 1);
-                        }
-                    }
-                    self.cache.insert(file.to_string(), (c, starts));
-                    self.canon_to_key.insert(canon, file.to_string());
-                    std::borrow::Cow::Borrowed(file)
-                } else {
-                    return None;
-                }
-            }
-        };
-
-        let (content, line_starts) = self.cache.get(resolved.as_ref())?;
-        let line_idx = line_1based.saturating_sub(1) as usize;
-        if line_idx >= line_starts.len() || content.is_empty() {
-            None
-        } else {
-            let start = line_starts[line_idx];
-            let end = if line_idx + 1 < line_starts.len() { line_starts[line_idx + 1] } else { content.len() };
-            let slice = &content[start..end];
-            Some(slice.trim_end_matches(['\r', '\n']))
-        }
-    }
-
-    /// Converts 1-based char column (1-indexed code points) to LSP 0-based character (UTF-16 code units).
-    pub fn char_col_to_utf16_col(&mut self, file: &str, line_1based: u32, char_col_1based: u32) -> u32 {
-        if char_col_1based <= 1 {
-            return 0;
-        }
-        if let Some(line) = self.get_line(file, line_1based) {
-            if line.is_ascii() {
-                return char_col_1based.saturating_sub(1);
-            }
-            let mut utf16_count = 0u32;
-            for (char_idx, ch) in line.chars().enumerate() {
-                if (char_idx as u32) + 1 >= char_col_1based {
-                    break;
-                }
-                utf16_count += ch.len_utf16() as u32;
-            }
-            utf16_count
-        } else {
-            char_col_1based.saturating_sub(1)
-        }
-    }
-
-    /// Converts LSP 0-based character (UTF-16 code units) to 1-based char column (1-indexed code points).
-    pub fn utf16_col_to_char_col(&mut self, file: &str, line_1based: u32, utf16_col_0based: u32) -> u32 {
-        if utf16_col_0based == 0 {
-            return 1;
-        }
-        if let Some(line) = self.get_line(file, line_1based) {
-            if line.is_ascii() {
-                return utf16_col_0based + 1;
-            }
-            let mut current_utf16 = 0u32;
-            for (char_idx, ch) in line.chars().enumerate() {
-                if current_utf16 >= utf16_col_0based {
-                    return (char_idx as u32) + 1;
-                }
-                current_utf16 += ch.len_utf16() as u32;
-            }
-            (line.chars().count() as u32) + 1
-        } else {
-            utf16_col_0based + 1
-        }
-    }
-}
+pub use super::position_converter::PositionConverter;
 
 pub fn send_response<W: Write>(writer: &mut W, response: &Value) -> io::Result<()> {
     let body = serde_json::to_string(response)?;

@@ -1,0 +1,254 @@
+/*
+ * rust-intelligence — Ultra-fast, zero-memory code intelligence for Rust
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/rust-intelligence
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
+//! Questions that the index answers, while files have another text than the one it was made from: they are edited, or changed on
+//! disk. The question is taken to the indexed text, and the handler sees the documents and files as they were indexed. The places of
+//! its answer are taken to the text of now, and the uses in text that is new are added.
+
+mod calls;
+mod places;
+mod requests;
+mod typed;
+mod uses;
+
+use super::error::LspResult;
+use super::position_converter::{Moved, OnDisk, PositionConverter};
+use super::protocol::{path_to_uri, uri_to_path};
+use super::MultiRootWorkspace;
+use crate::live::LiveLocation;
+use crate::overlay::{DocumentOverlay, OverlayManager};
+use places::{byte_of, byte_of_col, documents, place, position, Place, Walk};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
+use std::sync::Arc;
+use typed::{place_of, Texts};
+
+/// The files that have another text now than the one that was indexed.
+type Files = BTreeMap<String, Arc<Moved>>;
+
+pub(super) type Handler<'h> = dyn Fn(&Value, &MultiRootWorkspace, &OverlayManager, &mut PositionConverter) -> LspResult<Value> + 'h;
+
+/// What a request is answered from.
+pub(super) struct World<'w> {
+    pub mr: &'w MultiRootWorkspace,
+    pub ov: &'w mut OverlayManager,
+    pub conv: &'w mut PositionConverter,
+}
+
+/// The document and the place in it that a request is about.
+struct Asked {
+    uri: String,
+    file: String,
+    at: Option<Place>,
+}
+
+impl Asked {
+    fn of(msg: &Value) -> Self {
+        let params = &msg["params"];
+        let documents = [&params["textDocument"], &params["item"], &params["data"]];
+        let uri = documents.into_iter().find_map(|document| document["uri"].as_str()).unwrap_or_default().to_string();
+        Self { file: uri_to_path(&uri), uri, at: place(&params["position"]) }
+    }
+}
+
+/// `msg` with another place asked about.
+fn about(msg: &Value, uri: &str, at: Place) -> Value {
+    let mut msg = msg.clone();
+    msg["params"]["textDocument"]["uri"] = json!(uri);
+    msg["params"]["position"] = position(at);
+    msg
+}
+
+/// The answer of a handler for the indexed texts.
+struct Answer {
+    value: LspResult<Value>,
+    files: Files,
+    conv: PositionConverter,
+}
+
+/// The open documents that have another text than the one that was indexed, or none that was.
+fn edited(mr: &MultiRootWorkspace, ov: &OverlayManager) -> Files {
+    let texts = |file: String| {
+        let document = ov.get(&file).filter(|document| document.is_dirty())?;
+        let unrecorded = || {
+            let is_indexed = mr.find_workspace_for_path(Path::new(&file)).is_some_and(|ws| !ws.reader_indices_for_file(&file).is_empty());
+            // The source of a dependency is indexed as it is on disk. A file that no crate has can only be asked about as it is now.
+            if is_indexed {
+                document.disk_text.clone()
+            } else {
+                Some(document.text.clone())
+            }
+        };
+        let indexed = document.compiled_text.clone().or_else(|| document.unhashed_source.then(unrecorded)?)?;
+        Some((file, Arc::new(Moved::new(indexed, document.text.clone()))))
+    };
+    ov.open_file_paths().into_iter().filter_map(texts).collect()
+}
+
+/// The open documents and files as they were indexed, for the time of a question.
+#[derive(Default)]
+pub struct IndexView {
+    /// Documents with the text that was indexed, kept for the next question.
+    indexed: HashMap<String, DocumentOverlay>,
+    /// What was open under the names that they have now.
+    aside: Vec<(String, Option<DocumentOverlay>)>,
+}
+
+impl IndexView {
+    fn stand_in(&mut self, ov: &mut OverlayManager, file: &str, text: &str) {
+        let now = ov.close(file);
+        let known = self.indexed.remove(file).filter(|document| document.text == text);
+        let (uri, version) = now.as_ref().map_or_else(|| (path_to_uri(file), DocumentOverlay::NOT_OPEN), |document| (document.uri.clone(), document.version));
+        let mut document = known.unwrap_or_else(|| DocumentOverlay::new_with_provenance(uri, file, version, text.to_string(), true));
+        document.version = version;
+        ov.insert_overlay(file, document);
+        self.aside.push((file.to_string(), now));
+    }
+
+    /// Puts the open documents back.
+    pub(super) fn end(&mut self, ov: &mut OverlayManager) {
+        for (file, now) in self.aside.drain(..) {
+            if let Some(document) = ov.close(&file) {
+                self.indexed.insert(file.clone(), document);
+            }
+            if let Some(document) = now {
+                ov.insert_overlay(&file, document);
+            }
+        }
+    }
+
+    /// What `handler` answers to `question`, which is about the indexed texts. `files` are the ones known to have another text now.
+    fn ask(&mut self, question: &Value, mut files: Files, world: &mut World<'_>, handler: &Handler<'_>) -> Answer {
+        for (file, moved) in &files {
+            self.stand_in(world.ov, file, &moved.indexed);
+        }
+        let mut own = of_index(&files);
+        loop {
+            let conv = if files.is_empty() { &mut *world.conv } else { &mut own };
+            conv.take_read();
+            let value = handler(question, world.mr, world.ov, conv);
+            let mut names = conv.take_read();
+            let mut uris = BTreeSet::new();
+            documents(value.as_ref().unwrap_or(&Value::Null), &mut uris);
+            names.extend(uris.iter().map(|uri| uri_to_path(uri)));
+            let mut found = Vec::new();
+            for file in names.into_iter().filter(|file| !files.contains_key(file) && world.ov.get(file).is_none()) {
+                let ws = world.mr.find_workspace_for_path(Path::new(&file));
+                if let Some(OnDisk::Moved(moved)) = ws.map(|ws| world.conv.on_disk(ws, &file)) {
+                    found.push((file, moved));
+                }
+            }
+            if found.is_empty() {
+                self.end(world.ov);
+                return Answer { value, files, conv: own };
+            }
+            // It read a file that is none of the texts that were indexed.
+            for (file, moved) in &found {
+                self.stand_in(world.ov, file, &moved.indexed);
+            }
+            files.extend(found);
+            own = of_index(&files);
+        }
+    }
+
+    /// The answer of `handler` for the text as it is now, or when that is nothing in an edited document, the one for the indexed texts.
+    pub(super) fn now_or_indexed(&mut self, msg: &Value, world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
+        let now = handler(msg, world.mr, world.ov, world.conv);
+        let is_edited = world.ov.get(&Asked::of(msg).file).is_some_and(|document| document.is_dirty());
+        if is_edited && matches!(now, Ok(Value::Null)) {
+            return self.items(msg, world, handler);
+        }
+        now
+    }
+
+    /// The answer of `handler`, a list of items or an item: implementations, a hierarchy, symbols, a code lens.
+    pub(super) fn items(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
+        let (asked, files) = (Asked::of(msg), edited(world.mr, world.ov));
+        let question = match files.get(&asked.file) {
+            None => Some(msg.clone()),
+            Some(_) => in_index(msg, &asked, &files, &world),
+        };
+        let Some(question) = question else {
+            // The index has nothing of an item that is new.
+            return if msg["params"]["item"].is_object() { Ok(json!([])) } else { handler(msg, world.mr, world.ov, world.conv) };
+        };
+        let answer = self.ask(&question, files, &mut world, handler);
+        if answer.files.is_empty() {
+            return answer.value;
+        }
+        let uri = Asked::of(&question).uri;
+        let moved = |uri: &str| answer.files.get(&uri_to_path(uri)).map(|moved| &**moved);
+        let mut value = Walk { uri: &uri, moved: &moved, is_strict: false }.walk(&answer.value?).unwrap_or(Value::Null);
+        if msg["method"] == "codeLens/resolve" {
+            for key in ["range", "data"] {
+                value[key] = msg["params"][key].clone();
+            }
+        }
+        Ok(value)
+    }
+}
+
+/// The question `msg` about the text that was indexed of the file asked about. Where that text does not have the place, the question is
+/// about the item that the name there stands for. `None` when it is new too.
+fn in_index(msg: &Value, asked: &Asked, files: &Files, world: &World<'_>) -> Option<Value> {
+    let moved = files.get(&asked.file)?;
+    if let Some(at) = asked.at {
+        return kept(asked, at, moved, world.ov).map(|at| about(msg, &asked.uri, at)).or_else(|| {
+            let (file, at) = named(asked, at, files, world)?;
+            Some(about(msg, &path_to_uri(&file), at))
+        });
+    }
+    let back = Moved::new(moved.now.clone(), moved.indexed.clone());
+    let texts = |uri: &str| (uri_to_path(uri) == asked.file).then_some(&back);
+    let mut msg = msg.clone();
+    msg["params"] = Walk { uri: &asked.uri, moved: &texts, is_strict: false }.walk(&msg["params"])?;
+    // A code lens has the line of its item, from 1.
+    if let Some(line) = msg["params"]["data"]["line"].as_u64() {
+        msg["params"]["data"]["line"] = json!(moved.line_before((line as u32).checked_sub(1)?)? + 1);
+    }
+    Some(msg)
+}
+
+/// The place of the indexed text that the one asked about was: its line did not change, nor what its name stands for by an import.
+fn kept(asked: &Asked, at: Place, moved: &Moved, ov: &OverlayManager) -> Option<Place> {
+    let open = ov.get(&asked.file)?;
+    let line = moved.line_before(at.0)?;
+    (moved.is_same() || !open.imports_changed_at(at.0 + 1, open.utf16_col_to_char_col(at.0 + 1, at.1))).then_some((line, at.1))
+}
+
+fn line_start(text: &str, line: u32) -> usize {
+    text.split_inclusive('\n').take(line as usize).map(str::len).sum()
+}
+
+/// The byte of `at` in `text`.
+fn byte_at(text: &str, at: Place) -> usize {
+    let start = line_start(text, at.0);
+    start + byte_of(text[start..].lines().next().unwrap_or_default(), at.1)
+}
+
+/// The byte that `place` starts at in `text`, the file it is in.
+fn byte_of_place(text: &str, place: &LiveLocation) -> usize {
+    let start = line_start(text, place.line - 1);
+    start + byte_of_col(text[start..].lines().next().unwrap_or_default(), place.col)
+}
+
+/// The file and the place in it, as they were indexed, of the item that the name asked about stands for.
+fn named(asked: &Asked, at: Place, files: &Files, world: &World<'_>) -> Option<(String, Place)> {
+    let texts = Texts { ws: world.mr.find_workspace_for_path(Path::new(&asked.file))?, now: world.ov, files };
+    let now = &files.get(&asked.file)?.now;
+    let def = texts.target_at(&asked.file, now, byte_at(now, at))?.ok()?;
+    Some(place_of(&def, &mut of_index(files)))
+}
+
+/// A converter for places in the texts that were indexed.
+fn of_index(files: &Files) -> PositionConverter {
+    PositionConverter::with_texts(files.iter().map(|(file, moved)| (file.clone(), moved.indexed.clone())))
+}

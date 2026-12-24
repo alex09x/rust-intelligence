@@ -201,7 +201,7 @@ impl WorkspaceIndex {
     /// hashes as the index records, else the snapshot the indexer kept of the recorded text (the file was edited, saved
     /// or checked out since). Reading the newer disk text instead put the index's positions on other lines: a hover
     /// inside `cart` resolved the `Product` one line below.
-    pub(crate) fn read_source_file(&self, file: &str) -> Option<String> {
+    pub fn read_source_file(&self, file: &str) -> Option<String> {
         let full = self.source_file_path(file);
         let disk = full.as_ref().and_then(|f| std::fs::read_to_string(f).ok());
         let Some(recorded) = self.source_hash_for_file(file) else { return disk };

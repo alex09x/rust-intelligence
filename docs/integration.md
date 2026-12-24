@@ -88,6 +88,7 @@ The index is built by the compiler from the files on disk. For text that is open
 | Type diagnostics of the buffer (pushed and pulled), hover, completion and inlay hints on typed code | available |
 | Navigation, references and rename on positions that exist in the saved text (mapped through the edit) | available |
 | References, rename and navigation that include code typed since the last save | available since 0.3.9 |
+| The same in a text that cannot be compiled, and highlights, implementations, call and type hierarchies and code lenses there. A rename is refused where it cannot tell what a name in such text stands for | **next release** |
 | The compiler's diagnostics of the unsaved text: every error and lint rustc reports on it, in the buffer's coordinates | available since 0.3.11 |
 | Files not on disk yet: a module an edited buffer includes, a new integration test (`tests/<name>.rs`) compiled as its target, in a package that leaves its tests to Cargo's discovery | available since 0.3.12 |
 

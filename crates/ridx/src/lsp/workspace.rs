@@ -304,6 +304,11 @@ impl MultiRootWorkspace {
         self.find_workspace_for_path(Path::new(&file))
     }
 
+    /// The workspace of the item of a hierarchy that `msg` asks about.
+    pub fn item_ws(&self, msg: &Value) -> Option<&WorkspaceIndex> {
+        self.find_workspace_for_path(Path::new(&super::protocol::uri_to_path(msg["params"]["item"]["uri"].as_str().unwrap_or(""))))
+    }
+
     pub fn resolve_code_action_ws(&self, msg: &Value) -> Option<&WorkspaceIndex> {
         let uri = msg["params"]
             .get("data")

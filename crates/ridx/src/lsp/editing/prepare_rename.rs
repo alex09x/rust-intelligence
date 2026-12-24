@@ -87,7 +87,7 @@ pub fn handle_prepare_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
     let line_1based = line_0based + 1;
 
     let overlay_opt = overlay_mgr.get(&file);
-    let disk_text = if overlay_opt.is_none() { std::fs::read_to_string(&file).ok() } else { None };
+    let disk_text = if overlay_opt.is_none() { conv.text_of(&file) } else { None };
     let pre = disk_text.as_deref();
     let full_text = overlay_opt.map(|o| o.text.as_str()).or(pre);
     let cur_line = full_text.and_then(|t| t.lines().nth(line_0based as usize));

@@ -141,7 +141,7 @@ pub fn try_rename_use_as_alias(
                     continue;
                 }
                 let Some(r_str) = r_path.to_str().filter(|&s| s != file) else { continue };
-                let Ok(r_text) = std::fs::read_to_string(r_str) else { continue };
+                let Some(r_text) = conv.text_of(r_str) else { continue };
                 let (r_line, r_col) = (r.span.start_line(), r.span.start_col());
                 let written = r_text.lines().nth(r_line.saturating_sub(1) as usize).and_then(|ln| extract_ident_at_col(ln, r_col));
                 if let Some(written) = written.filter(|written| is_token_of(written, of_token(cursor_ident))) {
@@ -179,7 +179,7 @@ pub fn expand_generic_param_edits(
     let owned_text;
     let text = if let Some(o) = ov {
         o.text.as_str()
-    } else if let Ok(t) = std::fs::read_to_string(file_str) {
+    } else if let Some(t) = conv.text_of(file_str) {
         owned_text = t;
         owned_text.as_str()
     } else {

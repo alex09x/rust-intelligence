@@ -207,7 +207,7 @@ impl WorkspaceIndex {
                     return ds;
                 }
             }
-            if let Ok(content) = std::fs::read_to_string(resolved_file) {
+            if let Some(content) = self.read_source_file(&resolved_file.to_string_lossy()) {
                 let first_line = content.lines().nth(s_line.saturating_sub(1) as usize).unwrap_or("").trim();
                 if (first_line.contains("#[from]") || first_line.starts_with("#[error"))
                     && matches!(queried_def.kind, DefKind::Enum | DefKind::Struct)
@@ -254,7 +254,7 @@ impl WorkspaceIndex {
         }
 
         if e_line > s_line && !self_ty_short.is_empty() {
-            if let Ok(content) = std::fs::read_to_string(resolved_file) {
+            if let Some(content) = self.read_source_file(&resolved_file.to_string_lossy()) {
                 let max_scan = (e_line - s_line + 1).min(12) as usize;
                 let mut seen_for = trait_opt.is_none();
                 for (idx, line_txt) in content.lines().enumerate().skip(s_line.saturating_sub(1) as usize).take(max_scan) {

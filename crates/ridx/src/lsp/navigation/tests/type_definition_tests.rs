@@ -258,7 +258,7 @@ fn test_typedef_prefers_exact_name_over_substring() {
 /// since is dropped; one in a file with no edits stays as given.
 #[test]
 fn test_type_definition_answers_in_the_open_buffer_lines() {
-    use crate::lsp::navigation::type_definition::in_open_buffers;
+    use crate::lsp::navigation::place::in_open_buffers;
     let dir = tempfile::tempdir().unwrap();
     let (edited, other) = (dir.path().join("lib.rs"), dir.path().join("other.rs"));
     let saved = "// one\n// two\nmod left { pub struct S; }\n";
@@ -269,10 +269,11 @@ fn test_type_definition_answers_in_the_open_buffer_lines() {
     ov.open_document(&uri, edited_s, 1, saved.to_string());
     ov.update(edited_s, 2, format!("// zero\n{saved}"));
     let at = |uri: &str, line: u64| json!({ "uri": uri, "range": { "start": { "line": line, "character": 22 }, "end": { "line": line, "character": 23 } } });
-    assert_eq!(in_open_buffers(at(&uri, 2), &ov), at(&uri, 3), "the line the declaration is on now");
-    assert_eq!(in_open_buffers(at(&other_uri, 2), &ov), at(&other_uri, 2), "no edits there: as given");
-    assert_eq!(in_open_buffers(json!([at(&uri, 2), at(&other_uri, 5)]), &ov), json!([at(&uri, 3), at(&other_uri, 5)]));
+    let now = |found: serde_json::Value, ov: &OverlayManager| in_open_buffers(found, None, ov, &mut PositionConverter::new());
+    assert_eq!(now(at(&uri, 2), &ov), at(&uri, 3), "the line the declaration is on now");
+    assert_eq!(now(at(&other_uri, 2), &ov), at(&other_uri, 2), "no edits there: as given");
+    assert_eq!(now(json!([at(&uri, 2), at(&other_uri, 5)]), &ov), json!([at(&uri, 3), at(&other_uri, 5)]));
 
     ov.update(edited_s, 3, "// one\n// two\nmod left { pub struct T; }\n".to_string());
-    assert!(in_open_buffers(at(&uri, 2), &ov).is_null(), "its line was edited: no longer known to be there");
+    assert!(now(at(&uri, 2), &ov).is_null(), "its line was edited: no longer known to be there");
 }

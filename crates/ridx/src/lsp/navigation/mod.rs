@@ -200,7 +200,7 @@ pub fn handle_implementation(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
                 } else {
                     let resolved_path = type_definition_parse::on_disk(r.resolved_path());
                     let path_str = resolved_path.to_str().unwrap_or(r.file);
-                    if let Ok(content) = std::fs::read_to_string(path_str) {
+                    if let Some(content) = conv.text_of(path_str) {
                         let line_text = content.lines().nth(r.span.start_line().saturating_sub(1) as usize).unwrap_or("");
                         is_impl_header(line_text) && is_head_position(line_text, r.span.start_col().saturating_sub(1) as usize)
                     } else {
@@ -221,7 +221,7 @@ pub fn handle_implementation(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
             texts.entry(path.clone()).or_insert_with(|| match overlay_mgr.get(&path) {
                 Some(o) if o.is_dirty() => None,
                 Some(o) => Some(o.text.clone()),
-                None => std::fs::read_to_string(&path).ok(),
+                None => conv.text_of(&path),
             });
         }
         let trees: std::collections::HashMap<&str, ridx_syntax::SyntaxTree<'_>> = texts.iter().filter_map(|(p, t)| Some((p.as_str(), ridx_syntax::parse(t.as_deref()?)))).collect();

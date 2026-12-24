@@ -138,10 +138,11 @@ impl WorkspaceIndex {
                 if def.kind == DefKind::Struct && self.read_source_file(def.file).is_some_and(|c| c.contains("macro_rules!") && c.contains(&format!("::<{}>", def.name))) {
                     if let (Some(fid), Some(fc)) = (reader.find_file_id(def.file), self.read_source_file(def.file)) {
                         let fls: Vec<_> = fc.lines().collect();
+                        let (known_in, full_path) = (self.resolved_reader_file_ids(def.file), self.full_path(def));
                         for (li, &ln) in fls.iter().enumerate() {
                             for place in places(ln, def.name).filter(|place| !is_in_string_or_comment(&fls, li, place.start)) {
                                 let (l1, (from, to)) = ((li + 1) as u32, columns(ln, &place));
-                                if seen_locs.insert((def.file.to_string(), l1, from)) {
+                                if !self.is_of_another(&known_in, (l1, from), def.name, &full_path) && seen_locs.insert((def.file.to_string(), l1, from)) {
                                     let span = crate::format::Span::new(fid, l1, from, l1, to);
                                     out_refs.push(make_ref(reader.crate_name(), def.file, span, def.kind, false, source_root, unit_key));
                                 }
