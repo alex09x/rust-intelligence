@@ -158,6 +158,25 @@ impl LocalCstDefs {
         Some(env.lower_cst_ty_rec(table, ty_node, depth + 1))
     }
 
+    /// The default of the parameter `index` of a trait of the text. `Self` is the parameter in front of the first.
+    pub(super) fn default_in_trait(
+        &self,
+        def: GlobalDefId,
+        index: u16,
+        st: &SyntaxTree<'_>,
+        file_res: &FileNameRes,
+        db: &dyn TyDefDb,
+        table: &mut InferenceTable,
+    ) -> Option<InferTyId> {
+        let owner = self.traits.iter().find(|t| t.def == def)?.node;
+        let mut params = st.children(st.child(owner, K::GenericParamList)?).filter(|&c| matches!(st.kind(c), K::TypeParam | K::ConstParam));
+        let param = params.nth(index as usize).filter(|&param| st.own_tokens(param).any(|(_, t)| t.kind == T::Eq))?;
+        let value = st.children(param).find(|&c| st.kind(c).is_type())?;
+        let self_ty = Some(table.arena.mk_param(0, GlobalDefId::NONE));
+        let env = LowerTyEnv { st, file_res, db, local_defs: self, self_ty, impl_owner: Some(owner), impl_generics: 0, item_owner: None, in_body: false, sub_map: None };
+        Some(env.lower_cst_ty(table, value))
+    }
+
     pub fn const_or_static_ty(&self, def: GlobalDefId, st: &SyntaxTree<'_>, file_res: &FileNameRes, db: &dyn TyDefDb, table: &mut InferenceTable) -> Option<InferTyId> {
         let item = self.find_item_by_def(def).filter(|i| matches!(i.kind, ItemKind::Const | ItemKind::Static))?;
         let self_ty = item.impl_node.map(|im| self.lower_impl_self_ty(im, st, file_res, db, table).1);

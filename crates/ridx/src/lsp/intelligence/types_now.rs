@@ -12,7 +12,7 @@
 //! line stays as it was.
 
 use crate::live::{LineIndex, LiveTy, OldCode, TypeNow};
-use crate::overlay::{DocumentOverlay, OverlayManager};
+use crate::overlay::OverlayManager;
 use ridx_format::{is_source_of, WorkspaceIndex};
 use std::borrow::Cow;
 use std::path::Path;
@@ -23,8 +23,7 @@ pub(super) type Span = ((u32, u32), (u32, u32));
 /// What the types at `spans` of `file` are now that the index has. A name has an empty span, where it starts.
 pub(super) fn types_now(ws: &WorkspaceIndex, overlays: &OverlayManager, file: &str, spans: &[Span]) -> Vec<TypeNow> {
     let mut found = vec![TypeNow::AsIndexed; spans.len()];
-    let is_edited = |path: &String| overlays.get(path).is_some_and(|document| document.is_dirty());
-    if spans.is_empty() || !overlays.open_file_paths().iter().any(is_edited) {
+    if spans.is_empty() || !is_any_edited(overlays) {
         return found;
     }
     let document = overlays.get(file);
@@ -59,17 +58,13 @@ pub(super) fn changed_type(ws: &WorkspaceIndex, overlays: &OverlayManager, file:
     }
 }
 
-/// Whether the item around the name at `line`, `col` of an open document was edited since it was indexed.
-pub(super) fn is_item_edited(document: &DocumentOverlay, line: u32, col: u32) -> bool {
-    let Some(map) = document.line_map().filter(|_| document.is_dirty()) else { return false };
-    let tree = ridx_syntax::parse(&document.text);
-    let at = tree.covering(document.line_char_col_to_byte(line, col));
-    let Some(item) = std::iter::once(at).chain(tree.ancestors(at)).find(|&node| tree.kind(node).is_item()) else { return false };
-    let line_of = |byte: usize| document.byte_to_char_line_col(byte).0;
-    let lines = line_of(tree.range(item).start)..=line_of(tree.range(item).end.saturating_sub(1));
-    let before: Option<Vec<u32>> = lines.map(|line| map.to_baseline(line)).collect();
-    // Lines that were next to each other are so still.
-    before.is_none_or(|before| before.windows(2).any(|pair| pair[1] != pair[0] + 1))
+/// Whether the crate of `file` has items that the index does not have.
+pub(super) fn is_crate_edited(ws: &WorkspaceIndex, overlays: &OverlayManager, file: &str) -> bool {
+    is_any_edited(overlays) && crate::lsp::navigation::live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).has_new_items(ws, Path::new(file), Some(overlays))
+}
+
+fn is_any_edited(overlays: &OverlayManager) -> bool {
+    overlays.open_file_paths().iter().any(|path| overlays.get(path).is_some_and(|document| document.is_dirty()))
 }
 
 /// The text of a file that is not open, when it is the one that was indexed.

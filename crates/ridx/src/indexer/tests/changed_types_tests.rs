@@ -210,6 +210,15 @@ impl std::ops::Index<usize> for Count {
         &1
     }
 }
+pub trait Mixed<With = Self> {
+    type Made;
+}
+impl Mixed for Count {
+    type Made = i8;
+}
+fn mixed<T: Mixed>(value: T) -> T::Made {
+    panic!()
+}
 impl std::ops::Add for Count {
     type Output = u64;
     fn add(self, with: Count) -> u64 {
@@ -263,6 +272,7 @@ pub async fn typed(count: Count) {
     let at = Count(1)[0];
     let sum = Count(1) + Count(2);
     let ready = Count(1).await;
+    let mixed = mixed(Count(1));
 }
 ";
 
@@ -272,7 +282,7 @@ fn an_impl_in_the_text_counts() {
     let Some(mut project) = Project::new() else { return };
     let expected = |hints: Vec<String>| {
         assert_eq!(hints[..2], ["Option<<I as Iterator>::Item>", "bool"]);
-        assert_eq!(hints[3..], ["<I as Iterator>::Item", "<Self as Iterator>::Item", "u8", "String", "u16", "Vec<u16>", "u32", "u64", "char"]);
+        assert_eq!(hints[3..], ["<I as Iterator>::Item", "<Self as Iterator>::Item", "u8", "String", "u16", "Vec<u16>", "u32", "u64", "char", "i8"]);
     };
     let typed = format!("{FAR}{TYPED}");
     expected(project.hints("far.rs", &typed)[2..].to_vec());
@@ -307,4 +317,7 @@ fn hover_has_the_type_of_now() {
     assert!(after.contains("let size: u32") && !after.contains("size ="), "{after}");
     let (before, after) = (whole(LIB, "struct |Parts"), whole(&wide, "struct |Parts"));
     assert!(before.contains("size = 32") && !after.contains("size ="), "{before}\n{after}");
+    // One that holds the edited type has another size too, and none of a body changes it.
+    let (holds, body) = (whole(&wide, "uses(|parts"), whole(&LIB.replace("= 1u8", "= 1i64"), "struct |Parts"));
+    assert!(!holds.contains("size =") && body.contains("size = 32"), "{holds}\n{body}");
 }

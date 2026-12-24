@@ -76,6 +76,12 @@ impl LiveEngine {
 }
 
 impl LiveDb {
+    /// Whether some item of the crate of `file` is not the one that was indexed.
+    pub fn has_new_items(&mut self, ws: &WorkspaceIndex, file: &Path, overlays: Option<&OverlayManager>) -> bool {
+        let activated = self.activate(ws, file, 0, overlays);
+        activated.is_some_and(|(unit, ..)| self.engine.as_ref().is_some_and(|engine| engine.dirty_crates.contains_key(&unit)))
+    }
+
     /// What the type of each of `codes` in `file` is now.
     pub fn types_now(&mut self, ws: &WorkspaceIndex, file: &Path, codes: &[OldCode], overlays: Option<&OverlayManager>) -> Vec<TypeNow> {
         let mut found = vec![TypeNow::AsIndexed; codes.len()];

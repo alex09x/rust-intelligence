@@ -12,7 +12,7 @@
 
 use super::super::error::LspResult;
 use super::super::protocol::{uri_to_path, PositionConverter};
-use super::types_now::{changed_type, is_item_edited};
+use super::types_now::{changed_type, is_crate_edited};
 use crate::lsp::editing::ident::is_keyword_of_file;
 use crate::overlay::{DocumentOverlay, OverlayManager};
 use ridx_format::{raw_names, DefKind, WorkspaceIndex};
@@ -59,6 +59,8 @@ pub fn handle_hover(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr
             if let (Some(hover), Some(now)) = (&mut found, &changed) {
                 hover.inferred_type = now.as_ref().map(|ty| ty.full_display.as_str());
             }
+            // The size of a type may be another one after an edit of any item.
+            let is_edited = changed.is_some() || is_crate_edited(ws, overlay_mgr, &file);
             // Not a variable whose type nothing tells any more.
             if let Some(hover) = found.filter(|hover| hover.definition.is_some() || hover.inferred_type.is_some()) {
                 // A literal names nothing: inside a macro's arguments the index's widest reference there is the call
@@ -69,7 +71,7 @@ pub fn handle_hover(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr
                 if let (None, Some(ty)) = (&hover.definition, hover.inferred_type) {
                     // The pattern's own position, in the coordinates the index recorded (the name's line may differ).
                     let layout_at = |l0: u32, c: u32| {
-                        if changed.is_some() {
+                        if is_edited {
                             return None;
                         }
                         let (cl, cc) = match overlay_opt.filter(|o| o.is_dirty()) {
@@ -85,7 +87,6 @@ pub fn handle_hover(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr
                 }
                 let call_args = ws.note_at(&file, il, start_col, ridx_format::NOTE_CALL_ARGS).filter(|_| changed.is_none());
                 let at_definition = hover.definition.as_ref().is_some_and(|d| d.start_line == il && d.start_col == start_col && file.ends_with(d.file.trim_start_matches("./")));
-                let is_edited = changed.is_some() || (at_definition && overlay_opt.is_some_and(|document| is_item_edited(document, line_1based, start_col)));
                 let cursor = HoverCursor { call_args, at_definition, is_edited };
                 return Ok(format_hover_full(&hover, Some(ws), Some(overlay_mgr), Some(conv), Some(&file), cursor));
             }
@@ -209,7 +210,7 @@ pub(crate) struct HoverCursor<'a> {
     pub call_args: Option<&'a str>,
     /// Whether the cursor is on the definition's own name (layouts show there, as in rust-analyzer).
     pub at_definition: bool,
-    /// The type or the item was edited since: its size is not known.
+    /// Whether the sizes that the index has may be old.
     pub is_edited: bool,
 }
 

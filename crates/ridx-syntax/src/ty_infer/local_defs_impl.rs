@@ -349,12 +349,14 @@ impl LocalCstDefs {
         }
         let self_ty = env.lower_cst_ty(table, self_node);
         // `impl Add for X` is one of `Add<X>`: what is not written has the default of the trait.
-        while let Some(default) = db.generic_param_default_ty(tr_def, tr_args.as_slice().len() as u16, &mut table.arena) {
+        loop {
             let mut known = InlineTyBuf::new();
             [self_ty].iter().chain(tr_args.as_slice()).for_each(|&ty| known.push(ty));
+            let next = tr_args.as_slice().len() as u16;
+            let default = db.generic_param_default_ty(tr_def, next, &mut table.arena).or_else(|| self.default_in_trait(tr_def, next, st, file_res, db, table));
+            let Some(default) = default else { return Some((tr_def, tr_args, self_ty)) };
             tr_args.push(instantiate_in_arena(&mut table.arena, default, known.as_slice()));
         }
-        Some((tr_def, tr_args, self_ty))
     }
 }
 
