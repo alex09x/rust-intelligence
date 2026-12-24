@@ -36,6 +36,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - `ridx def` and `ridx hover` print the full path of an item with its crate.
 - A postfix snippet (`value.dbg`, `value.match`) takes the whole expression before the dot: a struct literal with its path, `match`, `if … else`, `unsafe` and other blocks, type arguments, an argument of a macro, an expression over several lines. It cut these in two: accepting `unsafe` after `One { x: 1 }.` wrote `One unsafe { { x: 1 } }` (#122, by jay23606 in #124).
 - Postfix snippets write code that compiles where they stand. In a condition `let` gives `let Some(_) = value`, in a match arm or closure without braces it adds them, and `lete` is offered only for a statement. Lines after the first had the indentation of the code twice. A comment between the expression and the dot stays. `arc` and `rc` work in editors that show no label details.
+- In unsaved text, `x as u32 != 0` is a comparison. It was read as the macro `u32!`, so `let a = x as u32 != 0;` had the type `()`.
 
 The index writes names differently than before, so the first run after the update builds it anew.
 
