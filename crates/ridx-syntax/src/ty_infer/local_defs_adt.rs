@@ -280,7 +280,7 @@ impl LocalCstDefs {
         found.map(|(t, d)| (gc, t, d))
     }
 
-    fn body_tokens_of<'s>(&self, st: &'s SyntaxTree<'_>, def: GlobalDefId, expected: CtorShapeKind) -> Option<(NodeId, u16, &'s [Token])> {
+    pub(super) fn body_tokens_of<'s>(&self, st: &'s SyntaxTree<'_>, def: GlobalDefId, expected: CtorShapeKind) -> Option<(NodeId, u16, &'s [Token])> {
         if let Some(v) = self.variants.iter().find(|v| v.def == def && v.shape == expected) {
             return Some((v.enum_node, v.enum_generics, &st.tokens[v.tok_start as usize..v.tok_end as usize]));
         }

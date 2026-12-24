@@ -124,23 +124,6 @@ pub(super) fn nth_parent_mod(mod_tree: &ModuleTree, mut m: ModuleId, steps: u16)
     Some(m)
 }
 
-pub(super) fn mod_is_within(mod_tree: &ModuleTree, mut child: ModuleId, ancestor: ModuleId) -> bool {
-    if !ancestor.is_some() {
-        return true;
-    }
-    for _ in 0..64 {
-        if child == ancestor {
-            return true;
-        }
-        let p = mod_tree.module(child).parent;
-        if !p.is_some() {
-            return false;
-        }
-        child = p;
-    }
-    false
-}
-
 pub(super) fn strip_turbofish(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut depth = 0i32;

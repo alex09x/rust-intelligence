@@ -8,15 +8,15 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! Definition location resolution, item name/signature formatting, visibility checks,
+//! Definition location resolution, item name/signature formatting,
 //! and overlay text / enclosing-function helpers for [`super::query::LiveDb`].
 
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
-use ridx_format::{item_path, join_resolving_overlap, raw_names, DefKind, ItemVis};
-use ridx_syntax::name_res::{CrateDefMap, CrateId, GlobalDefId, ItemKind as IK, ModuleId};
+use ridx_format::{item_path, join_resolving_overlap, DefKind};
+use ridx_syntax::name_res::{CrateDefMap, CrateId, GlobalDefId, ItemKind as IK};
 use ridx_syntax::ty_infer::LocalCstDefs;
 use ridx_syntax::{NodeId, SyntaxKind as K};
 
@@ -260,31 +260,6 @@ fn find_synth_ty_def_on_disk(db: &RidxV5ItemDb<'_>, def: GlobalDefId) -> Option<
         }
     }
     None
-}
-
-#[inline]
-pub(crate) fn is_def_visible_from(db: &RidxV5ItemDb<'_>, cur_krate: CrateId, cur_mod: ModuleId, dm: &CrateDefMap, raw_def: GlobalDefId) -> bool {
-    if raw_def.krate == CrateId::LOCAL_OVERLAY {
-        return true;
-    }
-    let def = db.canonical_def(raw_def);
-    let r_idx = def.krate.0 as usize;
-    let Some(rdr) = db.ws.readers().get(r_idx) else { return false };
-    let Some(d) = rdr.definitions().get(def.index as usize) else { return true };
-    if d.visibility == ItemVis::Public as u8 {
-        return true;
-    }
-    if def.krate != cur_krate {
-        return false;
-    }
-    if d.visibility == ItemVis::Crate as u8 {
-        return true;
-    }
-    let mod_path = raw_names::of_bare(dm.mod_tree.crate_path(cur_mod));
-    let cur_rel = mod_path.strip_prefix("crate::").unwrap_or(if mod_path == "crate" { "" } else { &mod_path });
-    let dp = item_path::to_root(rdr.get_str(d.path_offset()), &db.metas[r_idx].crate_name);
-    let owner_mod = super::assoc_path::assoc_owner_module(dp);
-    owner_mod.is_empty() || cur_rel == owner_mod || cur_rel.starts_with(&format!("{owner_mod}::"))
 }
 
 pub(crate) fn map_item_kind_to_def_kind(k: IK) -> DefKind {

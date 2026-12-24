@@ -10,7 +10,6 @@
 
 //! Live compiler-free name resolution and type inference adapter over `WorkspaceIndex` (`v5` `.ridx` mmap shards).
 
-mod assoc_path;
 pub mod meta;
 mod parsed;
 mod places;
@@ -47,6 +46,7 @@ pub mod v5_ty_inst;
 pub mod v5_ty_lower;
 pub mod v5_ty_proj;
 pub mod v5_ty_tables;
+mod visibility;
 
 #[cfg(test)]
 mod query_edit_tests;

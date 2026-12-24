@@ -16,18 +16,20 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use ridx_format::{DefKind, ItemVis, WorkspaceIndex};
+use ridx_format::{DefKind, WorkspaceIndex};
+use ridx_syntax::name_res::per_ns::{compute_vis_mod, is_descendant_or_eq};
 use ridx_syntax::name_res::{CrateDefMap, CrateId, FileId, GlobalDefId, ImplTargetKey, ModuleId};
 use ridx_syntax::ty_infer::lang_ops::unwrap_await_ty;
 use ridx_syntax::ty_infer::{InferTyArena, InferTyId, InferTyKind, LocalCstDefs};
 use ridx_syntax::{NodeId, SyntaxTree};
 
 use super::query::Cand;
-use super::query_loc::{is_def_visible_from, resolve_def_location};
+use super::query_loc::resolve_def_location;
 use super::query_postfix::PostfixFacts;
 use super::query_state::{CachedParsed, LiveEngine};
 use super::v5_db::RidxV5ItemDb;
 use super::v5_ty_inst::clone_reader_ty;
+use super::visibility::is_visible_from;
 
 /// What is offered after the dot in front of `byte_offset`. Where the text does not have the receiver of a dot there yet, one
 /// that has is asked: with a name after the dot, or without the rest of the statement.
@@ -132,15 +134,15 @@ pub(super) fn emit_step_fields(
                 db.ws.readers().get(cdef.krate.0 as usize).is_none_or(|r| r.fields_for_owner(cdef.index).next().is_none())
             };
             if use_cst && (def.krate == CrateId::LOCAL_OVERLAY || local_defs.fn_node_for_def(def) != u32::MAX) {
-                let st = parsed.tree();
-                let mut fspans = Vec::new();
-                local_defs.cst_struct_field_spans(def, &st, &mut fspans);
-                for (fname, sb, eb) in fspans {
-                    if seen.insert(fname.clone()) {
-                        let (sl, sc) = parsed.lines.to_line_col(&parsed.src, sb);
-                        let (el, ec) = parsed.lines.to_line_col(&parsed.src, eb);
+                let (st, tree) = (parsed.tree(), &dm.mod_tree);
+                for field in local_defs.fields_in_text(def, &st) {
+                    let declared = tree.module_around(&st, parsed.file, field.start).unwrap_or(cur_mod);
+                    let within = compute_vis_mod(tree, declared, field.vis.0, field.vis.1).1;
+                    if is_descendant_or_eq(tree, cur_mod, within) && seen.insert(field.name.clone()) {
+                        let (sl, sc) = parsed.lines.to_line_col(&parsed.src, field.start);
+                        let (el, ec) = parsed.lines.to_line_col(&parsed.src, field.end);
                         let loc = super::query::LiveLocation { file: canon.to_path_buf(), line: sl, col: sc, end_line: el, end_col: ec, live: true };
-                        out.push(Cand { label: fname, kind: DefKind::Field, detail: None, def_location: Some(loc), from_trait: None });
+                        out.push(Cand { label: field.name, kind: DefKind::Field, detail: None, def_location: Some(loc), from_trait: None });
                     }
                 }
                 return;
@@ -152,19 +154,10 @@ pub(super) fn emit_step_fields(
                 return;
             }
             for fv in rdr.fields_for_owner(cdef.index) {
-                let f_gid = fv.def_index.map_or(GlobalDefId::NONE, |di| GlobalDefId::new(cdef.krate, di));
-                let vis_ok = if fv.vis == ItemVis::Public {
-                    true
-                } else if cdef.krate != cur_krate {
-                    false
-                } else if fv.vis == ItemVis::Crate {
-                    true
-                } else {
-                    f_gid.is_some() && is_def_visible_from(db, cur_krate, cur_mod, dm, f_gid)
-                };
-                if !vis_ok {
+                if !is_visible_from(db, cur_krate, cur_mod, dm, cdef, fv.vis) {
                     continue;
                 }
+                let f_gid = fv.def_index.map_or(GlobalDefId::NONE, |di| GlobalDefId::new(cdef.krate, di));
                 let lbl = fv.name.trim_start_matches("r#").to_string();
                 if !lbl.is_empty() && seen.insert(lbl.clone()) {
                     let loc = f_gid.is_some().then(|| resolve_def_location(db, dm, canon, parsed, Some(local_defs), f_gid)).flatten();

@@ -39,6 +39,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - In unsaved text, `x as u32 != 0` is a comparison. It was read as the macro `u32!`, so `let a = x as u32 != 0;` had the type `()`.
 - In unsaved text, hover, inlay hints and completion in a function stay right after an edit above it in the file, or of the spaces, lines and comments in it. They had the types of other expressions, and completion after a dot was often empty, until the text was saved and indexed (#139).
 - Completion works after a dot typed in front of a member (`value..len()`) at the start of a statement, in parentheses, after `return` and in the arguments of a macro.
+- Completion after a dot offers the fields and methods that can be used at that place. `pub(super)` ones were missing in the parent module, and the private fields of a tuple struct in its own. After `self.` there were private methods from other modules, and in unsaved text private fields and the variants of an enum.
 - The inlay hint of a closure's parameter inside a macro call (`println!("{:?}", list.map(|x| x))`) shows the type of the parameter. In unsaved text it showed that of the closure.
 
 The index writes names differently than before, so the first run after the update builds it anew.

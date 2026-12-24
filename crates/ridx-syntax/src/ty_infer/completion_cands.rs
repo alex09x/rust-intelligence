@@ -13,11 +13,15 @@
 
 use super::autoderef::{build_autoderef_steps_with_owner, MAX_AUTODEREF_STEPS};
 use super::body_ctx::{BodyInferCtx, FnInferResult, Runner};
-use super::db::TyDefDb;
+use super::db::{CtorShapeKind, TyDefDb};
 use super::local_defs::LocalCstDefs;
+use super::tok_ty_scan::{for_each_top_comma, skip_leading_attrs_vis};
 use super::ty::{InferTyId, InferTyKind};
-use crate::name_res::{FileNameRes, GlobalDefId};
+use crate::name_res::attr::visibility_of;
+use crate::name_res::{FileNameRes, GlobalDefId, ItemKind, VisKind};
+use crate::sema_fn::norm_ident;
 use crate::syntax_kind::SyntaxKind as K;
+use crate::token::TokenKind as T;
 use crate::tree::{NodeId, SyntaxTree};
 
 /// Matched dot-completion method candidate with autoderef step and `method_res` precedence tier.
@@ -43,9 +47,17 @@ pub struct CompletionTraitHints<'a> {
     pub declaring: &'a [GlobalDefId],
 }
 
+/// A field of a struct or union as a text has it: its name, or its number in a tuple struct, where that or the type is
+/// written, and its visibility with the path of a `pub(in path)`.
+#[derive(Clone, Debug)]
+pub struct FieldInText<'s> {
+    pub name: String,
+    pub start: u32,
+    pub end: u32,
+    pub vis: (VisKind, Option<&'s str>),
+}
+
 impl BodyInferCtx {
-    /// Collects all callable methods in `candidate_names` for `recv_ty` at `at_node` inside `fn_node`,
-    /// also writing the computed autoderef `steps` into `steps_out` (`0` = direct receiver, `1..` = derefs).
     #[allow(clippy::too_many_arguments)]
     /// The traits bounding the type parameter `ty` inside `fn_node` (the enclosing trait for its `Self`, the bounds
     /// written in the source and the indexed ones, with supertraits), written to `out` (cleared first).
@@ -89,6 +101,8 @@ impl BodyInferCtx {
         self.table.rollback_to(snap);
     }
 
+    /// Collects all callable methods in `candidate_names` for `recv_ty` at `at_node` inside `fn_node`,
+    /// also writing the computed autoderef `steps` into `steps_out` (`0` = direct receiver, `1..` = derefs).
     #[allow(clippy::too_many_arguments)]
     pub fn collect_ordered_completion_methods(
         &mut self,
@@ -199,39 +213,21 @@ impl BodyInferCtx {
 }
 
 impl LocalCstDefs {
-    /// Collects `(field_name, span_start, span_end)` for a CST `struct` / `union` item recorded in `self`.
-    pub fn cst_struct_field_spans<'s>(&self, def: GlobalDefId, st: &'s SyntaxTree<'s>, out: &mut Vec<(String, u32, u32)>) {
-        out.clear();
-        let node_raw = self.fn_node_for_def(def);
-        if node_raw == u32::MAX {
-            return;
-        }
-        let item_node = NodeId(node_raw);
-        let Some(tt) = st.child(item_node, K::TokenTree) else { return };
-        let toks = st.tokens_of(tt);
-        let (Some(open), Some(close)) = (super::tok_ty_scan::next_sig_idx(toks, 0), super::tok_ty_scan::rfind_sig_idx(toks)) else { return };
-        if open >= close {
-            return;
-        }
-        let kind = toks[open].kind;
-        if kind == crate::token::TokenKind::LBrace {
-            super::tok_ty_scan::for_each_top_comma(&toks[open + 1..close], |clause| {
-                if let Some(ni) = super::tok_ty_scan::skip_leading_attrs_vis(clause, 0) {
-                    let t = clause[ni];
-                    if matches!(t.kind, crate::token::TokenKind::Ident | crate::token::TokenKind::RawIdent) {
-                        out.push((crate::sema_fn::norm_ident(t.text(st.src)).to_string(), t.start, t.end));
-                    }
-                }
-            });
-        } else if kind == crate::token::TokenKind::LParen {
-            let mut idx = 0usize;
-            super::tok_ty_scan::for_each_top_comma(&toks[open + 1..close], |clause| {
-                if let Some(ti) = super::tok_ty_scan::skip_leading_attrs_vis(clause, 0) {
-                    let t = clause[ti];
-                    out.push((idx.to_string(), t.start, t.end));
-                    idx += 1;
-                }
-            });
-        }
+    /// The fields of `def` in the text of `st`, when it is a struct or a union of this file.
+    pub fn fields_in_text<'s>(&self, def: GlobalDefId, st: &SyntaxTree<'s>) -> Vec<FieldInText<'s>> {
+        let mut fields: Vec<FieldInText<'s>> = Vec::new();
+        let Some(item) = self.find_item_by_def(def).filter(|item| matches!(item.kind, ItemKind::Struct | ItemKind::Union)) else { return fields };
+        let Some((_, _, body)) = self.body_tokens_of(st, def, item.shape) else { return fields };
+        for_each_top_comma(body, |field| {
+            let Some(at) = skip_leading_attrs_vis(field, 0) else { return };
+            let (first, vis) = (&field[at], visibility_of(&field[..at], st.src));
+            let name = match first.kind {
+                _ if item.shape == CtorShapeKind::Tuple => fields.len().to_string(),
+                T::Ident | T::RawIdent => norm_ident(first.text(st.src)).to_string(),
+                _ => return,
+            };
+            fields.push(FieldInText { name, start: first.start, end: first.end, vis });
+        });
+        fields
     }
 }

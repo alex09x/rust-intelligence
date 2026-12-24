@@ -200,11 +200,15 @@ fn eval_meta_item<'s>(src: &'s str, tokens: &[Token], db: &dyn ItemDb, krate: Cr
 
 /// Extracts visibility of an item node (`Visibility` child -> `VisKind`, plus optional `in path` text).
 pub fn extract_visibility<'s>(tree: &SyntaxTree<'s>, item_node: NodeId) -> (VisKind, Option<&'s str>) {
-    let Some(vis_node) = tree.child(item_node, K::Visibility) else {
+    tree.child(item_node, K::Visibility).map_or((VisKind::Private, None), |vis| visibility_of(tree.tokens_of(vis), tree.src))
+}
+
+/// The visibility at the end of `toks`, the tokens of `src` in front of a name or a type.
+pub(crate) fn visibility_of<'s>(toks: &[Token], src: &'s str) -> (VisKind, Option<&'s str>) {
+    let Some(from) = toks.iter().rposition(|t| t.kind == T::Pub) else {
         return (VisKind::Private, None);
     };
-    let toks = tree.tokens_of(vis_node);
-    let Some(paren_inner) = paren_inner_tokens(toks) else {
+    let Some(paren_inner) = paren_inner_tokens(&toks[from..]) else {
         return (VisKind::Public, None);
     };
     let mut sig = paren_inner.iter().filter(|t| !t.is_trivia());
@@ -220,7 +224,7 @@ pub fn extract_visibility<'s>(tree: &SyntaxTree<'s>, item_node: NodeId) -> (VisK
             } else {
                 let start = first.start as usize;
                 let end = paren_inner.iter().rfind(|t| !t.is_trivia()).map_or(first.end as usize, |t| t.end as usize);
-                (VisKind::Restricted, Some(&tree.src[start..end]))
+                (VisKind::Restricted, Some(&src[start..end]))
             }
         }
         T::In => {
@@ -228,7 +232,7 @@ pub fn extract_visibility<'s>(tree: &SyntaxTree<'s>, item_node: NodeId) -> (VisK
                 return (VisKind::Private, None);
             };
             let end = paren_inner.iter().rfind(|t| !t.is_trivia()).map_or(path_first.end as usize, |t| t.end as usize);
-            (VisKind::Restricted, Some(&tree.src[path_first.start as usize..end]))
+            (VisKind::Restricted, Some(&src[path_first.start as usize..end]))
         }
         _ => (VisKind::Restricted, None),
     }

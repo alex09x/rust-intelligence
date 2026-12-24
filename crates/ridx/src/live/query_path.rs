@@ -16,6 +16,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use ridx_format::{DefKind, WorkspaceIndex};
+use ridx_syntax::name_res::per_ns::is_descendant_or_eq;
 use ridx_syntax::name_res::{
     CrateDefMap, CrateId, ExtScopeCache, FileId, GlobalDefId, ImplTargetKey, ItemDb, ItemKind as IK, ModuleId, ModuleTree, PerNs, PrimTy, ResolvedBinding, VisKind,
 };
@@ -24,13 +25,14 @@ use ridx_syntax::SyntaxKind as K;
 
 use super::query::Cand;
 use super::query_dot::deepest_node_at;
-use super::query_loc::{def_signature_detail, is_def_visible_from, map_item_kind_to_def_kind, resolve_def_location, write_def_name};
+use super::query_loc::{def_signature_detail, map_item_kind_to_def_kind, resolve_def_location, write_def_name};
 use super::query_path_qual::{
-    extract_colon2_qualifier, find_enclosing_impl_or_trait, find_local_module_id, match_enclosing_type_param, mod_is_within, parse_ufcs_trait, resolve_enclosing_impl_head,
-    resolve_qual_pns, unwrap_binding_to_head,
+    extract_colon2_qualifier, find_enclosing_impl_or_trait, find_local_module_id, match_enclosing_type_param, parse_ufcs_trait, resolve_enclosing_impl_head, resolve_qual_pns,
+    unwrap_binding_to_head,
 };
 use super::query_state::{CachedParsed, LiveEngine};
 use super::v5_db::RidxV5ItemDb;
+use super::visibility::is_def_visible_from;
 
 pub(crate) fn query_path_candidates(ws: &WorkspaceIndex, engine: &mut LiveEngine, r_idx: usize, fid: FileId, canon: &Path, env_salt: u64, byte_offset: u32) -> Vec<Cand> {
     let Some(parsed_ref) = engine.parsed.as_ref() else { return Vec::new() };
@@ -201,7 +203,7 @@ fn push_per_ns_cands(
         return;
     }
     for b in [pns.types, pns.values, pns.macros].into_iter().flatten() {
-        if check_local_vis && b.vis != VisKind::Public && b.vis != VisKind::Crate && !mod_is_within(mod_tree, cur_mod, b.vis_mod) {
+        if check_local_vis && b.vis != VisKind::Public && b.vis != VisKind::Crate && !is_descendant_or_eq(mod_tree, cur_mod, b.vis_mod) {
             continue;
         }
         if !check_local_vis && b.def.is_some() && !is_def_visible_from(db, cur_krate, cur_mod, dm, b.def) && b.vis != VisKind::Public {

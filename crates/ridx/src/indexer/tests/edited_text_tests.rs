@@ -74,6 +74,59 @@ mod late {
 }
 "#;
 
+/// Fields and methods for the crate, for a parent module and for their own module only.
+const MEMBERS: &str = r#"pub mod outer {
+    pub mod inner {
+        pub struct Named {
+            pub open: u8,
+            pub(crate) wide: u8,
+            pub(super) near: u8,
+            hidden: u8,
+        }
+        pub struct Pair(pub u8, pub(crate) u8, pub(super) u8, u8);
+        impl Named {
+            pub fn open_call(&self) {}
+            pub(super) fn near_call(&self) {}
+            fn hidden_call(&self) {}
+        }
+        pub fn own(named: &Named, pair: &Pair) {
+            let _ = (named.hidden, pair.3);
+            named.hidden_call();
+        }
+    }
+    pub fn parent(named: &inner::Named, pair: &inner::Pair) {
+        let _ = (named.near, pair.2);
+        named.near_call();
+    }
+}
+pub fn outside(named: &outer::inner::Named, pair: &outer::inner::Pair) {
+    let _ = (named.wide, pair.1);
+    named.open_call();
+}
+pub mod beside {
+    impl crate::outer::inner::Named {
+        fn beside_call(&self) {}
+        pub fn called(&self) {
+            self.beside_call();
+        }
+    }
+}
+pub fn in_a_function() -> u8 {
+    struct Local {
+        value: u8,
+    }
+    let local = Local { value: 1 };
+    local.value
+}
+pub enum Kind {
+    One,
+    Two { two: u8 },
+}
+pub fn of_an_enum(kind: Kind) {
+    drop::<Kind>(kind);
+}
+"#;
+
 /// The fields and inherent methods in a completion list.
 fn members(answer: &Value) -> Vec<&str> {
     let of_kind = answer["items"].as_array().unwrap().iter().filter(|item| matches!(item["kind"].as_u64(), Some(2 | 5)));
@@ -98,9 +151,11 @@ fn each_text_is_answered_as_it_reads() {
     let Some(driver) = find_driver_binary() else { return };
     let dir = new_test_dir("ridx_edited_text");
     let root = dir.0.canonicalize().unwrap().join("ws");
-    write(&root, "Cargo.toml", "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n");
-    write(&root, "app/Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
-    for (file, text) in [("app/src/lib.rs", LIB), ("app/src/other.rs", OTHER)] {
+    write(&root, "Cargo.toml", "[workspace]\nmembers = [\"app\", \"members\"]\nresolver = \"2\"\n");
+    for name in ["app", "members"] {
+        write(&root, &format!("{name}/Cargo.toml"), &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"));
+    }
+    for (file, text) in [("app/src/lib.rs", LIB), ("app/src/other.rs", OTHER), ("members/src/lib.rs", MEMBERS)] {
         write(&root, file, text);
     }
     try_run_indexing(index_opts(&root, &dir.0.join("cas"), &driver)).expect("index");
@@ -109,6 +164,7 @@ fn each_text_is_answered_as_it_reads() {
     edits_above_and_inside(server, &root.join("app/src/lib.rs"));
     a_dot_in_front_of_a_member(server, &root.join("app/src/lib.rs"));
     a_type_typed_in_another_file(server, &root);
+    members_that_can_be_used(server, &root.join("members/src/lib.rs"));
 }
 
 fn edits_above_and_inside(server: &mut Server, file: &Path) {
@@ -152,5 +208,27 @@ fn a_type_typed_in_another_file(server: &mut Server, root: &Path) {
     for (mark, expected) in [("let |f", "let f: Fresh"), ("let |o", "let o: u32")] {
         let hover = server.ask("hover", &file, &text, mark);
         assert!(hover["contents"]["value"].as_str().is_some_and(|value| value.contains(expected)), "{mark}: {hover}");
+    }
+}
+
+/// The same members in the text the index was made of, after an edit in a body and after an item was typed.
+fn members_that_can_be_used(server: &mut Server, file: &Path) {
+    let texts = [MEMBERS.to_string(), MEMBERS.replace("let local =", "let q = 1; let local ="), format!("pub struct Typed;\n{MEMBERS}")];
+    for text in texts {
+        for (mark, expected) in [
+            ("(named.|hidden, pair.3)", &["called", "hidden", "hidden_call", "near", "near_call", "open", "open_call", "wide"] as &[&str]),
+            ("(named.hidden, pair.|3)", &["0", "1", "2", "3"]),
+            ("(named.|near, pair.2)", &["called", "near", "near_call", "open", "open_call", "wide"]),
+            ("(named.near, pair.|2)", &["0", "1", "2"]),
+            ("(named.|wide, pair.1)", &["called", "open", "open_call", "wide"]),
+            ("(named.wide, pair.|1)", &["0", "1"]),
+            // Private in the module of this `impl`; what is called is no field.
+            ("self.|beside_call()", &["beside_call", "called", "open_call"]),
+            ("local.|value", &["value"]),
+        ] {
+            assert_eq!(members(&server.ask("completion", file, &text, mark)), expected, "{mark} in\n{text}");
+        }
+        let of_kind = text.replace("drop::<Kind>(kind);", "kind.");
+        assert_eq!(members(&server.ask("completion", file, &of_kind, "kind.|\n")), Vec::<&str>::new(), "a variant is no field");
     }
 }

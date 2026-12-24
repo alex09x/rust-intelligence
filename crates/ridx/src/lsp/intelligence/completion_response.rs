@@ -9,7 +9,7 @@
  */
 
 //! Build insertions from the updated buffer signatures, including parameter snippets.
-use super::completion::completion_list;
+use super::completion::{completion_list, CompletionList};
 use crate::lsp::{
     error::LspResult,
     live_move::Moves,
@@ -33,7 +33,7 @@ pub(crate) fn with_live_members(
     conv: &mut PositionConverter,
     moves: Option<&Moves>,
 ) -> LspResult<Value> {
-    let mut response = completion_list(msg, workspace, overlay_mgr, conv)?;
+    let CompletionList { mut response, is_by_type } = completion_list(msg, workspace, overlay_mgr, conv)?;
     let (uri, line_0based, utf16_col_0based) = crate::lsp::params::text_document_position(msg)?;
     let file = uri_to_path(uri);
     let scopes;
@@ -49,7 +49,9 @@ pub(crate) fn with_live_members(
     let line_end = text[line_start..].find('\n').map_or(text.len(), |i| line_start + i);
     let line = &text[line_start..line_end];
     let cursor = utf16_to_byte(line, utf16_col_0based);
-    super::self_members::add_buffer_members(&mut response, text, line_0based, &line[..cursor]);
+    if !is_by_type {
+        super::self_members::add_buffer_members(&mut response, text, line_0based, &line[..cursor]);
+    }
     if let Some(moves) = moves {
         moves.supplement(msg, &mut response);
     }
