@@ -257,6 +257,14 @@ fn macros_with_a_path(asked: &mut Asked) {
     let private = lib("    pub(crate) mod inner {}\n", "    pub(crate) mod inner { fn t() { super::other¦; } }\n");
     assert_eq!(asked.seen("app/src/lib.rs", &private), "other_call!, other_first!, other_hidden, other_name!, other_out!, other_private, other_seen, other_swap");
     assert_eq!(asked.seen("app/src/user.rs", "fn t() {\n    crate::allo¦\n}\n"), "alloc");
+    // What is private to a module, or to the one that has it, is seen from there, also when all of them are in one file.
+    for (text, expected) in [
+        (format!("{LIB}mod beside {{ fn t() {{ crate::level::deep::dee¦; }} }}\n"), "deep_shown"),
+        (lib("mod level {\n", "mod level {\n    fn t() { deep::dee¦; }\n"), "deep_for_level, deep_shown"),
+        (lib("        mod within {}\n", "        mod within { fn t() { crate::level::deep::dee¦; } }\n"), "deep_for_level, deep_hidden, deep_shown, deep_used"),
+    ] {
+        assert_eq!(asked.seen("app/src/lib.rs", &text), expected, "{text}");
+    }
 }
 
 /// The docs and the parameters of what the standard library has are read from its sources.

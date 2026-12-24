@@ -19,10 +19,10 @@ use super::fallback_completion::try_fallback_completion;
 use super::live_completion::live_dot_items;
 use super::owner_completion::{crate_root_items, named_before_colons, try_owner_completion, BeforeColons, OwnerCompletionContext};
 use crate::live::NameAt;
-use crate::lsp::navigation::byte_offset_from_conv_or_overlay;
+use crate::lsp::navigation::{byte_offset_from_conv_or_overlay, live_db_for};
 use crate::lsp::protocol::PositionConverter;
 use crate::overlay::{DocumentOverlay, OverlayManager};
-use ridx_format::WorkspaceIndex;
+use ridx_format::{DefKind, WorkspaceIndex};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -56,6 +56,7 @@ fn context<'a>(typed: &TypedAt<'a>, trimmed_before: &'a str, (line_1based, line_
         overlay_text: typed.overlay.map(|o| o.text.as_str()),
         is_dirty: typed.overlay.is_some_and(|o| o.is_dirty()),
         named,
+        module: None,
     }
 }
 
@@ -99,7 +100,10 @@ pub(super) fn after_path(ws: &WorkspaceIndex, typed: &TypedAt<'_>, path: &str, i
     }
     let named = named_before_colons(ws, overlays, conv, typed.file, line, up_to_path);
     let in_line = if in_use.is_some() { up_to_path } else { typed.line_slice };
-    let ctx = context(typed, path, (line, in_line), named);
+    // What the items of a module are to the code depends on where that is.
+    let is_type = matches!(&named, BeforeColons::Indexed(def) if def.kind != DefKind::Mod);
+    let module = || live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).module_path(ws, typed.file, typed.cursor_byte as u32, Some(overlays));
+    let ctx = OwnerCompletionContext { module: (!is_type).then(module).flatten(), ..context(typed, path, (line, in_line), named) };
     let known = crate_root_items(ws, &ctx).or_else(|| Some((try_owner_completion(ws, &ctx)?, false)));
     let (mut items, is_capped) = known.unwrap_or_else(|| try_fallback_completion(ws, &ctx, typed.overlay));
     // In `use std::{se` the module of the path itself can be named.

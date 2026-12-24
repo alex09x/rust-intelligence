@@ -66,6 +66,8 @@ pub struct OwnerCompletionContext<'a> {
     pub overlay_text: Option<&'a str>,
     pub is_dirty: bool,
     pub named: BeforeColons<'a>,
+    /// The module around the place from the root of its crate, `crate::user`, when it is known.
+    pub module: Option<String>,
 }
 
 impl<'a> OwnerCompletionContext<'a> {
@@ -302,7 +304,7 @@ pub fn try_owner_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_
 
         let has_sysroot = ws.has_sysroot();
         let syntax_pos = super::syntax_pos::classify_colon_position(ctx.trimmed_before);
-        let path_here = PathIn::new(ws, ctx.file, qual.split("::").all(|name| matches!(name, "self" | "super")));
+        let path_here = PathIn::new(ws, ctx.file, ctx.module.as_deref(), qual.split("::").all(|name| matches!(name, "self" | "super")));
         let is_offered = |name: &str, kind: DefKind| starts_with(name, ctx.prefix) && super::syntax_pos::is_def_allowed_in_position(kind, syntax_pos);
         let mut fields = Vec::new();
         let mut inherent = Vec::new();

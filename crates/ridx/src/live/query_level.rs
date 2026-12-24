@@ -19,10 +19,12 @@ use ridx_syntax::name_res::{extract_visibility, BindingOrigin, FileId, GlobalDef
 use ridx_syntax::sema_fn::norm_ident;
 use ridx_syntax::SyntaxKind;
 
+use super::query::LiveDb;
 use super::query_loc::map_item_kind_to_def_kind;
 use super::query_name::{declared, NameTarget};
 use super::query_state::LiveEngine;
 use super::v5_db::RidxV5ItemDb;
+use crate::overlay::OverlayManager;
 
 /// The names of one module that a new `use` in it has to go with, each without `r#`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -80,6 +82,18 @@ pub(super) fn query_module_level(ws: &WorkspaceIndex, engine: &LiveEngine, r_idx
     let in_prelude = dm.prelude.values().flat_map(|found| [found.types, found.values, found.macros]).flatten();
     level.prelude = in_prelude.filter_map(|b| declared_at(ws, b.def)).map(str::to_string).collect();
     Some(level)
+}
+
+impl LiveDb {
+    /// The path of the module around `byte_offset` from the root of its crate, `crate::user::tests`. None of code that is not compiled.
+    pub fn module_path(&mut self, ws: &WorkspaceIndex, file: &str, byte_offset: u32, overlays: Option<&OverlayManager>) -> Option<String> {
+        let (r_idx, fid, _) = self.activate(ws, Path::new(file), byte_offset, overlays)?;
+        let engine = self.engine.as_ref()?;
+        let (snap, new_tree, _) = engine.active_def_map(r_idx)?;
+        let (tree, db) = (new_tree.unwrap_or(&snap.mod_tree), RidxV5ItemDb::view(ws, &engine.src, &engine.state));
+        let module = tree.compiled_module_around(&db, engine.parsed.as_ref()?.tree(), fid, byte_offset)?;
+        Some(tree.crate_path(module).to_string())
+    }
 }
 
 /// The path at which `def` is declared: of an export of the standard library, that of the original.

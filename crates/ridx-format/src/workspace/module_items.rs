@@ -24,27 +24,36 @@ pub struct PathIn<'a> {
     ws: &'a WorkspaceIndex,
     file: &'a str,
     krate: Option<&'a str>,
-    /// The modules that the file is, each with its crate; none of a file that the index does not have.
+    /// The module around the code with its crate, or else those that the file is; none of a file that the index does not have.
     modules: Vec<String>,
+    is_module_known: bool,
     /// The path goes to a module around the code, as `super::` does: nothing is hidden there.
     is_from_around: bool,
 }
 
 impl<'a> PathIn<'a> {
-    pub fn new(ws: &'a WorkspaceIndex, file: &'a str, is_from_around: bool) -> Self {
-        let modules = ws.module_paths_of_file(file).into_iter().map(|(module, _)| module).collect();
-        Self { ws, file, krate: ws.crate_name_for_file(file), modules, is_from_around }
+    /// `module` is the path of the module around the code from the root of its crate, `crate::user::tests`, when that is known.
+    pub fn new(ws: &'a WorkspaceIndex, file: &'a str, module: Option<&str>, is_from_around: bool) -> Self {
+        let krate = ws.crate_name_for_file(file);
+        let around = krate.zip(module.and_then(|module| module.strip_prefix("crate"))).map(|(krate, rest)| format!("{krate}{rest}"));
+        let is_module_known = around.is_some();
+        let modules = around.map_or_else(|| ws.module_paths_of_file(file).into_iter().map(|(module, _)| module).collect(), |module| vec![module]);
+        Self { ws, file, krate, modules, is_module_known, is_from_around }
     }
 
     /// Whether the code sees an item with the visibility `vis` of the module at `module`, a path with the crate of reader `idx`, that is
-    /// written in the file `written_in` of the reader. Of the modules inside a file the index does not tell which one the code is in.
+    /// written in the file `written_in` of the reader.
     fn sees(&self, idx: usize, module: &str, vis: ItemVis, written_in: Option<u32>) -> bool {
-        if vis == ItemVis::Public || self.krate != Some(self.ws.readers[idx].crate_name()) {
-            return vis == ItemVis::Public;
+        let is_inside = |module: &str| self.modules.iter().any(|here| here.strip_prefix(module).is_some_and(|rest| rest.is_empty() || rest.starts_with("::")));
+        let is_around = |module: &str| self.is_from_around || self.modules.is_empty() || is_inside(module);
+        match vis {
+            ItemVis::Public => true,
+            _ if self.krate != Some(self.ws.readers[idx].crate_name()) => false,
+            ItemVis::Crate => true,
+            // `pub(super)`. The index does not tell a `pub(in path)` from it.
+            ItemVis::Restricted => is_around(module.rsplit_once("::").map_or(module, |(above, _)| above)),
+            ItemVis::Private => is_around(module) || (!self.is_module_known && written_in.is_some_and(|file| self.ws.reader_find_file_id(idx, self.file) == Some(file))),
         }
-        let is_inside = |here: &String| here.strip_prefix(module).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"));
-        let is_around = self.is_from_around || self.modules.is_empty() || self.modules.iter().any(is_inside);
-        vis != ItemVis::Private || is_around || written_in.is_some_and(|file| self.ws.reader_find_file_id(idx, self.file) == Some(file))
     }
 
     /// Whether the path goes on from the module of `def` to it.

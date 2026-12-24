@@ -37,6 +37,15 @@ mod named {
     }
     pub(crate) use make_named;
 }
+mod level {
+    pub(crate) mod deep {
+        use std::mem::drop as deep_used;
+        fn deep_hidden() {}
+        pub(super) fn deep_for_level() {}
+        pub(crate) fn deep_shown() {}
+        mod within {}
+    }
+}
 macro_rules! twins {
     ($name:ident) => {
         pub struct $name;
