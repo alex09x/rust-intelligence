@@ -223,7 +223,7 @@ impl<'w> RidxV5ItemDb<'w> {
         let args_have_infer = trait_args.iter().any(|&a| matches!(arena.kind(vars.shallow_resolve(arena, a)), InferTyKind::Infer(_)));
         if args_have_infer && concrete.len() > 1 {
             let mut self_matches = 0u8;
-            for imp in concrete {
+            for imp in concrete.iter().filter(|imp| !self.is_impl_stale(imp)) {
                 let r_idx = imp.r_idx as usize;
                 let reader = &self.ws.readers()[r_idx];
                 let Some(iv) = reader.impl_view(imp.impl_idx) else { continue };

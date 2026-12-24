@@ -13,6 +13,7 @@
 use super::db::CtorShapeKind;
 use super::local_defs::{def_sort_key, effective_local_def_id, LocalCstDefs, LocalImplNode, LocalItemNode, LocalTraitNode};
 use super::local_defs_macros::count_cst_generics;
+use crate::name_res::def_collect_index::start_behind_attributes;
 use crate::name_res::{CrateDefMap, CrateId, FileId, GlobalDefId, ItemDb, ItemKind};
 use crate::syntax_kind::SyntaxKind as K;
 use crate::token::TokenKind as T;
@@ -42,10 +43,13 @@ impl Known {
     }
 
     fn is_known(self, st: &SyntaxTree<'_>, item: NodeId, def_map: Option<&CrateDefMap>, item_db: Option<&dyn ItemDb>, file: FileId) -> bool {
-        let start = st.range(item).start as u32;
+        let is_kept = |(db, dm): (&dyn ItemDb, &CrateDefMap)| {
+            let start = start_behind_attributes(st, item);
+            db.is_kept(dm.krate, file, start, start + 1)
+        };
         match self {
             Known::All => true,
-            Known::Kept => st.kind(item) != K::Module && item_db.zip(def_map).is_some_and(|(db, dm)| db.is_kept(dm.krate, file, start, start + 1)),
+            Known::Kept => st.kind(item) != K::Module && item_db.zip(def_map).is_some_and(is_kept),
             Known::None => false,
         }
     }

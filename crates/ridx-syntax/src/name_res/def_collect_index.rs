@@ -14,7 +14,16 @@
 use super::db::{FileId, GlobalDefId, ItemKind, ModuleId, VisKind};
 use super::def_collect::Collector;
 use super::per_ns::{compute_vis_mod, LocalItemId};
+use crate::syntax_kind::SyntaxKind as K;
 use crate::tree::{NodeId, SyntaxTree};
+
+/// Where the item `node` starts behind its attributes. An edited item can have the same ones.
+pub(crate) fn start_behind_attributes(st: &SyntaxTree<'_>, node: NodeId) -> u32 {
+    let attributes = st.children(node).take_while(|&part| st.kind(part) == K::Attr);
+    let first = attributes.last().map_or(st.node(node).first, |attribute| st.node(attribute).end);
+    let token = st.tokens[first as usize..].iter().find(|token| !token.is_trivia());
+    token.map_or(st.range(node).start as u32, |token| token.start)
+}
 
 impl Collector<'_> {
     /// Whether what the item `node` of `file` has inside is read from its text: the members of an `impl` or a trait, the type of an
@@ -26,7 +35,7 @@ impl Collector<'_> {
     /// Whether the item `node` was indexed as it is. What a macro made is when its call was.
     pub(super) fn is_kept(&self, file: FileId, st: &SyntaxTree<'_>, node: NodeId) -> bool {
         self.call.unwrap_or_else(|| {
-            let start = st.range(node).start as u32;
+            let start = start_behind_attributes(st, node);
             self.db.is_kept(self.krate, file, start, start + 1)
         })
     }

@@ -41,7 +41,7 @@ pub mod crate_snapshot;
 pub mod db;
 pub mod db_impls;
 mod def_collect;
-mod def_collect_index;
+pub(crate) mod def_collect_index;
 mod def_collect_items;
 pub mod def_map;
 mod def_path;

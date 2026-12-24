@@ -28,7 +28,8 @@ pub(crate) fn effective_target_triple(tcx: TyCtxt<'_>) -> String {
 }
 
 /// Populates `writer`'s target triple and `CfgEntry` table with what the session is configured with: the built-in cfgs, those of the
-/// target's features, and those that the command line gives. Without the features of the crate and `test` unless `include_user_cfgs`.
+/// target's features, and those that the command line gives. Without `include_user_cfgs` only with the built-in ones, for the standard
+/// library: its index serves crates with other flags too.
 ///
 /// Returns `(target_triple, sorted_enabled_features)`.
 pub(crate) fn populate_crate_cfgs(tcx: TyCtxt<'_>, writer: &mut IndexWriter, include_user_cfgs: bool) -> (String, Vec<String>) {
@@ -36,9 +37,10 @@ pub(crate) fn populate_crate_cfgs(tcx: TyCtxt<'_>, writer: &mut IndexWriter, inc
     writer.set_target_triple(&target);
 
     let mut enabled_features = BTreeSet::new();
-    for (key, value) in &tcx.sess.config {
+    let configured = if include_user_cfgs { tcx.sess.config.clone() } else { rustc_session::config::build_configuration(tcx.sess, Default::default()) };
+    for (key, value) in &configured {
         let (key, value) = (key.as_str(), value.as_ref().map(|value| value.as_str()));
-        if !include_user_cfgs && matches!(key, "feature" | "test") {
+        if !include_user_cfgs && key == "test" {
             continue;
         }
         if key == "feature" {

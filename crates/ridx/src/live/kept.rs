@@ -21,7 +21,7 @@ use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree};
 
 use super::places::{Places, Tokens};
 use super::v5_db::RidxV5ItemDb;
-use super::v5_ty_tables::TraitImplInfo;
+use super::v5_ty_tables::{fnv1a_str, TraitImplInfo};
 
 /// What a text with other items than the indexed one has kept of that.
 #[derive(Debug, Default)]
@@ -169,7 +169,7 @@ impl RidxV5ItemDb<'_> {
 struct Item<'t, 's> {
     tree: &'t SyntaxTree<'s>,
     node: NodeId,
-    /// The path of the module, hashed.
+    /// The headers of the modules around it, with their attributes, hashed.
     module: u64,
     tokens: Tokens<'t, 's>,
     key: u64,
@@ -181,8 +181,9 @@ impl<'t, 's> Item<'t, 's> {
             let tokens = Tokens::of_node(tree, node);
             match tree.child(node, K::ItemList).filter(|_| tree.kind(node) == K::Module) {
                 Some(list) => {
-                    let name = tree.child(node, K::Name).map_or("", |name| tree.text(name));
-                    Self::collect(tree, list, super::v5_ty_tables::fnv1a_str(name).rotate_left(7) ^ module.wrapping_mul(31), all);
+                    let header = &tree.tokens[tree.node(node).first as usize..tree.node(list).first as usize];
+                    let header = header.iter().filter(|token| !token.is_trivia()).map(|token| token.text(tree.src));
+                    Self::collect(tree, list, header.fold(module, |hash, text| hash.wrapping_mul(31).rotate_left(7) ^ fnv1a_str(text)), all);
                 }
                 None => all.push(Self { tree, node, module, key: tokens.key(), tokens }),
             }
@@ -198,7 +199,7 @@ impl<'t, 's> Item<'t, 's> {
     }
 
     fn name(&self) -> Option<&'s str> {
-        self.part(K::Name)
+        self.part(K::Name).map(norm_ident)
     }
 
     /// Whether `other` has the same name, or the same header when it is an `impl`.
@@ -218,8 +219,8 @@ impl<'t, 's> Item<'t, 's> {
 /// import that was edited brings in. `None` when an import of all names was edited.
 fn names_that_changed<'s>((here, new): (&[Item<'_, 's>], &[&Item<'_, 's>]), (there, gone): (&[Item<'_, 's>], &[&Item<'_, 's>])) -> Option<HashSet<&'s str>> {
     let mut names: HashSet<&str> = HashSet::new();
-    let declared = |items: &[Item<'_, 's>]| items.iter().filter_map(Item::name).collect::<HashSet<&'s str>>();
-    names.extend(declared(here).symmetric_difference(&declared(there)));
+    let declared = |items: &[Item<'_, 's>]| items.iter().filter_map(|item| Some((item.module, item.name()?))).collect::<HashSet<(u64, &'s str)>>();
+    names.extend(declared(here).symmetric_difference(&declared(there)).map(|&(_, name)| name));
     let in_calls =
         |items: &[&Item<'_, 's>]| items.iter().filter(|item| item.tree.kind(item.node) == K::MacroCall).flat_map(|item| item.tokens.names()).collect::<HashSet<&'s str>>();
     names.extend(in_calls(new).symmetric_difference(&in_calls(gone)));
@@ -273,6 +274,19 @@ mod tests {
         assert_eq!(kept(&INDEXED.replace("a::First", "b::*"), &["get", "Two", "last"]), ["Two"]);
         // So is one that is declared now.
         assert_eq!(kept(&format!("struct First;\n{INDEXED}"), &["get", "Two", "last"]), ["get", "Two"]);
+    }
+
+    #[test]
+    fn a_module_counts_for_its_items() {
+        let indexed = "mod one {\n    pub struct Same;\n    fn uses(same: Same) {}\n    fn alone() {}\n}\nmod two {\n    pub struct Same;\n    fn also(r#type: u8) {}\n}\n";
+        let kept = |text: &str, needle: &str| Kept::between(&parse(text), &parse(indexed)).has(indexed.find(needle).unwrap() as u32, needle);
+        assert!(kept(&format!("fn more() {{}}\n{indexed}"), "uses") && kept(&indexed.replace("fn also", "fn other() {}\n    fn also"), "uses"));
+        // The other module still has one of that name.
+        assert!(!kept(&indexed.replacen("pub struct Same;", "", 1), "uses"));
+        let left_out = indexed.replace("mod two", "#[cfg(any())]\nmod two");
+        assert!(kept(&left_out, "alone") && !kept(&left_out, "also"));
+        let gone = |text: &str| Kept::between(&parse(text), &parse(indexed)).is_gone(indexed.find("r#type").unwrap() as u32, "type");
+        assert!(!gone(&indexed.replace("r#type: u8", "r#type: u16")) && gone(&indexed.replace("r#type: u8", "kind: u8")));
     }
 
     #[test]

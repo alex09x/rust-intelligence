@@ -209,7 +209,10 @@ impl<'a> Collector<'a> {
                 if inc_file != file && !self.in_flight_includes.contains(&inc_file) {
                     let inc_st = parse(self.sources.file_text(inc_file));
                     self.in_flight_includes.push(inc_file);
+                    // Its items have places in its own text.
+                    let call = self.call.take();
                     self.scan_items(mod_id, inc_file, &inc_st, inc_st.root(), macro_env, 0);
+                    self.call = call;
                     self.in_flight_includes.pop();
                 }
             }

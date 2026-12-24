@@ -12,7 +12,7 @@
 //! `include_bytes!` inside [`super::local_defs::LocalCstDefs`] so steady-state `infer_fn_into`
 //! runs with `0` heap allocations (`Checkbox 3.6.2`).
 
-use crate::name_res::cfg_select::chosen_arm;
+use crate::name_res::cfg_select::{chosen_arm, is_cfg_select};
 use crate::name_res::include_eval::eval_include_path_str;
 use crate::name_res::mbe_expand::ExpandedSpanMap;
 use crate::name_res::{CrateDefMap, CrateId, FileId, FileNameRes, ItemDb, MacroRulesDef, ModuleId};
@@ -168,7 +168,8 @@ impl LocalCstDefs {
                 }),
             };
             let Some(mut exp_src) = expanded else {
-                self.failed_macro_keys.push(if found.is_none() { lkey } else { ckey });
+                // An arm of `cfg_select!` may hold in another call.
+                self.failed_macro_keys.push(if found.is_none() && !is_cfg_select(raw_path) { lkey } else { ckey });
                 continue;
             };
             expand_nested_macros(&mut exp_src, &mut spans, st, node, def_map, item_db, cur_mod);

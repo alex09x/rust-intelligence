@@ -67,6 +67,7 @@ impl<T: Copy> Only<T> {
     }
 }
 
+#[allow(dead_code)]
 impl<T> Only<T> {
     pub fn held(&self) -> &T {
         &self.0
@@ -243,11 +244,14 @@ fn a_call_that_is_edited_has_what_it_still_names() {
 }
 
 #[test]
-fn an_edited_struct_has_the_fields_of_the_text() {
+fn an_edited_item_has_what_the_text_gives_it() {
     let _lock = lock_indexer_test();
     let Some(mut project) = Project::new() else { return };
     let text = LIB.replace("    #[cfg(any())]\n    pub off: u8,\n", "    #[cfg(any())]\n    pub off: u8,\n    pub new: u64,\n");
     assert_eq!(project.members(&text, "parts.|size"), ["new", "size"]);
     assert_eq!(project.types(&text)[6], "u16");
     assert_eq!(project.types(&LIB.replace("pub size: u16", "pub size: u32"))[6], "u32");
+    // The attribute is still the same.
+    let text = LIB.replace("    pub fn again", "    pub fn newer(&self) {}\n\n    pub fn again");
+    assert_eq!(project.members(&text, "only.|held()"), ["again", "held", "newer"]);
 }

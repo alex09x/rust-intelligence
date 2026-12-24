@@ -13,6 +13,7 @@
 
 use std::ops::Range;
 
+use ridx_syntax::sema_fn::norm_ident;
 use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree, TokenKind};
 
 /// The places that two texts with the same items have in common, in the order of the text.
@@ -142,10 +143,10 @@ impl<'t, 's> Tokens<'t, 's> {
         self.outside().fold(self.bodies.len() as u64, |key, n| (key.rotate_left(5) ^ super::v5_ty_tables::fnv1a_str(self.text(n))).wrapping_mul(0x517c_c1b7_2722_0a95))
     }
 
-    /// The names outside the bodies.
+    /// The names outside the bodies, without `r#`.
     pub fn names(&self) -> impl Iterator<Item = &'s str> + '_ {
         let is_name = |&n: &usize| matches!(self.tree.tokens[self.numbers[n] as usize].kind, TokenKind::Ident | TokenKind::RawIdent);
-        self.outside().filter(is_name).map(|n| self.text(n))
+        self.outside().filter(is_name).map(|n| norm_ident(self.text(n)))
     }
 
     fn in_node(&self, node: NodeId) -> Range<usize> {
