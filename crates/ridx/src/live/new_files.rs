@@ -14,6 +14,7 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -46,8 +47,8 @@ fn place_of(file: &Path) -> Option<(&Path, &str)> {
     Some((place.parent()?, place.file_stem()?.to_str()?))
 }
 
-/// The `mod` line of a module: the text that has it, and the byte of the name there.
-type Line = (Arc<CachedParsed>, u32);
+/// The `mod` line of a module: the text that has it, and the byte of the name there. Each `#[cfg]` can have one.
+type Line = (Arc<CachedParsed>, Vec<u32>);
 
 /// Where a file belongs that the index does not have.
 pub(super) struct NewFile {
@@ -58,19 +59,20 @@ pub(super) struct NewFile {
 }
 
 /// Where `text` has the name of `mod name;`.
-fn line_of(text: &CachedParsed, name: &str) -> Option<u32> {
+fn lines_of(text: &CachedParsed, name: &str) -> Option<Vec<u32>> {
     let st = text.tree();
     let lines = st.children(st.root()).filter(|&item| st.kind(item) == SyntaxKind::Module && st.child(item, SyntaxKind::ItemList).is_none());
-    let mut names = lines.filter_map(|item| st.child(item, SyntaxKind::Name));
-    names.find(|&known| norm_ident(st.text(known)) == name).map(|known| st.range(known).start as u32)
+    let names = lines.filter_map(|item| st.child(item, SyntaxKind::Name)).filter(|&known| norm_ident(st.text(known)) == name);
+    Some(names.map(|known| st.range(known).start as u32).collect()).filter(|names: &Vec<u32>| !names.is_empty())
 }
 
-/// Whether `text` has the words `mod name;` somewhere, as in the call of `cfg_if!`.
-fn has_words(text: &str, name: &str) -> bool {
-    raw_names::places(text, name).any(|place| {
-        let line = text[..place.start].rfind('\n').map_or(0, |end| end + 1);
-        let before = text[line..place.start].trim_end();
-        before.ends_with("mod") && !before.contains("//") && text[place.end..].trim_start().starts_with(';')
+/// Whether a macro is called with `mod name;` in `text`, as `cfg_if!` is.
+fn is_in_a_call(text: &CachedParsed, name: &str) -> bool {
+    let st = text.tree();
+    let mut calls = st.children(st.root()).filter(|&item| st.kind(item) == SyntaxKind::MacroCall).map(|call| st.text(call));
+    calls.any(|call| {
+        let has_line = |place: Range<usize>| call[..place.start].trim_end().ends_with("mod") && call[place.end..].trim_start().starts_with(';');
+        raw_names::places(call, name).any(has_line)
     })
 }
 
@@ -124,15 +126,15 @@ impl LiveEngine {
                 }
                 let indexed = self.indexed(id, None);
                 let now = if *indexed.src == text { Arc::clone(&indexed) } else { self.changed(id, &text) };
-                let Some(at) = line_of(&now, name) else {
-                    if is_indexed && has_words(&text, name) {
+                let Some(at) = lines_of(&now, name) else {
+                    if is_indexed && is_in_a_call(&now, name) {
                         return None;
                     }
                     continue;
                 };
                 let unit = if is_indexed { Some(find_best_unit(ws, &mut self.state, &parent, &parent, false)?) } else { None };
                 // The line was there and compiled, but the index does not have the file: something else has left it out.
-                let before = unit.and_then(|unit| Some((unit, line_of(&indexed, name)?)));
+                let before = unit.and_then(|unit| Some((unit, lines_of(&indexed, name)?)));
                 if before.is_some_and(|(unit, at)| self.unit_with(ws, unit, &[(Arc::clone(&indexed), at)]).is_some()) {
                     return None;
                 }
@@ -157,7 +159,7 @@ impl LiveEngine {
 
     fn compiles(&self, ws: &WorkspaceIndex, unit: usize, lines: &[Line]) -> bool {
         let (db, krate) = (RidxV5ItemDb::view(ws, &self.src, &self.state), CrateId(unit as u32));
-        lines.iter().all(|(text, at)| !text.src.contains("cfg") || is_enabled_in(text.tree(), *at, &db, krate))
+        lines.iter().all(|(text, places)| !text.src.contains("cfg") || places.iter().any(|&at| is_enabled_in(text.tree(), at, &db, krate)))
     }
 
     /// The unit whose root is in the closest folder around `file`, the library first. For the root of a crate of its own, as a new test is,
@@ -276,22 +278,23 @@ mod tests {
             assert_eq!(place_of(Path::new(file)), Some((Path::new(place.0), place.1)), "{file}");
         }
         let parsed = |text: &str| CachedParsed::indexed(FileId(0), Arc::new(text.to_string()), LineIndex::new(text), None);
-        for (text, line, words) in [
-            ("mod made;", true, true),
-            ("use a;\n    pub(crate) mod  made ;\n", true, true),
-            ("#[cfg(test)] mod made;", true, true),
+        for (text, line, call) in [
+            ("mod made;", true, false),
+            ("use a;\n    pub(crate) mod  made ;\n", true, false),
+            ("#[cfg(test)] mod made;", true, false),
             ("// mod made;\n", false, false),
-            ("/* mod made; */", false, true),
+            ("/* mod made; */", false, false),
             ("cfg_if! { if #[cfg(unix)] { mod made; } }", false, true),
-            ("mod other { mod made; }", false, true),
+            ("mod other { mod made; }", false, false),
             ("mod made { }", false, false),
             ("use mod_made; mod other;", false, false),
         ] {
-            assert_eq!((line_of(&parsed(text), "made").is_some(), has_words(text, "made")), (line, words), "{text}");
+            assert_eq!((lines_of(&parsed(text), "made").is_some(), is_in_a_call(&parsed(text), "made")), (line, call), "{text}");
         }
         for (file, folder) in [("tests/api.rs", Some("tests")), ("examples/demo/main.rs", Some("examples")), ("tests/common/mod.rs", None), ("src/bin/tool.rs", Some("src/bin"))] {
             assert_eq!(folder_of_target(Path::new(file)), folder.map(Path::new), "{file}");
         }
-        assert_eq!((line_of(&parsed("mod r#type;"), "type"), line_of(&parsed("mod made;"), "mad")), (Some(4), None));
+        assert_eq!((lines_of(&parsed("mod r#type;"), "type"), lines_of(&parsed("mod made;"), "mad")), (Some(vec![4]), None));
+        assert_eq!(lines_of(&parsed("#[cfg(a)] mod made; mod made;"), "made"), Some(vec![14, 24]));
     }
 }
