@@ -54,7 +54,8 @@ impl Check<'_> {
         }
         eprintln!("  Checked again  : {} units, compiled before for another index", lost.len());
         units.forget(&lost);
-        self.whole(args)
+        // What the first one compiled is of this run too.
+        Ok(Ended { began: ended.began, ..self.whole(args)? })
     }
 
     fn whole(&self, args: &[String]) -> Result<Ended, String> {
