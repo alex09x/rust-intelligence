@@ -94,7 +94,7 @@ pub struct Cand {
 #[derive(Default)]
 pub struct LiveDb {
     ws_stamp: Option<(u64, u64, usize)>,
-    engine: Option<LiveEngine>,
+    pub(super) engine: Option<LiveEngine>,
     manual_overlays: HashMap<PathBuf, String>,
     /// The last dot completion, under the file, offset, unit, maps of unsaved items and text hash it was made for:
     /// a request repeated on unchanged text (a re-trigger, a retried cancelled request) is answered from it.
@@ -305,7 +305,7 @@ impl LiveDb {
     }
 
     /// Reads `file` and gets the unit ready that compiles its byte `byte_offset`: the number of the unit, and the file's.
-    fn activate(&mut self, ws: &WorkspaceIndex, file: &Path, byte_offset: u32, overlays: Option<&OverlayManager>) -> Option<(usize, FileId, PathBuf)> {
+    pub(super) fn activate(&mut self, ws: &WorkspaceIndex, file: &Path, byte_offset: u32, overlays: Option<&OverlayManager>) -> Option<(usize, FileId, PathBuf)> {
         self.sync_engine(ws);
         let engine = self.engine.as_mut()?;
         let (file_unit, fid, canon) = engine.locate_and_parse_file(ws, file, &self.manual_overlays, overlays)?;

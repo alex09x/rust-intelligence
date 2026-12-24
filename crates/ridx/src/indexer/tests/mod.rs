@@ -117,6 +117,7 @@ pub mod edited_text_tests;
 pub mod error_tests;
 pub mod explicit_type_tests;
 pub mod extra_library_tests;
+pub mod extract_variable_tests;
 pub mod failed_build_tests;
 pub mod feature_invalidation_tests;
 pub mod feature_seed_own_sources_tests;

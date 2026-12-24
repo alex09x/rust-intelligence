@@ -34,6 +34,7 @@ pub mod action_explicit_type;
 mod action_extract_fn;
 pub mod action_extract_lit;
 pub mod action_extract_lit_name;
+mod action_extract_variable;
 pub mod action_generics;
 pub mod action_generics_closure;
 pub mod action_generics_helpers;
@@ -87,7 +88,10 @@ pub mod atomic_write;
 pub(crate) mod cargo_meta;
 pub mod commands;
 pub mod detached_rename;
-pub mod extract;
+mod extract_binding;
+mod extract_effect;
+mod extract_place;
+mod extract_shape;
 pub mod format;
 mod format_indent;
 pub mod ident;
@@ -108,12 +112,11 @@ pub(crate) mod spelling;
 pub(crate) mod ssr;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use actions::*;
 pub use atomic_write::commit_closed_writes_atomic;
 pub use commands::*;
-pub use extract::*;
 pub use format::*;
 pub use ident::*;
 pub use linked::*;
