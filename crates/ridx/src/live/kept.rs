@@ -244,25 +244,42 @@ impl<'s> Changed<'s> {
         let is_call = |item: &&&Item<'_, 's>| item.tree.kind(item.node) == K::MacroCall;
         let in_calls = |items: &[&Item<'_, 's>]| items.iter().filter(is_call).flat_map(|item| item.tokens.names()).collect::<HashSet<&'s str>>();
         names.extend(in_calls(new).symmetric_difference(&in_calls(gone)));
-        let mut imported = HashSet::new();
+        let mut changed = Self { names, imported: HashSet::new() };
         for item in new.iter().chain(gone) {
-            match item.tree.kind(item.node) {
-                K::Use | K::ExternCrate => {
-                    let has_all = item.tree.text(item.node).contains('*');
-                    if item.part(K::Visibility).is_none() {
-                        imported.extend(item.tokens.names().chain(has_all.then_some("*")).map(|name| (item.module(), name)));
-                    } else if has_all {
-                        return None;
-                    } else {
-                        names.extend(item.tokens.names());
-                    }
+            changed.add(item)?;
+        }
+        // An import or an alias of such a name stands for something else, too.
+        let links = |item: &&Item<'_, 's>| matches!(item.tree.kind(item.node), K::Use | K::TypeAlias);
+        loop {
+            let known = changed.names.len() + changed.imported.len();
+            for item in here.iter().filter(links) {
+                if changed.concerns(item) {
+                    changed.add(item)?;
                 }
-                // The types of the index have what an alias stood for.
-                K::MacroRules | K::TypeAlias => names.extend(item.name()),
-                _ => {}
+            }
+            if changed.names.len() + changed.imported.len() == known {
+                return Some(changed);
             }
         }
-        Some(Self { names, imported })
+    }
+
+    fn add(&mut self, item: &Item<'_, 's>) -> Option<()> {
+        match item.tree.kind(item.node) {
+            K::Use | K::ExternCrate => {
+                let has_all = item.tree.text(item.node).contains('*');
+                if item.part(K::Visibility).is_none() {
+                    self.imported.extend(item.tokens.names().chain(has_all.then_some("*")).map(|name| (item.module(), name)));
+                } else if has_all {
+                    return None;
+                } else {
+                    self.names.extend(item.tokens.names());
+                }
+            }
+            // The types of the index have what an alias stood for.
+            K::MacroRules | K::TypeAlias => self.names.extend(item.name()),
+            _ => {}
+        }
+        Some(())
     }
 
     fn concerns(&self, item: &Item<'_, '_>) -> bool {
@@ -313,6 +330,11 @@ mod tests {
         assert_eq!(kept(&tests, &["get", "deep", "Two", "last"]), ["get", "deep", "Two", "last"]);
         assert_eq!(kept(&tests.replace("use a::First;\n    fn", "pub use a::First;\n    fn"), &["get", "Two", "last"]), ["get", "Two"]);
         assert_eq!(kept(&INDEXED.replace("mod inner {", "mod inner {\n    use super::*;"), &["get", "deep", "last"]), ["get", "last"]);
+        // Also by another name, which other modules see.
+        let indexed = "mod a {\n    use x::Foo;\n    pub use Foo as Bar;\n    pub type Own = Foo;\n}\nfn bar(by: a::Bar) {}\nfn own(by: a::Own) {}\nfn none() {}\n";
+        let found = Kept::between(&parse(&indexed.replace("x::Foo", "y::Foo")), &parse(indexed));
+        let is_kept = |name: &str| found.has(indexed.find(&format!("fn {name}")).unwrap() as u32 + 3, name);
+        assert_eq!(["bar", "own", "none"].map(is_kept), [false, false, true]);
         // So is one that is declared now.
         assert_eq!(kept(&format!("struct First;\n{INDEXED}"), &["get", "Two", "last"]), ["get", "Two"]);
     }

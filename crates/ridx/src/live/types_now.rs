@@ -100,7 +100,7 @@ impl LiveDb {
                 let before = items.and_then(|items| engine.type_of(ws, unit, (fid, &canon), items, code));
                 let is_known = |ty: &LiveTy| !ty.display.contains("{unknown}");
                 found[at] = match (before.filter(is_known), now.filter(is_known)) {
-                    (Some(before), Some(now)) if before.display != now.display => TypeNow::Changed(now),
+                    (Some(before), Some(now)) if !is_same(&before.full_display, &now.full_display) => TypeNow::Changed(now),
                     (Some(_), None) => TypeNow::Unknown,
                     _ => TypeNow::AsIndexed,
                 };
@@ -151,5 +151,32 @@ impl LiveEngine {
         let Some(function) = enclosing_fn(&st, at, false) else { return false };
         let body = st.range(st.child(function, K::BlockExpr).unwrap_or(function));
         parsed.places.of(body.start as u32, body.end as u32).is_some()
+    }
+}
+
+/// Whether two types are one as they are written: with the same paths, but for the start of one. What a function declares in its body
+/// has no path in the text.
+fn is_same(one: &str, other: &str) -> bool {
+    let is_of_path = |c: char| c.is_alphanumeric() || matches!(c, '_' | ':');
+    let paths = |ty: &str| ty.split(|c| !is_of_path(c)).map(str::to_string).collect::<Vec<_>>();
+    let marks = |ty: &str| ty.replace(is_of_path, "");
+    let ends_in = |long: &str, short: &str| long.strip_suffix(short).is_some_and(|start| start.is_empty() || start.ends_with("::"));
+    let (one_paths, other_paths) = (paths(one), paths(other));
+    let same_paths = || one_paths.iter().zip(&other_paths).all(|(one, other)| ends_in(one, other) || ends_in(other, one));
+    // The path of one in a method is `<Format<I> as Display>::fmt::Local`.
+    ends_in(one, other) || ends_in(other, one) || (marks(one) == marks(other) && one_paths.len() == other_paths.len() && same_paths())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_same;
+
+    #[test]
+    fn a_type_is_told_from_one_of_the_same_name() {
+        assert!(is_same("alloc::vec::Vec<app::run::Local>", "alloc::vec::Vec<Local>"));
+        assert!(is_same("<app::Format<'_, I> as core::fmt::Display>::fmt::Local<'_, I>", "Local<'_, I>"));
+        assert!(!is_same("a::Foo", "b::Foo") && !is_same("alloc::vec::Vec<u8>", "alloc::vec::Vec<u16>"));
+        assert!(!is_same("&app::Foo", "app::Foo") && !is_same("app::Foo", "app::Of") && !is_same("app::Foo", "oo"));
+        assert!(!is_same("(u8, u8)", "(u8, u8, u8)") && is_same("core::iter::Rev<Iter<'_, u8>>", "core::iter::Rev<core::slice::Iter<'_, u8>>"));
     }
 }

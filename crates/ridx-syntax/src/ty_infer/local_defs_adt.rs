@@ -171,6 +171,9 @@ impl LocalCstDefs {
         let owner = self.traits.iter().find(|t| t.def == def)?.node;
         let mut params = st.children(st.child(owner, K::GenericParamList)?).filter(|&c| matches!(st.kind(c), K::TypeParam | K::ConstParam));
         let param = params.nth(index as usize).filter(|&param| st.own_tokens(param).any(|(_, t)| t.kind == T::Eq))?;
+        if st.kind(param) == K::ConstParam {
+            return Some(table.arena.mk_array(InferTyId::NEVER, u64::MAX));
+        }
         let value = st.children(param).find(|&c| st.kind(c).is_type())?;
         let self_ty = Some(table.arena.mk_param(0, GlobalDefId::NONE));
         let env = LowerTyEnv { st, file_res, db, local_defs: self, self_ty, impl_owner: Some(owner), impl_generics: 0, item_owner: None, in_body: false, sub_map: None };
