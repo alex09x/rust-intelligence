@@ -19,6 +19,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - `async`, `await` and `dyn` are names in a crate of edition 2015. They had no hover and no definition there and could not be renamed.
 - Renaming a trait changes `<T as Trait>::Item` in types too, and Go to Definition and Find References know these places. The code did not compile after such a rename.
 - Renaming a macro leaves a variable of the same name alone on a line that calls the macro by another name.
+- Renaming a type leaves other items of its name alone: `std::iter::Product`, or a trait `Product` in another module of the file. It changed them in files with a `macro_rules!` or a `#[cfg]`, and the code did not compile.
 - A call by another name (`use tools::make as build;`) leads to the function when a module or a macro is called `make` too. It led to the module.
 - Hover on a field keeps its docs while the file has unsaved edits.
 - After `let content_type = Mime::`, completion offers everything `Mime` has. It read the end of `content_type` as the keyword `type` and offered only types.
@@ -49,6 +50,13 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - "Extract variable" works on the selected expression. The `let` goes in front of its statement, or into braces around a match arm or the body of a closure, the variable is named after the value (`len` for `names.len()`), and it borrows what cannot be moved. It wrote the `let` into struct literals and arrays, was offered for selections that are no expression, and the result often did not compile. Where the value would be computed at another time or another number of times, as on the right side of `&&` or in the condition of a `while`, the action is not offered (#117).
 - "Inline into all callers" takes all of what the method is called on: a path (`Which::First.size()`), a struct literal. It took the last word before the dot, and the code did not compile (#118).
 - In unsaved text, an array whose length is a constant parameter is shown with the name of the parameter, `[u8; N]`. It was `[u8; 18446744065119617024]` or `[u8; _]`.
+- What is new in a saved file is known before it is in the index. A file that cannot be parsed, or that changed while nothing was indexed (`git checkout`, a formatter), keeps its last index, and the server took the text on disk for the indexed one: after a restart, or after the index of another crate was updated, names that are new in the file had no type in hover, inlay hints and completion (#141).
+- Requests about a file that is not open in the editor go by the text it has on disk. While the index had an older one, they were answered for what stood at that line before.
+- Answers lead to the lines that a file has now. While a file had another text than its index (edited, saved seconds ago, or saved with an error that stops the parser), Find References, Go to Type Definition, `workspace/symbol`, implementations, the call and type hierarchies and code lenses gave the lines of before, and a rename in another file was refused (#147).
+- Highlights, rename, implementations, both hierarchies and code lenses work in a document that is being edited. They answered nothing there until its text was indexed, which needs a text without errors. Find References, highlights and rename also find the uses in text that is not indexed yet, and the calls of a function that were written before the function was. A rename is refused when one of them cannot be told (#147).
+- Renaming a variable changes it in `0..count` and in `..base`. The old name stayed there, and the code did not compile. Below a string that goes on in the next line after a `\`, variables had no references and could not be renamed.
+- In an open file that no crate compiles, such as a module behind a feature that is off, highlights, references and rename work as they do while it is closed.
+- Go to Implementation leads to the type of an indented `impl` with a header over several lines. It led to the start of the line, with an empty range.
 
 The index writes names differently than before, so the first run after the update builds it anew.
 

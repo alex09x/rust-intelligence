@@ -118,7 +118,7 @@ pub fn handle_call_hierarchy_incoming_calls(msg: &Value, workspace: Option<&Work
             if let Some(overlay) = overlay_mgr.get(r_str) {
                 overlay.text.clone()
             } else {
-                std::fs::read_to_string(r_str).unwrap_or_default()
+                conv.text_of(r_str).unwrap_or_default()
             }
         });
 
@@ -249,7 +249,7 @@ pub fn handle_call_hierarchy_outgoing_calls(msg: &Value, workspace: Option<&Work
 
     let doc_text = if let Some(overlay) = overlay_mgr.get(&file) {
         overlay.text.clone()
-    } else if let Ok(t) = std::fs::read_to_string(&file) {
+    } else if let Some(t) = conv.text_of(&file) {
         t
     } else {
         return json!([]);

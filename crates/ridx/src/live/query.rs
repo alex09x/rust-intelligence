@@ -96,7 +96,7 @@ pub struct LiveDb {
     ws_stamp: Option<(u64, u64, usize)>,
     pub(super) engine: Option<LiveEngine>,
     manual_overlays: HashMap<PathBuf, String>,
-    /// The last dot completion, under the file, offset, unit, maps of unsaved items and text hash it was made for:
+    /// The last dot completion, under the file, offset, unit, maps of new items and text hash it was made for:
     /// a request repeated on unchanged text (a re-trigger, a retried cancelled request) is answered from it.
     dot_memo: Option<(DotKey, DotCompletion)>,
 }
@@ -185,7 +185,8 @@ impl LiveDb {
             let st = parsed.tree();
             super::query_cursor::is_cursor_on_typeable_token(&st, byte_offset) && !super::query_cfg::is_inside_inactive_target_cfg(&st, byte_offset, &db, r_idx, canon) && {
                 let macro_tt = super::query_cursor::enclosing_macro_tt_span(&st, byte_offset);
-                super::query_infer::enclosing_fn(&st, byte_offset, parsed.is_saved()).is_some() || super::query_cursor::smallest_type_node_at(&st, byte_offset, macro_tt).is_some()
+                super::query_infer::enclosing_fn(&st, byte_offset, parsed.is_indexed()).is_some()
+                    || super::query_cursor::smallest_type_node_at(&st, byte_offset, macro_tt).is_some()
             }
         };
         if !can_infer {
@@ -346,11 +347,11 @@ impl LiveDb {
             return (None, self.units_for_file(ws, file), None);
         };
         let (col_1, skip_live, byte_offset) = {
-            let cf = &self.engine.as_ref().unwrap().src.files[fid.0 as usize];
-            let Some((line_start, line_text)) = cf.lines.line_str(&cf.text, line_1) else {
+            let (text, lines) = self.engine.as_ref().unwrap().src.files[fid.0 as usize].on_disk();
+            let Some((line_start, line_text)) = lines.line_str(text, line_1) else {
                 return (None, self.units_for_file(ws, file), None);
             };
-            let (col_1, in_line) = if cf.lines.is_ascii() {
+            let (col_1, in_line) = if lines.is_ascii() {
                 let b = (utf16_col_0 as usize).min(line_text.len());
                 (b as u32 + 1, b)
             } else {
@@ -387,8 +388,8 @@ impl LiveDb {
             return (ty, None, Some((col_1, String::new())));
         }
         let l_str = {
-            let cf = &self.engine.as_ref().unwrap().src.files[fid.0 as usize];
-            cf.lines.line_str(&cf.text, line_1).map_or_else(String::new, |(_, s)| s.to_string())
+            let (text, lines) = self.engine.as_ref().unwrap().src.files[fid.0 as usize].on_disk();
+            lines.line_str(text, line_1).map_or_else(String::new, |(_, s)| s.to_string())
         };
         (ty, self.units_for_file(ws, file), Some((col_1, l_str)))
     }

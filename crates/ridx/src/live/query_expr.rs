@@ -14,13 +14,14 @@ use std::ops::Range;
 use std::path::Path;
 
 use ridx_format::{GenericArgView, TyKindView, WorkspaceIndex};
-use ridx_syntax::name_res::{CrateDefMap, GlobalDefId, PrimTy};
+use ridx_syntax::name_res::{CrateDefMap, GlobalDefId, LocalItemId, PrimTy};
 use ridx_syntax::ty_infer::{InferTyArena, InferTyId, InferTyKind, InferenceTable, LocalCstDefs, TyDefDb, TyLangItem};
 use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree};
 
 use super::query::LiveDb;
 use super::query_cursor::ty_contains_placeholder;
 use super::query_infer::CachedFnInfer;
+use super::query_name::{declared, NameTarget};
 use super::query_state::CachedParsed;
 use super::query_ty_fmt::build_live_ty;
 use super::v5_db::RidxV5ItemDb;
@@ -73,6 +74,11 @@ impl Body<'_> {
         let in_tree = types.expr_tys.iter().filter(|&&(node, _)| st.range(node) == *expr).map(|&(_, ty)| ty);
         let in_macros = types.macro_expr_tys.iter().filter(|m| (m.start as usize, m.end as usize) == (expr.start, expr.end)).map(|m| m.ty);
         in_tree.chain(in_macros).find(|&ty| ty.is_some() && !ty_contains_placeholder(&self.entry.arena, ty, 0))
+    }
+
+    /// The field or method whose name starts at the byte asked about.
+    fn member(&self) -> Option<GlobalDefId> {
+        self.entry.result.dot_refs.iter().find(|d| d.start == self.at && d.def.is_some()).map(|d| d.def)
     }
 
     fn shown(&self, arena: &InferTyArena, ty: InferTyId) -> String {
@@ -148,12 +154,18 @@ impl LiveDb {
         })
     }
 
+    /// What the field or method stands for whose name starts at the byte `name` of `file`, by the type of what is before the dot.
+    pub fn member_target(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, name: usize, overlays: Option<&OverlayManager>) -> Option<NameTarget> {
+        self.in_body(ws, file.as_ref(), name, overlays, |body, _| {
+            let def = body.member()?;
+            declared(&body.db, body.dm, body.canon, body.parsed, &body.parsed.tree(), def, LocalItemId::NONE)
+        })
+    }
+
     /// The method whose name starts at the byte `name` of `file`, as it is called there.
     pub fn method(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, name: usize, overlays: Option<&OverlayManager>) -> Option<Method> {
         self.in_body(ws, file.as_ref(), name, overlays, |body, table| {
-            // The place of a raw name is that of the name behind `r#`.
-            let is_named = |start: u32| start == body.at || start == body.at + 2;
-            let method = body.entry.result.dot_refs.iter().find(|d| is_named(d.start) && d.def.is_some())?.def;
+            let method = body.member()?;
             let (st, defs, mut inputs) = (body.parsed.tree(), &body.entry.local_defs, Vec::new());
             let of_text = defs.fn_sig(method, &st, &body.entry.file_res, &body.db, table, &mut inputs);
             let (_, returned) = of_text.or_else(|| body.db.fn_sig(method, &mut table.arena, &mut inputs))?;

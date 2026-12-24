@@ -218,7 +218,9 @@ impl Side<'_> {
                     Some(json!(plain_column(self.text.lines().nth(line as usize)?, value.as_u64()?)))
                 };
                 let in_file = |key: &str| if key.starts_with("file:") { key.to_string() } else { own(key).to_string() };
-                let told = fields.iter().filter(|(key, _)| *key != "content_hash" && *key != "changes");
+                // The edits of a document that was changed are listed twice.
+                let is_told = |key: &str| key != "content_hash" && (key != "changes" || !fields.contains_key("documentChanges"));
+                let told = fields.iter().filter(|(key, _)| is_told(key));
                 let told = told.map(|(key, value)| (self.user.told(key), fold(key, value).unwrap_or_else(|| self.told(value, &in_file(key)))));
                 told.collect::<serde_json::Map<_, _>>().into()
             }

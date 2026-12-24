@@ -9,7 +9,7 @@
  */
 
 //! What [`super::query::LiveDb`] keeps between two requests: snapshots of the crates asked about, the maps of those with
-//! unsaved items, the texts of files with their trees, and the functions whose types were worked out.
+//! new items, the texts of files with their trees, and the functions whose types were worked out.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -29,7 +29,7 @@ use super::query_loc::lookup_live_text;
 use super::v5_db::{LiveState, RidxV5ItemDb};
 use super::v5_lazy::PoolStr;
 
-/// The map of a unit with the items that its files have in unsaved text.
+/// The map of a unit with the items that its files have in a text that is not indexed.
 pub(super) struct CachedDirtyCrate {
     /// What [`LiveEngine::maps`] was when it was made: another number for another map.
     pub(super) number: u64,
@@ -42,6 +42,8 @@ pub(crate) struct LiveEngine {
     pub state: LiveState,
     pub(super) loaded_dirs: HashSet<PathBuf>,
     pub(super) src_loaded: Vec<bool>,
+    /// The units whose files were compared with what is on disk.
+    pub(super) is_compared: Vec<bool>,
     activated_roots: Vec<bool>,
     path_cache: HashMap<PathBuf, (usize, FileId, PathBuf)>,
     /// The unit of each file that was asked about, and whether one that does not have the file was looked for.
@@ -49,7 +51,7 @@ pub(crate) struct LiveEngine {
     pub(super) snapshots: HashMap<usize, CrateSnapshot>,
     pub(crate) shared_ext_cache: ExtScopeCache,
     pub(super) dirty_crates: HashMap<usize, CachedDirtyCrate>,
-    /// Goes up with each map of unsaved items that is made, and each time the places in one move.
+    /// Goes up with each map of new items that is made, and each time the places in one move.
     pub(super) maps: u64,
     pub(super) pending_method_shards: Vec<usize>,
     pub inherent_names_by_head: HashMap<ImplTargetKey, Vec<PoolStr>>,
@@ -57,14 +59,14 @@ pub(crate) struct LiveEngine {
     pub(crate) hidden: super::query_hidden::HiddenCache,
     /// The text that is asked about.
     pub parsed: Option<Arc<CachedParsed>>,
-    /// The files as they are on disk.
-    pub(super) saved: HashMap<FileId, Arc<CachedParsed>>,
+    /// The files as they were indexed.
+    pub(super) indexed: HashMap<FileId, Arc<CachedParsed>>,
     /// The last text of each file that is open.
-    pub(super) unsaved: HashMap<FileId, Arc<CachedParsed>>,
+    pub(super) changed: HashMap<FileId, Arc<CachedParsed>>,
     pub fn_cache: HashMap<FnKey, CachedFnInfer>,
     /// The keys of `fn_cache`, the oldest first.
     pub(super) fn_fifo: VecDeque<FnKey>,
-    /// The names in the whole of the last file that was asked about in a function with unsaved items around it.
+    /// The names in the whole of the last file that was asked about in a function with new items around it.
     pub(super) file_names: Option<(FnKey, Arc<FileNameRes>)>,
     pub infer_ctx: BodyInferCtx,
     pub shared_macro_defs: LocalCstDefs,
@@ -82,6 +84,7 @@ impl LiveEngine {
             state,
             loaded_dirs: HashSet::new(),
             src_loaded: vec![false; n],
+            is_compared: vec![false; n],
             activated_roots: vec![false; n],
             path_cache: HashMap::new(),
             file_to_unit: HashMap::new(),
@@ -94,8 +97,8 @@ impl LiveEngine {
             trait_method_names: HashMap::new(),
             hidden: Default::default(),
             parsed: None,
-            saved: HashMap::new(),
-            unsaved: HashMap::new(),
+            indexed: HashMap::new(),
+            changed: HashMap::new(),
             fn_cache: HashMap::with_capacity(64),
             fn_fifo: VecDeque::with_capacity(64),
             file_names: None,
@@ -133,8 +136,9 @@ impl LiveEngine {
         clean_hint: Option<&str>,
         allow_ancestor_clean: bool,
     ) -> Option<(usize, FileId, PathBuf)> {
-        if let Some(hit) = self.path_cache.get(raw_path) {
-            return Some(hit.clone());
+        if let Some(hit) = self.path_cache.get(raw_path).cloned() {
+            self.src.refresh(hit.1);
+            return Some(hit);
         }
         let no_overlays = manual.is_empty() && overlays.is_none_or(|o| o.open_count() == 0);
         let abs = if raw_path.is_absolute() { raw_path.to_path_buf() } else { self.src.ws_root.join(raw_path) };
@@ -148,7 +152,7 @@ impl LiveEngine {
             self.file_to_unit.insert(canon.clone(), (found, allow_unindexed));
             found?
         };
-        let fid = self.ensure_file_id(&abs, &canon, manual, overlays, clean_hint)?;
+        let fid = self.ensure_file_id(ws, &abs, &canon, manual, overlays, clean_hint)?;
         self.path_cache.insert(raw_path.to_path_buf(), (r_idx, fid, canon.clone()));
         Some((r_idx, fid, canon))
     }
@@ -167,7 +171,7 @@ impl LiveEngine {
         Some((r_idx, fid, canon))
     }
 
-    /// Makes the file `fid` the one asked about: its open text, or the one on disk.
+    /// Makes the file `fid` the one asked about: its open text, or the one on disk, which the index may not have yet.
     #[allow(clippy::too_many_arguments)]
     pub fn parse_resolved_file(
         &mut self,
@@ -180,12 +184,14 @@ impl LiveEngine {
         target_offset: Option<u32>,
     ) {
         let no_overlays = manual.is_empty() && overlays.is_none_or(|o| o.open_count() == 0);
-        self.parsed = Some(match (!no_overlays).then(|| lookup_live_text(canon, canon, manual, overlays)).flatten() {
-            Some(text) => self.unsaved(fid, &text),
+        let open = (!no_overlays).then(|| lookup_live_text(canon, canon, manual, overlays)).flatten();
+        let newer = self.src.files[fid.0 as usize].newer.as_ref().map(|newer| Arc::clone(&newer.text));
+        self.parsed = Some(match open.as_ref().or(newer.as_deref()) {
+            Some(text) => self.changed(fid, text),
             None => {
                 // The index has the signatures of the other functions of the file.
                 let is_enough = ws.readers().get(r_idx).is_some_and(|r| !r.fn_sigs().is_empty());
-                self.saved(fid, target_offset.filter(|_| is_enough))
+                self.indexed(fid, target_offset.filter(|_| is_enough))
             }
         });
     }
@@ -211,7 +217,7 @@ impl LiveEngine {
     }
 
     /// Gets the unit `r_idx` ready for questions about the file `fid`, or about its byte `byte_offset` alone. Returns the
-    /// number of the map with its unsaved items, 0 when it has none.
+    /// number of the map with its new items, 0 when it has none.
     #[allow(clippy::too_many_arguments)]
     pub fn activate_unit_and_def_map_at(
         &mut self,
@@ -225,7 +231,7 @@ impl LiveEngine {
     ) -> Option<u64> {
         self.ensure_unit_shards(ws, r_idx);
         self.ensure_snapshot(ws, r_idx, fid);
-        let changed = self.files_with_other_items(r_idx, manual, overlays);
+        let changed = self.files_with_other_items(ws, r_idx, manual, overlays);
         if changed.is_empty() {
             if self.dirty_crates.remove(&r_idx).is_some() {
                 self.state.changed_texts.retain(|(krate, _), _| krate.0 as usize != r_idx);
@@ -247,6 +253,7 @@ impl LiveEngine {
             let db = RidxV5ItemDb::view(ws, &self.src, &self.state);
             self.snapshots.insert(r_idx, CrateSnapshot::build_clean(&db, &self.src, CrateId(r_idx as u32), root_fid));
         }
+        self.find_new_files(ws, r_idx);
         self.state.changed_texts.retain(|(krate, _), _| krate.0 as usize != r_idx);
         let mut texts = OverlaySourceDb::new(&self.src, self.src.files.len() as u32);
         for text in changed {

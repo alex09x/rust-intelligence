@@ -29,17 +29,15 @@ impl CorpusSourceDb {
         Self { ws_root: ws_root.to_path_buf(), canon_root, files: Vec::new(), by_rel: HashMap::new(), by_abs: HashMap::new() }
     }
 
-    pub fn upsert_file_text(&mut self, abs_path: &Path, text: String) -> FileId {
-        if let Some(&fid) = self.by_abs.get(abs_path) {
-            let cf = &mut self.files[fid.0 as usize];
-            if *cf.text != text {
-                cf.lines = LineIndex::new(&text);
-                cf.text = std::sync::Arc::new(text);
-            }
-            return fid;
+    /// Reads `abs_path`, a file that the index has with the hash `recorded`, if it has it.
+    fn load_file(&mut self, ws: &WorkspaceIndex, abs_path: &Path, recorded: Option<u64>) {
+        if self.by_abs.contains_key(abs_path) {
+            return;
         }
-        let canon = abs_path.canonicalize().unwrap_or_else(|_| abs_path.to_path_buf());
-        self.upsert_canonical_file(abs_path, &canon, text)
+        if let Ok(text) = fs::read_to_string(abs_path) {
+            let canon = abs_path.canonicalize().unwrap_or_else(|_| abs_path.to_path_buf());
+            self.add_file(ws, abs_path, &canon, text, recorded);
+        }
     }
 
     pub fn upsert_canonical_file(&mut self, abs_path: &Path, canon: &Path, text: String) -> FileId {
@@ -69,28 +67,22 @@ impl CorpusSourceDb {
             }
         }
         self.by_rel.entry(join_norm_path("", &canon.to_string_lossy())).or_insert(id);
-        self.files.push(CorpusFile { rel_path, text: std::sync::Arc::new(text), lines });
+        self.files.push(CorpusFile { rel_path, text: std::sync::Arc::new(text), lines, newer: None, stamp: None });
         id
     }
 
-    pub fn load_dir_once(&mut self, dir: &Path, loaded_dirs: &mut HashSet<PathBuf>) -> usize {
+    pub fn load_dir_once(&mut self, ws: &WorkspaceIndex, dir: &Path, loaded_dirs: &mut HashSet<PathBuf>) {
         let canon = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
         if !loaded_dirs.insert(canon) || !dir.is_dir() {
-            return 0;
+            return;
         }
         let mut raw_paths = Vec::new();
         let mut ancestors = Vec::new();
         collect_rs_files(dir, &mut ancestors, &mut raw_paths);
         raw_paths.sort();
-        let start_len = self.files.len();
         for abs in raw_paths {
-            if !self.by_abs.contains_key(&abs) {
-                if let Ok(text) = fs::read_to_string(&abs) {
-                    let _ = self.upsert_file_text(&abs, text);
-                }
-            }
+            self.load_file(ws, &abs, ws.source_hash_for_file(&abs.to_string_lossy()));
         }
-        self.files.len() - start_len
     }
 }
 
@@ -187,12 +179,7 @@ impl RidxV5ItemDb<'_> {
             for fid in 0..fcount {
                 let fstr = rdr.get_file(fid);
                 if !fstr.is_empty() {
-                    let abs = join_resolving_overlap(&sr, Path::new(fstr));
-                    if !src_mut.by_abs.contains_key(&abs) {
-                        if let Ok(text) = fs::read_to_string(&abs) {
-                            let _ = src_mut.upsert_file_text(&abs, text);
-                        }
-                    }
+                    src_mut.load_file(ws, &join_resolving_overlap(&sr, Path::new(fstr)), Some(rdr.file_source_hash(fid)).filter(|&hash| hash != 0));
                 }
             }
             if fcount == 0
@@ -200,13 +187,13 @@ impl RidxV5ItemDb<'_> {
                     && src_mut.files[before..].iter().any(|f| f.text.contains("mod ") || f.text.contains("mod\n") || f.text.contains("mod\t") || f.text.contains("include")))
             {
                 let scan_dir = root_rs.as_deref().and_then(Path::parent).unwrap_or(sr.as_path());
-                src_mut.load_dir_once(scan_dir, loaded_dirs);
+                src_mut.load_dir_once(ws, scan_dir, loaded_dirs);
             }
             if let Some(od) = &out_dir_opt {
-                src_mut.load_dir_once(od, loaded_dirs);
+                src_mut.load_dir_once(ws, od, loaded_dirs);
             }
             if src_mut.files[before..].iter().any(|f| f.text.contains("../") || f.text.contains("..\\")) {
-                src_mut.load_dir_once(&sr, loaded_dirs);
+                src_mut.load_dir_once(ws, &sr, loaded_dirs);
             }
         }
         if self.shard_loaded[r_idx] {

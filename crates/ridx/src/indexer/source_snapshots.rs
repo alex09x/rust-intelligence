@@ -192,7 +192,7 @@ pub fn compiled_source_snapshot(file: &str, hash: u64) -> Option<String> {
 /// built keeps the index of the text before, whose lines moved.
 pub fn disk_line_map(file: &str, hash: u64) -> Option<crate::overlay::LineMap> {
     let disk = fs::read_to_string(file).ok()?;
-    if normalized_source_hash(disk.as_bytes()) == hash || fnv1a_64(disk.as_bytes()) == hash {
+    if ridx_format::is_source_of(hash, disk.as_bytes()) {
         return None;
     }
     compiled_source_snapshot(file, hash).map(|compiled| crate::overlay::LineMap::new(&compiled, &disk))

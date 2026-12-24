@@ -8,7 +8,7 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! A text of a file with its syntax tree and what it has in common with the text on disk.
+//! A text of a file with its syntax tree and what it has in common with the text that was indexed.
 
 use std::ops::Deref;
 use std::sync::{Arc, Mutex};
@@ -21,8 +21,8 @@ use super::meta::LineIndex;
 use super::places::Places;
 use super::v5_ty_tables::fnv1a_str;
 
-/// The [`CachedParsed::text_hash`] of the text on disk.
-pub(crate) const ON_DISK: u64 = u64::MAX;
+/// The [`CachedParsed::text_hash`] of the text that was indexed.
+pub(crate) const AS_INDEXED: u64 = u64::MAX;
 
 /// A text of a file, parsed.
 pub(crate) struct CachedParsed {
@@ -35,17 +35,17 @@ pub(crate) struct CachedParsed {
     focus: Option<(u32, (u32, u32))>,
     /// Where its tokens are in the text that the definitions of its items were read from.
     pub places: Places,
-    /// Whether that is the text on disk: the index knows its definitions by their places there.
-    pub has_disk_items: bool,
+    /// Whether that is the text that was indexed: the index knows its definitions by their places there.
+    pub has_indexed_items: bool,
 }
 
 impl CachedParsed {
-    /// The file as it is on disk. With `focus`, only what is around that byte is parsed in full.
-    pub fn saved(file: FileId, src: Arc<String>, lines: LineIndex, focus: Option<u32>) -> Self {
+    /// The file as it was indexed. With `focus`, only what is around that byte is parsed in full.
+    pub fn indexed(file: FileId, src: Arc<String>, lines: LineIndex, focus: Option<u32>) -> Self {
         let (st, item) = focus.map_or_else(|| (parse(&src), None), |at| parse_for_offset(&src, at));
         let SyntaxTree { tokens, nodes, .. } = st;
         let places = Places::same(src.len());
-        Self { file, text_hash: ON_DISK, src, lines, bufs: Mutex::new((tokens, nodes)), focus: focus.zip(item), places, has_disk_items: true }
+        Self { file, text_hash: AS_INDEXED, src, lines, bufs: Mutex::new((tokens, nodes)), focus: focus.zip(item), places, has_indexed_items: true }
     }
 
     /// The file with another text than `known`, the one that the definitions of its items were read from.
@@ -60,13 +60,13 @@ impl CachedParsed {
             lines,
             bufs: Mutex::new((tokens, nodes)),
             focus: None,
-            has_disk_items: known.has_disk_items && places.is_some(),
+            has_indexed_items: known.has_indexed_items && places.is_some(),
             places: places.unwrap_or_default(),
         }
     }
 
-    pub fn is_saved(&self) -> bool {
-        self.text_hash == ON_DISK
+    pub fn is_indexed(&self) -> bool {
+        self.text_hash == AS_INDEXED
     }
 
     /// Whether what was parsed is enough for a question about the byte `at`, or about the whole file.

@@ -9,11 +9,13 @@
  */
 
 //! The two steps shared by every reference lookup of a reader: the check of the definition a
-//! reference without a target unit points at, and the recording of a reference once.
+//! reference without a target unit points at, and the recording of a reference once. And what
+//! the index knows of a name that a rename found by the text.
 
 use super::*;
 use crate::format::RefEntry;
 use memmap2::Mmap;
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 /// The definition a lookup targets: its file as the index spells it, its full path, its line.
@@ -110,6 +112,43 @@ pub(super) fn points_at_definition(reader: &IndexReader<Mmap>, r: &RefEntry, coo
         }
     }
     true
+}
+
+impl WorkspaceIndex {
+    /// Whether the index knows the name `name` at this place of a file, which its readers have as `files`, for that of another item
+    /// than the one with the full path `path`.
+    pub(super) fn is_of_another(&self, files: &[(usize, u32)], place: (u32, u32), name: &str, path: &str) -> bool {
+        let there = self.named_at(files, place, name);
+        let is_it = |(kind, there): &(DefKind, Cow<'_, str>)| !matches!(kind, DefKind::Local | DefKind::TyParam | DefKind::ConstParam) && there == path;
+        !there.is_empty() && !there.iter().any(is_it)
+    }
+
+    /// Whether the index knows what the name `name` is at this place (a line and a column from 1) of a file, which its readers have as
+    /// `files`.
+    pub fn is_known_at(&self, files: &[(usize, u32)], place: (u32, u32), name: &str) -> bool {
+        !self.named_at(files, place, name).is_empty()
+    }
+
+    /// The kinds and full paths of what the index has under the name `name` at this place.
+    fn named_at(&self, files: &[(usize, u32)], (line, col): (u32, u32), name: &str) -> Vec<(DefKind, Cow<'_, str>)> {
+        let mut all = Vec::new();
+        for &(idx, fid) in files {
+            let reader = &self.readers[idx];
+            let last = |path: &str| path.rsplit("::").next() == Some(name);
+            // Code that a macro made can be about any item at the place of the name.
+            let is_use = |r: &&RefEntry| {
+                let width = r.span().end_col().saturating_sub(col) as usize;
+                let is_written = !r.is_macro_expansion() || last(reader.get_str(r.target_path_offset()));
+                r.span().end_line() == line && crate::raw_names::is_width_of(width, name) && is_written && reader.is_name_reference(r)
+            };
+            let uses = reader.references_at_start(fid, line, col).iter().filter(is_use).map(|r| (r.kind, r.target_path_offset()));
+            let defs = self.unit_match.defs_in_file_up_to(idx, fid, line).iter().rev().take_while(|&&(_, start, _)| start == line);
+            let defs = defs.filter_map(|&(_, _, def)| reader.definitions().get(def as usize));
+            let defs = defs.filter(|def| def.span().start_col() == col && reader.get_str(def.name_offset()) == name).map(|def| (def.kind, def.path_offset()));
+            all.extend(uses.chain(defs).map(|(kind, path)| (DefKind::from(kind), reader.complete(reader.get_str(path)))));
+        }
+        all
+    }
 }
 
 /// Records the reference `r` of `reader` in `out`, unless a reference over the same span of the

@@ -26,8 +26,8 @@ use serde_json::Value;
 type LiveDbs = Mutex<Vec<(u64, Arc<Mutex<LiveDb>>)>>;
 static LIVE_DBS: OnceLock<LiveDbs> = OnceLock::new();
 /// How many workspaces keep their [`LiveDb`]: a multi-root server's roots, without one evicting the other's on
-/// every request it alternates between them.
-const LIVE_DB_SLOTS: usize = 4;
+/// every request it alternates between them. The tests of one process run a server each.
+const LIVE_DB_SLOTS: usize = if cfg!(test) { 32 } else { 4 };
 
 /// The [`LiveDb`] of `ws` every handler shares, so a file is parsed and a function inferred once. One
 /// database serves one workspace; requests alternating between workspaces keep each one's database instead of
@@ -157,7 +157,7 @@ pub(super) fn resolve_inferred_type(
             let (line, end_line) = if d.live {
                 (d.line, d.end_line)
             } else {
-                let (s, e) = super::type_definition::live_lines(overlay_mgr, &d.file.to_string_lossy(), (d.line.saturating_sub(1), d.end_line.saturating_sub(1)))?;
+                let (s, e) = super::place::live_lines(Some(ws), overlay_mgr, conv, &d.file.to_string_lossy(), (d.line.saturating_sub(1), d.end_line.saturating_sub(1)))?;
                 (s + 1, e + 1)
             };
             Some(format_location(&d.file, &d.file.to_string_lossy(), (line, d.col, end_line, d.end_col), conv))

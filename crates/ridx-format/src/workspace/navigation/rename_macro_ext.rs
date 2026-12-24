@@ -333,6 +333,7 @@ impl WorkspaceIndex {
                     continue;
                 }
                 let lines: Vec<&str> = content.lines().collect();
+                let known_in = self.resolved_reader_file_ids(file);
                 for (l_idx, &ln) in lines.iter().enumerate() {
                     let strict_near_cfg = has_cfg
                         && ((l_idx.saturating_sub(6)..=l_idx).any(|k| lines[k].contains("#[cfg(") || lines[k].contains("cfg_"))
@@ -356,7 +357,7 @@ impl WorkspaceIndex {
                             continue;
                         }
                         let (ln_1, (from, to)) = ((l_idx + 1) as u32, columns(ln, &place));
-                        if seen_locs.insert((file.to_string(), ln_1, from)) {
+                        if !self.is_of_another(&known_in, (ln_1, from), def.name, &global_path) && seen_locs.insert((file.to_string(), ln_1, from)) {
                             out_refs.push(make_ref(cname, file, crate::format::Span::new(fid, ln_1, from, ln_1, to), def.kind, false, sr, uk));
                         }
                     }

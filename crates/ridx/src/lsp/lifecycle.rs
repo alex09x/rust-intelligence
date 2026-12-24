@@ -30,6 +30,8 @@ pub struct LifecycleManager {
     pub flycheck: Arc<FlycheckState>,
     pub reindex: crate::lsp::reindex::Reindexer,
     pub conv: crate::lsp::protocol::PositionConverter,
+    pub(super) closed_files: crate::lsp::closed_files::ClosedFiles,
+    pub(super) index_view: crate::lsp::index_view::IndexView,
     client_pull_diagnostics: bool,
     client_refresh_diagnostics: bool,
     client_resolve_code_action_edit: bool,
@@ -57,6 +59,8 @@ impl LifecycleManager {
             flycheck: Arc::new(FlycheckState::new()),
             reindex: crate::lsp::reindex::Reindexer::new(),
             conv: crate::lsp::protocol::PositionConverter::new(),
+            closed_files: Default::default(),
+            index_view: Default::default(),
             client_pull_diagnostics: false,
             client_refresh_diagnostics: false,
             client_resolve_code_action_edit: false,
@@ -87,13 +91,7 @@ impl LifecycleManager {
         self.client_watches_files
     }
 
-    /// The client runs `rust-analyzer.showReferences` itself, as the rust-analyzer VS Code extension and
-    /// rustaceanvim announce in `experimental.commands.commands`; lenses then use that command name.
-    pub fn client_ra_show_references(&self) -> bool {
-        self.ra_client_commands.show_references
-    }
-
-    /// All rust-analyzer client commands the client announced; lenses follow them.
+    /// The commands of rust-analyzer's own that the client runs itself (`experimental.commands.commands`); lenses use those names.
     pub fn ra_client_commands(&self) -> crate::lsp::presentation::lens::RaClientCommands {
         self.ra_client_commands
     }
@@ -120,7 +118,6 @@ impl LifecycleManager {
         self.apply_registry.handle_response(msg)
     }
 
-    #[allow(dead_code)]
     pub fn state(&self) -> ServerState {
         self.state
     }

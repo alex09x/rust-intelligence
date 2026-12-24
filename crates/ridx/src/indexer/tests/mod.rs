@@ -103,6 +103,7 @@ pub(crate) fn new_test_dir(prefix: &str) -> TestDir {
 
 pub mod builder_tests;
 pub mod cargo_tests;
+pub mod changed_on_disk_tests;
 pub mod check_coverage_tests;
 pub mod completion_import_tests;
 pub mod completion_scope_tests;
@@ -113,6 +114,7 @@ pub mod desugared_ref_tests;
 pub mod direct_tests;
 pub mod driver_tests;
 pub mod edge_tests;
+mod edited_questions_tests;
 pub mod edited_text_tests;
 pub mod error_tests;
 pub mod explicit_type_tests;
@@ -139,6 +141,7 @@ pub mod path_module_tests;
 pub mod pipeline_tests;
 pub mod raw_name_edit_tests;
 pub mod raw_name_tests;
+pub mod rename_tests;
 pub mod required_features_tests;
 pub mod root_names_tests;
 pub mod sample;

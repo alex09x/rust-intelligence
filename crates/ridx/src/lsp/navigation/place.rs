@@ -13,7 +13,8 @@
 
 use super::{module_file, type_definition_parse};
 use crate::live::LiveLocation;
-use crate::lsp::protocol::{path_to_uri, PositionConverter};
+use crate::lsp::position_converter::OnDisk;
+use crate::lsp::protocol::{path_to_uri, uri_to_path, PositionConverter};
 use crate::overlay::{DocumentOverlay, OverlayManager};
 use ridx_format::{DefKind, ResolvedDefinition, WorkspaceIndex};
 use serde_json::{json, Value};
@@ -29,6 +30,15 @@ fn location(file: &str, (start_line, start_char): Position, (end_line, end_char)
             "end": { "line": end_line.saturating_sub(1), "character": end_char }
         }
     })
+}
+
+/// Tells what a line of the indexed text of `file`, which is not open, is on disk now. `None` for one that was changed since.
+fn line_on_disk(ws: &WorkspaceIndex, file: &str, conv: &mut PositionConverter) -> impl Fn(u32) -> Option<u32> {
+    let now = conv.on_disk(ws, file);
+    move |line| match &now {
+        OnDisk::Moved(moved) => moved.lines.to_live(line),
+        _ => Some(line),
+    }
 }
 
 /// The place of a definition of the index: the file of a module, the name of anything else. `None` when its line was
@@ -53,8 +63,7 @@ pub(super) fn of_name(ws: &WorkspaceIndex, file: &str, name: &str, start: Positi
     }
     // Changed on disk since it was indexed: the lines it has now; a definition on a line changed since is not where the
     // index saw it.
-    let moved = ws.source_hash_for_file(file).and_then(|h| crate::indexer::source_snapshots::disk_line_map(file, h));
-    let on_disk = |l: u32| moved.as_ref().map_or(Some(l), |m| m.to_live(l));
+    let on_disk = line_on_disk(ws, file, conv);
     let start = (on_disk(start.0).filter(|&l| l > 0)?, start.1);
     let end = on_disk(end.0).map_or(start, |l| (l, end.1));
     Some(location(file, (start.0, conv.char_col_to_utf16_col(file, start.0, start.1)), (end.0, conv.char_col_to_utf16_col(file, end.0, end.1))))
@@ -75,7 +84,7 @@ pub(crate) fn as_of_now<'a>(ws: Option<&WorkspaceIndex>, def: &ResolvedDefinitio
     ResolvedDefinition { start_line, end_line: now(def.end_line).max(start_line), ..def.clone() }
 }
 
-/// A place the live layer names: in an open buffer as it is now, or in the text the index compiled.
+/// A place the live layer names: in the text that the file has now, open or on disk, or in the text the index compiled.
 pub(super) fn of_live(ws: &WorkspaceIndex, loc: &LiveLocation, overlays: &OverlayManager, conv: &mut PositionConverter) -> Option<Value> {
     let file = loc.file.to_str()?;
     let mut position = |line: u32, col: u32| -> Option<Position> {
@@ -83,11 +92,76 @@ pub(super) fn of_live(ws: &WorkspaceIndex, loc: &LiveLocation, overlays: &Overla
             let (line, col) = if !loc.live && open.is_dirty() { open.map_compiled_to_live(line, col)? } else { (line, col) };
             return Some((line, open.char_col_to_utf16_col(line, col)));
         }
-        let line = ws.source_hash_for_file(file).and_then(|h| crate::indexer::source_snapshots::disk_line_map(file, h)).map_or(Some(line), |m| m.to_live(line))?;
+        let line = if loc.live { line } else { line_on_disk(ws, file, conv)(line)? };
         Some((line, conv.char_col_to_utf16_col(file, line, col)))
     };
     let (start, end) = (position(loc.line, loc.col)?, position(loc.end_line, loc.end_col)?);
     Some(location(file, start, end))
+}
+
+/// The 0-based lines `(start, end)` of the indexed text of `file` in the text open in it now; `None` when one of them
+/// was edited since. One line map for both.
+pub(super) fn live_lines(ws: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter, file: &str, (start, end): (u32, u32)) -> Option<(u32, u32)> {
+    let map = match overlay_mgr.get(file) {
+        Some(ov) if ov.is_dirty() => ov.line_map()?,
+        Some(_) => return Some((start, end)),
+        None => match ws.map(|ws| conv.on_disk(ws, file)) {
+            Some(OnDisk::Moved(moved)) => moved.lines.clone(),
+            _ => return Some((start, end)),
+        },
+    };
+    let at = |l: u32| map.to_live(l + 1).map(|l| l - 1);
+    Some((at(start)?, if end == start { at(start)? } else { at(end)? }))
+}
+
+/// What `answer` finds in the index, at the places that it has now: one on a line that was edited since is dropped. The converter that
+/// it is given reads the indexed texts, whose lines and columns the index has.
+pub(super) fn from_index(
+    ws: &WorkspaceIndex,
+    overlay_mgr: &OverlayManager,
+    conv: &mut PositionConverter,
+    answer: impl Fn(&mut PositionConverter) -> Option<Value>,
+) -> Option<Value> {
+    // It reads each file that it answers a place in.
+    let (mut found, files) = conv.reads(&answer);
+    let mut indexed = |file: &str| match overlay_mgr.get(file) {
+        Some(open) => open.compiled_text.clone().filter(|_| open.is_dirty()),
+        None => match conv.on_disk(ws, file) {
+            OnDisk::Moved(moved) => Some(moved.indexed.clone()),
+            _ => None,
+        },
+    };
+    let texts: Vec<(String, String)> = files.into_iter().filter_map(|file| indexed(&file).map(|text| (file, text))).collect();
+    if !texts.is_empty() {
+        found = answer(&mut PositionConverter::with_texts(texts.into_iter()));
+    }
+    Some(in_open_buffers(found?, Some(ws), overlay_mgr, conv)).filter(|found| !found.is_null())
+}
+
+/// `found`, locations given in the indexed text, with each one in a buffer edited since moved to the line it is on now,
+/// and one on a line edited since dropped. A declaration below an unsaved comment line was answered on the line above
+/// it, inside the comment (issue #42). Not for a location in the open text already (ocr review of d37480a9).
+pub(super) fn in_open_buffers(found: Value, ws: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Value {
+    let mut live = |loc: &Value| -> Option<Value> {
+        let file = uri_to_path(loc["uri"].as_str()?);
+        let line = |p: &Value| p["line"].as_u64().and_then(|l| u32::try_from(l).ok());
+        let (start, end) = live_lines(ws, overlay_mgr, conv, &file, (line(&loc["range"]["start"])?, line(&loc["range"]["end"])?))?;
+        let mut moved = loc.clone();
+        moved["range"]["start"]["line"] = start.into();
+        moved["range"]["end"]["line"] = end.into();
+        Some(moved)
+    };
+    match &found {
+        Value::Array(locs) => {
+            let kept: Vec<Value> = locs.iter().filter_map(live).collect();
+            match kept.len() {
+                0 => Value::Null,
+                _ => Value::Array(kept),
+            }
+        }
+        Value::Object(_) if found.get("uri").is_some() => live(&found).unwrap_or(Value::Null),
+        _ => found,
+    }
 }
 
 fn is_ident_on_line(text: &str, line_starts: &[usize], line_1based: u32, name: &str) -> bool {

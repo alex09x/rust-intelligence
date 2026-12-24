@@ -36,7 +36,7 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
     let line_1based = line_0based + 1;
 
     let overlay_opt = overlay_mgr.get(&file);
-    let mut disk_text = if overlay_opt.is_none() { std::fs::read_to_string(&file).ok() } else { None };
+    let mut disk_text = if overlay_opt.is_none() { conv.text_of(&file) } else { None };
     let pre = disk_text.as_deref();
     let full_text = overlay_opt.map(|o| o.text.as_str()).or(pre);
     let cur_line = full_text.and_then(|t| t.lines().nth(line_0based as usize));
@@ -164,7 +164,7 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                         (fl, ic, (dov.char_col_to_utf16_col(fl, ic), dov.char_col_to_utf16_col(fl, ec_char)))
                     } else {
                         let entry = file_cache.entry(decl_str.to_string()).or_insert_with(|| {
-                            let t = std::fs::read_to_string(decl_str).unwrap_or_default();
+                            let t = conv.text_of(decl_str).unwrap_or_default();
                             let offs = split_line_offsets(&t);
                             (t, offs)
                         });
@@ -222,7 +222,7 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
 
                     let cached_entry = if ref_ov.is_none() {
                         Some(file_cache.entry(r_str.to_string()).or_insert_with(|| {
-                            let t = std::fs::read_to_string(r_str).unwrap_or_default();
+                            let t = conv.text_of(r_str).unwrap_or_default();
                             let offs = split_line_offsets(&t);
                             (t, offs)
                         }))

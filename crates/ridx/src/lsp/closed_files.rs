@@ -1,0 +1,105 @@
+/*
+ * rust-intelligence — Ultra-fast, zero-memory code intelligence for Rust
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/rust-intelligence
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
+//! Documents that are open, and questions about a file that is not. A place in a file that changed on disk since it was indexed is
+//! none in the text of the index: for the time of a question such a file is open with the text it has.
+
+use super::position_converter::OnDisk;
+use super::protocol::{uri_to_path, PositionConverter};
+use super::MultiRootWorkspace;
+use crate::overlay::{DocumentOverlay, OverlayManager};
+use serde_json::Value;
+use std::path::Path;
+
+/// The requests that ask about places in a file.
+const QUESTIONS: &[&str] = &[
+    "callHierarchy/incomingCalls",
+    "callHierarchy/outgoingCalls",
+    "codeAction/resolve",
+    "codeLens/resolve",
+    "textDocument/codeAction",
+    "textDocument/codeLens",
+    "textDocument/completion",
+    "textDocument/declaration",
+    "textDocument/definition",
+    "textDocument/documentHighlight",
+    "textDocument/hover",
+    "textDocument/implementation",
+    "textDocument/inlayHint",
+    "textDocument/moniker",
+    "textDocument/prepareCallHierarchy",
+    "textDocument/prepareRename",
+    "textDocument/prepareTypeHierarchy",
+    "textDocument/references",
+    "textDocument/rename",
+    "textDocument/semanticTokens/full",
+    "textDocument/semanticTokens/full/delta",
+    "textDocument/semanticTokens/range",
+    "textDocument/signatureHelp",
+    "textDocument/typeDefinition",
+];
+
+/// Opens the document `uri` with `text`.
+pub(super) fn open_document(uri: &str, text: &str, version: i32, mr: &MultiRootWorkspace, ov: &mut OverlayManager) {
+    let file = uri_to_path(uri);
+    let ws = mr.find_workspace_for_path(Path::new(&file));
+    let recorded = ws.and_then(|ws| ws.source_hash_for_file(&file));
+    ov.open_with_source_hash(uri, &file, version, text.to_string(), recorded);
+    // Changed on disk since it was indexed: the buffer maps onto the index through the text it was compiled from.
+    if ov.get(&file).is_some_and(|document| document.compiled_text.is_none()) {
+        if let Some(indexed) = ws.zip(recorded).and_then(|(ws, hash)| ws.source_snapshot(Some(Path::new(&file)), hash)) {
+            ov.advance_compiled_baseline(&file, indexed);
+        }
+    }
+}
+
+/// The files that were asked about while they were not open.
+#[derive(Default)]
+pub(super) struct ClosedFiles {
+    /// The one that is open for the question being answered.
+    asked: Option<String>,
+    /// The last one that was: the next question is often about the same file.
+    last: Option<(String, DocumentOverlay)>,
+}
+
+impl ClosedFiles {
+    /// Opens the file that `msg` asks about, when no client has it open and its text is not the one that was indexed. It stays open
+    /// until [`Self::close`].
+    pub(super) fn open(&mut self, msg: &Value, mr: &MultiRootWorkspace, ov: &mut OverlayManager, conv: &mut PositionConverter) {
+        if !msg["method"].as_str().is_some_and(|method| QUESTIONS.contains(&method)) {
+            return;
+        }
+        let params = &msg["params"];
+        let documents = [&params["textDocument"], &params["item"], &params["data"]];
+        let Some(uri) = documents.into_iter().find_map(|document| document["uri"].as_str()) else { return };
+        let file = uri_to_path(uri);
+        let Some(ws) = mr.find_workspace_for_path(Path::new(&file)).filter(|_| ov.get(&file).is_none()) else { return };
+        let moved = match conv.on_disk(ws, &file) {
+            OnDisk::Indexed => return,
+            OnDisk::Moved(moved) => Some(moved),
+            OnDisk::Unknown => None,
+        };
+        let is_known = |document: &DocumentOverlay| moved.as_ref().is_some_and(|moved| document.text == moved.now && document.compiled_text.as_ref() == Some(&moved.indexed));
+        match self.last.take_if(|(last, document)| *last == file && is_known(document)) {
+            Some((_, document)) => ov.insert_overlay(&file, document),
+            None => {
+                let Some(text) = moved.map(|moved| moved.now.clone()).or_else(|| std::fs::read_to_string(&file).ok()) else { return };
+                open_document(uri, &text, DocumentOverlay::NOT_OPEN, mr, ov);
+            }
+        }
+        self.asked = Some(file);
+    }
+
+    pub(super) fn close(&mut self, ov: &mut OverlayManager) {
+        if let Some(file) = self.asked.take() {
+            self.last = ov.close(&file).map(|document| (file, document));
+        }
+    }
+}

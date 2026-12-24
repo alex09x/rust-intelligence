@@ -54,7 +54,7 @@ pub struct LiveState {
     pub valid_alias_leaf_pairs: HashSet<(String, String)>,
     pub ty_tables: V5TyTables,
     pub active_owner_def: AtomicDefCell,
-    /// The texts of files with unsaved items that the map of their crate has the places of.
+    /// The texts of files with new items that the map of their crate has the places of.
     pub(crate) changed_texts: HashMap<(CrateId, FileId), std::sync::Arc<super::parsed::CachedParsed>>,
 }
 
@@ -84,7 +84,7 @@ pub struct RidxV5ItemDb<'a> {
     pub ws: &'a WorkspaceIndex,
     pub src: SourceStore<'a>,
     pub state: LiveStateRef<'a>,
-    /// The text whose names are looked up, when it may differ from the one on disk.
+    /// The text whose names are looked up, when it may differ from the one that was indexed.
     pub(super) reading: Option<&'a super::parsed::CachedParsed>,
 }
 

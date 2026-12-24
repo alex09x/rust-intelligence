@@ -16,8 +16,8 @@ use ridx_format::WorkspaceIndex;
 use serde_json::{json, Value};
 
 /// Whether the cursor of `file` (its editor buffer when open) sits in a literal on a word other than `name`.
-fn literal_word_is_not(overlay: Option<&crate::overlay::DocumentOverlay>, file: &str, line: u32, col: u32, name: &str) -> bool {
-    let text = overlay.map(|o| o.text.clone()).or_else(|| std::fs::read_to_string(file).ok()).unwrap_or_default();
+fn literal_word_is_not(overlay: Option<&crate::overlay::DocumentOverlay>, file: &str, (line, col): (u32, u32), name: &str, conv: &mut PositionConverter) -> bool {
+    let text = overlay.map(|o| o.text.clone()).or_else(|| conv.text_of(file)).unwrap_or_default();
     super::cursor_literal::literal_word_is_not(&text, line, col, name)
 }
 
@@ -77,7 +77,7 @@ pub fn handle_references(msg: &Value, workspace: Option<&WorkspaceIndex>, overla
 
         if query_line > 0 {
             let found = ws.find_references_at(&file, query_line, query_col);
-            if let Some(loc_refs) = found.filter(|r| !literal_word_is_not(overlay_opt, &file, line_1based, col_1based, r.target_symbol)) {
+            if let Some(loc_refs) = found.filter(|r| !literal_word_is_not(overlay_opt, &file, (line_1based, col_1based), r.target_symbol, conv)) {
                 let mut seen_out = std::collections::HashSet::new();
                 if include_decl && !loc_refs.target_file.is_empty() && loc_refs.target_file != "external" {
                     let decl_path = super::type_definition_parse::on_disk(loc_refs.target_resolved_path());
@@ -210,7 +210,7 @@ pub fn handle_document_highlight(msg: &Value, workspace: Option<&WorkspaceIndex>
         let is_dirty = overlay_opt.map(|o| o.is_dirty()).unwrap_or(false);
         if !is_dirty {
             let found = ws.find_references_at(&file, line_1based, col_1based);
-            let in_literal = found.as_ref().is_some_and(|r| literal_word_is_not(overlay_opt, &file, line_1based, col_1based, r.target_symbol));
+            let in_literal = found.as_ref().is_some_and(|r| literal_word_is_not(overlay_opt, &file, (line_1based, col_1based), r.target_symbol, conv));
             if in_literal {
                 // The word under the cursor in a literal names nothing the macro resolved.
             } else if let Some(loc_refs) = found {
@@ -258,7 +258,7 @@ pub fn handle_document_highlight(msg: &Value, workspace: Option<&WorkspaceIndex>
                     }
                 }
                 super::highlight_ext::dedup_highlights(&mut highlights);
-                let doc_text = overlay_opt.map(|o| o.text.clone()).or_else(|| std::fs::read_to_string(&file).ok());
+                let doc_text = overlay_opt.map(|o| o.text.clone()).or_else(|| conv.text_of(&file));
                 if let Some(ref text) = doc_text {
                     let target_crate = loc_refs.target_reader_idx.and_then(|i| ws.readers().get(i)).map_or("", |r| r.crate_name());
                     let target_full = ws.complete_path(loc_refs.target_reader_idx, loc_refs.target_path);
@@ -283,7 +283,7 @@ pub fn handle_document_highlight(msg: &Value, workspace: Option<&WorkspaceIndex>
                     );
                 }
             } else {
-                let doc_text = overlay_opt.map(|o| o.text.clone()).or_else(|| std::fs::read_to_string(&file).ok());
+                let doc_text = overlay_opt.map(|o| o.text.clone()).or_else(|| conv.text_of(&file));
                 if let Some(ref text) = doc_text {
                     super::highlight_ext::fallback_cursor_highlights(&file, text, line_1based, col_1based, conv, &mut highlights);
                 }

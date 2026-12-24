@@ -258,7 +258,7 @@ fn test_typedef_prefers_exact_name_over_substring() {
 /// since is dropped; one in a file with no edits stays as given.
 #[test]
 fn test_type_definition_answers_in_the_open_buffer_lines() {
-    use crate::lsp::navigation::type_definition::in_open_buffers;
+    use crate::lsp::navigation::place::in_open_buffers;
     let dir = tempfile::tempdir().unwrap();
     let (edited, other) = (dir.path().join("lib.rs"), dir.path().join("other.rs"));
     let saved = "// one\n// two\nmod left { pub struct S; }\n";
@@ -269,10 +269,33 @@ fn test_type_definition_answers_in_the_open_buffer_lines() {
     ov.open_document(&uri, edited_s, 1, saved.to_string());
     ov.update(edited_s, 2, format!("// zero\n{saved}"));
     let at = |uri: &str, line: u64| json!({ "uri": uri, "range": { "start": { "line": line, "character": 22 }, "end": { "line": line, "character": 23 } } });
-    assert_eq!(in_open_buffers(at(&uri, 2), &ov), at(&uri, 3), "the line the declaration is on now");
-    assert_eq!(in_open_buffers(at(&other_uri, 2), &ov), at(&other_uri, 2), "no edits there: as given");
-    assert_eq!(in_open_buffers(json!([at(&uri, 2), at(&other_uri, 5)]), &ov), json!([at(&uri, 3), at(&other_uri, 5)]));
+    let now = |found: serde_json::Value, ov: &OverlayManager| in_open_buffers(found, None, ov, &mut PositionConverter::new());
+    assert_eq!(now(at(&uri, 2), &ov), at(&uri, 3), "the line the declaration is on now");
+    assert_eq!(now(at(&other_uri, 2), &ov), at(&other_uri, 2), "no edits there: as given");
+    assert_eq!(now(json!([at(&uri, 2), at(&other_uri, 5)]), &ov), json!([at(&uri, 3), at(&other_uri, 5)]));
 
     ov.update(edited_s, 3, "// one\n// two\nmod left { pub struct T; }\n".to_string());
-    assert!(in_open_buffers(at(&uri, 2), &ov).is_null(), "its line was edited: no longer known to be there");
+    assert!(now(at(&uri, 2), &ov).is_null(), "its line was edited: no longer known to be there");
+}
+
+/// The columns of the index are those of the line it was made from, also while the file has another line at that number.
+#[test]
+fn test_columns_of_the_index_are_read_in_the_indexed_text() {
+    use crate::lsp::navigation::place::from_index;
+    let dir = tempfile::tempdir().unwrap();
+    let (file, index) = (dir.path().join("lib.rs"), dir.path().join("test.ridx"));
+    let (indexed, now) = ("/* 🦀🦀 */ struct S;\n", "// new\n/* 🦀🦀 */ struct S;\n");
+    fs::write(&file, now).unwrap();
+    IndexWriter::new("wide", "").write_to(&mut fs::File::create(&index).unwrap()).unwrap();
+    let ws = WorkspaceIndex::open(&index).unwrap();
+    let file = file.to_str().unwrap();
+    let uri = crate::lsp::protocol::path_to_uri(file);
+    let mut ov = OverlayManager::new();
+    ov.open_document(&uri, file, 1, indexed.to_string());
+    ov.update(file, 2, now.to_string());
+    let found = from_index(&ws, &ov, &mut PositionConverter::new(), |conv| {
+        let [start, end] = [17, 18].map(|col| json!({ "line": 0, "character": conv.char_col_to_utf16_col(file, 1, col) }));
+        Some(json!({ "uri": uri, "range": { "start": start, "end": end } }))
+    });
+    assert_eq!(found.unwrap()["range"], json!({ "start": { "line": 1, "character": 18 }, "end": { "line": 1, "character": 19 } }));
 }

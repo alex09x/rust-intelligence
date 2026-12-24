@@ -1,0 +1,221 @@
+/*
+ * rust-intelligence — Ultra-fast, zero-memory code intelligence for Rust
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/rust-intelligence
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
+//! The texts of files that are not open, for the places in them.
+
+use crate::overlay::LineMap;
+use ridx_format::{is_source_of, WorkspaceIndex};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+use std::time::SystemTime;
+
+/// A file that has another text now than the one that was indexed.
+pub(crate) struct Moved {
+    pub indexed: String,
+    pub now: String,
+    /// From the lines of `indexed` to those of `now`.
+    pub lines: LineMap,
+}
+
+impl Moved {
+    pub fn new(indexed: String, now: String) -> Self {
+        Self { lines: LineMap::new(&indexed, &now), indexed, now }
+    }
+
+    pub fn is_same(&self) -> bool {
+        self.indexed == self.now
+    }
+}
+
+/// What a file has on disk, next to its index.
+#[derive(Clone)]
+pub(crate) enum OnDisk {
+    /// The text that was indexed, or a file whose text no index records.
+    Indexed,
+    Moved(Arc<Moved>),
+    /// Another text than the one that was indexed, which ridx did not keep.
+    Unknown,
+}
+
+/// The time and length of a file, and the hash that the index has of its text.
+type Stamp = (SystemTime, u64, u64);
+
+/// Request-scoped line and position converter.
+///
+/// Converts between 1-based character/column coordinates and LSP 0-based UTF-16 code units.
+/// Caches read lines per file on-demand during the lifetime of a single request to avoid
+/// repeated full-file disk reads when formatting high-fanout reference/symbol responses,
+/// and drops all buffers when the request completes to maintain near-zero resident memory.
+#[derive(Default)]
+pub struct PositionConverter {
+    pub(crate) cache: HashMap<String, (String, Vec<usize>)>,
+    canon_to_key: HashMap<std::path::PathBuf, String>,
+    on_disk: HashMap<String, (Stamp, OnDisk)>,
+    /// The files that were read.
+    read: BTreeSet<String>,
+}
+
+fn with_line_starts(text: String) -> (String, Vec<usize>) {
+    let mut starts = Vec::with_capacity(text.len() / 32 + 16);
+    starts.push(0);
+    starts.extend(text.bytes().enumerate().filter(|&(_, byte)| byte == b'\n').map(|(at, _)| at + 1));
+    (text, starts)
+}
+
+impl PositionConverter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// One that has these texts, by the names of their files.
+    pub(crate) fn with_texts(texts: impl Iterator<Item = (String, String)>) -> Self {
+        let mut all = Self::default();
+        for (file, text) in texts {
+            all.canon_to_key.insert(ridx_format::canonicalize_cached(std::path::Path::new(&file)), file.clone());
+            all.cache.insert(file, with_line_starts(text));
+        }
+        all
+    }
+
+    /// What `file` has on disk now, next to the text that `ws` was made from.
+    pub(crate) fn on_disk(&mut self, ws: &WorkspaceIndex, file: &str) -> OnDisk {
+        ws.source_hash_for_file(file).map_or(OnDisk::Indexed, |recorded| self.on_disk_beside(ws, file, recorded))
+    }
+
+    /// The same, where the hash is known that the index has of `file`.
+    pub(crate) fn on_disk_beside(&mut self, ws: &WorkspaceIndex, file: &str, recorded: u64) -> OnDisk {
+        let Ok(meta) = std::fs::metadata(file) else { return OnDisk::Indexed };
+        let stamp = (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len(), recorded);
+        if let Some((_, known)) = self.on_disk.get(file).filter(|(known, _)| *known == stamp) {
+            return known.clone();
+        }
+        let Ok(text) = std::fs::read(file) else { return OnDisk::Indexed };
+        if self.cache.get(file).is_some_and(|(known, _)| known.as_bytes() != text) {
+            self.invalidate(file);
+        }
+        let now = if is_source_of(recorded, &text) {
+            OnDisk::Indexed
+        } else {
+            let snapshot = ws.source_snapshot(Some(std::path::Path::new(file)), recorded);
+            snapshot.map_or(OnDisk::Unknown, |indexed| OnDisk::Moved(Arc::new(Moved::new(indexed, String::from_utf8_lossy(&text).into_owned()))))
+        };
+        self.on_disk.insert(file.to_string(), (stamp, now.clone()));
+        now
+    }
+
+    /// The text of `file`, which is not open.
+    pub fn text_of(&mut self, file: &str) -> Option<String> {
+        self.read.insert(file.to_string());
+        let canon = ridx_format::canonicalize_cached(std::path::Path::new(file));
+        let known = self.cache.get(file).or_else(|| self.cache.get(self.canon_to_key.get(&canon)?));
+        known.map(|(text, _)| text.clone()).or_else(|| std::fs::read_to_string(file).ok())
+    }
+
+    /// What `answer` gives, with the files that it read here.
+    pub(crate) fn reads<T>(&mut self, answer: impl FnOnce(&mut Self) -> T) -> (T, BTreeSet<String>) {
+        let earlier = std::mem::take(&mut self.read);
+        let found = answer(self);
+        let read = self.read.clone();
+        self.read.extend(earlier);
+        (found, read)
+    }
+
+    pub fn invalidate(&mut self, file: &str) {
+        self.cache.remove(file);
+        self.on_disk.remove(file);
+        let canon = ridx_format::canonicalize_cached(std::path::Path::new(file));
+        if let Some(orig) = self.canon_to_key.remove(&canon) {
+            self.cache.remove(&orig);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.cache.clear();
+        self.canon_to_key.clear();
+        self.on_disk.clear();
+    }
+
+    pub fn get_line(&mut self, file: &str, line_1based: u32) -> Option<&str> {
+        if !self.read.contains(file) {
+            self.read.insert(file.to_string());
+        }
+        let resolved: std::borrow::Cow<'_, str> = if self.cache.contains_key(file) {
+            std::borrow::Cow::Borrowed(file)
+        } else {
+            let canon = ridx_format::canonicalize_cached(std::path::Path::new(file));
+            if let Some(existing) = self.canon_to_key.get(&canon) {
+                std::borrow::Cow::Owned(existing.clone())
+            } else {
+                if self.cache.len() >= 2048 {
+                    self.clear();
+                }
+                let text = std::fs::read_to_string(file).ok()?;
+                self.cache.insert(file.to_string(), with_line_starts(text));
+                self.canon_to_key.insert(canon, file.to_string());
+                std::borrow::Cow::Borrowed(file)
+            }
+        };
+
+        let (content, line_starts) = self.cache.get(resolved.as_ref())?;
+        let line_idx = line_1based.saturating_sub(1) as usize;
+        if line_idx >= line_starts.len() || content.is_empty() {
+            None
+        } else {
+            let start = line_starts[line_idx];
+            let end = if line_idx + 1 < line_starts.len() { line_starts[line_idx + 1] } else { content.len() };
+            let slice = &content[start..end];
+            Some(slice.trim_end_matches(['\r', '\n']))
+        }
+    }
+
+    /// Converts 1-based char column (1-indexed code points) to LSP 0-based character (UTF-16 code units).
+    pub fn char_col_to_utf16_col(&mut self, file: &str, line_1based: u32, char_col_1based: u32) -> u32 {
+        if char_col_1based <= 1 {
+            return 0;
+        }
+        if let Some(line) = self.get_line(file, line_1based) {
+            if line.is_ascii() {
+                return char_col_1based.saturating_sub(1);
+            }
+            let mut utf16_count = 0u32;
+            for (char_idx, ch) in line.chars().enumerate() {
+                if (char_idx as u32) + 1 >= char_col_1based {
+                    break;
+                }
+                utf16_count += ch.len_utf16() as u32;
+            }
+            utf16_count
+        } else {
+            char_col_1based.saturating_sub(1)
+        }
+    }
+
+    /// Converts LSP 0-based character (UTF-16 code units) to 1-based char column (1-indexed code points).
+    pub fn utf16_col_to_char_col(&mut self, file: &str, line_1based: u32, utf16_col_0based: u32) -> u32 {
+        if utf16_col_0based == 0 {
+            return 1;
+        }
+        if let Some(line) = self.get_line(file, line_1based) {
+            if line.is_ascii() {
+                return utf16_col_0based + 1;
+            }
+            let mut current_utf16 = 0u32;
+            for (char_idx, ch) in line.chars().enumerate() {
+                if current_utf16 >= utf16_col_0based {
+                    return (char_idx as u32) + 1;
+                }
+                current_utf16 += ch.len_utf16() as u32;
+            }
+            (line.chars().count() as u32) + 1
+        } else {
+            utf16_col_0based + 1
+        }
+    }
+}

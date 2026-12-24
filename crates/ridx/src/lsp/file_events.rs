@@ -95,7 +95,9 @@ impl Reindexer {
             .into_iter()
             .flatten()
             .filter_map(|change| {
-                let file = PathBuf::from(uri_to_path(change["uri"].as_str()?));
+                let file = uri_to_path(change["uri"].as_str()?);
+                mr.file_changed(&file);
+                let file = PathBuf::from(file);
                 Some((workspace_root_of(mr, self, &file)?, file))
             })
             .collect();

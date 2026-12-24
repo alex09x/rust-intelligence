@@ -93,7 +93,7 @@ impl ImplTable {
             }
             let chunk = &pending[start..i];
             let file_path = &files[file_id as usize];
-            let content_opt = std::fs::read_to_string(file_path).ok();
+            let content_opt = ws.read_source_file(&file_path.to_string_lossy());
             let lines_opt: Option<Vec<&str>> = content_opt.as_ref().map(|c| c.lines().collect());
 
             for p in chunk {

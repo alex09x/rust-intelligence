@@ -12,7 +12,7 @@
 
 use super::{
     editing::*,
-    hierarchy::*,
+    index_view::World,
     intelligence::*,
     lifecycle::{LifecycleManager, ServerState},
     navigation::*,
@@ -153,6 +153,7 @@ pub fn dispatch_lsp_message<W: Write>(
         reload_changed_index(writer, lifecycle, mr, ov)?;
     }
 
+    lifecycle.closed_files.open(&msg, mr, ov, &mut lifecycle.conv);
     if super::off_token::POSITION_METHODS.contains(&msg["method"].as_str().unwrap_or("")) {
         super::off_token::snap_to_word(&mut msg, ov, &mut lifecycle.conv);
     }
@@ -212,16 +213,8 @@ pub fn dispatch_lsp_message<W: Write>(
             let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap_or("");
             let text = msg["params"]["textDocument"]["text"].as_str().unwrap_or("");
             let version = msg["params"]["textDocument"]["version"].as_i64().unwrap_or(1) as i32;
-            let file = uri_to_path(uri);
-            let expected_hash = mr.source_hash_for_file(&file);
-            ov.open_with_source_hash(uri, &file, version, text.to_string(), expected_hash);
-            // Changed on disk since it was indexed: the buffer maps onto the index through the text it was compiled from.
-            if let Some(hash) = expected_hash.filter(|_| ov.get(&file).is_some_and(|o| o.compiled_text.is_none())) {
-                if let Some(compiled) = crate::indexer::source_snapshots::compiled_source_snapshot(&file, hash) {
-                    ov.advance_compiled_baseline(&file, compiled);
-                }
-            }
-            conv.invalidate(&file);
+            super::closed_files::open_document(uri, text, version, mr, ov);
+            conv.invalidate(&uri_to_path(uri));
             return Ok(true);
         }
 
@@ -249,6 +242,7 @@ pub fn dispatch_lsp_message<W: Write>(
             let file = uri_to_path(uri);
             ov.close_document(&file);
             conv.invalidate(&file);
+            mr.file_changed(&file);
             super::presentation::session_diag::on_close(uri, &file, lifecycle, ov, writer)?;
             return Ok(true);
         }
@@ -258,6 +252,7 @@ pub fn dispatch_lsp_message<W: Write>(
             let file = uri_to_path(uri);
             ov.save_document(&file);
             conv.invalidate(&file);
+            mr.file_changed(&file);
             if let Some(ref root) = workspace_root_of(mr, &lifecycle.reindex, Path::new(&file)) {
                 lifecycle.reindex.saved(root, Path::new(&file), &lifecycle.flycheck);
             }
@@ -300,34 +295,16 @@ pub fn dispatch_lsp_message<W: Write>(
         }
 
         "textDocument/definition" => Ok(handle_definition(&msg, mr.doc_ws(&msg), ov, conv)),
-        "textDocument/references" => Ok(handle_references(&msg, mr.doc_ws(&msg), ov, conv)),
-        "textDocument/typeDefinition" => Ok(handle_type_definition(&msg, mr.doc_ws(&msg), ov, conv)),
-        "textDocument/implementation" => Ok(handle_implementation(&msg, mr.doc_ws(&msg), ov, conv)),
         "textDocument/declaration" => Ok(handle_declaration(&msg, mr.doc_ws(&msg), ov, conv)),
         "textDocument/documentSymbol" => Ok(handle_document_symbol(&msg, ov, conv)),
-        "workspace/symbol" => Ok(handle_workspace_symbol(&msg, mr.all_workspaces(), conv)),
         "workspaceSymbol/resolve" | "workspace/symbol/resolve" => Ok(handle_workspace_symbol_resolve(&msg, mr.all_workspaces(), conv)),
-        "textDocument/documentHighlight" => Ok(handle_document_highlight(&msg, mr.doc_ws(&msg), ov, conv)),
         "textDocument/hover" => handle_hover(&msg, mr.doc_ws(&msg), ov, conv),
         "textDocument/completion" => completion_response::with_live_members(&msg, mr.doc_ws(&msg), ov, conv, Some(&mr.moves)),
         "completionItem/resolve" => handle_completion_resolve(&msg),
-        "textDocument/signatureHelp" => handle_signature_help(&msg, mr.doc_ws(&msg), ov, conv),
         "textDocument/inlayHint" => handle_inlay_hint(&msg, mr.doc_ws(&msg), ov),
         "inlayHint/resolve" => handle_inlay_hint_resolve(&msg),
         "textDocument/inlineValue" => Ok(handle_inline_value(&msg, Some(ov))),
         "textDocument/inlineCompletion" => Ok(handle_inline_completion(&msg, Some(ov))),
-        "textDocument/prepareCallHierarchy" => handle_prepare_call_hierarchy(&msg, mr.doc_ws(&msg), ov, conv),
-        "callHierarchy/incomingCalls" => {
-            let f = uri_to_path(msg["params"]["item"]["uri"].as_str().unwrap_or(""));
-            Ok(handle_call_hierarchy_incoming_calls(&msg, mr.find_workspace_for_path(Path::new(&f)), ov, conv))
-        }
-        "callHierarchy/outgoingCalls" => {
-            let f = uri_to_path(msg["params"]["item"]["uri"].as_str().unwrap_or(""));
-            Ok(handle_call_hierarchy_outgoing_calls(&msg, mr.find_workspace_for_path(Path::new(&f)), ov, conv))
-        }
-        "textDocument/prepareTypeHierarchy" => handle_prepare_type_hierarchy(&msg, mr.doc_ws(&msg), ov, conv),
-        "typeHierarchy/supertypes" => Ok(handle_type_hierarchy_supertypes(&msg, mr.first_workspace())),
-        "typeHierarchy/subtypes" => Ok(handle_type_hierarchy_subtypes(&msg, mr.first_workspace())),
         "textDocument/selectionRange" => Ok(handle_selection_range(&msg, ov)),
         "textDocument/documentLink" => Ok(handle_document_link(&msg, ov)),
         "documentLink/resolve" => Ok(handle_document_link_resolve(&msg)),
@@ -339,18 +316,11 @@ pub fn dispatch_lsp_message<W: Write>(
         "textDocument/foldingRange" => Ok(handle_folding_range(&msg, ov)),
         "textDocument/codeLens" => Ok(handle_code_lens_for_client(&msg, mr.doc_ws(&msg), ov, conv, ra_commands)),
         "experimental/runnables" => Ok(crate::lsp::presentation::runnables::handle_runnables(&msg, mr.doc_ws(&msg), ov)),
-        "codeLens/resolve" => {
-            let uri = msg["params"]["data"]["uri"].as_str().or_else(|| msg["params"]["textDocument"]["uri"].as_str());
-            let ws = uri.and_then(|u| mr.find_workspace_for_path(Path::new(&uri_to_path(u))));
-            Ok(handle_code_lens_resolve_for_client(&msg, ws, ov, conv, ra_show_references))
-        }
         "textDocument/diagnostic" => Ok(handle_diagnostic_with_flycheck(&msg, ov, Some(&lifecycle.flycheck))),
         "workspace/diagnostic" => Ok(handle_workspace_diagnostic_with_flycheck(&msg, ov, mr, Some(&lifecycle.flycheck))),
         "textDocument/moniker" => Ok(handle_moniker(&msg, mr.doc_ws(&msg), ov, conv)),
         "moniker/resolve" => Ok(handle_moniker_resolve(&msg)),
         "textDocument/content" | "workspace/textDocumentContent" => Ok(handle_text_document_content(&msg, ov)),
-        "textDocument/prepareRename" => handle_prepare_rename(&msg, mr.doc_ws(&msg), ov, conv),
-        "textDocument/rename" => handle_rename(&msg, mr.doc_ws(&msg), ov, conv),
         m if m.starts_with("ridx/") => super::ridx_methods::dispatch(m, &msg, mr.doc_ws(&msg), ov, conv),
         "textDocument/linkedEditingRange" => Ok(handle_linked_editing_range(&msg, ov, conv)),
         "textDocument/formatting" => Ok(handle_formatting(&msg, ov)),
@@ -365,7 +335,10 @@ pub fn dispatch_lsp_message<W: Write>(
             handle_execute_command(&msg, ov)
         }
 
-        _ => Err(super::error::LspError::method_not_found(format!("Method not found: {method}"))),
+        _ => {
+            let answer = lifecycle.index_view.answer(&msg, World { mr, ov, conv }, ra_show_references);
+            answer.unwrap_or_else(|| Err(super::error::LspError::method_not_found(format!("Method not found: {method}"))))
+        }
     };
 
     if let Some(ref req_id) = id {
@@ -394,5 +367,6 @@ pub fn dispatch_lsp_message<W: Write>(
         }
     }
 
+    lifecycle.closed_files.close(ov);
     Ok(true)
 }
