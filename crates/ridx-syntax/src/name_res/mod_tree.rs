@@ -15,6 +15,7 @@
 use super::db::{CrateId, Edition, FileId, ItemDb, ModuleId, SourceDb, VisKind};
 use super::mod_builder::Builder;
 use crate::sema_fn::norm_ident;
+use crate::syntax_kind::SyntaxKind;
 use crate::tree::SyntaxTree;
 
 pub const MOD_FLAG_INLINE: u8 = 1 << 0;
@@ -201,20 +202,32 @@ impl ModuleTree {
         self.file_to_modules[start..end].iter().map(|&(_, m)| m)
     }
 
-    /// Innermost module in `file` whose byte span covers `byte_offset`.
-    pub fn module_at_offset(&self, file: FileId, byte_offset: u32) -> Option<ModuleId> {
-        let mut best: Option<ModuleId> = None;
-        for m_id in self.modules_for_file(file) {
-            let m = self.module(m_id);
-            if !m.is_inline() || m.file != file {
-                if best.is_none() {
-                    best = Some(m_id);
-                }
-            } else if m.decl_start <= byte_offset && byte_offset <= m.decl_end {
-                best = Some(m_id);
-            }
+    /// The module of `file` that the byte `at` of `st` is in: the file's own, or an inline one. By the names of the modules,
+    /// as this tree is kept over edits that move them. The module around an inline one that a `#[cfg]` leaves out.
+    pub fn module_around(&self, st: &SyntaxTree<'_>, file: FileId, at: u32) -> Option<ModuleId> {
+        self.walk_inward(st, file, at).map(|(module, _)| module)
+    }
+
+    /// [`Self::module_around`], but nothing for a place inside an inline module that is not in this tree.
+    pub fn compiled_module_around(&self, st: &SyntaxTree<'_>, file: FileId, at: u32) -> Option<ModuleId> {
+        self.walk_inward(st, file, at).filter(|&(_, is_innermost)| is_innermost).map(|(module, _)| module)
+    }
+
+    /// The last module on the way from the root of `st` to the byte `at` that this tree has, and whether that is all the way.
+    fn walk_inward(&self, st: &SyntaxTree<'_>, file: FileId, at: u32) -> Option<(ModuleId, bool)> {
+        let mut module = self.modules_for_file(file).next()?;
+        let mut items = st.root();
+        let is_inside = |body| (st.range(body).start + 1..st.range(body).end).contains(&(at as usize));
+        while let Some((inner, body)) = st.children(items).filter(|&n| st.kind(n) == SyntaxKind::Module).find_map(|n| {
+            let body = st.child(n, SyntaxKind::ItemList).filter(|&body| is_inside(body))?;
+            Some((n, body))
+        }) {
+            let Some(known) = st.child(inner, SyntaxKind::Name).and_then(|name| self.find_child(module, st.text(name))) else {
+                return Some((module, false));
+            };
+            (module, items) = (known, body);
         }
-        best
+        Some((module, true))
     }
 }
 

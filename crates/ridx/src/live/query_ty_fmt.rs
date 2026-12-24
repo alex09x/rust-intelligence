@@ -23,6 +23,7 @@ use super::query_cfg::is_inside_inactive_target_cfg;
 use super::query_cursor::{
     enclosing_macro_tt_span, find_enclosing_trait_def, is_cursor_on_typeable_token, lower_cst_type_with_owners, pick_ty_in_fn, smallest_type_node_at, ty_contains_placeholder,
 };
+use super::query_infer::FnKey;
 use super::query_loc::{collect_ty_def_locs, lookup_cst_param_name, write_def_name};
 use super::query_state::{CachedParsed, LiveEngine};
 use super::v5_db::RidxV5ItemDb;
@@ -125,19 +126,17 @@ fn lower_ty_hit_in_fn(
     fid: FileId,
     canon: &Path,
     byte_offset: u32,
-    fn_key: (FileId, u64, u64),
+    fn_key: FnKey,
     ty_node: NodeId,
     with_let_fallback: bool,
 ) -> Option<LiveTy> {
-    let encl_tr = {
-        let (_, _, dm) = engine.active_def_map(r_idx)?;
-        let st = engine.parsed.as_ref()?.tree();
-        find_enclosing_trait_def(&st, dm, fid, ty_node)
-    };
     let (ty, let_pat_ty) = {
-        let st = engine.parsed.as_ref()?.tree();
+        let (_, _, dm) = engine.active_def_map(r_idx)?;
+        let parsed = engine.parsed.as_ref()?;
+        let st = parsed.tree();
         let entry = engine.fn_cache.get(&fn_key)?;
-        let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
+        let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state).reading(parsed);
+        let encl_tr = find_enclosing_trait_def(&st, &db, dm, fid, ty_node);
         let lowered = lower_cst_type_with_owners(&st, &entry.file_res, encl_tr, &db, &entry.local_defs, &mut engine.infer_ctx.table, ty_node, byte_offset);
         let lpt = (with_let_fallback && ty_contains_placeholder(&engine.infer_ctx.table.arena, lowered, 0))
             .then(|| st.ancestors(ty_node).find(|&a| st.kind(a) == K::LetStmt))
@@ -182,28 +181,24 @@ fn try_lower_standalone_ty_inner(
 ) -> Option<LiveTy> {
     let (encl_tr, item_fn) = {
         let ext_c = std::mem::take(&mut engine.shared_ext_cache);
-        let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
-        let Some((snap, mt_opt, dm)) = engine.active_def_map(r_idx) else {
+        let (Some((snap, mt_opt, dm)), Some(parsed)) = (engine.active_def_map(r_idx), engine.parsed.as_ref()) else {
             engine.shared_ext_cache = ext_c;
             return None;
         };
         snap.put_ext_cache(ext_c);
-        let Some(parsed) = engine.parsed.as_ref() else {
-            engine.shared_ext_cache = snap.take_ext_cache();
-            return None;
-        };
+        let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state).reading(parsed);
         let st = parsed.tree();
         let ifn = st.ancestors(ty_node).find(|&a| st.kind(a) == K::Fn);
         let has_v5_sigs = ws.readers().get(r_idx).is_some_and(|r| !r.fn_sigs().is_empty());
-        if has_v5_sigs && mt_opt.is_none() && !dm.is_dirty_file(fid) {
+        if has_v5_sigs && !dm.is_dirty_file(fid) {
             let target = ifn.unwrap_or(ty_node);
-            snap.resolve_fn_paths_into(&db, fid, &st, target, file_res);
+            snap.resolve_dirty_fn_paths_into(&db, mt_opt, dm, fid, &st, target, file_res);
             local_defs.index_target_fn_with_item_db(&st, Some(dm), Some(&db), fid, target);
         } else {
             snap.resolve_dirty_file_paths_into(&db, mt_opt, dm, fid, &st, file_res);
             local_defs.index_file_with_item_db(&st, Some(dm), Some(&db), fid);
         }
-        let tr = find_enclosing_trait_def(&st, dm, fid, ty_node);
+        let tr = find_enclosing_trait_def(&st, &db, dm, fid, ty_node);
         drop(st);
         engine.shared_ext_cache = snap.take_ext_cache();
         (tr, ifn)

@@ -384,11 +384,11 @@ fn resolve_item_node_def(st: &SyntaxTree<'_>, node: NodeId, is_assoc: bool, def_
             return d;
         }
         if is_assoc {
-            if let Some(ai) = dm.local_impls.assoc_items.iter().find(|a| a.file == file && a.span_start == s && a.span_end == e && a.def.is_some()) {
+            if let Some(ai) = dm.member_at(item_db, file, s, e).filter(|a| a.def.is_some()) {
                 return ai.def;
             }
         }
-        if let Some(it) = dm.items.iter().find(|it| it.file == file && it.span_start == s && it.span_end == e) {
+        if let Some(it) = dm.item_at(item_db, file, s, e) {
             return effective_local_def_id(it.index_def, it.id);
         }
     }

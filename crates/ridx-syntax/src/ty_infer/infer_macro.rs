@@ -18,7 +18,7 @@ use crate::syntax_kind::SyntaxKind as K;
 use crate::token::{Token, TokenKind as T};
 use crate::tree::{NodeId, SyntaxTree};
 
-use super::body_ctx::{ResolvedDotRef, Runner};
+use super::body_ctx::{MacroExprTy, ResolvedDotRef, Runner};
 use super::expectation::Expectation;
 use super::infer_macro_std::classify_std_macro_path;
 use super::infer_pat::BindingMode;
@@ -37,8 +37,16 @@ impl<'a, 's> Runner<'a, 's> {
         }
     }
 
+    /// Records the type of `node`, an expression or a pattern of a macro call's arguments, at its place in the file.
+    pub(super) fn record_in_macro(&mut self, node: NodeId, ty: InferTyId) {
+        let (range, kind) = (self.st.range(node), self.st.kind(node));
+        if let Some((start, end)) = (!range.is_empty()).then(|| self.map_expr_span_to_orig(range.start as u32, range.end as u32, kind)).flatten() {
+            self.out.macro_expr_tys.push(MacroExprTy { start, end, kind, ty });
+        }
+    }
+
     #[inline]
-    pub(super) fn map_expr_span_to_orig(&self, start: u32, end: u32, kind: K) -> Option<(u32, u32)> {
+    fn map_expr_span_to_orig(&self, start: u32, end: u32, kind: K) -> Option<(u32, u32)> {
         self.map_span_to_orig(start, end).or(match (kind, self.sub) {
             (K::MacroCall, Some(SubInferEnv::Expanded { callsite_start, callsite_end, .. })) => Some((callsite_start, callsite_end)),
             _ => None,

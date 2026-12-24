@@ -43,7 +43,7 @@ pub(crate) fn query_path_candidates(ws: &WorkspaceIndex, engine: &mut LiveEngine
     let Some((_, mt_opt, dm)) = engine.active_def_map(r_idx) else { return Vec::new() };
     let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
     let mod_tree: &ModuleTree = mt_opt.unwrap_or(&dm.mod_tree);
-    let cur_mod = mod_tree.module_at_offset(fid, colon2_start).unwrap_or(ModuleId::ROOT);
+    let cur_mod = mod_tree.module_around(&st, fid, colon2_start).unwrap_or(ModuleId::ROOT);
     let cur_krate = dm.krate;
 
     let mut scope_traits = Vec::new();

@@ -22,25 +22,17 @@ use ridx_syntax::ty_infer::{CompletionTraitHints, InferTyId, InferTyKind};
 
 use super::query::Cand;
 use super::query_dot::{canon_head, deepest_node_at, emit_step_fields};
+use super::query_infer::FnKey;
 use super::query_loc::{def_signature_detail, is_def_visible_from, resolve_def_location, write_def_name};
 use super::query_state::LiveEngine;
 use super::v5_db::RidxV5ItemDb;
 
 /// The members of `recv_ty` at `probe_off` in the function `fn_key` was inferred for.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn members_of(
-    ws: &WorkspaceIndex,
-    engine: &mut LiveEngine,
-    r_idx: usize,
-    fid: FileId,
-    canon: &Path,
-    fn_key: (FileId, u64, u64),
-    probe_off: u32,
-    recv_ty: InferTyId,
-) -> Vec<Cand> {
+pub(crate) fn members_of(ws: &WorkspaceIndex, engine: &mut LiveEngine, r_idx: usize, fid: FileId, canon: &Path, fn_key: FnKey, probe_off: u32, recv_ty: InferTyId) -> Vec<Cand> {
     let Some((_, _, dm_ptr_check)) = engine.active_def_map(r_idx) else { return Vec::new() };
     let cur_krate = dm_ptr_check.krate;
-    let cur_mod = dm_ptr_check.mod_tree.module_at_offset(fid, probe_off).unwrap_or(ModuleId::ROOT);
+    let cur_mod = engine.parsed.as_ref().and_then(|text| dm_ptr_check.mod_tree.module_around(&text.tree(), fid, probe_off)).unwrap_or(ModuleId::ROOT);
 
     let mut steps_out = Vec::with_capacity(MAX_AUTODEREF_STEPS);
     let mut hits = Vec::with_capacity(64);
@@ -49,7 +41,7 @@ pub(crate) fn members_of(
         let parsed = engine.parsed.as_ref().unwrap();
         let st = parsed.tree();
         let entry = engine.fn_cache.get(&fn_key).unwrap();
-        let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
+        let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state).reading(parsed);
         let at_node = deepest_node_at(&st, entry.fn_node, probe_off);
         let fn_gid = entry.local_defs.fn_def_for_node(entry.fn_node);
 

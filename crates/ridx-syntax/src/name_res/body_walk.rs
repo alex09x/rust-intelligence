@@ -380,7 +380,7 @@ impl<'a, 's> FileResolver<'a, 's> {
             return by_span;
         }
         let r = self.st.range(nn);
-        self.map.items.iter().find(|it| it.file == self.file && it.span_start == r.start as u32 && it.span_end == r.end as u32).map_or(GlobalDefId::NONE, |it| it.index_def)
+        self.map.item_at(Some(self.db), self.file, r.start as u32, r.end as u32).map_or(GlobalDefId::NONE, |it| it.index_def)
     }
 
     #[inline]

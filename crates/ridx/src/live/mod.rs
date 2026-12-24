@@ -12,12 +12,15 @@
 
 mod assoc_path;
 pub mod meta;
+mod parsed;
+mod places;
 pub mod query;
 mod query_cfg;
 mod query_cursor;
 mod query_defs;
 mod query_dot;
 mod query_hidden;
+mod query_infer;
 mod query_level;
 mod query_loc;
 mod query_members;
@@ -45,6 +48,8 @@ pub mod v5_ty_lower;
 pub mod v5_ty_proj;
 pub mod v5_ty_tables;
 
+#[cfg(test)]
+mod query_edit_tests;
 #[cfg(test)]
 mod query_tests;
 

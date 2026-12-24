@@ -20,8 +20,9 @@ use ridx_syntax::name_res::{CrateDefMap, CrateId, GlobalDefId, ItemKind as IK};
 use ridx_syntax::ty_infer::{FnInferResult, InferTyArena, InferTyId, InferTyKind, LocalCstDefs, TyDefDb, TyLangItem};
 use ridx_syntax::SyntaxKind as K;
 
+use super::parsed::CachedParsed;
 use super::query::LiveLocation;
-use super::query_loc::{resolve_def_location, CachedParsed};
+use super::query_loc::resolve_def_location;
 use super::query_ty_fmt::TyReader;
 use super::v5_db::{RidxV5ItemDb, CRATE_ROOT_DEF_IDX, IMPL_SYNTH_BIT, PROC_MACRO_SYNTH_BIT, TY_DEF_SYNTH_BIT};
 

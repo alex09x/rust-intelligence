@@ -17,60 +17,15 @@ use std::path::{Path, PathBuf};
 
 use ridx_format::{item_path, join_resolving_overlap, raw_names, DefKind, ItemVis};
 use ridx_syntax::name_res::{CrateDefMap, CrateId, GlobalDefId, ItemKind as IK, ModuleId};
-use ridx_syntax::ty_infer::{FnBodySummary, LocalCstDefs};
-use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree};
+use ridx_syntax::ty_infer::LocalCstDefs;
+use ridx_syntax::{NodeId, SyntaxKind as K};
 
 use crate::overlay::OverlayManager;
 
-use super::meta::LineIndex;
+use super::parsed::CachedParsed;
 use super::query::LiveLocation;
 use super::query_name::{item_numbered, place_of_number};
 use super::v5_db::{RidxV5ItemDb, CRATE_ROOT_DEF_IDX, IMPL_SYNTH_BIT, PROC_MACRO_SYNTH_BIT, TY_DEF_SYNTH_BIT};
-use super::v5_ty_tables::fnv1a_str;
-
-pub(crate) struct CachedParsed {
-    pub file: ridx_syntax::name_res::FileId,
-    pub text_hash: u64,
-    pub src: std::sync::Arc<String>,
-    pub lines: LineIndex,
-    pub(crate) bufs: std::sync::Mutex<(Vec<ridx_syntax::Token>, Vec<ridx_syntax::tree::Node>)>,
-    pub fn_summaries: Vec<FnBodySummary>,
-    pub focused_span: Option<(u32, u32)>,
-}
-
-pub(crate) struct TreeLease<'a> {
-    owner: Option<&'a std::sync::Mutex<(Vec<ridx_syntax::Token>, Vec<ridx_syntax::tree::Node>)>>,
-    st: SyntaxTree<'a>,
-}
-
-impl<'a> std::ops::Deref for TreeLease<'a> {
-    type Target = SyntaxTree<'a>;
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        &self.st
-    }
-}
-
-impl Drop for TreeLease<'_> {
-    #[inline]
-    fn drop(&mut self) {
-        if let Some(m) = self.owner.take() {
-            *m.lock().unwrap_or_else(|e| e.into_inner()) = (std::mem::take(&mut self.st.tokens), std::mem::take(&mut self.st.nodes));
-        }
-    }
-}
-
-impl CachedParsed {
-    #[inline]
-    pub fn tree(&self) -> TreeLease<'_> {
-        let (tokens, nodes) = std::mem::take(&mut *self.bufs.lock().unwrap_or_else(|e| e.into_inner()));
-        if !nodes.is_empty() || self.src.is_empty() {
-            TreeLease { owner: Some(&self.bufs), st: SyntaxTree { src: &self.src, tokens, nodes } }
-        } else {
-            TreeLease { owner: None, st: ridx_syntax::parse(&self.src) }
-        }
-    }
-}
 
 pub(crate) fn write_def_name(
     db: &RidxV5ItemDb<'_>,
@@ -351,33 +306,6 @@ pub(crate) fn map_item_kind_to_def_kind(k: IK) -> DefKind {
         IK::Macro => DefKind::Macro,
         IK::Impl | IK::Use => DefKind::Other,
     }
-}
-
-pub(crate) fn find_enclosing_fn_summary(st: &SyntaxTree<'_>, summaries: &[FnBodySummary], byte_off: u32) -> Option<(NodeId, u64, u64)> {
-    if let Some(s) = summaries.iter().filter(|s| byte_off >= s.fn_start && byte_off <= s.fn_end).min_by_key(|s| s.fn_end - s.fn_start) {
-        return Some((s.fn_node, s.fn_key, s.body_hash ^ s.sig_hash.rotate_left(7)));
-    }
-    let b = byte_off as usize;
-    let (mut cur, mut best_fn, mut first_cs) = (st.root(), None, None);
-    while let Some(ch) = st.children(cur).find(|&c| (st.range(c).start..=st.range(c).end).contains(&b)) {
-        if summaries.is_empty() && st.kind(ch) == K::Fn && st.child(ch, K::BlockExpr).is_some() {
-            best_fn = Some(ch);
-        } else if first_cs.is_none() && matches!(st.kind(ch), K::Const | K::Static) {
-            first_cs = Some(ch);
-        }
-        cur = ch;
-    }
-    let best_fn = best_fn.filter(|&fn_node| {
-        st.child(fn_node, K::BlockExpr).is_none_or(|body| {
-            b >= st.range(body).start
-                || (st.child(fn_node, K::ParamList).is_some_and(|pl| (st.range(pl).start..=st.range(pl).end).contains(&b))
-                    && super::query_cursor::smallest_type_node_at(st, byte_off, None).is_none())
-        })
-    });
-    let first_cs = first_cs.filter(|&cs| st.children(cs).find(|&c| st.kind(c).is_expr() || st.kind(c) == K::MacroCall).is_some_and(|e| b >= st.range(e).start));
-    best_fn
-        .map(|n| (n, (u64::from(st.range(n).start as u32) << 32) | u64::from(n.0), u64::MAX))
-        .or_else(|| first_cs.map(|n| (n, 0xC057_0000_0000_0000 | (u64::from(st.range(n).start as u32) << 20) | u64::from(n.0), fnv1a_str(st.text(n)))))
 }
 
 pub(crate) fn lookup_live_text(abs: &Path, canon: &Path, manual: &HashMap<PathBuf, String>, overlays: Option<&OverlayManager>) -> Option<String> {

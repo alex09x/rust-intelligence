@@ -112,6 +112,7 @@ pub mod desugared_ref_tests;
 pub mod direct_tests;
 pub mod driver_tests;
 pub mod edge_tests;
+pub mod edited_text_tests;
 pub mod error_tests;
 pub mod explicit_type_tests;
 pub mod extra_library_tests;

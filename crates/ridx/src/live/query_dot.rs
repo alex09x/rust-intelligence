@@ -9,7 +9,7 @@
  */
 
 //! `dot_candidates` implementation for [`super::query::LiveDb`]: resolves receiver type before `.`
-//! (including partial identifiers `x.pre|`, macro-argument expressions, and broken-statement fallback),
+//! (including partial identifiers `x.pre|`, macro-argument expressions, and statements that are not finished),
 //! then emits visible fields, inherent methods, concrete/bound trait methods, and blanket trait methods
 //! in exact `method_res` autoderef order.
 
@@ -20,7 +20,7 @@ use ridx_format::{DefKind, ItemVis, WorkspaceIndex};
 use ridx_syntax::name_res::{CrateDefMap, CrateId, FileId, GlobalDefId, ImplTargetKey, ModuleId};
 use ridx_syntax::ty_infer::lang_ops::unwrap_await_ty;
 use ridx_syntax::ty_infer::{InferTyArena, InferTyId, InferTyKind, LocalCstDefs};
-use ridx_syntax::{parse, NodeId, SyntaxTree};
+use ridx_syntax::{NodeId, SyntaxTree};
 
 use super::query::Cand;
 use super::query_loc::{is_def_visible_from, resolve_def_location};
@@ -29,6 +29,8 @@ use super::query_state::{CachedParsed, LiveEngine};
 use super::v5_db::RidxV5ItemDb;
 use super::v5_ty_inst::clone_reader_ty;
 
+/// What is offered after the dot in front of `byte_offset`. Where the text does not have the receiver of a dot there yet, one
+/// that has is asked: with a name after the dot, or without the rest of the statement.
 pub(crate) fn query_dot_candidates(
     ws: &WorkspaceIndex,
     engine: &mut LiveEngine,
@@ -39,31 +41,41 @@ pub(crate) fn query_dot_candidates(
     byte_offset: u32,
 ) -> (Vec<Cand>, Option<PostfixFacts>) {
     engine.ensure_method_index(ws);
-    let Some(parsed_ref) = engine.parsed.as_ref() else { return (Vec::new(), None) };
-    let Some(dot_end) = locate_dot_end(&parsed_ref.src, byte_offset) else { return (Vec::new(), None) };
+    let Some(current) = engine.parsed.clone() else { return (Vec::new(), None) };
+    let Some(dot_end) = locate_dot_end(&current.src, byte_offset) else { return (Vec::new(), None) };
+    let mut found = candidates_in_text(ws, engine, r_idx, fid, canon, env_salt, dot_end);
+    for finished in [with_name_between_dots, without_rest_of_statement] {
+        let Some(text) = finished(&current.src, dot_end as usize).filter(|_| found.is_none()) else { continue };
+        engine.parsed = Some(engine.another_text(&current, text));
+        found = candidates_in_text(ws, engine, r_idx, fid, canon, env_salt, dot_end);
+    }
+    engine.parsed = Some(current);
+    found.unwrap_or_default()
+}
+
+/// What is offered after the dot that ends at the byte `dot_end` of the text asked about, when the type before it is known.
+fn candidates_in_text(
+    ws: &WorkspaceIndex,
+    engine: &mut LiveEngine,
+    r_idx: usize,
+    fid: FileId,
+    canon: &Path,
+    env_salt: u64,
+    dot_end: u32,
+) -> Option<(Vec<Cand>, Option<PostfixFacts>)> {
     let probe_off = dot_end.saturating_sub(1);
-    let Some(fn_key) = engine.ensure_fn_inferred(ws, r_idx, fid, env_salt, probe_off) else { return (Vec::new(), None) };
+    let fn_key = engine.ensure_fn_inferred(ws, r_idx, fid, env_salt, probe_off)?;
 
     engine.infer_ctx.table.clear();
-    let (fn_node, recv_ty) = {
-        let Some(parsed) = engine.parsed.as_ref() else { return (Vec::new(), None) };
-        let st = parsed.tree();
-        let Some(entry) = engine.fn_cache.get(&fn_key) else { return (Vec::new(), None) };
-        let raw_ty = entry.result.receiver_ty_at_dot(&st, dot_end).or_else(|| macro_recv_at_dot(&parsed.src, &entry.result, dot_end));
-        let cloned =
-            raw_ty.filter(|t| t.is_some() && !matches!(entry.arena.kind(*t), InferTyKind::Unknown)).map(|t| clone_reader_ty(&entry.arena, t, &mut engine.infer_ctx.table.arena));
-        (entry.fn_node, cloned)
-    };
-
-    let recv_ty = match recv_ty {
-        Some(t) => t,
-        None => match recover_masked_dot_receiver(ws, engine, fn_key, fn_node, dot_end) {
-            Some(t) => t,
-            None => return (Vec::new(), None),
-        },
+    let recv_ty = {
+        let parsed = engine.parsed.as_ref()?;
+        let entry = engine.fn_cache.get(&fn_key)?;
+        let raw_ty = entry.result.receiver_ty_at_dot(&parsed.tree(), dot_end).or_else(|| macro_recv_at_dot(&parsed.src, &entry.result, dot_end))?;
+        let is_known = raw_ty.is_some() && !matches!(entry.arena.kind(raw_ty), InferTyKind::Unknown);
+        is_known.then(|| clone_reader_ty(&entry.arena, raw_ty, &mut engine.infer_ctx.table.arena))?
     };
     if !recv_ty.is_some() || matches!(engine.infer_ctx.table.arena.kind(recv_ty), InferTyKind::Unknown) {
-        return (Vec::new(), None);
+        return None;
     }
 
     let mut out = super::query_members::members_of(ws, engine, r_idx, fid, canon, fn_key, probe_off, recv_ty);
@@ -86,7 +98,7 @@ pub(crate) fn query_dot_candidates(
         let awaited = super::query_members::members_of(ws, engine, r_idx, fid, canon, fn_key, probe_off, await_out);
         out.extend(awaited.into_iter().map(|c| Cand { label: format!("await.{}", c.label), ..c }));
     }
-    (out, facts)
+    Some((out, facts))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -191,36 +203,20 @@ fn macro_recv_at_dot(src: &str, res: &ridx_syntax::ty_infer::FnInferResult, dot_
     res.macro_expr_tys.iter().filter(|m| m.end == recv_end as u32 && m.ty.is_some()).max_by_key(|m| m.end.saturating_sub(m.start)).map(|m| m.ty)
 }
 
-fn recover_masked_dot_receiver(ws: &WorkspaceIndex, engine: &mut LiveEngine, fn_key: (FileId, u64, u64), fn_node: NodeId, dot_end: u32) -> Option<InferTyId> {
-    let parsed = engine.parsed.as_ref()?;
-    let st = parsed.tree();
-    let fn_r = st.range(fn_node);
-    let de = dot_end as usize;
-    if de > parsed.src.len() || de > fn_r.end {
-        return None;
-    }
-    let mut masked = parsed.src.as_bytes().to_vec();
-    for b in &mut masked[de..fn_r.end] {
-        if !matches!(*b, b'\n' | b'{' | b'}' | b';') {
-            *b = b' ';
-        } else if *b == b';' {
-            *b = b' ';
-            break;
-        } else if *b == b'}' {
-            break;
-        }
-    }
-    let masked_str = String::from_utf8(masked).ok()?;
-    let mst = parse(&masked_str);
-    let mfn = mst.children(mst.root()).chain(mst.descendants(mst.root())).find(|&n| mst.kind(n) == ridx_syntax::SyntaxKind::Fn && mst.range(n).start == fn_r.start)?;
-    let entry = engine.fn_cache.get(&fn_key)?;
-    let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
-    let mut tmp_res = ridx_syntax::ty_infer::FnInferResult::new();
-    engine.infer_ctx.infer_fn_into(&mst, &entry.file_res, &db, &entry.local_defs, mfn, &mut tmp_res);
-    tmp_res.receiver_ty_at_dot(&mst, dot_end)
+/// `src` with a name after the dot that ends at the byte `dot_end`, where it was written in front of another one: `a..b()` is
+/// a range from `a` to `b()`. What follows stays in its place.
+fn with_name_between_dots(src: &str, dot_end: usize) -> Option<String> {
+    let member = src.get(dot_end..)?.strip_prefix('.').filter(|member| !member.starts_with("r#"))?;
+    member.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_').then(|| [&src[..dot_end], "x.", &member[1..]].concat())
 }
 
-#[inline]
+/// `src` without what follows the dot that ends at the byte `dot_end`, up to the end of the statement.
+fn without_rest_of_statement(src: &str, dot_end: usize) -> Option<String> {
+    let mut text = src.as_bytes().to_vec();
+    text.get_mut(dot_end..)?.iter_mut().take_while(|byte| !matches!(byte, b';' | b'}')).filter(|byte| !matches!(byte, b'\n' | b'{')).for_each(|byte| *byte = b' ');
+    String::from_utf8(text).ok()
+}
+
 /// Whether `ty` (through references, `Pin` and `Box`) is `impl Future` / `dyn Future` or has a concrete impl of
 /// `Future` or `IntoFuture`; blanket impls do not count, the index-side solver does not check their bounds.
 fn implements_future(db: &RidxV5ItemDb<'_>, arena: &InferTyArena, ty: InferTyId) -> bool {

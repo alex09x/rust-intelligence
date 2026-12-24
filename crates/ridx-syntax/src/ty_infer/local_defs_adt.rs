@@ -70,14 +70,11 @@ impl LocalCstDefs {
                 }
             }
             let (vns, vne) = if st.src.get(ntok.start as usize..ntok.start as usize + 2) == Some("r#") { (ntok.start + 2, ntok.end) } else { (ntok.start, ntok.end) };
-            let sp_hit = |s: u32, e: u32| (s, e) == (ntok.start, ntok.end) || (s, e) == (vns, vne);
             let vdef = dm
                 .and_then(|dm| {
                     (!dm.is_dirty_file(file)).then(|| idb.map(|idb| idb.def_at_byte_span(dm.krate, file, vns, vne)).filter(|d| d.is_some())).flatten().or_else(|| {
-                        dm.items
-                            .iter()
-                            .find(|i| i.file == file && i.kind == ItemKind::Variant && sp_hit(i.span_start, i.span_end))
-                            .map(|i| effective_local_def_id(i.index_def, i.id))
+                        let variant = dm.item_at(idb, file, ntok.start, ntok.end).filter(|i| i.kind == ItemKind::Variant)?;
+                        Some(effective_local_def_id(variant.index_def, variant.id))
                     })
                 })
                 .unwrap_or_else(|| GlobalDefId::new(CrateId::LOCAL_OVERLAY, 0xA000_0000 | ntok.start));

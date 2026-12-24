@@ -379,6 +379,11 @@ pub trait ItemDb {
         GlobalDefId::NONE
     }
 
+    /// Bytes of the text of `file` that is being resolved, as the bytes of the text its definitions were read from.
+    fn place_when_read(&self, _file: FileId, start: u32, end: u32) -> Option<(u32, u32)> {
+        Some((start, end))
+    }
+
     /// Looks up a lang item (`u16` discriminant matching `LangItemKind`) across visible shards.
     fn lang_item(&self, _lang_kind: u16) -> Option<GlobalDefId> {
         None

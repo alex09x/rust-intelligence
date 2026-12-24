@@ -19,7 +19,7 @@ use crate::overlay::OverlayManager;
 
 use super::query::LiveDb;
 
-fn setup_tiny_workspace() -> (TempDir, std::path::PathBuf, WorkspaceIndex) {
+pub(super) fn setup_tiny_workspace() -> (TempDir, std::path::PathBuf, WorkspaceIndex) {
     let dir = TempDir::new().unwrap();
     let src_dir = dir.path().join("src");
     fs::create_dir_all(&src_dir).unwrap();

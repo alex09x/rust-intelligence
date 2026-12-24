@@ -25,7 +25,7 @@ use super::query_dot::query_dot_candidates;
 use super::query_level::{query_items_beside, query_module_level, query_use_start, ModuleLevel};
 use super::query_name::{query_names_at, NameTarget};
 use super::query_path::query_path_candidates;
-use super::query_state::{parse_unsaved, LiveEngine};
+use super::query_state::LiveEngine;
 use super::query_ty_fmt::query_type_at;
 
 /// Whether `line` is only a top-level import (`use …`, `pub use …`, `pub(in a::b) use …`), up to its `;` or open
@@ -95,12 +95,12 @@ pub struct LiveDb {
     ws_stamp: Option<(u64, u64, usize)>,
     engine: Option<LiveEngine>,
     manual_overlays: HashMap<PathBuf, String>,
-    /// The last dot completion, under the file, offset, unit, signature salt and text hash it was made for:
+    /// The last dot completion, under the file, offset, unit, maps of unsaved items and text hash it was made for:
     /// a request repeated on unchanged text (a re-trigger, a retried cancelled request) is answered from it.
     dot_memo: Option<(DotKey, DotCompletion)>,
 }
 
-type DotKey = (PathBuf, u32, usize, u64, u64);
+type DotKey = (PathBuf, u32, usize, (u64, u64), u64);
 
 impl fmt::Debug for LiveDb {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -184,8 +184,7 @@ impl LiveDb {
             let st = parsed.tree();
             super::query_cursor::is_cursor_on_typeable_token(&st, byte_offset) && !super::query_cfg::is_inside_inactive_target_cfg(&st, byte_offset, &db, r_idx, canon) && {
                 let macro_tt = super::query_cursor::enclosing_macro_tt_span(&st, byte_offset);
-                super::query_loc::find_enclosing_fn_summary(&st, &parsed.fn_summaries, byte_offset).is_some()
-                    || super::query_cursor::smallest_type_node_at(&st, byte_offset, macro_tt).is_some()
+                super::query_infer::enclosing_fn(&st, byte_offset, parsed.is_saved()).is_some() || super::query_cursor::smallest_type_node_at(&st, byte_offset, macro_tt).is_some()
             }
         };
         if !can_infer {
@@ -212,10 +211,10 @@ impl LiveDb {
         let Some(env_salt) = engine.activate_unit_and_def_map(ws, r_idx, fid, &canon, &self.manual_overlays, overlays) else {
             return DotCompletion::default();
         };
-        // The signature salt covers edits to other items; the parsed text's hash covers an edit inside a body.
-        // A clean file's text is the one the engine loaded once (`u64::MAX`), which no request changes.
+        // The number of the map covers edits to items, and that of all maps the places of those in other files; the hash
+        // covers an edit inside a body. A clean file's text is the one the engine loaded once, which no request changes.
         let text_hash = engine.parsed.as_ref().map_or(0, |p| p.text_hash);
-        let key: DotKey = (canon.clone(), byte_offset, r_idx, env_salt, text_hash);
+        let key: DotKey = (canon.clone(), byte_offset, r_idx, (env_salt, engine.maps), text_hash);
         if let Some((k, memo)) = &self.dot_memo {
             if *k == key {
                 return memo.clone();
@@ -251,13 +250,7 @@ impl LiveDb {
         let (r_idx, fid, canon) = self.activate(ws, file.as_ref(), *byte_offsets.first()?, overlays)?;
         let engine = self.engine.as_mut()?;
         let parsed = engine.parsed.clone()?;
-        let targets = query_names_at(ws, engine, r_idx, fid, &canon, &parsed, byte_offsets);
-        // The def map is kept over edits inside function bodies, which move what follows them.
-        if targets.iter().flatten().any(|t| t.place.is_some()) && engine.drop_moved_def_map(r_idx, &self.manual_overlays, overlays) {
-            engine.activate_unit_and_def_map(ws, r_idx, fid, &canon, &self.manual_overlays, overlays)?;
-            return Some(query_names_at(ws, engine, r_idx, fid, &canon, &parsed, byte_offsets));
-        }
-        Some(targets)
+        Some(query_names_at(ws, engine, r_idx, fid, &canon, &parsed, byte_offsets))
     }
 
     /// What the names at the bytes `names` of `new` would stand for, were `new` written at `byte_offset` of the file.
@@ -272,8 +265,9 @@ impl LiveDb {
     ) -> Option<Vec<Option<NameTarget>>> {
         let (r_idx, fid, canon) = self.activate(ws, file.as_ref(), byte_offset, overlays)?;
         let engine = self.engine.as_mut()?;
-        let (before, after) = engine.parsed.as_ref()?.src.split_at_checked(byte_offset as usize)?;
-        let edited = parse_unsaved(fid, [before, new, after].concat());
+        let parsed = engine.parsed.clone()?;
+        let (before, after) = parsed.src.split_at_checked(byte_offset as usize)?;
+        let edited = engine.another_text(&parsed, [before, new, after].concat());
         let names: Vec<u32> = names.iter().map(|at| byte_offset + at).collect();
         Some(query_names_at(ws, engine, r_idx, fid, &canon, &edited, &names))
     }

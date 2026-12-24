@@ -113,6 +113,15 @@ pub(super) fn collect_crate_items<'t>(
     coll.out
 }
 
+impl CollectedCrate {
+    /// Takes the places from the items of `file` from the number `items` on, and from its members from `members` on: a macro
+    /// made them, they are nowhere in its text.
+    pub(super) fn forget_places(&mut self, file: FileId, items: usize, members: usize) {
+        self.items[items..].iter_mut().filter(|it| it.file == file).for_each(|it| (it.span_start, it.span_end) = (0, 0));
+        self.local_impls.forget_places(file, members);
+    }
+}
+
 pub(super) fn assign_overlay_item_ids(out: &mut CollectedCrate) {
     let mut seq = out.next_overlay_seq;
     for it in &mut out.items {
