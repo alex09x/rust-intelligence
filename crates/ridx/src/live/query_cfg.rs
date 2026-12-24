@@ -86,7 +86,7 @@ pub(crate) fn unit_enabling_cursor(st: &SyntaxTree<'_>, off: u32, db: &RidxV5Ite
     if !st.src.contains("cfg") || is_enabled_in(st, off, db, CrateId(primary_r_idx as u32)) {
         return Some(primary_r_idx);
     }
-    if let Some(units) = db.units_by_file.get(canon) {
+    if let Some(units) = db.units_of(&db.src, canon) {
         for &(u, _) in units {
             let meta = &db.metas[u];
             if u != primary_r_idx && !meta.is_dependency && meta.target_kind != "custom-build" && is_enabled_in(st, off, db, CrateId(u as u32)) {

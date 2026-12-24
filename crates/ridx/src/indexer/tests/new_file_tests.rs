@@ -157,6 +157,19 @@ fn a_file_that_is_left_out_is_no_new_module() {
     assert_eq!(project.types("left_out.rs", LEFT_OUT), ["zero: u8", "of: Of<u8>"]);
 }
 
+/// The library and the program of a package can have one name, and so do the units with the tests of each.
+#[cfg(unix)]
+#[test]
+fn code_of_the_tests_is_in_the_unit_of_its_file() {
+    let _lock = lock_indexer_test();
+    let Some(project) = package() else { return };
+    let mut project = project.by_a_link();
+    for (file, text, own, ty) in [("lib.rs", ROOT, "make()", "own: Of<u8>"), ("main.rs", MAIN, "Mine('c')", "own: Mine")] {
+        let text = format!("{text}#[cfg(test)]\nfn in_tests() {{\n    let own = crate::{own};\n}}\n");
+        assert_eq!(project.types(file, &text), [ty], "{file}");
+    }
+}
+
 #[test]
 fn a_new_module_of_the_tests_is_none_of_the_library() {
     let _lock = lock_indexer_test();

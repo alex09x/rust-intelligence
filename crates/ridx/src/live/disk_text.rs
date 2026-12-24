@@ -11,6 +11,7 @@
 //! What a file is on disk now, next to the text that the index was made from. The places in the index are places in that text. The
 //! two differ while a saved text cannot be compiled, and when the file changed while no server ran.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,6 +25,7 @@ use super::meta::{CorpusFile, CorpusSourceDb, LineIndex};
 use super::parsed::CachedParsed;
 use super::query::LiveDb;
 use super::query_state::LiveEngine;
+use super::v5_db::LiveState;
 
 /// The time and the length of a file on disk.
 pub(super) type Stamp = (SystemTime, u64);
@@ -57,6 +59,13 @@ impl CorpusSourceDb {
         self.ws_root.join(&self.files[file.0 as usize].rel_path)
     }
 
+    /// `file`, a path without links, as the index spells it: by the path of the workspace that it was made with. On Windows that one
+    /// does not start with `\\?\`.
+    pub(super) fn as_listed<'p>(&self, file: &'p Path) -> Cow<'p, Path> {
+        let inside = file.strip_prefix(&self.canon_root).ok().filter(|_| self.canon_root != self.ws_root);
+        inside.map_or(Cow::Borrowed(file), |inside| Cow::Owned(self.ws_root.join(inside)))
+    }
+
     /// Takes in the file `abs`, `canon` without links, that has the text `on_disk`. With `recorded`, the hash of the text that the
     /// index was made from, it gets that text where ridx kept it.
     pub(super) fn add_file(&mut self, ws: &WorkspaceIndex, abs: &Path, canon: &Path, on_disk: String, recorded: Option<u64>) -> FileId {
@@ -87,6 +96,13 @@ impl CorpusSourceDb {
             known.stamp = now;
             known.set_on_disk(text);
         }
+    }
+}
+
+impl LiveState {
+    /// The units that compile `file`, a path without links, each with the number of the file in it.
+    pub(super) fn units_of(&self, src: &CorpusSourceDb, file: &Path) -> Option<&Vec<(usize, u32)>> {
+        self.units_by_file.get(file).or_else(|| self.units_by_file.get(&*src.as_listed(file)))
     }
 }
 
