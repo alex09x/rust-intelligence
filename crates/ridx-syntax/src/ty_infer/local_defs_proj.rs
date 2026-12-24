@@ -185,11 +185,12 @@ impl LocalCstDefs {
                 let Some(rhs_ty_node) = st.children(ta_node).find(|&c| st.kind(c).is_type()) else {
                     continue;
                 };
-                let snap = table.start_snapshot();
+                // Made before the snapshot, for what is known of them after it.
                 let mut subst = InlineTyBuf::new();
                 for _ in 0..imp.impl_generics {
                     subst.push(table.new_ty_var());
                 }
+                let (made, snap) = (table.vars.var_count(), table.start_snapshot());
                 let inst_self = table.instantiate(imp_self, subst.as_slice());
                 let mut ok = table.equate(actual_self, inst_self).is_ok();
                 if ok && !actual_args.is_empty() {
@@ -230,7 +231,9 @@ impl LocalCstDefs {
                     match_count += 1;
                     let mut res_subst = InlineTyBuf::new();
                     for &s in subst.as_slice() {
-                        res_subst.push(table.shallow_resolve(s));
+                        let bound = table.shallow_resolve(s);
+                        let is_of_snapshot = matches!(table.arena.kind(bound), InferTyKind::Infer(var) if var.0 as usize >= made);
+                        res_subst.push(if is_of_snapshot { s } else { bound });
                     }
                     table.rollback_to(snap);
                     if match_count > 1 {

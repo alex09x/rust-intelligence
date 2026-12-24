@@ -20,11 +20,12 @@ use ridx_format::{DefKind, WorkspaceIndex};
 use ridx_syntax::name_res::per_ns::{compute_vis_mod, is_descendant_or_eq};
 use ridx_syntax::name_res::{CrateDefMap, CrateId, FileId, GlobalDefId, ImplTargetKey, ModuleId};
 use ridx_syntax::ty_infer::lang_ops::unwrap_await_ty;
-use ridx_syntax::ty_infer::{InferTyArena, InferTyId, InferTyKind, LocalCstDefs};
+use ridx_syntax::ty_infer::{fields_in_text, InferTyArena, InferTyId, InferTyKind, LocalCstDefs};
 use ridx_syntax::{NodeId, SyntaxTree};
 
 use super::query::Cand;
 use super::query_loc::resolve_def_location;
+use super::query_name::{item_numbered, place};
 use super::query_postfix::PostfixFacts;
 use super::query_state::{CachedParsed, LiveEngine};
 use super::v5_db::RidxV5ItemDb;
@@ -102,6 +103,22 @@ fn candidates_in_text(
     Some((out, facts))
 }
 
+/// The text that declares the type `def` otherwise than the index knows it, and the item there: the text asked about, or that of
+/// another file with unsaved items.
+fn text_with<'t>(db: &'t RidxV5ItemDb<'_>, dm: &CrateDefMap, parsed: &'t CachedParsed, local_defs: &LocalCstDefs, def: GlobalDefId) -> Option<(&'t CachedParsed, NodeId)> {
+    let here = local_defs.fn_node_for_def(def);
+    if here != u32::MAX {
+        let indexed = db.canonical_def(def);
+        let has_fields = || db.ws.readers().get(indexed.krate.0 as usize).is_some_and(|r| r.fields_for_owner(indexed.index).next().is_some());
+        return (def.is_overlay() || dm.is_dirty_file(parsed.file) || !has_fields()).then_some((parsed, NodeId(here)));
+    }
+    let item = item_numbered(dm, def).filter(|item| dm.is_dirty_file(item.file) && item.span_start < item.span_end)?;
+    let text = db.changed_texts.get(&(dm.krate, item.file))?;
+    let st = text.tree();
+    let declared = st.parent(st.covering(item.span_start as usize))?;
+    Some((text, declared))
+}
+
 /// Whether `ty` is a type. A reference to something unknown has the methods of all traits that are implemented for references.
 fn is_known(arena: &InferTyArena, ty: InferTyId) -> bool {
     ty.is_some()
@@ -136,21 +153,14 @@ pub(super) fn emit_step_fields(
             }
         }
         InferTyKind::Adt { def, .. } => {
-            let use_cst = if def.krate == CrateId::LOCAL_OVERLAY || dm.is_dirty_file(parsed.file) {
-                true
-            } else {
-                let cdef = db.canonical_def(def);
-                db.ws.readers().get(cdef.krate.0 as usize).is_none_or(|r| r.fields_for_owner(cdef.index).next().is_none())
-            };
-            if use_cst && (def.krate == CrateId::LOCAL_OVERLAY || local_defs.fn_node_for_def(def) != u32::MAX) {
-                let (st, tree) = (parsed.tree(), &dm.mod_tree);
-                for field in local_defs.fields_in_text(def, &st) {
-                    let declared = tree.module_around(db, &st, parsed.file, field.start).unwrap_or(cur_mod);
+            if let Some((text, item)) = text_with(db, dm, parsed, local_defs, def) {
+                let (st, tree) = (text.tree(), &dm.mod_tree);
+                let file = if text.file == parsed.file { canon.to_path_buf() } else { db.src.ws_root.join(&db.src.files[text.file.0 as usize].rel_path) };
+                for field in fields_in_text(&st, item) {
+                    let declared = tree.module_around(db, &st, text.file, field.start).unwrap_or(cur_mod);
                     let within = compute_vis_mod(tree, declared, field.vis.0, field.vis.1).1;
                     if is_descendant_or_eq(tree, cur_mod, within) && seen.insert(field.name.clone()) {
-                        let (sl, sc) = parsed.lines.to_line_col(&parsed.src, field.start);
-                        let (el, ec) = parsed.lines.to_line_col(&parsed.src, field.end);
-                        let loc = super::query::LiveLocation { file: canon.to_path_buf(), line: sl, col: sc, end_line: el, end_col: ec, live: true };
+                        let loc = place(&file, &text.src, &text.lines, (field.start, field.end), true);
                         out.push(Cand { label: field.name, kind: DefKind::Field, detail: None, def_location: Some(loc), from_trait: None });
                     }
                 }

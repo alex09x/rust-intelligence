@@ -215,12 +215,18 @@ fn a_dot_in_front_of_a_member(server: &mut Server, file: &Path) {
 }
 
 fn a_type_typed_in_another_file(server: &mut Server, root: &Path) {
-    server.open_with(&root.join("app/src/other.rs"), &format!("pub struct Fresh {{\n    pub fresh: i64,\n}}\n\n{OTHER}"));
+    server.open_with(
+        &root.join("app/src/other.rs"),
+        &format!("pub struct Fresh {{\n    pub fresh: i64,\n}}\n\n{}", OTHER.replace("{\n", "{\n    pub(crate) more: u8,\n    hidden: u8,\n")),
+    );
     let (file, text) = (root.join("app/src/lib.rs"), format!("{LIB}\npub fn fresh(fresh: other::Fresh, far: Far) {{\n    let f = fresh;\n    let o = far.other;\n}}\n"));
     for (mark, expected) in [("let |f", "let f: Fresh"), ("let |o", "let o: u32")] {
         let hover = server.ask("hover", &file, &text, mark);
         assert!(hover["contents"]["value"].as_str().is_some_and(|value| value.contains(expected)), "{mark}: {hover}");
     }
+    assert_eq!(members(&server.ask("completion", &file, &text, "far.|other")), ["more", "other"], "as the other text has them");
+    let text = text.replace("let f = fresh;", "fresh.");
+    assert_eq!(members(&server.ask("completion", &file, &text, "fresh.|\n")), ["fresh"]);
 }
 
 /// A new file, before its `mod` is written.

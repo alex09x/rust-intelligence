@@ -15,10 +15,11 @@ use super::autoderef::{build_autoderef_steps_with_owner, MAX_AUTODEREF_STEPS};
 use super::body_ctx::{BodyInferCtx, FnInferResult, Runner};
 use super::db::{CtorShapeKind, TyDefDb};
 use super::local_defs::LocalCstDefs;
-use super::tok_ty_scan::{for_each_top_comma, skip_leading_attrs, skip_leading_attrs_vis};
+use super::local_defs_adt::detect_struct_shape;
+use super::tok_ty_scan::{for_each_top_comma, next_sig_idx, rfind_sig_idx, skip_leading_attrs, skip_leading_attrs_vis};
 use super::ty::{InferTyId, InferTyKind};
 use crate::name_res::attr::visibility_of;
-use crate::name_res::{FileNameRes, GlobalDefId, ItemKind, VisKind};
+use crate::name_res::{FileNameRes, GlobalDefId, VisKind};
 use crate::sema_fn::norm_ident;
 use crate::syntax_kind::SyntaxKind as K;
 use crate::token::TokenKind as T;
@@ -212,22 +213,21 @@ impl BodyInferCtx {
     }
 }
 
-impl LocalCstDefs {
-    /// The fields of `def` in the text of `st`, when it is a struct or a union of this file.
-    pub fn fields_in_text<'s>(&self, def: GlobalDefId, st: &SyntaxTree<'s>) -> Vec<FieldInText<'s>> {
-        let mut fields: Vec<FieldInText<'s>> = Vec::new();
-        let Some(item) = self.find_item_by_def(def).filter(|item| matches!(item.kind, ItemKind::Struct | ItemKind::Union)) else { return fields };
-        let Some((_, _, body)) = self.body_tokens_of(st, def, item.shape) else { return fields };
-        for_each_top_comma(body, |field| {
-            let Some((vis, at)) = skip_leading_attrs(field, 0).zip(skip_leading_attrs_vis(field, 0)) else { return };
-            let (first, vis) = (&field[at], visibility_of(&field[vis..at], st.src));
-            let name = match first.kind {
-                _ if item.shape == CtorShapeKind::Tuple => fields.len().to_string(),
-                T::Ident | T::RawIdent => norm_ident(first.text(st.src)).to_string(),
-                _ => return,
-            };
-            fields.push(FieldInText { name, start: first.start, end: first.end, vis });
-        });
-        fields
-    }
+/// The fields of the struct or union `item` of `st`. No other item has any.
+pub fn fields_in_text<'s>(st: &SyntaxTree<'s>, item: NodeId) -> Vec<FieldInText<'s>> {
+    let mut fields: Vec<FieldInText<'s>> = Vec::new();
+    let body = st.child(item, K::TokenTree).filter(|_| matches!(st.kind(item), K::Struct | K::Union)).map(|body| st.tokens_of(body));
+    let Some(body) = body.and_then(|toks| toks.get(next_sig_idx(toks, 0)? + 1..rfind_sig_idx(toks)?)) else { return fields };
+    let is_tuple = detect_struct_shape(st, item) == CtorShapeKind::Tuple;
+    for_each_top_comma(body, |field| {
+        let Some((vis, at)) = skip_leading_attrs(field, 0).zip(skip_leading_attrs_vis(field, 0)) else { return };
+        let (first, vis) = (&field[at], visibility_of(&field[vis..at], st.src));
+        let name = match first.kind {
+            _ if is_tuple => fields.len().to_string(),
+            T::Ident | T::RawIdent => norm_ident(first.text(st.src)).to_string(),
+            _ => return,
+        };
+        fields.push(FieldInText { name, start: first.start, end: first.end, vis });
+    });
+    fields
 }

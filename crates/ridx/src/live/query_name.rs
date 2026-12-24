@@ -79,7 +79,7 @@ fn place_of_module(db: &RidxV5ItemDb<'_>, dm: &CrateDefMap, module: ModuleId) ->
     place_in_file(db, dm, m.decl_file, (bytes.start as u32, bytes.end as u32))
 }
 
-fn place(file: &Path, text: &str, lines: &LineIndex, (start, end): (u32, u32), live: bool) -> LiveLocation {
+pub(super) fn place(file: &Path, text: &str, lines: &LineIndex, (start, end): (u32, u32), live: bool) -> LiveLocation {
     let ((line, col), (end_line, end_col)) = (lines.to_line_col(text, start), lines.to_line_col(text, end));
     LiveLocation { file: file.to_path_buf(), line, col, end_line, end_col, live }
 }

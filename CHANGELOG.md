@@ -41,6 +41,8 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - Completion works after a dot typed in front of a member (`value..len()`) at the start of a statement, in parentheses, after `return` and in the arguments of a macro.
 - Completion after a dot offers the fields and methods that can be used at that place. `pub(super)` ones were missing in the parent module, and the private fields of a tuple struct in its own. After `self.` there were private methods from other modules, and in unsaved text private fields and the variants of an enum.
 - In a new file that no `mod` declares yet, completion after `self.` offers the fields and methods of the type. It had some 75 methods of `Iterator` and other traits in front of them.
+- Completion after a dot knows the fields of a type that another open file declares, as they are in its unsaved text.
+- In unsaved text, hover and completion failed with `index out of bounds` in functions that use a trait implemented for every type with some bound, as the parsers of `nom` are.
 - The inlay hint of a closure's parameter inside a macro call (`println!("{:?}", list.map(|x| x))`) shows the type of the parameter. In unsaved text it showed that of the closure.
 
 The index writes names differently than before, so the first run after the update builds it anew.
