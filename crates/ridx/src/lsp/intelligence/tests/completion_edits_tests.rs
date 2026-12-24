@@ -289,3 +289,21 @@ fn a_snippet_goes_where_it_can_stand() {
     );
     assert_eq!(snippet("let", "let", "v.let¦"), "let # = v;#");
 }
+
+#[test]
+fn a_client_is_told_how_to_indent_the_lines() {
+    let modes = |snippets: bool, known: Value| {
+        let item = json!({ "snippetSupport": snippets, "insertTextModeSupport": { "valueSet": known } });
+        crate::lsp::intelligence::completion_call::set_client(&json!({ "capabilities": { "textDocument": { "completion": { "completionItem": item } } } }));
+        let items = json!([
+            { "label": "match", "kind": 15, "detail": "match expr {}" },
+            { "label": "dbg", "kind": 15, "detail": "dbg!(expr)" },
+        ]);
+        let items = run("    opt.|", items, None);
+        with_snippets(true);
+        [items[0]["insertTextMode"].clone(), items[1]["insertTextMode"].clone()]
+    };
+    assert_eq!(modes(true, json!([1, 2])), [json!(2), Value::Null]);
+    assert_eq!(modes(false, json!([1, 2])), [json!(1), Value::Null]);
+    assert_eq!(modes(true, json!([1])), [Value::Null, Value::Null]);
+}

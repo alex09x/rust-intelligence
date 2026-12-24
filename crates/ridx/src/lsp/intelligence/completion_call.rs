@@ -31,13 +31,15 @@ pub(crate) enum Callable {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Client {
     pub snippets: bool,
+    /// The values of `insertTextMode` the client knows, one bit each.
+    pub text_modes: u8,
     pub trigger_parameter_hints: bool,
     pub callable: Callable,
 }
 
 thread_local! {
     // The server loop answers every request on the thread that handled `initialize`.
-    static CLIENT: Cell<Client> = const { Cell::new(Client { snippets: false, trigger_parameter_hints: false, callable: Callable::FillArguments }) };
+    static CLIENT: Cell<Client> = const { Cell::new(Client { snippets: false, text_modes: 0, trigger_parameter_hints: false, callable: Callable::FillArguments }) };
 }
 
 /// Records the client's `snippetSupport`, its `rust-analyzer.triggerParameterHints` command and the
@@ -50,8 +52,11 @@ pub fn set_client(params: &Value) {
         Some("none") => Callable::None,
         _ => Callable::FillArguments,
     };
+    let item = &caps["textDocument"]["completion"]["completionItem"];
+    let modes = item["insertTextModeSupport"]["valueSet"].as_array();
     let client = Client {
-        snippets: caps["textDocument"]["completion"]["completionItem"]["snippetSupport"].as_bool().unwrap_or(false),
+        snippets: item["snippetSupport"].as_bool().unwrap_or(false),
+        text_modes: modes.into_iter().flatten().filter_map(Value::as_u64).filter(|&m| m < 8).fold(0, |all, m| all | 1 << m),
         trigger_parameter_hints: commands.is_some_and(|a| a.iter().any(|v| v.as_str() == Some("rust-analyzer.triggerParameterHints"))),
         callable,
     };
@@ -60,6 +65,16 @@ pub fn set_client(params: &Value) {
 
 pub(crate) fn client() -> Client {
     CLIENT.with(Cell::get)
+}
+
+/// Tells the client how to indent an item of several lines: as the line it goes to for a snippet, which has no indentation
+/// of its own, and not at all for a plain text.
+pub(super) fn set_text_mode(it: &mut Value) {
+    let text = it["textEdit"]["newText"].as_str().or(it["insertText"].as_str()).unwrap_or_default();
+    let mode = if it["insertTextFormat"] == 2 { 2 } else { 1 };
+    if text.contains('\n') && client().text_modes & 1 << mode != 0 {
+        it["insertTextMode"] = json!(mode);
+    }
 }
 
 /// Gives a function or method item its call: `name()$0`, or `name(` its argument placeholders `)$0`. `params` is

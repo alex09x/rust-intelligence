@@ -16,7 +16,7 @@
 //!
 //! [`completion_call`]: super::completion_call
 
-use super::completion_call::{call_edit, client};
+use super::completion_call::{call_edit, client, set_text_mode};
 use super::completion_receiver::{indent_at, receiver_of, Receiver};
 use super::fn_params::{params_in, params_on_disk, FnParams};
 use crate::live::Place;
@@ -147,6 +147,7 @@ pub fn apply(response: &mut Value, site: &EditSite<'_>) {
         }
     }
     super::completion_spelling::spell_edits(items, site.file);
+    items.iter_mut().for_each(set_text_mode);
 }
 
 /// What `item` writes without an edit. For a client without label details its label may also hold a note.
