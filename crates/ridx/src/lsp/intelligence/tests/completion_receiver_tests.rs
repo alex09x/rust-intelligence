@@ -118,6 +118,28 @@ fn a_receiver_in_a_macro_is_read_as_an_argument() {
 }
 
 #[test]
+fn a_receiver_with_a_call_behind_a_member_is_a_chain() {
+    for (body, expected, is_chained) in [
+        ("assert!(bytes::regex!(\"foo\")¦.is_match(b\"foo\"));", "bytes::regex!(\"foo\")", false),
+        ("Builder::new().cfg.items¦.is_match(1);", "Builder::new().cfg.items", false),
+        ("a.b(c)¦.is_match(1);", "a.b(c)", true),
+        ("let y = self.cfg.get(k)?.value()¦.is_match(1);", "self.cfg.get(k)?.value()", true),
+        ("let y = self.cfg?¦.is_match(1);", "self.cfg?", true),
+        ("let y = cfg?¦.is_match(1);", "cfg?", false),
+        ("let f = add::<i32>.into_function_mut()¦.with_overload(g);", "add::<i32>.into_function_mut()", true),
+        ("Vec::<u8>::new()¦.is_empty();", "Vec::<u8>::new()", false),
+        ("for i in 0..n¦.len() {}", "n", false),
+        ("module::LIMIT // the most\n        ¦.size();", "module::LIMIT", false),
+        ("Which::Third { size: f() }¦.size();", "Which::Third { size: f() }", false),
+    ] {
+        let text = format!("fn f() {{\n    {body}\n}}\n");
+        let dot = text.find('¦').unwrap();
+        let found = before_dot(&text.replace('¦', ""), dot).map(|found| (text[found.range].to_string(), found.is_chained));
+        assert_eq!(found, Some((expected.to_string(), is_chained)), "{body}");
+    }
+}
+
+#[test]
 fn a_receiver_is_read_from_the_characters_of_a_line() {
     let read = |line: &str| on_line(line, line.len() - 1).map(|found| line[found.range].to_string());
     for (line, expected) in [

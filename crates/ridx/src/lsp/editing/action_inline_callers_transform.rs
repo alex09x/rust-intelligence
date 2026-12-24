@@ -11,9 +11,7 @@
 //! Inlining body transformations, rewrite rules, and return unwrapping.
 
 use super::action_generics_sub::split_top_level_commas;
-use super::action_inline_callers_helpers::{
-    find_path_start, format_inlined_call, is_writable_binding_type, normalize_param_type_for_binding, receiver_chain_start, FnParamInfo, SelfKind,
-};
+use super::action_inline_callers_helpers::{find_path_start, format_inlined_call, is_writable_binding_type, normalize_param_type_for_binding, FnParamInfo, SelfKind};
 use super::action_inline_callers_params::substitute_words;
 use super::action_parse::{is_ident_byte, mask_comments_and_strings};
 use super::action_parse_items::{contains_word, has_keyword, skip_balanced};
@@ -83,30 +81,30 @@ pub(crate) fn process_call_site(
     let raw_args: Vec<String> = split_top_level_commas(&src[p + 1..call_end - 1]).into_iter().filter(|a| !a.trim().is_empty()).collect();
 
     let mut recv_in_match = false;
+    let recv_text;
     let (call_start, recv_expr, recv_ty) = if self_kind.is_some() {
         let before_dot = src[..ref_byte].trim_end();
         if !before_dot.ends_with('.') || before_dot.ends_with("..") {
             return None;
         }
-        let dot_byte = before_dot.len() - 1;
-        // A receiver that is a call or an index (`Foo::new().m()`, `v[i].m()`) is bound once by `let this`, a chain
-        // with a later call (`a.b().c().m()`) by a `match`.
-        let (recv_start, chained) = receiver_chain_start(src, masked, dot_byte)?;
+        // The whole chain before the dot is bound once, as the call evaluated it once: a call or an index
+        // (`Foo::new().m()`, `v[i].m()`) by `let this`, a chain with a later call (`a.b().c().m()`) by a `match`. That
+        // may return a reference into a temporary of the chain, which only a `match` keeps for the whole block (a `let`
+        // drops it at its `;`, E0716).
+        let receiver = crate::lsp::intelligence::receiver_before_dot(src, before_dot.len() - 1)?;
+        let (recv, is_masked) = (&src[receiver.range.clone()], |c: char| masked[receiver.range.clone()].contains(c));
         // Any temporary of the receiver (`LocalSet::new().run_until(f).await`) lived as long as the call's statement;
         // a `match` keeps it so, where `let this = &…;` would end it with the block a returned `async` value outlives.
-        recv_in_match = chained || masked[recv_start..dot_byte].contains('(');
-        if recv_start > 0 && (mb[recv_start - 1] == b'.' || is_ident_byte(mb[recv_start - 1])) {
-            return None;
-        }
-        let recv = src[recv_start..dot_byte].trim();
+        recv_in_match = receiver.is_chained || is_masked('(');
         // A `self` taken by value cannot be moved out of an index (`v[i]`).
-        let moves_out_of_index = self_kind == Some(SelfKind::Value) && masked[recv_start..dot_byte].contains('[');
-        if recv.is_empty() || recv.starts_with('.') || recv.ends_with('.') || moves_out_of_index {
+        if self_kind == Some(SelfKind::Value) && is_masked('[') {
             return None;
         }
+        // A `match` takes no struct literal without parentheses.
+        recv_text = if receiver.is_literal && recv_in_match { format!("({recv})") } else { recv.to_string() };
         let rty = match (file_opt, ws_opt) {
             (Some(f), Some(w)) => {
-                let end_byte = src[..dot_byte].trim_end().len().saturating_sub(1);
+                let end_byte = receiver.range.end - 1;
                 let l0 = starts.partition_point(|&s| s <= end_byte).saturating_sub(1);
                 let l1 = (l0 + 1) as u32;
                 let c1 = (1 + src[starts[l0]..end_byte].chars().count()) as u32;
@@ -114,7 +112,7 @@ pub(crate) fn process_call_site(
             }
             _ => None,
         };
-        (recv_start, Some(recv), rty)
+        (receiver.range.start, Some(recv_text.as_str()), rty)
     } else {
         let path_start = find_path_start(masked, ref_byte);
         (path_start, None, None)
