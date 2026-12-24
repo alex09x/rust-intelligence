@@ -24,6 +24,7 @@ use super::query_cfg::is_inside_inactive_target_cfg;
 use super::query_cursor::{
     enclosing_macro_tt_span, find_enclosing_trait_def, is_cursor_on_typeable_token, lower_cst_type_with_owners, pick_ty_in_fn, smallest_type_node_at, ty_contains_placeholder,
 };
+use super::query_expr::lifetimes_of;
 use super::query_infer::FnKey;
 use super::query_loc::{collect_ty_def_locs, is_trait, lookup_cst_param_name, write_def_name};
 use super::query_state::{CachedParsed, LiveEngine};
@@ -301,18 +302,19 @@ impl<A: TyReader> TyFmt<'_, A> {
                 out.write_char(')')
             }
             InferTyKind::Adt { def, args } => {
+                let lifetimes = lifetimes_of(self.db, self.local_defs, &self.parsed.tree(), def).unwrap_or(0);
                 write_def_name(self.db, self.dm, self.parsed, self.local_defs, def, self.qualified, out)?;
-                self.write_trimmed_args(args, depth + 1, out)
+                self.write_trimmed_args(lifetimes, args, depth + 1, out)
             }
             InferTyKind::Dyn { principal, args } => {
                 out.write_str("dyn ")?;
                 write_def_name(self.db, self.dm, self.parsed, self.local_defs, principal, self.qualified, out)?;
-                self.write_trimmed_args(args, depth + 1, out)
+                self.write_trimmed_args(0, args, depth + 1, out)
             }
             InferTyKind::Opaque { def, args } => {
                 out.write_str("impl ")?;
                 write_def_name(self.db, self.dm, self.parsed, self.local_defs, def, self.qualified, out)?;
-                self.write_trimmed_args(args, depth + 1, out)
+                self.write_trimmed_args(0, args, depth + 1, out)
             }
             InferTyKind::Alias { trait_def, assoc_def, self_ty, args } => {
                 out.write_char('<')?;
@@ -327,7 +329,7 @@ impl<A: TyReader> TyFmt<'_, A> {
                 } else {
                     out.write_str("Assoc")?;
                 }
-                self.write_trimmed_args(args, depth + 1, out)
+                self.write_trimmed_args(0, args, depth + 1, out)
             }
             InferTyKind::FnPtr { sig } | InferTyKind::Closure { sig, .. } => {
                 let is_clos = matches!(self.arena.kind(ty), InferTyKind::Closure { .. });
@@ -367,7 +369,7 @@ impl<A: TyReader> TyFmt<'_, A> {
         }
     }
 
-    fn write_trimmed_args(&self, args: TySliceRange, depth: u8, out: &mut String) -> std::fmt::Result {
+    fn write_trimmed_args(&self, lifetimes: usize, args: TySliceRange, depth: u8, out: &mut String) -> std::fmt::Result {
         let mut slice = self.arena.slice(args);
         while let Some(&last) = slice.last() {
             if let InferTyKind::Adt { def, args: a2 } = self.arena.kind(last) {
@@ -378,15 +380,19 @@ impl<A: TyReader> TyFmt<'_, A> {
             }
             break;
         }
-        if slice.is_empty() {
+        if slice.is_empty() && lifetimes == 0 {
             return Ok(());
         }
         out.write_char('<')?;
-        for (i, &arg) in slice.iter().enumerate() {
+        for i in 0..lifetimes + slice.len() {
             if i > 0 {
                 out.write_str(", ")?;
             }
-            self.write_ty(arg, depth, out)?;
+            match i.checked_sub(lifetimes) {
+                Some(i) => self.write_ty(slice[i], depth, out)?,
+                // Which one it is, is not worked out.
+                None => out.write_str("'_")?,
+            }
         }
         out.write_char('>')
     }

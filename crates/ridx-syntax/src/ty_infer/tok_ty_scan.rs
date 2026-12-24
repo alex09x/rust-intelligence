@@ -68,6 +68,20 @@ impl LowerTyEnv<'_, '_> {
         }
         let path = Some(len).filter(|&n| self.st.kind(n) == K::PathExpr).and_then(|n| self.st.child(n, K::Path));
         let named = path.and_then(|path| self.file_res.path_tail_ref_in_st(self.st, path)).map(|r| r.target);
+        self.len_of_param(table, named)
+    }
+
+    /// The same for the tokens `len` of a field.
+    pub(super) fn array_len_in_field(&self, table: &mut InferenceTable, len: &[Token]) -> u64 {
+        let mut written = len.iter().filter(|token| !token.is_trivia());
+        match (written.next(), written.next()) {
+            (Some(number), None) if number.kind == T::Int => parse_uint_lit(number.text(self.st.src)).unwrap_or(u64::MAX),
+            (Some(name), None) => self.len_of_param(table, self.file_res.refs_at_span(name.start, name.end).first().map(|r| r.target)),
+            _ => u64::MAX,
+        }
+    }
+
+    fn len_of_param(&self, table: &mut InferenceTable, named: Option<ResTarget>) -> u64 {
         let Some(ResTarget::Generic(param)) = named else { return u64::MAX };
         let param = self.resolve_generic_param(table, param);
         match table.arena.kind(param) {

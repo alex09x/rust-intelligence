@@ -230,7 +230,8 @@ impl<'a, 's> Runner<'a, 's> {
         let (ls, le) = extract_label_span(self.st, expr).unwrap_or((0, 0));
         let mut kids = self.st.children(expr).filter(|&c| is_expr_node(self.st.kind(c)));
         let iter_ty = kids.next().map_or(InferTyId::UNKNOWN, |it| self.infer_expr(it, Expectation::None));
-        let raw_elem = unwrap_for_iter_elem(&mut self.ctx.table, self.db, iter_ty);
+        let text = self.in_text();
+        let raw_elem = unwrap_for_iter_elem(&mut self.ctx.table, self.db, text, iter_ty);
         let elem_ty = self.norm(raw_elem);
         if let Some(pat) = self.st.children(expr).find(|&c| self.st.kind(c).is_pat()) {
             self.infer_pat(pat, elem_ty, BindingMode::ByValue, None);

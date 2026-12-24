@@ -15,6 +15,7 @@ use super::autoderef::impl_target_key_of_ty;
 use super::db::{MethodCand, TraitAssocFnMeta, TyDefDb};
 use super::local_defs::{count_cst_generics, LocalCstDefs};
 use super::lower_ty::{effective_target_def, LowerTyEnv};
+use super::mem_ty_db::instantiate_in_arena;
 use super::ty::{InferTyId, InferTyKind};
 use super::uf_table::InlineTyBuf;
 use super::InferenceTable;
@@ -347,6 +348,12 @@ impl LocalCstDefs {
             env.collect_segment_args(table, tail, false, &mut tr_args, 0);
         }
         let self_ty = env.lower_cst_ty(table, self_node);
+        // `impl Add for X` is one of `Add<X>`: what is not written has the default of the trait.
+        while let Some(default) = db.generic_param_default_ty(tr_def, tr_args.as_slice().len() as u16, &mut table.arena) {
+            let mut known = InlineTyBuf::new();
+            [self_ty].iter().chain(tr_args.as_slice()).for_each(|&ty| known.push(ty));
+            tr_args.push(instantiate_in_arena(&mut table.arena, default, known.as_slice()));
+        }
         Some((tr_def, tr_args, self_ty))
     }
 }

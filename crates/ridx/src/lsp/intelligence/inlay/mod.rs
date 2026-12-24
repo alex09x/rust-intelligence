@@ -17,6 +17,8 @@ mod closing;
 mod params;
 pub mod type_label;
 
+use super::types_now::{changed_type, types_now, Span};
+use crate::live::TypeNow;
 use crate::lsp::error::LspResult;
 use crate::lsp::protocol::uri_to_path;
 use crate::overlay::OverlayManager;
@@ -70,6 +72,8 @@ impl<'a> SourceMap<'a> {
 
 /// One inlay hint at a byte offset of the document.
 pub struct Hint {
+    /// The code whose type it shows, when that is from the index.
+    typed: Option<Span>,
     pub line: u32,
     pub character: u32,
     pub label: String,
@@ -82,7 +86,15 @@ pub struct Hint {
 impl Hint {
     pub fn new(src: &SourceMap<'_>, offset: usize, label: String, kind: Option<u8>) -> Self {
         let (line, character) = src.position(offset);
-        Self { line, character, label, kind, padding_left: false, padding_right: false }
+        Self { typed: None, line, character, label, kind, padding_left: false, padding_right: false }
+    }
+
+    /// Puts `ty` in place of the type that it shows. Returns whether that is one to show.
+    fn show_type(&mut self, ty: &str) -> bool {
+        let label = type_label::hint_type(ty);
+        // The type of a chain of calls stands alone.
+        self.label = label.as_ref().map_or_else(String::new, |label| if self.padding_left { label.clone() } else { format!(": {label}") });
+        label.is_some()
     }
 
     fn to_json(&self) -> Value {
@@ -157,8 +169,22 @@ pub fn handle_inlay_hint(msg: &Value, workspace: Option<&WorkspaceIndex>, overla
         hints
     }));
     let Ok(mut hints) = collected else { return Ok(json!([])) };
+    if let Some(ws) = workspace {
+        show_types_of_now(&mut hints, ws, overlay_mgr, &file);
+    }
     hints.sort_by_key(|h| (h.line, h.character));
     Ok(json!(hints.iter().map(Hint::to_json).collect::<Vec<_>>()))
+}
+
+/// Takes the hints whose types an edit changed to those of now, and leaves out the ones that nothing tells any more.
+fn show_types_of_now(hints: &mut Vec<Hint>, ws: &WorkspaceIndex, overlay_mgr: &OverlayManager, file: &str) {
+    let spans: Vec<Span> = hints.iter().filter_map(|hint| hint.typed).collect();
+    let mut types = types_now(ws, overlay_mgr, file, &spans).into_iter();
+    hints.retain_mut(|hint| match hint.typed.and_then(|_| types.next()) {
+        Some(TypeNow::Changed(ty)) => hint.show_type(&ty.display),
+        Some(TypeNow::Unknown) => false,
+        Some(TypeNow::AsIndexed) | None => true,
+    });
 }
 
 /// The type of the binding whose name starts at the 1-based char `col` of the 1-based `line` of `file`, with complete
@@ -177,5 +203,8 @@ pub(crate) fn binding_type_complete(ws: &WorkspaceIndex, overlay_mgr: &OverlayMa
         },
         None => line,
     };
-    Some(ws.complete_type_entry_at(file, index_line, col)?.0)
+    match changed_type(ws, overlay_mgr, file, (line, col)) {
+        Some(now) => Some(now?.full_display),
+        None => Some(ws.complete_type_entry_at(file, index_line, col)?.0),
+    }
 }

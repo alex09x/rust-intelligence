@@ -114,7 +114,7 @@ impl LocalCstDefs {
                     if def.is_some() {
                         self.traits.push(LocalTraitNode { def, node: ch, trait_generics: count_cst_generics(st, ch) });
                     }
-                    if overlaps {
+                    if overlaps || !is_known {
                         if let Some(il) = st.child(ch, K::ItemList) {
                             self.scan_container(st, il, Some(ch), def_map, item_db, file, if is_known { Known::All } else { Known::None }, target);
                         }

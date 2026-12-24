@@ -17,8 +17,8 @@ use ridx_syntax::name_res::{CrateId, GlobalDefId, ImplTargetKey};
 use ridx_syntax::ty_infer::uf_table::InlineTyBuf;
 use ridx_syntax::ty_infer::{CtorShapeKind, InferTyArena, InferTyId, InferTyKind, MethodCand, TraitAssocFnMeta, TyDefDb, TyLangItem, UnionFindTable, WhereObligation};
 
+use super::query_dot::canon_head;
 use super::v5_db::RidxV5ItemDb;
-use super::v5_ty_defaults::assoc_lang_to_trait_and_name;
 use super::v5_ty_lower::{lower_generic_args, lower_v5_ty, ParamRemap};
 use super::v5_ty_tables::fnv1a_str;
 
@@ -26,7 +26,7 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
     fn fn_sig(&self, raw_def: GlobalDefId, arena: &mut InferTyArena, inputs_out: &mut Vec<InferTyId>) -> Option<(u16, InferTyId)> {
         let def = self.canonical_def(raw_def);
         let r_idx = def.krate.0 as usize;
-        let reader = self.ws.readers().get(r_idx)?;
+        let reader = self.reader_with(def)?;
         let sig = reader.fn_sig_for_def(def.index)?;
         let gen_owner = reader.def_ty_for_def(def.index).and_then(|dt| dt.parent_def_index()).unwrap_or(def.index);
         let remap = if gen_owner != def.index { ParamRemap::for_def(self, r_idx, gen_owner, false, arena) } else { ParamRemap::for_def(self, r_idx, def.index, false, arena) };
@@ -42,7 +42,7 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
     fn def_ty(&self, raw_def: GlobalDefId, arena: &mut InferTyArena) -> Option<(u16, CtorShapeKind, InferTyId)> {
         let def = self.canonical_def(raw_def);
         let r_idx = def.krate.0 as usize;
-        let reader = self.ws.readers().get(r_idx)?;
+        let reader = self.reader_with(def)?;
         let dt = reader.def_ty_for_def(def.index)?;
         let gen_owner = dt.parent_def_index().unwrap_or(def.index);
         let remap = ParamRemap::for_def(self, r_idx, gen_owner, false, arena);
@@ -59,7 +59,7 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
     fn ctor_tuple_fields(&self, raw_def: GlobalDefId, arena: &mut InferTyArena, fields_out: &mut Vec<InferTyId>) -> Option<u16> {
         let def = self.canonical_def(raw_def);
         let r_idx = def.krate.0 as usize;
-        let reader = self.ws.readers().get(r_idx)?;
+        let reader = self.reader_with(def)?;
         let dt = reader.def_ty_for_def(def.index)?;
         if dt.ctor_shape() != CtorShape::Tuple {
             return None;
@@ -85,7 +85,8 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
         let owner = self.canonical_def(raw_owner);
         let r_idx = owner.krate.0 as usize;
         let reader = self.ws.readers().get(r_idx)?;
-        let fv = reader.find_field(owner.index, name).filter(|fv| fv.def_index.is_none_or(|di| !self.is_stale(GlobalDefId::new(owner.krate, di))))?;
+        // A field with a number has no definition of its own.
+        let fv = reader.find_field(owner.index, name).filter(|fv| !self.is_stale(fv.def_index.map_or(owner, |di| GlobalDefId::new(owner.krate, di))))?;
         let gen_owner = reader.def_ty_for_def(owner.index).and_then(|dt| dt.parent_def_index()).unwrap_or(owner.index);
         let remap = ParamRemap::for_def(self, r_idx, gen_owner, false, arena);
         let fty = lower_v5_ty(self, r_idx, reader.ty_arena(), fv.ty, &remap, arena);
@@ -106,7 +107,7 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
     }
 
     fn project_assoc_ty(&self, assoc_item: TyLangItem, self_ty: InferTyId, trait_args: &[InferTyId], arena: &mut InferTyArena, vars: &mut UnionFindTable) -> Option<InferTyId> {
-        let (tr_lang, aname) = assoc_lang_to_trait_and_name(assoc_item)?;
+        let (tr_lang, aname) = assoc_item.assoc_ty()?;
         let tr_gid = self.lang_item(tr_lang)?;
         self.project_by_trait_and_name(tr_gid, aname, self_ty, trait_args, arena, vars)
     }
@@ -149,7 +150,7 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
     fn param_fn_bound(&self, raw_owner: GlobalDefId, param_idx: u16, arena: &mut InferTyArena, inputs_out: &mut Vec<InferTyId>) -> Option<(TyLangItem, InferTyId)> {
         let owner = self.canonical_def(raw_owner);
         let r_idx = owner.krate.0 as usize;
-        let reader = self.ws.readers().get(r_idx)?;
+        let reader = self.reader_with(owner)?;
         let remap = ParamRemap::for_def(self, r_idx, owner.index, false, arena);
         let va = reader.ty_arena();
 
@@ -201,7 +202,7 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
     }
 
     fn inherent_method_cands(&self, target: ImplTargetKey, method_name: &str, _arena: &mut InferTyArena, out: &mut Vec<MethodCand>) {
-        let key = (norm_target_key(self, target), fnv1a_str(method_name));
+        let key = (canon_head(self, target), fnv1a_str(method_name));
         let list = self.ty_tables.inherent_slice(&key);
         for info in list.iter().filter(|i| i.name.as_str(self.ws) == method_name) {
             let mdef = GlobalDefId::new(CrateId(info.r_idx), info.method_didx);
@@ -234,7 +235,7 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
         out: &mut Vec<MethodCand>,
     ) {
         let trait_def = self.canonical_def(raw_trait);
-        let target = norm_target_key(self, raw_target);
+        let target = canon_head(self, raw_target);
         let Some(&tm_info) = self.ty_tables.trait_assoc_fns.get(&(trait_def, fnv1a_str(method_name))).filter(|i| i.has_self && i.name.as_str(self.ws) == method_name) else {
             return;
         };
@@ -354,6 +355,9 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
     fn assoc_ty_parent_trait(&self, assoc_def: GlobalDefId) -> Option<GlobalDefId> {
         self.v5_assoc_ty_parent_trait(assoc_def)
     }
+    fn assoc_ty_name(&self, assoc_def: GlobalDefId) -> Option<&str> {
+        self.ty_tables.assoc_ty_names.get(&self.canonical_def(assoc_def)).map(|name| name.as_str(self.ws))
+    }
     fn assoc_ty_trait_bounds(&self, assoc_def: GlobalDefId, out: &mut Vec<GlobalDefId>) {
         self.v5_assoc_ty_trait_bounds(assoc_def, out);
     }
@@ -386,13 +390,5 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
     }
     fn std_macro_ty(&self, kind: ridx_syntax::ty_infer::StdMacroTy, arena: &mut InferTyArena) -> Option<InferTyId> {
         self.v5_std_macro_ty(kind, arena)
-    }
-}
-
-fn norm_target_key(db: &RidxV5ItemDb<'_>, key: ImplTargetKey) -> ImplTargetKey {
-    match key {
-        ImplTargetKey::Adt(d) => ImplTargetKey::Adt(db.canonical_def(d)),
-        ImplTargetKey::Dyn(d) => ImplTargetKey::Dyn(db.canonical_def(d)),
-        other => other,
     }
 }

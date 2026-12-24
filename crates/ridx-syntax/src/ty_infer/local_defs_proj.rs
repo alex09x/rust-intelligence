@@ -60,7 +60,9 @@ impl LocalCstDefs {
         }
         let mut tdef = qtrait_def;
         if !tdef.is_some() {
-            if let Some(owner) = impl_owner.filter(|&o| st.kind(o) == K::Trait) {
+            // `Self::Item` of `trait Longer: Iterator` is the one of `Iterator`.
+            let declares = |owner| assoc_name.is_empty() || assoc_ty_in(st, owner, assoc_name).is_some();
+            if let Some(owner) = impl_owner.filter(|&o| st.kind(o) == K::Trait && declares(o)) {
                 if self_ty == Some(sty) {
                     if let Some(tr) = self.traits.iter().find(|t| t.node == owner) {
                         tdef = tr.def;
@@ -120,9 +122,39 @@ impl LocalCstDefs {
         table: &mut InferenceTable,
         depth: u8,
     ) -> Option<InferTyId> {
-        let assoc_name = self.find_item_by_def(assoc_def).and_then(|i| st.child(i.node, K::Name)).map(|nn| norm_ident(st.text(nn)));
-        let aname = assoc_name?;
+        if let Some(own) = self.assoc_ty_of_impl(assoc_def, st, file_res, db, table, depth) {
+            return Some(own);
+        }
+        let in_text = self.find_item_by_def(assoc_def).and_then(|i| st.child(i.node, K::Name)).map(|nn| norm_ident(st.text(nn)));
+        let aname = in_text.or_else(|| db.assoc_ty_name(assoc_def))?;
         self.project_local_assoc_by_name(trait_def, "", aname, self_ty, trait_args, st, file_res, db, table, depth)
+    }
+
+    /// The associated type `item` that an `impl` of the text has for `self_ty`: `Index::Output`, `Iterator::Item`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn project_lang_assoc(
+        &self,
+        item: TyLangItem,
+        self_ty: InferTyId,
+        args: &[InferTyId],
+        st: &SyntaxTree<'_>,
+        file_res: &FileNameRes,
+        db: &dyn TyDefDb,
+        table: &mut InferenceTable,
+    ) -> Option<InferTyId> {
+        let (of, name) = item.assoc_ty().filter(|_| !self.impls.is_empty())?;
+        self.project_local_assoc_by_name(db.lang_item(of)?, "", name, self_ty, args, st, file_res, db, table, 0)
+    }
+
+    /// What `Self::Item` is in an `impl` of the text that has the `type Item` of the number `def`.
+    fn assoc_ty_of_impl(&self, def: GlobalDefId, st: &SyntaxTree<'_>, file_res: &FileNameRes, db: &dyn TyDefDb, table: &mut InferenceTable, depth: u8) -> Option<InferTyId> {
+        let item = self.find_item_by_def(def).filter(|item| item.kind == ItemKind::TypeAlias && depth <= 10)?;
+        let owner = item.impl_node.filter(|&owner| st.kind(owner) == K::Impl)?;
+        let value = st.children(item.node).find(|&c| st.kind(c).is_type())?;
+        let (impl_generics, self_ty) = self.lower_impl_self_ty(owner, st, file_res, db, table);
+        let (impl_owner, item_owner) = (Some(owner), Some(item.node));
+        let env = LowerTyEnv { st, file_res, db, local_defs: self, self_ty: Some(self_ty), impl_owner, impl_generics, item_owner, in_body: false, sub_map: None };
+        Some(env.lower_cst_ty_rec(table, value, depth + 1))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -176,10 +208,7 @@ impl LocalCstDefs {
                 if !tr_match {
                     continue;
                 }
-                let Some(il) = st.child(imp.node, K::ItemList) else {
-                    continue;
-                };
-                let Some(ta_node) = st.children(il).find(|&c| st.kind(c) == K::TypeAlias && st.child(c, K::Name).is_some_and(|n| norm_ident(st.text(n)) == assoc_name)) else {
+                let Some(ta_node) = assoc_ty_in(st, imp.node, assoc_name) else {
                     continue;
                 };
                 let Some(rhs_ty_node) = st.children(ta_node).find(|&c| st.kind(c).is_type()) else {
@@ -334,6 +363,12 @@ impl LocalCstDefs {
             }
         }
     }
+}
+
+/// The `type name` that the trait or `impl` `owner` has.
+fn assoc_ty_in(st: &SyntaxTree<'_>, owner: NodeId, name: &str) -> Option<NodeId> {
+    let is_it = |&item: &NodeId| st.kind(item) == K::TypeAlias && st.child(item, K::Name).is_some_and(|n| norm_ident(st.text(n)) == name);
+    st.children(st.child(owner, K::ItemList)?).find(is_it)
 }
 
 fn impl_trait_tail_name<'s>(st: &'s SyntaxTree<'s>, impl_node: NodeId) -> Option<&'s str> {

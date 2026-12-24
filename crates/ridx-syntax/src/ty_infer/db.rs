@@ -267,6 +267,11 @@ pub trait TyDefDb {
         None
     }
 
+    /// The name of the associated type `assoc_def`.
+    fn assoc_ty_name(&self, _assoc_def: GlobalDefId) -> Option<&str> {
+        None
+    }
+
     /// Appends trait bounds `type Assoc: BoundTrait` declared on trait associated type `assoc_def`.
     fn assoc_ty_trait_bounds(&self, _assoc_def: GlobalDefId, _out: &mut Vec<GlobalDefId>) {}
 

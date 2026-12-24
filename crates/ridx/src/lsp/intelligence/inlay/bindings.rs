@@ -51,11 +51,15 @@ pub fn binding_hints(src: &SourceMap<'_>, types: &[TypeSpan<'_>], lines: (u32, u
                 continue;
             }
             let (_, e0) = src.line_col(b_end);
-            let live;
+            let (live, typed);
             let ty = match binding_type(types, l0 + 1, c0 + 1, e0 + 1) {
-                Some(ty) => ty,
+                Some(ty) => {
+                    typed = Some(((l0 + 1, c0 + 1), (l0 + 1, c0 + 1)));
+                    ty
+                }
                 None => match live_type(b_start, b_end) {
                     Some(t) => {
+                        typed = None;
                         live = t;
                         live.as_str()
                     }
@@ -63,7 +67,7 @@ pub fn binding_hints(src: &SourceMap<'_>, types: &[TypeSpan<'_>], lines: (u32, u
                 },
             };
             let Some(label) = super::type_label::hint_type(ty) else { continue };
-            out.push(Hint::new(src, b_end, format!(": {label}"), Some(1)));
+            out.push(Hint { typed, ..Hint::new(src, b_end, format!(": {label}"), Some(1)) });
         }
     }
     out

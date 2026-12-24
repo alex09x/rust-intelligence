@@ -51,6 +51,7 @@ pub(crate) mod signature_fmt;
 mod signature_literal;
 mod std_import;
 pub mod syntax_pos;
+mod types_now;
 pub(crate) mod use_place;
 pub(crate) mod use_tree;
 

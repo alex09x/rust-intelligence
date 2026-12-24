@@ -168,7 +168,8 @@ impl<'a, 's> Runner<'a, 's> {
 
     pub(super) fn infer_await_expr(&mut self, expr: NodeId) -> InferTyId {
         let op_ty = self.st.children(expr).find(|&c| is_expr_node(self.st.kind(c))).map_or(InferTyId::UNKNOWN, |c| self.infer_expr(c, Expectation::None));
-        let raw = unwrap_await_ty(&mut self.ctx.table, self.db, op_ty);
+        let text = self.in_text();
+        let raw = unwrap_await_ty(&mut self.ctx.table, self.db, text, op_ty);
         self.norm(raw)
     }
 
@@ -227,7 +228,7 @@ impl<'a, 's> Runner<'a, 's> {
                 let sub_ty = self.infer_expr(sub, expectation);
                 let r = self.ctx.table.shallow_resolve(sub_ty);
                 if matches!(self.ctx.table.arena.kind(r), InferTyKind::Adt { .. } | InferTyKind::Ref { .. }) {
-                    if let Some(out) = self.db.project_assoc_ty(TyLangItem::Not, r, &[], &mut self.ctx.table.arena, &mut self.ctx.table.vars) {
+                    if let Some(out) = self.project_op(TyLangItem::Not, r, &[]) {
                         return out;
                     }
                 }
@@ -237,7 +238,7 @@ impl<'a, 's> Runner<'a, 's> {
                 let sub_ty = self.infer_expr(sub, expectation);
                 let r = self.ctx.table.shallow_resolve(sub_ty);
                 if matches!(self.ctx.table.arena.kind(r), InferTyKind::Adt { .. } | InferTyKind::Ref { .. }) {
-                    if let Some(out) = self.db.project_assoc_ty(TyLangItem::Neg, r, &[], &mut self.ctx.table.arena, &mut self.ctx.table.vars) {
+                    if let Some(out) = self.project_op(TyLangItem::Neg, r, &[]) {
                         return out;
                     }
                 }
@@ -312,7 +313,7 @@ impl<'a, 's> Runner<'a, 's> {
                 };
                 let rty = self.infer_expr(rhs, Expectation::None);
                 let li = if op == b"<<" { TyLangItem::Shl } else { TyLangItem::Shr };
-                self.db.project_assoc_ty(li, lty, &[rty], &mut self.ctx.table.arena, &mut self.ctx.table.vars).unwrap_or_else(|| self.ctx.table.shallow_resolve(lty))
+                self.project_op(li, lty, &[rty]).unwrap_or_else(|| self.ctx.table.shallow_resolve(lty))
             }
             _ => {
                 let lty = self.infer_expr(lhs, Expectation::None);
@@ -333,7 +334,7 @@ impl<'a, 's> Runner<'a, 's> {
                 let l_res = self.ctx.table.shallow_resolve(lty);
                 if let Some(li) = op_li.filter(|_| matches!(self.ctx.table.arena.kind(l_res), InferTyKind::Adt { .. } | InferTyKind::Ref { .. })) {
                     let rty = self.infer_expr(rhs, Expectation::None);
-                    if let Some(out) = self.db.project_assoc_ty(li, l_res, &[rty], &mut self.ctx.table.arena, &mut self.ctx.table.vars) {
+                    if let Some(out) = self.project_op(li, l_res, &[rty]) {
                         return out;
                     }
                     let _ = self.ctx.table.equate(l_res, rty);
@@ -342,7 +343,7 @@ impl<'a, 's> Runner<'a, 's> {
                 let rty = self.infer_expr(rhs, Expectation::HasType(l_res));
                 let r_res = self.ctx.table.shallow_resolve(rty);
                 if self.ctx.table.coerce(r_res, l_res).is_err() {
-                    if let Some(out) = op_li.and_then(|li| self.db.project_assoc_ty(li, l_res, &[r_res], &mut self.ctx.table.arena, &mut self.ctx.table.vars)) {
+                    if let Some(out) = op_li.and_then(|li| self.project_op(li, l_res, &[r_res])) {
                         return out;
                     }
                     if matches!(self.ctx.table.arena.kind(r_res), InferTyKind::Adt { .. } | InferTyKind::Param { .. })

@@ -208,32 +208,23 @@ pub(super) fn extract_cst_fn_bound(
     table: &mut InferenceTable,
     inputs_out: &mut Vec<InferTyId>,
 ) -> Option<(TyLangItem, InferTyId)> {
-    let mut target_name: Option<&str> = None;
-    if param_idx >= impl_gc {
-        let local_idx = (param_idx - impl_gc) as usize;
-        if let Some(gpl) = st.child(fn_node, K::GenericParamList) {
-            if let Some(tp) = st.children(gpl).filter(|&c| matches!(st.kind(c), K::TypeParam | K::ConstParam)).nth(local_idx) {
-                target_name = st.child(tp, K::Name).map(|nn| norm_ident(st.text(nn)));
-                if let Some(tbl) = st.child(tp, K::TypeBoundList) {
-                    if let Some(res) = scan_bound_list_for_fn(st, file_res, db, tbl, env, table, inputs_out) {
-                        return Some(res);
-                    }
-                }
-            }
-        }
+    let owner = env.impl_owner;
+    let (of, index) = match param_idx.checked_sub(impl_gc) {
+        Some(index) => (fn_node, index),
+        // The first one of a trait is `Self`.
+        None => (owner?, param_idx.checked_sub(owner.is_some_and(|owner| st.kind(owner) == K::Trait).into())?),
+    };
+    let param = st.children(st.child(of, K::GenericParamList)?).filter(|&c| matches!(st.kind(c), K::TypeParam | K::ConstParam)).nth(index as usize)?;
+    let name = norm_ident(st.text(st.child(param, K::Name)?));
+    if let Some(found) = st.child(param, K::TypeBoundList).and_then(|list| scan_bound_list_for_fn(st, file_res, db, list, env, table, inputs_out)) {
+        return Some(found);
     }
-    let name = target_name?;
-    let wc = st.child(fn_node, K::WhereClause)?;
-    for wp in st.children(wc).filter(|&c| st.kind(c) == K::WherePred) {
-        let Some(lhs) = st.children(wp).find(|&c| st.kind(c).is_type()) else {
-            continue;
-        };
-        if norm_ident(st.text(lhs).trim()) != name {
-            continue;
-        }
-        if let Some(tbl) = st.child(wp, K::TypeBoundList) {
-            if let Some(res) = scan_bound_list_for_fn(st, file_res, db, tbl, env, table, inputs_out) {
-                return Some(res);
+    for clause in [Some(fn_node), owner].into_iter().flatten().filter_map(|item| st.child(item, K::WhereClause)) {
+        for pred in st.children(clause).filter(|&c| st.kind(c) == K::WherePred) {
+            let is_of_param = st.children(pred).find(|&c| st.kind(c).is_type()).is_some_and(|lhs| norm_ident(st.text(lhs).trim()) == name);
+            let list = st.child(pred, K::TypeBoundList).filter(|_| is_of_param);
+            if let Some(found) = list.and_then(|list| scan_bound_list_for_fn(st, file_res, db, list, env, table, inputs_out)) {
+                return Some(found);
             }
         }
     }
