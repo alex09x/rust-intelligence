@@ -85,31 +85,30 @@ impl WorkspaceIndex {
             if !filter(ri) {
                 continue;
             }
-            let Some(reader) = self.readers.get(ri) else { continue };
-            let Some(def) = reader.definitions().get(di_u32 as usize) else { continue };
-            let name = reader.get_str(def.name_offset());
-            let path = reader.get_str(def.path_offset());
-            let span = def.span();
-            let file = reader.get_file(span.file_id());
-            if !seen.insert((path, file, span.start_line(), span.start_col())) {
-                continue;
+            let Some(symbol) = self.symbol_at(ri, di_u32) else { continue };
+            if seen.insert((symbol.path, symbol.file, symbol.span.start_line(), symbol.span.start_col())) {
+                matches.push(symbol);
             }
-            let signature = if def.sig_offset() != 0 { Some(reader.get_str(def.sig_offset())) } else { None };
-            let source_root = self.source_roots.get(ri).and_then(|r| r.as_deref()).or(self.workspace_root.as_deref());
-            let unit_key = self.unit_keys.get(ri).and_then(|u| u.as_deref());
-            matches.push(WorkspaceSymbol {
-                crate_name: reader.crate_name(),
-                name,
-                path,
-                kind: DefKind::from(def.kind),
-                file,
-                span,
-                signature,
-                is_macro_expansion: def.is_macro_expansion(),
-                source_root,
-                unit_key,
-            });
         }
         matches
+    }
+
+    /// The definition number `def` of the reader number `reader`.
+    pub fn symbol_at(&self, reader: usize, def: u32) -> Option<WorkspaceSymbol<'_>> {
+        let index = self.readers.get(reader)?;
+        let def = index.definitions().get(def as usize)?;
+        let span = def.span();
+        Some(WorkspaceSymbol {
+            crate_name: index.crate_name(),
+            name: index.get_str(def.name_offset()),
+            path: index.get_str(def.path_offset()),
+            kind: DefKind::from(def.kind),
+            file: index.get_file(span.file_id()),
+            span,
+            signature: if def.sig_offset() != 0 { Some(index.get_str(def.sig_offset())) } else { None },
+            is_macro_expansion: def.is_macro_expansion(),
+            source_root: self.source_roots.get(reader).and_then(|r| r.as_deref()).or(self.workspace_root.as_deref()),
+            unit_key: self.unit_keys.get(reader).and_then(|u| u.as_deref()),
+        })
     }
 }

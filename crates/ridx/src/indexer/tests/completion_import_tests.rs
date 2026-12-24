@@ -294,16 +294,18 @@ fn test_imported_name_is_completed_as_the_item_its_use_names() {
         server.completion(&uri, text.lines().count() as u32 - 1, text.lines().last().unwrap().len() as u32)
     };
 
+    let is_declared_in = |item: &Value, file: &str| std::path::Path::new(item["data"]["ridxDecl"]["file"].as_str().unwrap_or_default()).ends_with(file);
+
     let items = typed_in("let _ = bui");
     let builds: Vec<&Value> = items.iter().filter(|i| i["label"] == "build").collect();
     assert_eq!(builds.len(), 1, "one `build`, the one `use zero::build` names: {items:?}");
-    assert!(builds[0]["data"].to_string().contains("zero/src/lib.rs"), "the declaration of `zero::build`: {}", builds[0]);
+    assert!(is_declared_in(builds[0], "zero/src/lib.rs"), "the declaration of `zero::build`: {}", builds[0]);
     assert!(builds[0]["detail"].as_str().unwrap_or_default().contains("u64"), "the signature of `zero::build`: {}", builds[0]);
     assert!(builds[0].get("additionalTextEdits").is_none(), "imported already: no second `use`: {}", builds[0]);
 
     let items = typed_in("let _: Mad");
     let mades: Vec<&Value> = items.iter().filter(|i| i["label"] == "Made").collect();
     assert_eq!(mades.len(), 1, "one `Made`, the one `use one::other::Made` names: {items:?}");
-    assert!(mades[0]["data"].to_string().contains("one/src/lib.rs"), "the declaration of `one::tools::Made`: {}", mades[0]);
+    assert!(is_declared_in(mades[0], "one/src/lib.rs"), "the declaration of `one::tools::Made`: {}", mades[0]);
     assert!(mades[0].get("additionalTextEdits").is_none(), "imported already: no second `use`: {}", mades[0]);
 }

@@ -13,6 +13,7 @@
 use super::attr::eval_outer_attrs;
 use super::body_ribs::{norm_byte_span, BlockAssocEntry, BlockItemRib, RibStack};
 use super::body_walk::FileResolver;
+use super::crate_snapshot::CrateSnapshot;
 use super::db::{FileId, GlobalDefId, ItemDb, ItemKind, ModuleId, NsMask, VisKind};
 use super::db_impls::ImplTargetKey;
 use super::def_collect_items::{parse_enum_variants, struct_has_value_ctor};
@@ -155,6 +156,29 @@ impl RibStack {
         use_arena.clear();
         self.use_arena_scratch = use_arena;
         self.block_ribs.push(rib);
+    }
+}
+
+impl CrateSnapshot {
+    /// The names that the blocks around the byte `at` of `file` declare or import, with what each stands for: the innermost
+    /// block first. `mod_tree` and `map` are those of the unsaved items of the crate, if it has any.
+    pub fn names_of_blocks_around(
+        &self,
+        db: &dyn ItemDb,
+        mod_tree: Option<&ModuleTree>,
+        map: &CrateDefMap,
+        file: FileId,
+        st: &SyntaxTree<'_>,
+        at: u32,
+    ) -> Vec<Vec<(String, PerNs)>> {
+        let (mod_tree, mut ribs) = (mod_tree.unwrap_or(&self.mod_tree), RibStack::new());
+        let module = mod_tree.module_around(db, st, file, at).unwrap_or(ModuleId::ROOT);
+        let around = st.ancestors(st.covering(at as usize)).take_while(|&node| st.kind(node) != K::Module);
+        for block in around.filter(|&node| st.kind(node) == K::BlockExpr) {
+            ribs.push_block_rib(map, db, mod_tree, &mut self.ext_cache.borrow_mut(), file, module, st, block);
+        }
+        let names = |rib: &BlockItemRib| rib.entries.iter().map(|(name, &found)| (name.as_str().to_string(), found)).collect();
+        ribs.block_ribs.iter().map(names).collect()
     }
 }
 

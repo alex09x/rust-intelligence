@@ -25,6 +25,7 @@ use super::query_dot::query_dot_candidates;
 use super::query_level::{query_items_beside, query_module_level, query_use_start, ModuleLevel};
 use super::query_name::{query_names_at, NameTarget};
 use super::query_path::query_path_candidates;
+use super::query_scope::{query_names_in_scope, ScopeName};
 use super::query_state::LiveEngine;
 use super::query_ty_fmt::query_type_at;
 
@@ -276,6 +277,19 @@ impl LiveDb {
     pub fn module_level(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, byte_offset: u32, overlays: Option<&OverlayManager>) -> Option<ModuleLevel> {
         let (r_idx, fid, _) = self.activate(ws, file.as_ref(), byte_offset, overlays)?;
         query_module_level(ws, self.engine.as_ref()?, r_idx, fid, byte_offset)
+    }
+
+    /// The names that `is_wanted` of those that can be written without a path in the module around `byte_offset`.
+    pub fn names_in_scope(
+        &mut self,
+        ws: &WorkspaceIndex,
+        file: impl AsRef<Path>,
+        byte_offset: u32,
+        is_wanted: &dyn Fn(&str) -> bool,
+        overlays: Option<&OverlayManager>,
+    ) -> Option<Vec<ScopeName>> {
+        let (r_idx, fid, canon) = self.activate(ws, file.as_ref(), byte_offset, overlays)?;
+        query_names_in_scope(ws, self.engine.as_ref()?, r_idx, (fid, &canon), byte_offset, is_wanted)
     }
 
     /// The path and kind of each item called `name` of the file's other modules that the one around `byte_offset` can see.

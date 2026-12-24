@@ -111,7 +111,8 @@ pub fn apply(response: &mut Value, site: &EditSite<'_>) {
         match it["kind"].as_u64() {
             Some(METHOD_KIND | FUNCTION_KIND) if !site.in_use_item && !word.followed_by_call => {
                 let name = written(it);
-                let name = name.rsplit('.').next().unwrap_or(name).to_string();
+                // Under the name of a `use … as name` it is declared by another one.
+                let name = it["data"][DECL_KEY]["name"].as_str().unwrap_or_else(|| name.rsplit('.').next().unwrap_or(name)).to_string();
                 // A live signature supplies parameter names for dot calls.
                 // Path calls still require a declaration to name placeholders.
                 let params = it["detail"]

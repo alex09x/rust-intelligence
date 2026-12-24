@@ -12,7 +12,10 @@
 
 use super::super::error::{LspError, LspResult};
 use super::super::protocol::{lsp_completion_kind, uri_to_path, PositionConverter};
+use super::completion_scope::NamesInScope;
 use super::completion_spelling::starts_with;
+use super::completion_symbols::{add_symbols, Typed};
+use crate::lsp::navigation::{byte_offset_at, byte_offset_from_conv_or_overlay, live_db_for};
 use crate::overlay::OverlayManager;
 use ridx_format::{raw_names, WorkspaceIndex};
 use ridx_syntax::sema_fn::norm_ident;
@@ -127,7 +130,7 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
                 named,
             };
             // After `.` the receiver's inferred type decides the list; the owner index answers when it cannot be inferred.
-            let cursor_byte = if is_dot { crate::lsp::navigation::byte_offset_from_conv_or_overlay(&file, line_1based, col_1based, overlay_mgr, conv) } else { None };
+            let cursor_byte = if is_dot { byte_offset_from_conv_or_overlay(&file, line_1based, col_1based, overlay_mgr, conv) } else { None };
             if let Some(items) = cursor_byte.and_then(|off| super::live_completion::live_dot_items(ws, &owner_ctx, off, overlay_mgr)) {
                 return Ok(CompletionList { response: json!({ "isIncomplete": false, "items": items }), is_by_type: true });
             }
@@ -172,10 +175,15 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
         }
     }
 
+    // The module level the name is typed at, as the engine resolves its names.
+    let on_disk = if overlay_opt.is_none() { super::scope_cache::get_or_parse_file_scopes(&file, None) } else { None };
+    let text = overlay_opt.map(|o| o.text.as_str()).or(on_disk.as_ref().map(|s| &*s.text));
+    let cursor_byte = text.and_then(|text| byte_offset_at(text, line_1based, col_1based)).unwrap_or(0) as usize;
+    let level = workspace.and_then(|ws| live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).module_level(ws, &file, cursor_byte as u32, Some(overlay_mgr)));
+    let scope = workspace.and_then(|ws| NamesInScope::at(ws, &file, cursor_byte, overlay_mgr, &prefix));
+
     // 1. Overlay symbols: ONLY in-scope symbols, excluding nested items from other scopes
     if let Some(overlay) = overlay_opt {
-        let cursor_byte = overlay.line_char_col_to_byte(line_1based, col_1based);
-
         // Find enclosing scopes containing cursor
         let active_scope_ids: HashSet<usize> = {
             let mut set = HashSet::new();
@@ -192,9 +200,14 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
             set
         };
 
-        // A name declared in an inline module (a `use` of `mod tests { … }`) is seen inside that module only.
+        // A name declared in an inline module (a `use` of `mod tests { … }`) is seen inside that module only. Those that a
+        // module takes from the ones around it are in its scope.
         let mod_ranges = super::completion_import::inline_mod_ranges(&overlay.text);
-        let hidden_in_module = |at: usize| mod_ranges.iter().any(|&(s, e)| s < at && at < e && !(s < cursor_byte && cursor_byte < e));
+        let modules_at = |at: usize| mod_ranges.iter().filter(move |&&(start, end)| start < at && at < end);
+        let hidden_in_module = |at: usize| {
+            let is_here = |range: &(usize, usize)| range.0 < cursor_byte && cursor_byte < range.1;
+            !modules_at(at).all(is_here) || (scope.is_some() && modules_at(at).count() < modules_at(cursor_byte).count())
+        };
 
         for s in &overlay.symbols {
             if s.name.contains("{closure") || s.name.contains("{block}") {
@@ -207,9 +220,9 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
                 continue;
             }
 
-            let is_in_scope = if s.scope_id == 0 { !hidden_in_module(s.decl_start_byte) } else { active_scope_ids.contains(&s.scope_id) && s.decl_start_byte <= cursor_byte };
+            let is_in_scope = !hidden_in_module(s.decl_start_byte) && (s.scope_id == 0 || (active_scope_ids.contains(&s.scope_id) && s.decl_start_byte <= cursor_byte));
 
-            if is_in_scope && seen_names.insert(s.name.clone()) {
+            if is_in_scope && seen_names.insert(norm_ident(&s.name).to_string()) {
                 let mut item = json!({
                     "label": s.name,
                     "kind": lsp_completion_kind(s.kind),
@@ -224,103 +237,21 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
         }
     }
 
-    // 2. Workspace symbols
+    // 2. What the module has by its own items and its `use`s, then the items of the index
     let mut is_capped = false;
     if let Some(ws) = workspace {
-        let current_crate = ws.crate_name_for_file(&file);
-        let ws_symbols = if prefix.is_empty() { ws.search_local_symbols(&prefix) } else { ws.search_symbol_names(&prefix) };
-        let doc_text = overlay_opt.map(|o| o.text.as_str()).unwrap_or("");
-        // The module level the name is typed at: an import goes there (`mod tests { … }` has its own).
-        let cursor_byte = overlay_opt.map_or(0, |o| o.line_char_col_to_byte(line_1based, col_1based));
-        let level = crate::lsp::navigation::live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).module_level(ws, &file, cursor_byte as u32, Some(overlay_mgr));
-        let mut import_cache = super::completion_import::ImportCache::for_file(ws, &file, level);
-        let imported_here = super::completion_import::ImportedAt::new(doc_text, cursor_byte).with_parent_of(ws, &file).with_targets(ws, current_crate);
-        let use_place = overlay_opt.and_then(|o| super::use_place::UsePlace::at(&o.text, cursor_byte));
-        let mut seen_imports = HashSet::new();
-
-        for s in ws_symbols {
-            let resolved = s.resolved_path();
-            let res_str = resolved.to_str().unwrap_or(s.file);
-            let is_same_file = res_str == file || s.file == file;
-            if (overlay_opt.is_some() && is_same_file) || (type_position && super::completion_builtin::is_value_kind(s.kind)) {
-                continue;
-            }
-            // Only what a name brings in: no impl block, associated item, field, local or another module's import.
-            if !super::completion_import::is_importable(ws, &s) {
-                continue;
-            }
-            let is_same_module = is_same_file || is_symbol_in_current_module(&file, s.file);
-            // A name from elsewhere comes with its `use`, by a path that surely reaches it; the item a `use` of the file
-            // names is offered as it is, without a second, clashing import. Another item of that name is no candidate.
-            let import_path = if is_same_module || imported_here.sees(&s, current_crate) {
-                None
-            } else if import_cache.is_name_taken(s.name, s.kind) {
-                continue;
-            } else {
-                match super::completion_import::import_path(&s, current_crate, &file, ws, &mut import_cache) {
-                    Some(p) => Some(p),
-                    None => continue,
-                }
-            };
-            let in_scope = import_path.is_none();
-            let needs_use = import_path.as_ref().is_some_and(|path| !path.starts_with(super::completion_import::PRELUDE));
-            // `mod a { fn f() {} }` has no line for the `use` that the name needs.
-            if needs_use && overlay_opt.is_some() && use_place.is_none() {
-                continue;
-            }
-            // A function and a module can share a path: one `use` brings in both, and each is a name to complete. In the
-            // standard library the second is a macro that needs no `use` (`std::vec` and `vec!`, `Debug` and its derive).
-            let of_std = matches!(s.crate_name, "std" | "core" | "alloc");
-            let namespace = (!of_std).then_some((s.kind == ridx_format::DefKind::Macro, ridx_format::is_type_or_module(s.kind)));
-            if (in_scope && seen_names.insert(s.name.to_string())) || (!in_scope && !seen_names.contains(s.name) && seen_imports.insert((import_path.clone(), namespace))) {
-                let import_path = import_path.unwrap_or_default();
-                let auto_import_edit = use_place.as_ref().filter(|_| needs_use).map(|place| place.edit(&import_path));
-
-                let detail = if let Some(sig) = s.signature { sig.to_string() } else { s.path.to_string() };
-
-                let mut item = json!({
-                    "label": s.name,
-                    "kind": lsp_completion_kind(s.kind),
-                    "detail": detail
-                });
-
-                if let Some(edit) = auto_import_edit {
-                    // The editor shows `detail` next to the name, so the same name by several paths reads `HashSet
-                    // (use std::collections::HashSet)`. Zed adds the space, and parentheses unless `detail` has them.
-                    item["labelDetails"] = json!({ "detail": format!("(use {import_path})"), "description": detail });
-                    item["additionalTextEdits"] = json!([edit]);
-                }
-                if is_documented_kind(s.kind) {
-                    let decl_file = crate::lsp::navigation::type_definition_parse::on_disk(s.resolved_path());
-                    super::completion_edits::mark_decl(&mut item, &decl_file, s.span.start_line);
-                }
-                // The import in rust-analyzer's shape too, for tools that read it there (prod-code, issue #8).
-                if !in_scope && item.get("additionalTextEdits").is_some() {
-                    item["data"]["imports"] = json!([{ "full_import_path": import_path, "imported_name": s.name }]);
-                }
-
-                items.push(item);
-                if items.len() >= 100 {
-                    is_capped = true;
-                    break;
-                }
-            }
+        if let Some(scope) = &scope {
+            items.extend(scope.items(type_position, overlay_mgr, &mut seen_names));
         }
+        let typed = Typed { file: &file, text: text.unwrap_or(""), is_open: overlay_opt.is_some(), cursor_byte, prefix: &prefix, is_type: type_position };
+        is_capped = add_symbols(ws, &typed, level, scope.as_ref(), &mut seen_names, &mut items);
     }
 
     // The keywords the place of the name allows (`return`, `let`, `fn`, `dyn`, …), as rust-analyzer offers them. Not
     // in a number being typed.
-    if !prefix.starts_with(|c: char| c.is_ascii_digit()) {
-        let scopes = if overlay_opt.is_none() { super::scope_cache::get_or_parse_file_scopes(&file, None) } else { None };
-        let doc = match (overlay_opt, scopes.as_ref()) {
-            (Some(o), _) => Some((o.text.as_str(), o.line_char_col_to_byte(line_1based, col_1based))),
-            (None, Some(s)) => s.line_starts.get(line_0based as usize).map(|&start| (&*s.text, start + line_slice.len())),
-            _ => None,
-        };
-        if let Some((text, cursor)) = doc {
-            let path = std::path::Path::new(&file);
-            items.extend(super::completion_keywords::keyword_items(text, cursor, type_position, || super::package_roots::is_crate_root(workspace, path)));
-        }
+    if let Some(text) = text.filter(|_| !prefix.starts_with(|c: char| c.is_ascii_digit())) {
+        let path = std::path::Path::new(&file);
+        items.extend(super::completion_keywords::keyword_items(text, cursor_byte, type_position, || super::package_roots::is_crate_root(workspace, path)));
     }
 
     // Among the names that come with an import, the standard library's first.
@@ -369,9 +300,4 @@ pub fn handle_completion_resolve(msg: &Value) -> LspResult<Value> {
         }
     }
     Ok(resolved)
-}
-
-fn is_symbol_in_current_module(cur_file: &str, sym_file: &str) -> bool {
-    let (p_cur, p_sym) = (std::path::Path::new(cur_file), std::path::Path::new(sym_file));
-    p_cur == p_sym || (p_cur.parent() == p_sym.parent() && p_cur.parent().is_some() && p_cur.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s == "mod" || s == "lib"))
 }
