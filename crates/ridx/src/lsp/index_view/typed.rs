@@ -173,7 +173,9 @@ impl Uses<'_> {
 
     /// The places of `moved`, the file `file`, on lines that are new or changed and have the name: with what it is there.
     pub fn in_new_text(&self, file: &str, moved: &Moved, conv: &mut PositionConverter) -> Told {
-        self.told(file, moved, |line, _| moved.line_before(line).is_none(), conv)
+        // The index has no line of a file that no crate compiles.
+        let is_all = moved.is_same() && matches!(self.target, Target::New(..));
+        self.told(file, moved, |line, _| is_all || moved.line_before(line).is_none(), conv)
     }
 
     /// The places of `moved`, the file `file`, that have the name and `is_asked` holds for, given the line from 0 and the column in

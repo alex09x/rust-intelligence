@@ -377,7 +377,7 @@ impl CleanSolverBase {
                 }
             }
             for &(gdef, gvis, gvmod) in &fbu.globs {
-                let ext_s = ext_cache.module_scope(db, gdef);
+                let ext_s = ext_cache.glob_scope(db, gdef);
                 for (k, &v) in &ext_s.entries {
                     any_changed |= map.scopes[midx].entries.entry(k.clone()).or_insert(PerNs::EMPTY).merge_glob(v.rebind(gvis, gvmod, BindingOrigin::Glob));
                 }

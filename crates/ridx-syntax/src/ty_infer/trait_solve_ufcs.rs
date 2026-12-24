@@ -29,8 +29,8 @@ pub(super) fn param_has_active_bound(senv: SolveEnv<'_, '_>, table: &mut Inferen
     let mut scratch = core::mem::take(&mut table.gid_scratch);
     scratch.clear();
     let owner = senv.owner;
-    for &(gid, tdef) in &senv.file_res.param_trait_bounds {
-        let g = senv.file_res.generic_data(gid);
+    for bound in senv.file_res.param_trait_bounds.iter().filter(|bound| owner.fn_node.is_none_or(|node| bound.holds_at(node))) {
+        let (g, tdef) = (senv.file_res.generic_data(bound.param), bound.trait_def);
         let same = (pdef.is_some() && g.def == pdef)
             || (owner.impl_node == Some(g.owner_node) && g.index == idx)
             || (owner.fn_node == Some(g.owner_node) && owner.impl_gc + g.index == idx);
@@ -184,8 +184,8 @@ impl<'a, 's> Runner<'a, 's> {
                         }
                     }
                 }
-                for &(gid, tdef) in self.root_file_res.param_trait_bounds.iter() {
-                    let g = self.root_file_res.generic_data(gid);
+                for bound in self.root_file_res.param_trait_bounds.iter().filter(|bound| bound.holds_at(self.root_fn_node)) {
+                    let (g, tdef) = (self.root_file_res.generic_data(bound.param), bound.trait_def);
                     let same_param = (pdef.is_some() && g.def == pdef)
                         || (self.root_impl_node == Some(g.owner_node) && g.index == idx)
                         || (Some(self.root_fn_node) == Some(g.owner_node) && self.impl_gc + g.index == idx);
@@ -269,8 +269,9 @@ impl<'a, 's> Runner<'a, 's> {
                     .map(|r| r.target)
             });
         if let Some(ResTarget::Generic(gid)) = q_target {
-            for &(bgid, btr) in &self.root_file_res.param_trait_bounds {
-                if bgid == gid && btr.is_some() {
+            for bound in self.root_file_res.param_trait_bounds.iter().filter(|bound| bound.holds_at(self.root_fn_node)) {
+                let btr = bound.trait_def;
+                if bound.param == gid && btr.is_some() {
                     let d = self.db.trait_assoc_fn_by_name(btr, fn_name).map(|m| m.trait_fn_def).unwrap_or_else(|| {
                         self.local_defs.resolve_ufcs_assoc_fn(ImplTargetKey::Unknown, btr, fn_name, self.root_st, self.root_file_res, self.db, &mut self.ctx.table)
                     });

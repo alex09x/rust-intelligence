@@ -12,6 +12,7 @@
 //! `include_bytes!` inside [`super::local_defs::LocalCstDefs`] so steady-state `infer_fn_into`
 //! runs with `0` heap allocations (`Checkbox 3.6.2`).
 
+use crate::name_res::cfg_select::{chosen_arm, is_cfg_select};
 use crate::name_res::include_eval::eval_include_path_str;
 use crate::name_res::mbe_expand::ExpandedSpanMap;
 use crate::name_res::{CrateDefMap, CrateId, FileId, FileNameRes, ItemDb, MacroRulesDef, ModuleId};
@@ -156,13 +157,19 @@ impl LocalCstDefs {
                 self.body_macros.push(cached);
                 continue;
             }
-            let Some((body_str, dc)) = local_hit.map(|b| (b, "crate")).or_else(|| lookup_macro_rules(def_map, item_db, cur_mod, raw_path)) else {
-                self.failed_macro_keys.push(lkey);
-                continue;
-            };
             let mut spans = Vec::new();
-            let Some(mut exp_src) = MacroRulesDef::parse_body(body_str).and_then(|m| m.expand_with_spans(inner_src, inner_s as u32, dc, &mut spans)) else {
-                self.failed_macro_keys.push(ckey);
+            let found = local_hit.map(|b| (b, "crate")).or_else(|| lookup_macro_rules(def_map, item_db, cur_mod, raw_path));
+            let expanded = match found {
+                Some((body, dollar_crate)) => MacroRulesDef::of_body(body).and_then(|m| m.expand_with_spans(inner_src, inner_s as u32, dollar_crate, &mut spans)),
+                None => item_db.and_then(|db| chosen_arm(raw_path, inner_src, db, krate)).map(|arm| {
+                    let orig_start = (inner_s + arm.as_ptr() as usize - inner_src.as_ptr() as usize) as u32;
+                    spans.push(ExpandedSpanMap { exp_start: 0, exp_end: arm.len() as u32, orig_start });
+                    arm.to_string()
+                }),
+            };
+            let Some(mut exp_src) = expanded else {
+                // An arm of `cfg_select!` may hold in another call.
+                self.failed_macro_keys.push(if found.is_none() && !is_cfg_select(raw_path) { lkey } else { ckey });
                 continue;
             };
             expand_nested_macros(&mut exp_src, &mut spans, st, node, def_map, item_db, cur_mod);

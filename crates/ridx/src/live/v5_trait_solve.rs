@@ -362,7 +362,7 @@ impl<'w> RidxV5ItemDb<'w> {
         let mut unique_imp: Option<TraitImplInfo> = None;
         for (i, &imp) in concrete.iter().chain(blanket.iter()).enumerate() {
             let snap = vars.start_snapshot();
-            let ok = self.try_bind_v5_trait_impl(&imp, cur, trait_args, arena, vars, depth);
+            let ok = !self.is_impl_stale(&imp) && self.try_bind_v5_trait_impl(&imp, cur, trait_args, arena, vars, depth);
             if ok && (!has_infer || (match_count == 0 && i + 1 == total_cands)) {
                 vars.commit(snap);
                 return true;

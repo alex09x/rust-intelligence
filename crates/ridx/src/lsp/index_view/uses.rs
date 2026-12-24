@@ -196,8 +196,7 @@ impl IndexView {
         let mut found = Found::new(msg, if method == "textDocument/rename" { json!({ "changes": {} }) } else { json!([]) });
         let uses = Uses { texts, name, target: &target };
         for (file, moved) in files.iter().filter(|(file, _)| found.is_about(file, asked) && uses.can_be_in(file)).collect::<Vec<_>>() {
-            // The index has no line of a file that no crate compiles.
-            let names = if moved.is_same() { uses.told(file, moved, |_, _| true, world.conv) } else { uses.in_new_text(file, moved, world.conv) };
+            let names = uses.in_new_text(file, moved, world.conv);
             found.add((file, &uri_of(file, world.ov), moved), DefKind::Local, name, names)?;
         }
         if is_item && method != "textDocument/documentHighlight" {

@@ -30,6 +30,7 @@ pub struct CachedAssocItem {
 
 #[derive(Clone, Debug)]
 pub struct CachedTraitImpl {
+    pub id: GlobalDefId,
     pub trait_def: GlobalDefId,
     pub file: FileId,
     pub items: Box<[CachedAssocItem]>,
@@ -151,7 +152,7 @@ impl AssocScopeCache {
                     })
                     .collect::<Vec<_>>()
                     .into_boxed_slice();
-                out.push(CachedTraitImpl { trait_def: imp.trait_def, file: imp.file, items });
+                out.push(CachedTraitImpl { id: imp.id, trait_def: imp.trait_def, file: imp.file, items });
             }
             out.into_boxed_slice()
         })
@@ -182,7 +183,7 @@ impl AssocScopeCache {
                     })
                     .collect::<Vec<_>>()
                     .into_boxed_slice();
-                grouped.entry(imp.trait_def).or_default().push(CachedTraitImpl { trait_def: imp.trait_def, file: imp.file, items });
+                grouped.entry(imp.trait_def).or_default().push(CachedTraitImpl { id: imp.id, trait_def: imp.trait_def, file: imp.file, items });
             }
             grouped.into_iter().map(|(k, v)| (k, v.into_boxed_slice())).collect()
         });

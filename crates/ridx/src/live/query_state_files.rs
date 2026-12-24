@@ -115,7 +115,8 @@ impl LiveEngine {
         if let Some(known) = self.changed.get(&fid).filter(|known| *known.src == text) {
             return Arc::clone(known);
         }
-        let mut parsed = CachedParsed::edited(text.to_string(), &self.indexed(fid, None));
+        let indexed = self.indexed(fid, None);
+        let mut parsed = CachedParsed::edited(text.to_string(), &indexed).beside(&indexed);
         if !parsed.has_indexed_items {
             // The map of the unit has the items of this text.
             parsed.places = Places::same(text.len());
@@ -129,7 +130,8 @@ impl LiveEngine {
 
     /// `current` with another text, for a question about what is not written yet.
     pub(super) fn another_text(&mut self, current: &CachedParsed, text: String) -> Arc<CachedParsed> {
-        Arc::new(if current.has_indexed_items { CachedParsed::edited(text, &self.indexed(current.file, None)) } else { CachedParsed::edited(text, current) })
+        let indexed = self.indexed(current.file, None);
+        Arc::new(CachedParsed::edited(text, if current.has_indexed_items { &indexed } else { current }).beside(&indexed))
     }
 
     /// The trees of all files that were ever asked about would stay for the whole session: past the bound that of `fid` does,

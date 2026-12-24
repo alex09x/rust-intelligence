@@ -355,14 +355,22 @@ impl<'w> ItemDb for RidxV5ItemDb<'w> {
     fn def_at_byte_span(&self, krate: CrateId, file: FileId, start: u32, end: u32) -> GlobalDefId {
         let r_idx = krate.0 as usize;
         // The index has the items of its own text only.
-        let is_new = self.reading.is_some_and(|text| text.file == file && !text.has_indexed_items);
-        let Some((start, end)) = self.place_when_read(file, start, end).filter(|_| !is_new) else { return GlobalDefId::NONE };
+        let place = self.kept_of(krate, file).map_or_else(|| self.place_when_read(file, start, end), |kept| kept.of(start, end));
+        let Some((start, end)) = place else { return GlobalDefId::NONE };
         let found = self.shards.get(r_idx).and_then(|shard| shard.span_to_def_idx.get(&(file, start, end)));
         found.map_or(GlobalDefId::NONE, |&didx| GlobalDefId::new(krate, didx))
     }
 
     fn place_when_read(&self, file: FileId, start: u32, end: u32) -> Option<(u32, u32)> {
         self.reading.filter(|text| text.file == file).map_or(Some((start, end)), |text| text.places.of(start, end))
+    }
+
+    fn is_kept(&self, krate: CrateId, file: FileId, start: u32, end: u32) -> bool {
+        self.kept_of(krate, file).is_some_and(|kept| kept.of(start, end).is_some())
+    }
+
+    fn is_def_kept(&self, def: GlobalDefId) -> bool {
+        self.has_kept(def, self.def_file(def))
     }
 
     fn lang_item(&self, lang_kind: u16) -> Option<GlobalDefId> {

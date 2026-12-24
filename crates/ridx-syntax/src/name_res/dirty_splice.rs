@@ -111,6 +111,7 @@ impl CollectedCrate {
             mod_tree,
             dirty_files,
             scan_all_impls: self.scan_all_impls,
+            call: None,
             out: CollectedCrate {
                 mod_index_defs: self.mod_index_defs.clone(),
                 items,
@@ -148,7 +149,9 @@ impl CollectedCrate {
                 db.module_defs(mod_def, &mut coll.scratch_idx_defs);
             }
             macro_env.clear();
+            let item_mark = coll.out.items.len();
             coll.scan_items(m.id, m.file, st, container, &mut macro_env, 0);
+            coll.supplement_indexed_defs(m.id, m.file, item_mark);
         }
 
         assign_overlay_item_ids(&mut coll.out);

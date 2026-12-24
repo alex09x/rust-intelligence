@@ -25,7 +25,7 @@ use super::query_cursor::{
     enclosing_macro_tt_span, find_enclosing_trait_def, is_cursor_on_typeable_token, lower_cst_type_with_owners, pick_ty_in_fn, smallest_type_node_at, ty_contains_placeholder,
 };
 use super::query_infer::FnKey;
-use super::query_loc::{collect_ty_def_locs, lookup_cst_param_name, write_def_name};
+use super::query_loc::{collect_ty_def_locs, is_trait, lookup_cst_param_name, write_def_name};
 use super::query_state::{CachedParsed, LiveEngine};
 use super::v5_db::RidxV5ItemDb;
 
@@ -180,7 +180,7 @@ fn try_lower_standalone_ty_inner(
     file_res: &mut ridx_syntax::name_res::FileNameRes,
     local_defs: &mut LocalCstDefs,
 ) -> Option<LiveTy> {
-    let (encl_tr, item_fn) = {
+    let (encl_tr, item) = {
         let ext_c = std::mem::take(&mut engine.shared_ext_cache);
         let (Some((snap, mt_opt, dm)), Some(parsed)) = (engine.active_def_map(r_idx), engine.parsed.as_ref()) else {
             engine.shared_ext_cache = ext_c;
@@ -200,9 +200,11 @@ fn try_lower_standalone_ty_inner(
             local_defs.index_file_with_item_db(&st, Some(dm), Some(&db), fid);
         }
         let tr = find_enclosing_trait_def(&st, &db, dm, fid, ty_node);
+        let has_params = |&item: &NodeId| matches!(st.kind(item), K::Fn | K::Impl | K::Trait | K::TypeAlias | K::Struct | K::Enum | K::Union);
+        let item = st.ancestors(ty_node).find(has_params);
         drop(st);
         engine.shared_ext_cache = snap.take_ext_cache();
-        (tr, ifn)
+        (tr, item)
     };
     let ty = {
         let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
@@ -215,7 +217,7 @@ fn try_lower_standalone_ty_inner(
     let (_, _, dm) = engine.active_def_map(r_idx)?;
     let parsed = engine.parsed.as_ref()?;
     let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
-    Some(build_live_ty(&db, dm, canon, parsed, Some(local_defs), None, byte_offset, item_fn, &engine.infer_ctx.table.arena, ty))
+    Some(build_live_ty(&db, dm, canon, parsed, Some(local_defs), None, byte_offset, item, &engine.infer_ctx.table.arena, ty))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -227,13 +229,13 @@ pub(crate) fn build_live_ty<A: TyReader>(
     local_defs: Option<&LocalCstDefs>,
     fn_infer: Option<&FnInferResult>,
     cursor_off: u32,
-    fn_node: Option<NodeId>,
+    item: Option<NodeId>,
     arena: &A,
     ty: InferTyId,
 ) -> LiveTy {
     let mut display = String::with_capacity(32);
     let mut full_display = String::with_capacity(48);
-    let mut fmt = TyFmt { db, dm, parsed, local_defs, fn_node, arena, qualified: false };
+    let mut fmt = TyFmt { db, dm, parsed, local_defs, item, arena, qualified: false };
     let _ = fmt.write_ty(ty, 0, &mut display);
     fmt.qualified = true;
     let _ = fmt.write_ty(ty, 0, &mut full_display);
@@ -247,7 +249,8 @@ struct TyFmt<'a, A: TyReader> {
     dm: &'a CrateDefMap,
     parsed: &'a CachedParsed,
     local_defs: Option<&'a LocalCstDefs>,
-    fn_node: Option<NodeId>,
+    /// The item whose parameters the type has.
+    item: Option<NodeId>,
     arena: &'a A,
     qualified: bool,
 }
@@ -277,7 +280,7 @@ impl<A: TyReader> TyFmt<'_, A> {
             InferTyKind::Array { elem, len } => {
                 out.write_char('[')?;
                 self.write_ty(elem, depth + 1, out)?;
-                let param = (len >> 32 == ARRAY_LEN_PARAM_TAG >> 32).then(|| lookup_cst_param_name(self.parsed, self.fn_node, len as u16)).flatten();
+                let param = (len >> 32 == ARRAY_LEN_PARAM_TAG >> 32).then(|| lookup_cst_param_name(self.parsed, self.item, len as u16)).flatten();
                 match param {
                     Some(param) => write!(out, "; {param}]"),
                     None if len >= ARRAY_LEN_VAR_TAG => out.write_str("; _]"),
@@ -350,10 +353,13 @@ impl<A: TyReader> TyFmt<'_, A> {
                 write_def_name(self.db, self.dm, self.parsed, self.local_defs, def, self.qualified, out)
             }
             InferTyKind::Param { idx, def } => {
+                if idx == 0 && is_trait(self.db, self.dm, def) {
+                    return out.write_str("Self");
+                }
                 if def.is_some() {
                     return write_def_name(self.db, self.dm, self.parsed, self.local_defs, def, false, out);
                 }
-                if let Some(name) = lookup_cst_param_name(self.parsed, self.fn_node, idx) {
+                if let Some(name) = lookup_cst_param_name(self.parsed, self.item, idx) {
                     return out.write_str(name);
                 }
                 write!(out, "T{idx}")

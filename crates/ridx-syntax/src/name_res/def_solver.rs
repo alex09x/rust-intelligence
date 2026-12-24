@@ -359,7 +359,7 @@ fn seed_index_fallback_uses(map: &mut CrateDefMap, db: &dyn ItemDb, mod_tree: &M
             }
         }
         for (gdef, gvis, gvmod) in &glob_targets {
-            let ext_s = ext_cache.module_scope(db, *gdef);
+            let ext_s = ext_cache.glob_scope(db, *gdef);
             let pairs: Vec<(IdentKey, PerNs)> = ext_s.entries.iter().map(|(k, &v)| (k.clone(), v.rebind(*gvis, *gvmod, BindingOrigin::Glob))).collect();
             for (k, pns) in pairs {
                 any_changed |= map.scopes[midx].entries.entry(k).or_insert(PerNs::EMPTY).merge_glob(pns);

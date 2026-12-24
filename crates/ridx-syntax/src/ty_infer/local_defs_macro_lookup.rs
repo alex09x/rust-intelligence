@@ -48,6 +48,10 @@ pub(super) fn find_cst_macro_rules_before<'s>(st: &'s SyntaxTree<'s>, at_node: N
 }
 
 pub(super) fn lookup_macro_rules<'a>(def_map: Option<&'a CrateDefMap>, item_db: Option<&'a dyn ItemDb>, cur_mod: ModuleId, raw_path: &str) -> Option<(&'a str, &'a str)> {
+    find_macro_rules(def_map, item_db, cur_mod, raw_path).filter(|(_, of)| !crate::name_res::cfg_select::says_nothing(raw_path, of))
+}
+
+fn find_macro_rules<'a>(def_map: Option<&'a CrateDefMap>, item_db: Option<&'a dyn ItemDb>, cur_mod: ModuleId, raw_path: &str) -> Option<(&'a str, &'a str)> {
     let trimmed = raw_path.trim();
     let rooted = trimmed.starts_with("::");
     let clean = trimmed.trim_start_matches("::");
@@ -166,7 +170,7 @@ pub(super) fn expand_nested_macros(
                 continue;
             }
             let Some(inner_src) = exp_src.get(in_s..in_e) else { continue };
-            let Some(mdef) = MacroRulesDef::parse_body(bstr) else { continue };
+            let Some(mdef) = MacroRulesDef::of_body(bstr) else { continue };
             let mut sub_spans = Vec::new();
             let Some(sub_exp) = mdef.expand_with_spans(inner_src, in_s as u32, dc, &mut sub_spans) else { continue };
             splice_span_maps(spans, mc_s as u32, mc_e as u32, sub_exp.len() as u32, &sub_spans);
@@ -215,5 +219,5 @@ pub(super) fn expand_include_helper_macro(
         .then(|| find_cst_macro_rules_before(st, at_node, tail).map(|b| (b, "crate")))
         .flatten()
         .or_else(|| lookup_macro_rules(def_map, item_db, cur_mod, mpath))?;
-    MacroRulesDef::parse_body(body_str)?.expand(margs, dc)
+    MacroRulesDef::of_body(body_str)?.expand(margs, dc)
 }

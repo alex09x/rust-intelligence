@@ -27,101 +27,27 @@ pub(crate) fn effective_target_triple(tcx: TyCtxt<'_>) -> String {
     }
 }
 
-/// Parses a single `--cfg` specification (`key` or `key="value"` with `\"` / `\\` escapes).
-pub(crate) fn parse_cfg_spec(raw: &str) -> Option<(String, Option<String>)> {
-    let s = raw.trim();
-    if s.is_empty() {
-        return None;
-    }
-    let Some((lhs, rhs)) = s.split_once('=') else {
-        return Some((s.to_string(), None));
-    };
-    let key = lhs.trim();
-    if key.is_empty() {
-        return None;
-    }
-    let val_raw = rhs.trim();
-    let unquoted = if val_raw.len() >= 2 && val_raw.starts_with('"') && val_raw.ends_with('"') {
-        let inner = &val_raw[1..val_raw.len() - 1];
-        if inner.contains('\\') {
-            let mut out = String::with_capacity(inner.len());
-            let mut chars = inner.chars();
-            while let Some(c) = chars.next() {
-                if c == '\\' {
-                    if let Some(n) = chars.next() {
-                        out.push(n);
-                    }
-                } else {
-                    out.push(c);
-                }
-            }
-            out
-        } else {
-            inner.to_string()
-        }
-    } else {
-        val_raw.to_string()
-    };
-    Some((key.to_string(), Some(unquoted)))
-}
-
-/// Populates `writer`'s target triple and `CfgEntry` table from `tcx.sess` built-in cfgs,
-/// `Callbacks::config` `crate_cfg`, and `--cfg` CLI flags.
+/// Populates `writer`'s target triple and `CfgEntry` table with what the session is configured with: the built-in cfgs, those of the
+/// target's features, and those that the command line gives. Without `include_user_cfgs` only with the built-in ones, for the standard
+/// library: its index serves crates with other flags too.
 ///
 /// Returns `(target_triple, sorted_enabled_features)`.
-pub(crate) fn populate_crate_cfgs(tcx: TyCtxt<'_>, crate_cfg: &[String], compiler_args: &[String], writer: &mut IndexWriter, include_user_cfgs: bool) -> (String, Vec<String>) {
+pub(crate) fn populate_crate_cfgs(tcx: TyCtxt<'_>, writer: &mut IndexWriter, include_user_cfgs: bool) -> (String, Vec<String>) {
     let target = effective_target_triple(tcx);
     writer.set_target_triple(&target);
 
     let mut enabled_features = BTreeSet::new();
-    let built = rustc_session::config::build_configuration(tcx.sess, Default::default());
-    for (k, v) in &built {
-        let ks = k.as_str();
-        if !include_user_cfgs && matches!(ks, "feature" | "test") {
+    let configured = if include_user_cfgs { tcx.sess.config.clone() } else { rustc_session::config::build_configuration(tcx.sess, Default::default()) };
+    for (key, value) in &configured {
+        let (key, value) = (key.as_str(), value.as_ref().map(|value| value.as_str()));
+        if !include_user_cfgs && key == "test" {
             continue;
         }
-        let vs = v.as_ref().map(|sym| sym.as_str());
-        if ks == "feature" {
-            if let Some(feat) = vs {
-                enabled_features.insert(feat.to_string());
-            }
+        if key == "feature" {
+            enabled_features.extend(value.map(str::to_string));
         }
-        writer.add_cfg(ks, vs);
+        writer.add_cfg(key, value);
     }
-
-    if include_user_cfgs {
-        for spec in crate_cfg {
-            if let Some((k, v)) = parse_cfg_spec(spec) {
-                if k == "feature" {
-                    if let Some(ref feat) = v {
-                        enabled_features.insert(feat.clone());
-                    }
-                }
-                writer.add_cfg(&k, v.as_deref());
-            }
-        }
-        let mut i = 0;
-        while i < compiler_args.len() {
-            let raw_opt = if compiler_args[i] == "--cfg" && i + 1 < compiler_args.len() {
-                i += 1;
-                Some(compiler_args[i].as_str())
-            } else {
-                compiler_args[i].strip_prefix("--cfg=")
-            };
-            if let Some(raw) = raw_opt {
-                if let Some((k, v)) = parse_cfg_spec(raw) {
-                    if k == "feature" {
-                        if let Some(ref feat) = v {
-                            enabled_features.insert(feat.clone());
-                        }
-                    }
-                    writer.add_cfg(&k, v.as_deref());
-                }
-            }
-            i += 1;
-        }
-    }
-
     (target, enabled_features.into_iter().collect())
 }
 

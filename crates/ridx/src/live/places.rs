@@ -13,7 +13,8 @@
 
 use std::ops::Range;
 
-use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree};
+use ridx_syntax::sema_fn::norm_ident;
+use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree, TokenKind};
 
 /// The places that two texts with the same items have in common, in the order of the text.
 #[derive(Debug, Default)]
@@ -37,7 +38,11 @@ impl Places {
     /// the tokens before and after the edit have a place. None has when the edit is in an item inside of the body, or in a
     /// `use`: what the items there are called and made of may be something else now.
     pub fn between(text: &SyntaxTree<'_>, other: &SyntaxTree<'_>) -> Option<Self> {
-        let (here, there) = (Tokens::of(text), Tokens::of(other));
+        Self::between_tokens(&Tokens::of_node(text, text.root()), &Tokens::of_node(other, other.root()))
+    }
+
+    /// The same for a part of each text.
+    pub(super) fn between_tokens(here: &Tokens<'_, '_>, there: &Tokens<'_, '_>) -> Option<Self> {
         if here.bodies.len() != there.bodies.len() {
             return None;
         }
@@ -47,16 +52,16 @@ impl Places {
             // All tokens up to the next body, or to the end.
             let (a, b) = (here.body(n), there.body(n));
             let len = a.start - i;
-            if b.start - j != len || here.equal(i..a.start, &there, j..b.start) != len {
+            if b.start - j != len || here.equal(i..a.start, there, j..b.start) != len {
                 return None;
             }
-            places.add(&here, i, &there, j, len);
-            let before = here.equal(a.clone(), &there, b.clone());
-            let after = here.equal((a.start + before..a.end).rev(), &there, (b.start + before..b.end).rev());
+            places.add(here, i, there, j, len);
+            let before = here.equal(a.clone(), there, b.clone());
+            let after = here.equal((a.start + before..a.end).rev(), there, (b.start + before..b.end).rev());
             let edited = a.start + before..a.end - after;
             if (before == a.len() && before == b.len()) || !here.has_item_around(n, &edited) {
-                places.add(&here, a.start, &there, b.start, before);
-                places.add(&here, edited.end, &there, b.end - after, after);
+                places.add(here, a.start, there, b.start, before);
+                places.add(here, edited.end, there, b.end - after, after);
             }
             (i, j) = (a.end, b.end);
         }
@@ -81,10 +86,26 @@ impl Places {
         let run = self.0.get(self.0.partition_point(|run| run.end < end))?;
         (run.start <= start).then(|| (run.there + (start - run.start), run.there + (end - run.start)))
     }
+
+    pub fn extend(&mut self, more: Option<Self>) {
+        self.0.extend(more.into_iter().flat_map(|more| more.0));
+    }
+
+    /// Puts what [`Self::extend`] added into the order of the text.
+    pub fn sort(&mut self) {
+        self.0.sort_unstable_by_key(|run| run.start);
+    }
+
+    /// The bytes that the runs have in the other text, in its order.
+    pub fn others(&self) -> Vec<(u32, u32)> {
+        let mut others: Vec<(u32, u32)> = self.0.iter().map(|run| (run.there, run.there + (run.end - run.start))).collect();
+        others.sort_unstable();
+        others
+    }
 }
 
-/// A text without its spaces and comments.
-struct Tokens<'t, 's> {
+/// A text, or a node of it, without spaces and comments.
+pub(super) struct Tokens<'t, 's> {
     tree: &'t SyntaxTree<'s>,
     /// The numbers in the tree of the tokens that are left.
     numbers: Vec<u32>,
@@ -93,9 +114,10 @@ struct Tokens<'t, 's> {
 }
 
 impl<'t, 's> Tokens<'t, 's> {
-    fn of(tree: &'t SyntaxTree<'s>) -> Self {
-        let numbers = (0..tree.tokens.len() as u32).filter(|&n| !tree.tokens[n as usize].is_trivia()).collect();
-        let functions = (0..tree.nodes.len() as u32).map(NodeId).filter(|&n| tree.kind(n) == K::Fn);
+    pub fn of_node(tree: &'t SyntaxTree<'s>, node: NodeId) -> Self {
+        let (first, end) = if node == tree.root() { (0, tree.tokens.len() as u32) } else { (tree.node(node).first, tree.node(node).end) };
+        let numbers = (first..end).filter(|&n| !tree.tokens[n as usize].is_trivia()).collect();
+        let functions = (node.0..tree.node(node).subtree_end).map(NodeId).filter(|&n| tree.kind(n) == K::Fn);
         let mut end = 0;
         let outermost = |&body: &NodeId| {
             let is_outermost = tree.node(body).first >= end;
@@ -109,6 +131,22 @@ impl<'t, 's> Tokens<'t, 's> {
     /// Which of the tokens are in the body number `n`. The one after the last body is empty, at the end.
     fn body(&self, n: usize) -> Range<usize> {
         self.bodies.get(n).map_or(self.numbers.len()..self.numbers.len(), |&body| self.in_node(body))
+    }
+
+    /// The tokens outside the bodies.
+    fn outside(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..=self.bodies.len()).flat_map(|n| if n == 0 { 0..self.body(0).start } else { self.body(n - 1).end..self.body(n).start })
+    }
+
+    /// A number for the text outside the bodies of functions.
+    pub fn key(&self) -> u64 {
+        self.outside().fold(self.bodies.len() as u64, |key, n| (key.rotate_left(5) ^ super::v5_ty_tables::fnv1a_str(self.text(n))).wrapping_mul(0x517c_c1b7_2722_0a95))
+    }
+
+    /// The names outside the bodies, without `r#`.
+    pub fn names(&self) -> impl Iterator<Item = &'s str> + '_ {
+        let is_name = |&n: &usize| matches!(self.tree.tokens[self.numbers[n] as usize].kind, TokenKind::Ident | TokenKind::RawIdent);
+        self.outside().filter(is_name).map(|n| norm_ident(self.text(n)))
     }
 
     fn in_node(&self, node: NodeId) -> Range<usize> {

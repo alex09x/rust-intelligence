@@ -30,7 +30,6 @@ pub(super) fn build_immutable_dependency_index(tcx: TyCtxt<'_>, ctx: CrateIndexB
         cache_dir,
         driver_hash,
         compiler_args,
-        crate_cfg,
     } = ctx;
     let obj_path = ridx_format::cache_object_path(cache_dir, &unit_key);
 
@@ -96,7 +95,7 @@ pub(super) fn build_immutable_dependency_index(tcx: TyCtxt<'_>, ctx: CrateIndexB
         in_derived_impl: false,
     };
     visitor.writer.set_unit_key(&unit_key);
-    let (target_triple, enabled_features) = crate::cfg_extract::populate_crate_cfgs(tcx, crate_cfg, compiler_args, &mut visitor.writer, true);
+    let (target_triple, enabled_features) = crate::cfg_extract::populate_crate_cfgs(tcx, &mut visitor.writer, true);
 
     let _ = extract_crate_items(tcx, &mut visitor, manifest_dir.as_deref());
     crate::notes::record_adt_layouts(tcx, &mut visitor);

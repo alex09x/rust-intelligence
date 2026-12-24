@@ -88,6 +88,7 @@ pub(super) fn collect_crate_items<'t>(
         mod_tree,
         dirty_files,
         scan_all_impls,
+        call: None,
         out: CollectedCrate {
             mod_index_defs,
             items: Vec::with_capacity(mod_count * 8),
@@ -167,6 +168,8 @@ pub(super) struct Collector<'a> {
     pub(super) mod_tree: &'a ModuleTree,
     pub(super) dirty_files: &'a [FileId],
     pub(super) scan_all_impls: bool,
+    /// Whether the call of a macro that made what is collected was indexed as it is. `None` for the text itself.
+    pub(super) call: Option<bool>,
     pub(super) out: CollectedCrate,
     pub(super) macro_defs: Vec<(String, String, Option<MacroRulesDef>)>,
     pub(super) in_flight_includes: Vec<FileId>,
@@ -182,11 +185,6 @@ impl<'a> Collector<'a> {
         let start = self.out.strings.len() as u32;
         self.out.strings.push_str(s);
         (start, self.out.strings.len() as u32)
-    }
-
-    #[inline]
-    pub(super) fn should_scan_impls(&self, file: FileId) -> bool {
-        self.scan_all_impls || self.dirty_files.contains(&file)
     }
 
     fn walk_module<'t>(
@@ -230,7 +228,7 @@ impl<'a> Collector<'a> {
             self.scan_items(mod_id, m.file, st, st.root(), macro_env, 0);
         }
 
-        if mod_def.is_some() && !self.dirty_files.contains(&m.file) {
+        if mod_def.is_some() {
             let start_mark = if m.is_inline() && m.inline_node == u32::MAX { 0 } else { item_mark };
             self.supplement_indexed_defs(mod_id, m.file, start_mark);
         }
@@ -267,7 +265,7 @@ impl<'a> Collector<'a> {
                     self.collect_named_item(mod_id, file, st, node, ItemKind::Fn);
                 }
                 K::TypeAlias => self.collect_type_alias_item(mod_id, file, st, node),
-                K::Impl if self.should_scan_impls(file) => {
+                K::Impl if self.reads_inside(file, st, node) => {
                     self.out.local_impls.collect_impl_node(st, node, self.mod_tree, mod_id, file, self.db, self.sources, self.krate, &mut self.macro_defs, macro_env);
                 }
                 K::Const => {

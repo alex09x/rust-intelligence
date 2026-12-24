@@ -81,6 +81,10 @@ pub fn from_build_script_cfg() -> bool { true }
     assert!(!reader.has_cfg_key_value("feature", "disabled_gamma"));
     assert!(reader.has_cfg_flag("custom_build_flag"));
     assert!(reader.cfg_values("target_pointer_width").len() >= 1);
+    let features = std::process::Command::new("rustc").args(["--print", "cfg"]).output().unwrap().stdout;
+    let of_target: Vec<String> =
+        String::from_utf8(features).unwrap().lines().filter_map(|line| Some(line.strip_prefix("target_feature=\"")?.trim_end_matches('"').to_string())).collect();
+    assert!(!of_target.is_empty() && reader.cfg_values("target_feature").eq(&of_target), "{of_target:?}");
     let def_names: Vec<&str> = reader.definitions().iter().map(|d| reader.get_str(d.name_offset())).collect();
     assert!(def_names.contains(&"enabled_alpha"), "expected enabled_alpha in {def_names:?}");
     assert!(!def_names.contains(&"never_compiled"), "disabled cfg item must not be indexed: {def_names:?}");

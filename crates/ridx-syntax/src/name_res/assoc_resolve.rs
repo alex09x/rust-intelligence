@@ -55,7 +55,7 @@ impl CrateDefMap {
             }
         }
         for c in ext_cache.assoc.inherent_items(db, target) {
-            if self.is_dirty_file(c.impl_file) {
+            if self.is_stale(db, c.impl_file, c.def) {
                 continue;
             }
             if c.name.as_str() == name && c.kind.ns_mask(false).0 & ns.0 != 0 && is_indexed_assoc_visible(self.krate, c.impl_krate, c.vis) {
@@ -184,7 +184,7 @@ impl CrateDefMap {
             }
         }
         for imp in ext_cache.assoc.target_trait_impls(db, target) {
-            if imp.trait_def == trait_def && !self.is_dirty_file(imp.file) {
+            if imp.trait_def == trait_def && !self.is_stale(db, imp.file, imp.id) {
                 if let Some(c) = imp.items.iter().find(|c| c.name.as_str() == name && c.kind.ns_mask(false).0 & ns.0 != 0) {
                     return Some(ResolvedAssoc {
                         def: c.def,
@@ -199,7 +199,7 @@ impl CrateDefMap {
             }
         }
         for imp in ext_cache.assoc.blanket_trait_impls(db, trait_def) {
-            if !self.is_dirty_file(imp.file) {
+            if !self.is_stale(db, imp.file, imp.id) {
                 if let Some(c) = imp.items.iter().find(|c| c.name.as_str() == name && c.kind.ns_mask(false).0 & ns.0 != 0) {
                     return Some(ResolvedAssoc {
                         def: c.def,
@@ -244,7 +244,7 @@ impl CrateDefMap {
                 }
             }
             for imp in ext_cache.assoc.target_trait_impls(db, target) {
-                if !self.is_dirty_file(imp.file)
+                if !self.is_stale(db, imp.file, imp.id)
                     && clen < 32
                     && !cands[..clen].contains(&imp.trait_def)
                     && self.is_trait_def_in_scope(mod_tree, from_mod, extra_traits, imp.trait_def)

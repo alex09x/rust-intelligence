@@ -227,7 +227,7 @@ fn expand_assoc_macro(
                 }
             }
             let (b, dc) = db.macro_rules_with_crate(krate, mod_path, mpath)?;
-            MacroRulesDef::parse_body(b)?.expand(margs, dc)
+            MacroRulesDef::of_body(b)?.expand(margs, dc)
         })?;
         if inc_file == file {
             return None;
@@ -236,29 +236,22 @@ fn expand_assoc_macro(
     }
     let tt = st.text(tt_node);
     let inner = if tt.len() >= 2 { &tt[1..tt.len() - 1] } else { tt };
-    let inner_has_kw = has_scope_item_kw(inner);
-    if !raw_call.contains("::") {
-        let short = norm_ident(raw_call);
-        if let Some(&(_, idx, _, _)) = macro_env.iter().rfind(|(n, _, _, _)| n == short) {
+    if !eval_outer_attrs(st, call_node, db, krate).enabled {
+        return None;
+    }
+    let local = (!raw_call.contains("::")).then(|| macro_env.iter().rfind(|(n, ..)| n == norm_ident(raw_call))).flatten();
+    let expanded = match local {
+        Some(&(_, idx, _, _)) => {
             let (_, body, cache) = &mut macro_defs[idx];
-            if !inner_has_kw && !has_scope_item_kw(body) && !body.contains('!') {
-                return None;
-            }
-            if !eval_outer_attrs(st, call_node, db, krate).enabled {
+            if !has_scope_item_kw(inner) && !has_scope_item_kw(body) && !body.contains('!') {
                 return None;
             }
             if cache.is_none() {
                 *cache = MacroRulesDef::parse_body(body);
             }
-            return cache.as_ref()?.expand(inner, "crate").map(|s| (s, file));
+            cache.as_ref()?.expand(inner, "crate")
         }
-    }
-    let (b, dc) = db.macro_rules_with_crate(krate, mod_tree.crate_path(mod_id), raw_call)?;
-    if !inner_has_kw && !has_scope_item_kw(b) && !b.contains('!') {
-        return None;
-    }
-    if !eval_outer_attrs(st, call_node, db, krate).enabled {
-        return None;
-    }
-    MacroRulesDef::parse_body(b).and_then(|d| d.expand(inner, dc)).map(|s| (s, file))
+        None => super::cfg_select::items_of_call(db, krate, mod_tree.crate_path(mod_id), raw_call, inner),
+    };
+    expanded.map(|items| (items, file))
 }

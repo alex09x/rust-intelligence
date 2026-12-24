@@ -58,6 +58,15 @@ impl ExtScopeCache {
         &self.mod_scopes[&mod_def]
     }
 
+    /// What an indexed `use def::*` brings in: the names of a module, or the variants of an enum.
+    pub(super) fn glob_scope(&mut self, db: &dyn ItemDb, def: GlobalDefId) -> &ExtModuleScope {
+        if db.def_kind(def) == Some(ItemKind::Enum) {
+            self.enum_scope(db, def)
+        } else {
+            self.module_scope(db, def)
+        }
+    }
+
     /// Returns the variant scope of indexed enum `enum_def`.
     pub fn enum_scope(&mut self, db: &dyn ItemDb, enum_def: GlobalDefId) -> &ExtModuleScope {
         self.enum_scopes.entry(enum_def).or_insert_with(|| {
@@ -156,7 +165,7 @@ impl ExtScopeCache {
         }
 
         for g_def in glob_targets {
-            let sub = self.module_scope(db, g_def);
+            let sub = self.glob_scope(db, g_def);
             let cloned: Vec<(IdentKey, PerNs)> = sub.entries.iter().map(|(k, &v)| (k.clone(), v)).collect();
             for (name, pns) in cloned {
                 entries.entry(name).or_insert(PerNs::EMPTY).merge_glob(pns);

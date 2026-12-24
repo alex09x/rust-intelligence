@@ -68,7 +68,7 @@ fn snapshot_of(file_hashes: &HashMap<String, u64>) -> String {
 pub(super) fn record_workspace_crate(tcx: TyCtxt<'_>, ctx: CrateIndexBuildContext<'_>) {
     let file_hashes = collect_file_hashes(tcx, None, ctx.manifest_dir.as_deref());
     let mut writer = IndexWriter::new(&ctx.crate_name, &ctx.crate_version);
-    let (target, features) = cfg_extract::populate_crate_cfgs(tcx, ctx.crate_cfg, ctx.compiler_args, &mut writer, true);
+    let (target, features) = cfg_extract::populate_crate_cfgs(tcx, &mut writer, true);
     let record = ctx.record(tcx, &file_hashes, &generation_of(tcx, &snapshot_of(&file_hashes)), &target, &features);
     write_extra_record(&ctx.extra_dir, &ctx.crate_name, &ctx.suffix, record);
     eprintln!("ridx: recorded {} (in {:.1} ms), which the index does not hold", ctx.crate_name, ctx.start.elapsed().as_secs_f64() * 1000.0);
@@ -126,7 +126,7 @@ pub(super) fn build_workspace_crate_index(tcx: TyCtxt<'_>, mut ctx: CrateIndexBu
         in_derived_impl: false,
     };
     visitor.writer.set_unit_key(unit_key);
-    let (target_triple, enabled_features) = cfg_extract::populate_crate_cfgs(tcx, ctx.crate_cfg, ctx.compiler_args, &mut visitor.writer, true);
+    let (target_triple, enabled_features) = cfg_extract::populate_crate_cfgs(tcx, &mut visitor.writer, true);
 
     let expr_ty_dump = extract_crate_items(tcx, &mut visitor, None);
     crate::notes::record_adt_layouts(tcx, &mut visitor);

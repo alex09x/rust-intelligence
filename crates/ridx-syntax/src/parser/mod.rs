@@ -13,6 +13,7 @@
 
 mod expr;
 mod expr_atoms;
+pub(crate) mod fragment;
 mod generics;
 mod items;
 mod items_fn;

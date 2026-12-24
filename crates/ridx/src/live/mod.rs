@@ -11,6 +11,7 @@
 //! Live compiler-free name resolution and type inference adapter over `WorkspaceIndex` (`v5` `.ridx` mmap shards).
 
 mod disk_text;
+mod kept;
 pub mod meta;
 mod parsed;
 mod places;

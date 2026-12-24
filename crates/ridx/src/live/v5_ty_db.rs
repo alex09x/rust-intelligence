@@ -85,7 +85,7 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
         let owner = self.canonical_def(raw_owner);
         let r_idx = owner.krate.0 as usize;
         let reader = self.ws.readers().get(r_idx)?;
-        let fv = reader.find_field(owner.index, name)?;
+        let fv = reader.find_field(owner.index, name).filter(|fv| fv.def_index.is_none_or(|di| !self.is_stale(GlobalDefId::new(owner.krate, di))))?;
         let gen_owner = reader.def_ty_for_def(owner.index).and_then(|dt| dt.parent_def_index()).unwrap_or(owner.index);
         let remap = ParamRemap::for_def(self, r_idx, gen_owner, false, arena);
         let fty = lower_v5_ty(self, r_idx, reader.ty_arena(), fv.ty, &remap, arena);
@@ -205,7 +205,7 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
         let list = self.ty_tables.inherent_slice(&key);
         for info in list.iter().filter(|i| i.name.as_str(self.ws) == method_name) {
             let mdef = GlobalDefId::new(CrateId(info.r_idx), info.method_didx);
-            if !out.iter().any(|c| c.method_def == mdef) {
+            if !out.iter().any(|c| c.method_def == mdef) && !self.is_stale(mdef) {
                 out.push(MethodCand {
                     method_def: mdef,
                     trait_def: GlobalDefId::NONE,

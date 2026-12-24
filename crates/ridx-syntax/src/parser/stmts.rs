@@ -40,6 +40,24 @@ pub(crate) fn block_body(p: &mut Parser<'_>) {
     p.expect(T::RBrace);
 }
 
+/// `let pattern: Type = value else { .. }`.
+pub(crate) fn let_without_semi(p: &mut Parser<'_>) {
+    p.bump();
+    patterns::pattern(p);
+    if p.eat(T::Colon) {
+        types::type_(p);
+    }
+    if p.eat(T::Eq) {
+        expr(p);
+        if p.at(T::Else) {
+            let e = p.start();
+            p.bump();
+            block(p);
+            e.complete(p, K::LetElse);
+        }
+    }
+}
+
 pub(crate) fn stmt(p: &mut Parser<'_>) {
     if p.eat(T::Semi) {
         return;
@@ -49,20 +67,7 @@ pub(crate) fn stmt(p: &mut Parser<'_>) {
     items::attrs(p);
     let has_attrs = p.mark_pos() != attr_pos;
     if p.at(T::Let) {
-        p.bump();
-        patterns::pattern(p);
-        if p.eat(T::Colon) {
-            types::type_(p);
-        }
-        if p.eat(T::Eq) {
-            expr(p);
-            if p.at(T::Else) {
-                let e = p.start();
-                p.bump();
-                block(p);
-                e.complete(p, K::LetElse);
-            }
-        }
+        let_without_semi(p);
         p.expect(T::Semi);
         m.complete(p, K::LetStmt);
         return;

@@ -59,7 +59,7 @@ impl<'a> Collector<'a> {
             return;
         }
         let idx_def = self.out.items[lid.0 as usize].index_def;
-        if !self.should_scan_impls(file) && idx_def.is_some() {
+        if !self.reads_inside(file, st, node) && idx_def.is_some() {
             return;
         }
         for tbl in st.children(node).filter(|&c| st.kind(c) == K::TypeBoundList) {
@@ -104,7 +104,7 @@ impl<'a> Collector<'a> {
             return;
         }
         let idx_def = self.out.items[lid.0 as usize].index_def;
-        if !self.should_scan_impls(file) && idx_def.is_some() && self.db.type_alias_target(idx_def).is_some() {
+        if !self.reads_inside(file, st, node) && idx_def.is_some() && self.db.type_alias_target(idx_def).is_some() {
             return;
         }
         if let Some(ty_node) = st.children(node).find(|&c| st.kind(c).is_type()) {
@@ -203,13 +203,16 @@ impl<'a> Collector<'a> {
                     }
                 }
                 let (b, dc) = db.macro_rules_with_crate(krate, mod_path, mpath)?;
-                MacroRulesDef::parse_body(b)?.expand(margs, dc)
+                MacroRulesDef::of_body(b)?.expand(margs, dc)
             });
             if let Some(inc_file) = inc_opt {
                 if inc_file != file && !self.in_flight_includes.contains(&inc_file) {
                     let inc_st = parse(self.sources.file_text(inc_file));
                     self.in_flight_includes.push(inc_file);
+                    // Its items have places in its own text.
+                    let call = self.call.take();
                     self.scan_items(mod_id, inc_file, &inc_st, inc_st.root(), macro_env, 0);
+                    self.call = call;
                     self.in_flight_includes.pop();
                 }
             }
@@ -217,78 +220,30 @@ impl<'a> Collector<'a> {
         }
         let tt_text = st.text(tt_node);
         let inner = if tt_text.len() >= 2 { &tt_text[1..tt_text.len() - 1] } else { tt_text };
-        let inner_has_kw = has_scope_item_kw(inner);
-        let expanded = if !raw_call.contains("::") {
-            let short = norm_ident(raw_call);
-            if let Some(&(_, idx, _, _)) = macro_env.iter().rfind(|(n, _, _, _)| n == short) {
+        if !eval_outer_attrs(st, call_node, self.db, self.krate).enabled {
+            return;
+        }
+        let local = (!raw_call.contains("::")).then(|| macro_env.iter().rfind(|(n, ..)| n == norm_ident(raw_call))).flatten();
+        let expanded = match local {
+            Some(&(_, idx, _, _)) => {
                 let (_, body, cache) = &mut self.macro_defs[idx];
-                if !inner_has_kw && !has_scope_item_kw(body) && !body.contains('!') {
-                    return;
-                }
-                if !eval_outer_attrs(st, call_node, self.db, self.krate).enabled {
+                if !has_scope_item_kw(inner) && !has_scope_item_kw(body) && !body.contains('!') {
                     return;
                 }
                 if cache.is_none() {
                     *cache = MacroRulesDef::parse_body(body);
                 }
                 cache.as_ref().and_then(|d| d.expand(inner, "crate"))
-            } else {
-                let Some((b, dc)) = self.db.macro_rules_with_crate(self.krate, self.mod_tree.crate_path(mod_id), raw_call) else {
-                    return;
-                };
-                if !inner_has_kw && !has_scope_item_kw(b) && !b.contains('!') {
-                    return;
-                }
-                if !eval_outer_attrs(st, call_node, self.db, self.krate).enabled {
-                    return;
-                }
-                MacroRulesDef::parse_body(b).and_then(|d| d.expand(inner, dc))
             }
-        } else {
-            let Some((b, dc)) = self.db.macro_rules_with_crate(self.krate, self.mod_tree.crate_path(mod_id), raw_call) else {
-                return;
-            };
-            if !inner_has_kw && !has_scope_item_kw(b) && !b.contains('!') {
-                return;
-            }
-            if !eval_outer_attrs(st, call_node, self.db, self.krate).enabled {
-                return;
-            }
-            MacroRulesDef::parse_body(b).and_then(|d| d.expand(inner, dc))
+            None => super::cfg_select::items_of_call(self.db, self.krate, self.mod_tree.crate_path(mod_id), raw_call, inner),
         };
         if let Some(exp) = expanded {
             let exp_st = parse(&exp);
             let (items, members) = (self.out.items.len(), self.out.local_impls.assoc_items.len());
+            let outer = self.call.replace(self.is_kept(file, st, call_node));
             self.scan_items(mod_id, file, &exp_st, exp_st.root(), macro_env, mbe_depth + 1);
+            self.call = outer;
             self.out.forget_places(file, items, members);
-        }
-    }
-
-    pub(super) fn supplement_indexed_defs(&mut self, mod_id: ModuleId, file: FileId, item_mark: usize) {
-        if self.scratch_idx_defs.is_empty() {
-            return;
-        }
-        let extras: Vec<(GlobalDefId, String, ItemKind, VisKind, bool)> = self
-            .scratch_idx_defs
-            .iter()
-            .filter(|d| !matches!(d.kind, ItemKind::Mod | ItemKind::Use | ItemKind::Impl | ItemKind::Field))
-            .filter(|d| {
-                let df = self.db.def_file(d.id);
-                !(df.is_some() && self.dirty_files.contains(&df))
-            })
-            .filter(|d| {
-                !self.out.items[item_mark..].iter().any(|it| {
-                    it.module == mod_id
-                        && it.parent_enum == LocalItemId::NONE
-                        && &self.out.strings[it.name_start as usize..it.name_end as usize] == d.name
-                        && it.kind.ns_mask(it.has_value_ctor).0 & d.kind.ns_mask(d.has_value_ctor).0 != 0
-                })
-            })
-            .map(|d| (d.id, d.name.to_string(), d.kind, d.vis, d.has_value_ctor))
-            .collect();
-        for (id, name, kind, vis, has_ctor) in extras {
-            let (_, vis_mod) = compute_vis_mod(self.mod_tree, mod_id, vis, None);
-            self.push_item(mod_id, file, LocalItemId::NONE, id, &name, kind, vis, vis_mod, has_ctor, false, 0, 0);
         }
     }
 

@@ -60,6 +60,11 @@ impl CrateDefMap {
         file.is_some() && self.dirty_files.contains(&file)
     }
 
+    /// Whether `def`, indexed in `file`, may be something else in the text that the file has now.
+    pub(super) fn is_stale(&self, db: &dyn ItemDb, file: FileId, def: GlobalDefId) -> bool {
+        self.is_dirty_file(file) && !db.is_def_kept(def)
+    }
+
     /// The item of `file` whose name is at the bytes `start..end` of the text that is being resolved.
     pub fn item_at(&self, db: Option<&dyn ItemDb>, file: FileId, start: u32, end: u32) -> Option<&LocalItemData> {
         let (start, end) = place_when_read(db, file, start, end)?;
@@ -101,7 +106,7 @@ impl CrateDefMap {
             db.impls_for_target(ImplTargetKey::Param, &mut raw_idx);
         }
         for imp in raw_idx {
-            if imp.file.is_some() && self.dirty_files.contains(&imp.file) {
+            if self.is_stale(db, imp.file, imp.id) {
                 continue;
             }
             out.push(MergedImplRef { id: imp.id, local_impl: LocalImplId::NONE, target: imp.target, trait_def: imp.trait_def, is_negative: imp.is_negative });

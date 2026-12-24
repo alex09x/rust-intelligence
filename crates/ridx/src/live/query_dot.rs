@@ -107,12 +107,13 @@ fn candidates_in_text(
 /// another file with new items.
 fn text_with<'t>(db: &'t RidxV5ItemDb<'_>, dm: &CrateDefMap, parsed: &'t CachedParsed, local_defs: &LocalCstDefs, def: GlobalDefId) -> Option<(&'t CachedParsed, NodeId)> {
     let here = local_defs.fn_node_for_def(def);
+    let is_new = |def: GlobalDefId, file: FileId| def.is_overlay() || (dm.is_dirty_file(file) && !db.has_kept(def, file));
     if here != u32::MAX {
         let indexed = db.canonical_def(def);
         let has_fields = || db.ws.readers().get(indexed.krate.0 as usize).is_some_and(|r| r.fields_for_owner(indexed.index).next().is_some());
-        return (def.is_overlay() || dm.is_dirty_file(parsed.file) || !has_fields()).then_some((parsed, NodeId(here)));
+        return (is_new(indexed, parsed.file) || !has_fields()).then_some((parsed, NodeId(here)));
     }
-    let item = item_numbered(dm, def).filter(|item| dm.is_dirty_file(item.file) && item.span_start < item.span_end)?;
+    let item = item_numbered(dm, def).filter(|item| dm.is_dirty_file(item.file) && item.span_start < item.span_end && is_new(def, item.file))?;
     let text = db.changed_texts.get(&(dm.krate, item.file))?;
     let st = text.tree();
     let declared = st.parent(st.covering(item.span_start as usize))?;
@@ -156,7 +157,7 @@ pub(super) fn emit_step_fields(
             if let Some((text, item)) = text_with(db, dm, parsed, local_defs, def) {
                 let (st, tree) = (text.tree(), &dm.mod_tree);
                 let file = if text.file == parsed.file { canon.to_path_buf() } else { db.src.ws_root.join(&db.src.files[text.file.0 as usize].rel_path) };
-                for field in fields_in_text(&st, item) {
+                for field in fields_in_text(&st, item, db, dm.krate) {
                     let declared = tree.module_around(db, &st, text.file, field.start).unwrap_or(cur_mod);
                     let within = compute_vis_mod(tree, declared, field.vis.0, field.vis.1).1;
                     if is_descendant_or_eq(tree, cur_mod, within) && seen.insert(field.name.clone()) {
@@ -177,6 +178,9 @@ pub(super) fn emit_step_fields(
                     continue;
                 }
                 let f_gid = fv.def_index.map_or(GlobalDefId::NONE, |di| GlobalDefId::new(cdef.krate, di));
+                if db.is_stale(f_gid) {
+                    continue;
+                }
                 let lbl = fv.name.trim_start_matches("r#").to_string();
                 if !lbl.is_empty() && seen.insert(lbl.clone()) {
                     let loc = f_gid.is_some().then(|| resolve_def_location(db, dm, canon, parsed, Some(local_defs), f_gid)).flatten();

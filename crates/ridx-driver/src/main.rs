@@ -126,18 +126,16 @@ struct IndexCallbacks {
     env: DriverEnv,
     disambiguator: Option<String>,
     compiler_args: Vec<String>,
-    crate_cfg: Vec<String>,
 }
 
 impl Callbacks for IndexCallbacks {
     fn config(&mut self, config: &mut rustc_interface::Config) {
-        self.crate_cfg = config.crate_cfg.clone();
         if let Some(loader) = self.env.buffers.as_deref().and_then(buffers::BufferLoader::from_list) {
             config.file_loader = Some(Box::new(loader));
         }
-        let (env, disambiguator, args, cfg) = (self.env.clone(), self.disambiguator.clone(), self.compiler_args.clone(), self.crate_cfg.clone());
+        let (env, disambiguator, args) = (self.env.clone(), self.disambiguator.clone(), self.compiler_args.clone());
         let local = env.manifest_dir.as_deref().is_some_and(|d| !metadata::is_immutable_package(d));
-        broken_crate::install(config, Box::new(move |tcx| build_crate_index(tcx, &env, disambiguator.as_deref(), &args, &cfg)), local);
+        broken_crate::install(config, Box::new(move |tcx| build_crate_index(tcx, &env, disambiguator.as_deref(), &args)), local);
     }
 
     fn after_analysis<'tcx>(&mut self, _compiler: &rustc_interface::interface::Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
@@ -249,7 +247,7 @@ pub fn run_driver_with_env(mut args: Vec<String>, mut env: DriverEnv) -> Result<
         let pkg = std::env::var("CARGO_PKG_NAME").unwrap_or_default().replace('-', "_");
         disambiguator = Some(format!("_{pkg}{}", disambiguator.unwrap_or_default()));
     }
-    let mut callbacks = IndexCallbacks { env, disambiguator, compiler_args, crate_cfg: Vec::new() };
+    let mut callbacks = IndexCallbacks { env, disambiguator, compiler_args };
     let res = run_with_callbacks(&args, &mut callbacks);
     if res.is_err() {
         // A dependency that does not compile must not keep cargo from building (and indexing) its dependents.
