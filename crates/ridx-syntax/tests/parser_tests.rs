@@ -54,6 +54,14 @@ fn test_precedence() {
 }
 
 #[test]
+fn test_a_comparison_after_a_cast_is_no_macro_type() {
+    let t = clean("fn f() { let v = a as u32 != 0; }");
+    assert_eq!(first(&t, K::LetStmt), "LetStmt(IdentPat(Name\"v\") BinExpr(CastExpr(PathExpr(Path(PathSegment\"a\")) PathType(Path(PathSegment\"u32\"))) Literal\"0\"))");
+    let t = clean("fn f() { let v: made!(u8) = a as made![u8]; }");
+    assert_eq!(t.descendants(t.root()).filter(|&n| t.kind(n) == K::TokenTree).count(), 2);
+}
+
+#[test]
 fn test_closures_and_returns() {
     let t = clean("fn f(v: &[i32]) -> Option<i32> { v.iter().copied().find(|x| { if x % 2 == 0 { return true; } false }) }");
     let c = first(&t, K::ClosureExpr);

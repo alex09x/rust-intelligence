@@ -18,6 +18,7 @@ pub(crate) mod completion_docs;
 pub mod completion_edits;
 pub(crate) mod completion_import;
 mod completion_keywords;
+mod completion_receiver;
 pub(crate) mod completion_response;
 mod completion_spelling;
 mod declared_vis;

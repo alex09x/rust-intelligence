@@ -172,7 +172,8 @@ fn type_inner(p: &mut Parser<'_>, allow_bounds: bool) {
         }
         Some(T::Lt | T::Ident | T::RawIdent | T::SelfType | T::SelfKw | T::Super | T::Crate | T::Colon) => {
             path(p, PathMode::Type);
-            if p.at(T::Bang) {
+            // `x as u32 != 0` compares.
+            if p.at(T::Bang) && !p.at_op("!=") {
                 p.bump();
                 token_tree(p);
                 K::MacroCall

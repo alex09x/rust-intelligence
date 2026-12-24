@@ -26,6 +26,19 @@ pub enum TryEnum {
     Result,
 }
 
+/// Where an expression stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Place {
+    /// A statement, or the last expression of its block.
+    Statement,
+    /// All of a match arm's or of a closure's body.
+    Body,
+    /// The condition of an `if` / `while` or a match guard, or an operand of a `&&` chain that is one.
+    Condition,
+    #[default]
+    Other,
+}
+
 /// The receiver's type and the position of `receiver.name` that the postfix snippet set depends on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PostfixFacts {
@@ -33,12 +46,7 @@ pub struct PostfixFacts {
     pub is_bool: bool,
     pub into_iter: bool,
     pub impls_drop: bool,
-    /// The condition of an `if` / `while` or a match guard, or an operand of a `&&` chain that is one.
-    pub in_condition: bool,
-    /// A statement or the tail expression of its block.
-    pub in_block: bool,
-    /// The whole expression is a match arm's body or a closure's body.
-    pub in_arm_or_closure: bool,
+    pub place: Place,
     /// Inside the body of a `loop` or a labeled block of the same function or closure.
     pub in_breakable: bool,
     /// `receiver.name(...)`: a call follows on the same line, so only methods complete there.
@@ -55,13 +63,6 @@ pub(crate) fn postfix_facts(st: &SyntaxTree<'_>, dot_end: u32, db: &RidxV5ItemDb
     let expr = std::iter::once(cov)
         .chain(st.ancestors(cov))
         .find(|&n| matches!(st.kind(n), K::MethodCallExpr | K::FieldExpr) && st.children(n).next().is_some_and(|r| st.range(r).end <= dot));
-    let with_refs = expr.map(|e| {
-        let mut n = e;
-        while let Some(p) = st.parent(n).filter(|&p| matches!(st.kind(p), K::RefExpr | K::PrefixExpr)) {
-            n = p;
-        }
-        n
-    });
     let mut stripped = recv_ty;
     while let InferTyKind::Ref { inner, .. } = arena.kind(stripped) {
         stripped = inner;
@@ -86,13 +87,30 @@ pub(crate) fn postfix_facts(st: &SyntaxTree<'_>, dot_end: u32, db: &RidxV5ItemDb
         is_bool: matches!(arena.kind(stripped), InferTyKind::Prim(PrimTy::Bool)),
         into_iter: cands.iter().any(|c| c.label == "into_iter" && c.from_trait.as_deref().is_some_and(|t| t.ends_with("IntoIterator"))),
         impls_drop,
-        in_condition: with_refs.is_some_and(|n| is_in_condition(st, n)),
-        in_block: expr.is_some_and(|e| is_in_block(st, e)),
-        in_arm_or_closure: with_refs.and_then(|n| st.parent(n)).is_some_and(|p| matches!(st.kind(p), K::MatchArm | K::ClosureExpr)),
+        place: expr.map(|e| place_of(st, with_operators(st, e))).unwrap_or_default(),
         in_breakable: expr.is_some_and(|e| is_in_breakable(st, e)),
         is_method_call: expr.is_some_and(|e| st.kind(e) == K::MethodCallExpr && args_on_same_line(st, e, dot)),
         is_future: false,
     })
+}
+
+/// The expression `member` with the `&`, `*` and `!` before it: a snippet typed as `&x.dbg` wraps `&x`.
+pub(crate) fn with_operators(st: &SyntaxTree<'_>, member: NodeId) -> NodeId {
+    let is_taken_in = |&n: &NodeId| match st.kind(n) {
+        K::RefExpr => true,
+        K::PrefixExpr => !st.own_tokens(n).any(|(_, t)| t.kind == T::Minus),
+        _ => false,
+    };
+    std::iter::successors(Some(member), |&n| st.parent(n).filter(is_taken_in)).last().unwrap_or(member)
+}
+
+pub(crate) fn place_of(st: &SyntaxTree<'_>, expr: NodeId) -> Place {
+    match st.parent(expr).map(|p| st.kind(p)) {
+        Some(K::ExprStmt | K::BlockExpr) => Place::Statement,
+        Some(K::MatchArm | K::ClosureExpr) => Place::Body,
+        _ if is_in_condition(st, expr) => Place::Condition,
+        _ => Place::Other,
+    }
 }
 
 /// Whether the argument list of the method call `call` opens on the line of its `.` (rust-analyzer treats
@@ -132,10 +150,6 @@ fn is_in_condition(st: &SyntaxTree<'_>, mut n: NodeId) -> bool {
         }
     }
     false
-}
-
-fn is_in_block(st: &SyntaxTree<'_>, expr: NodeId) -> bool {
-    st.parent(expr).is_some_and(|p| matches!(st.kind(p), K::ExprStmt | K::BlockExpr))
 }
 
 fn is_in_breakable(st: &SyntaxTree<'_>, expr: NodeId) -> bool {

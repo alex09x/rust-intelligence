@@ -11,13 +11,15 @@
 //! What accepting a completion item writes, the way rust-analyzer writes it: a function or method is inserted as a
 //! call (`len()$0`, `push_str(${1:string})$0`, see [`completion_call`]), a postfix snippet rewrites its receiver
 //! (`s.dbg` → `dbg!(s)`). The list builders decide which items exist, marking where each function is declared;
-//! this pass gives each item its edit. Edits stay on the cursor's line: the main edit replaces the word being
-//! typed, and the receiver a postfix snippet consumes is removed by an additional edit.
+//! this pass gives each item its edit. The main edit replaces the word being typed, and the receiver a postfix snippet
+//! consumes, which may start on a line above, is removed by an additional edit.
 //!
 //! [`completion_call`]: super::completion_call
 
-use super::completion_call::{call_edit, client};
+use super::completion_call::{call_edit, client, set_text_mode};
+use super::completion_receiver::{indent_at, receiver_of, Receiver};
 use super::fn_params::{params_in, params_on_disk, FnParams};
+use crate::live::Place;
 use ridx_format::raw_names;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -49,6 +51,8 @@ pub struct EditSite<'a> {
     /// The line from the cursor on.
     pub after: &'a str,
     pub line_0based: u32,
+    /// The byte of the document the line starts at.
+    pub line_start: usize,
     /// The cursor's UTF-16 column.
     pub col_utf16: u32,
     /// Whether the cursor is inside a `use` item, where a function is named, not called.
@@ -57,6 +61,16 @@ pub struct EditSite<'a> {
     pub doc_text: &'a str,
     /// The document's path.
     pub file: &'a Path,
+}
+
+impl EditSite<'_> {
+    /// The LSP position of byte `at` of the document, on the cursor's line or above it.
+    fn position(&self, at: usize) -> Value {
+        let text = &self.doc_text[..at.max(self.line_start)];
+        let lines_up = text[at..].matches('\n').count() as u32;
+        let column = text[text[..at].rfind('\n').map_or(0, |end| end + 1)..at].encode_utf16().count();
+        json!({ "line": self.line_0based - lines_up, "character": column })
+    }
 }
 
 /// The parameters of the function declared at `decl`: from the open document when it is declared there.
@@ -82,8 +96,12 @@ pub fn apply(response: &mut Value, site: &EditSite<'_>) {
     };
     let word = word_at(site);
     super::completion_spelling::name_items(items, site.file, word.after_raw);
-    let receiver = receiver_before(site.before, word.prefix_chars);
-    let head: String = site.before.chars().take(site.before.chars().count() - word.prefix_chars).collect();
+    let is_postfix = |it: &Value| it["kind"].as_u64() == Some(SNIPPET_KIND);
+    let receiver = items.iter().any(is_postfix).then(|| receiver_of(site.doc_text, site.line_start + word.start)).flatten();
+    // A `let … else` is a statement.
+    let can_stand = |it: &Value| receiver.as_ref().is_some_and(|recv| recv.place == Place::Statement || written(it) != "lete");
+    items.retain(|it| !is_postfix(it) || can_stand(it));
+    let head = &site.before[..word.start];
     let method_call = head.ends_with('.') && !head.ends_with("..");
     for it in items.iter_mut() {
         let decl = item_decl(it);
@@ -92,7 +110,7 @@ pub fn apply(response: &mut Value, site: &EditSite<'_>) {
         }
         match it["kind"].as_u64() {
             Some(METHOD_KIND | FUNCTION_KIND) if !site.in_use_item && !word.followed_by_call => {
-                let name = it["insertText"].as_str().or_else(|| it["label"].as_str()).unwrap_or_default();
+                let name = written(it);
                 let name = name.rsplit('.').next().unwrap_or(name).to_string();
                 // A live signature supplies parameter names for dot calls.
                 // Path calls still require a declaration to name placeholders.
@@ -120,7 +138,7 @@ pub fn apply(response: &mut Value, site: &EditSite<'_>) {
     }
     // The editor replaces the word it sees at the cursor, which may not have the `r#`.
     for it in items.iter_mut() {
-        let text = it["insertText"].as_str().or(it["label"].as_str()).unwrap_or_default().to_string();
+        let text = written(it).to_string();
         if it.get("textEdit").is_none() && (word.raw || text.contains("r#")) {
             set_main_edit(it, site, &word, text, false);
         }
@@ -129,13 +147,20 @@ pub fn apply(response: &mut Value, site: &EditSite<'_>) {
         }
     }
     super::completion_spelling::spell_edits(items, site.file);
+    items.iter_mut().for_each(set_text_mode);
+}
+
+/// What `item` writes without an edit. For a client without label details its label may also hold a note.
+fn written(item: &Value) -> &str {
+    item["insertText"].as_str().or(item["label"].as_str()).unwrap_or_default()
 }
 
 /// The word under the cursor: its UTF-16 range on the line, with its `r#`, and whether a call already follows it.
 pub(super) struct Word {
+    /// The byte of the line it starts at.
+    start: usize,
     start_utf16: u32,
     end_utf16: u32,
-    prefix_chars: usize,
     /// It is written with `r#`, and that stands before the cursor.
     raw: bool,
     after_raw: bool,
@@ -153,9 +178,9 @@ fn word_at(site: &EditSite<'_>) -> Word {
     let prefix_utf16: u32 = prefix.chars().map(|c| c.len_utf16() as u32).sum();
     let suffix_utf16: u32 = suffix.chars().map(|c| c.len_utf16() as u32).sum();
     Word {
+        start: word.start,
         start_utf16: site.col_utf16.saturating_sub(prefix_utf16),
         end_utf16: site.col_utf16 + suffix_utf16,
-        prefix_chars: prefix.chars().count(),
         raw: line[word].starts_with("r#"),
         after_raw: prefix.starts_with("r#"),
         followed_by_call: rest.starts_with('(') || rest.starts_with('!') || rest.starts_with("::<"),
@@ -180,85 +205,33 @@ pub(super) fn set_main_edit(it: &mut Value, site: &EditSite<'_>, word: &Word, te
     }
 }
 
-/// The receiver expression ending at the `.` before the word being typed, as the byte range of `before` it spans
-/// (through the dot). Only receivers on the cursor's line are rewritten.
-#[derive(Debug, PartialEq)]
-pub(crate) struct Receiver {
-    pub start_byte: usize,
-    pub dot_byte: usize,
-}
-
-pub(crate) fn receiver_before(before: &str, prefix_chars: usize) -> Option<Receiver> {
-    let head: String = before.chars().take(before.chars().count() - prefix_chars).collect();
-    let dot_byte = head.len().checked_sub(1).filter(|&i| head.as_bytes()[i] == b'.')?;
-    if dot_byte > 0 && head.as_bytes()[dot_byte - 1] == b'.' {
-        return None;
-    }
-    let chars: Vec<(usize, char)> = head[..dot_byte].char_indices().collect();
-    let mut i = chars.len();
-    let mut start = dot_byte;
-    while i > 0 {
-        let (b, c) = chars[i - 1];
-        let inner_dot = c == '.' && i >= 2 && chars[i - 2].1 != '.' && start < dot_byte;
-        if is_ident(c) || c == '?' || c == '!' || inner_dot || (c == '#' && raw_names::is_raw_at(&head, b + 1)) {
-            i -= 1;
-            start = b;
-        } else if c == ':' && i >= 2 && chars[i - 2].1 == ':' {
-            i -= 2;
-            start = chars[i].0;
-        } else if matches!(c, ')' | ']' | '}' | '"' | '\'') {
-            let open = matching_open(&chars, i - 1)?;
-            i = open;
-            start = chars[open].0;
-        } else {
-            break;
-        }
-    }
-    (start < dot_byte).then_some(Receiver { start_byte: start, dot_byte })
-}
-
-/// The index of the bracket or quote opening the one closing at `close`.
-fn matching_open(chars: &[(usize, char)], close: usize) -> Option<usize> {
-    let c = chars[close].1;
-    if c == '"' || c == '\'' {
-        return (0..close).rev().find(|&j| chars[j].1 == c && (j == 0 || chars[j - 1].1 != '\\'));
-    }
-    let open = match c {
-        ')' => '(',
-        ']' => '[',
-        _ => '{',
-    };
-    let mut depth = 0;
-    for j in (0..=close).rev() {
-        match chars[j].1 {
-            x if x == c => depth += 1,
-            x if x == open => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(j);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
+/// Writes what the snippet makes of its receiver in the place of both.
 fn postfix_edit(it: &mut Value, site: &EditSite<'_>, word: &Word, recv: &Receiver, snippets: bool) {
-    let label = it["label"].as_str().unwrap_or_default().to_string();
-    let detail = it["detail"].as_str().unwrap_or_default().to_string();
-    let receiver_text = &site.before[recv.start_byte..recv.dot_byte];
-    let indent: String = site.before.chars().take_while(|c| c.is_whitespace()).collect();
-    let Some(template) = postfix_template(&label, &detail, &indent) else { return };
+    let name = written(it).to_string();
+    let Some(template) = postfix_template(&name, it["detail"].as_str().unwrap_or_default(), recv.place) else { return };
+    // These go between the operators before the receiver and it.
+    let start = if matches!(name.as_str(), "ref" | "refm" | "deref" | "not" | "drop") { recv.range.start } else { recv.from };
+    let mut receiver = site.doc_text[start..recv.range.end].to_string();
+    // `match S {} {}` and `let Some(_) = S {} else {}` are no Rust.
+    let is_before_block = matches!(name.as_str(), "match" | "if" | "ifl" | "while" | "for");
+    if (is_before_block && recv.is_literal) || (name == "lete" && receiver.ends_with('}')) {
+        receiver = format!("({receiver})");
+    }
+    let indent = format!("\n{}", indent_at(site.doc_text, if recv.has_comment { recv.dot } else { start }));
     let text = if snippets {
-        let escaped = receiver_text.replace('\\', "\\\\").replace('$', "\\$").replace('}', "\\}");
+        // The editor gives each new line the indentation of the one before the snippet.
+        let escaped = receiver.replace(&indent, "\n").replace('\\', "\\\\").replace('$', "\\$").replace('}', "\\}");
         template.replace("{R}", &escaped)
     } else {
-        strip_placeholders(&template).replace("{R}", receiver_text)
+        strip_placeholders(&template).replace('\n', &indent).replace("{R}", &receiver)
     };
-    let start_utf16 = site.before[..recv.start_byte].encode_utf16().count() as u32;
-    let mut extra = vec![json!({ "range": range(site.line_0based, start_utf16, word.start_utf16), "newText": "" })];
-    let import = match label.as_str() {
+    let word_start = site.line_start + word.start;
+    // A comment between them stays where it is.
+    let comment = recv.dot - site.doc_text[recv.range.end..recv.dot].trim_start().len();
+    let removed = if recv.has_comment { vec![(start, comment), (recv.dot, word_start)] } else { vec![(start, word_start)] };
+    let remove = |(from, to)| json!({ "range": { "start": site.position(from), "end": site.position(to) }, "newText": "" });
+    let mut extra: Vec<Value> = removed.into_iter().map(remove).collect();
+    let import = match name.as_str() {
         "arc" => Some("std::sync::Arc"),
         "rc" => Some("std::rc::Rc"),
         _ => None,
@@ -270,12 +243,13 @@ fn postfix_edit(it: &mut Value, site: &EditSite<'_>, word: &Word, recv: &Receive
     it["additionalTextEdits"] = Value::Array(extra);
 }
 
-/// rust-analyzer's text for the postfix snippet `label` (its `detail` tells `Some` from `Ok`), `{R}` standing for the
-/// receiver.
-fn postfix_template(label: &str, detail: &str, indent: &str) -> Option<String> {
+/// rust-analyzer's text for the postfix snippet `name` (its `detail` tells `Some` from `Ok`), `{R}` standing for the
+/// receiver, which stands at `place`.
+fn postfix_template(name: &str, detail: &str, place: Place) -> Option<String> {
     let variant = if detail.contains("Ok") { "Ok" } else { "Some" };
-    let block = |head: String| format!("{head} {{\n{indent}    $0\n{indent}}}");
-    Some(match label {
+    let of_variant = detail.starts_with("let Some") || detail.starts_with("let Ok");
+    let block = |head: String| format!("{head} {{\n    $0\n}}");
+    Some(match name {
         "arc" => "Arc::new({R})".into(),
         "box" => "Box::new({R})".into(),
         "call" => "${1}({R})".into(),
@@ -295,15 +269,22 @@ fn postfix_template(label: &str, detail: &str, indent: &str) -> Option<String> {
         "not" => "!{R}".into(),
         "break" => "break {R}".into(),
         "drop" => "drop({R})".into(),
-        "let" if detail.starts_with("let Some") || detail.starts_with("let Ok") => format!("let {variant}(${{1:_}}) = {{R}}"),
-        "let" => "let $1 = {R};$0".into(),
-        "letm" => "let mut $1 = {R};$0".into(),
-        "match" => format!("match {{R}} {{\n{indent}    ${{1:_}} => {{$0}}\n{indent}}}"),
+        "let" if of_variant => format!("let {variant}(${{1:_}}) = {{R}}"),
+        "letm" if of_variant => format!("let {variant}(mut $1) = {{R}}"),
+        "let" | "letm" => {
+            let binding = if name == "let" { "let $1 = {R}" } else { "let mut $1 = {R}" };
+            match place {
+                Place::Condition => binding.into(),
+                Place::Body => format!("{{\n    {binding};\n    $0\n}}"),
+                _ => format!("{binding};$0"),
+            }
+        }
+        "match" => "match {R} {\n    ${1:_} => {$0}\n}".into(),
         "if" => block("if {R}".into()),
         "ifl" => block(format!("if let {variant}(${{1:_}}) = {{R}}")),
         "while" if detail.starts_with("while let") => block(format!("while let {variant}(${{1:_}}) = {{R}}")),
         "while" => block("while {R}".into()),
-        "lete" => format!("let {variant}(${{1:_}}) = {{R}} else {{\n{indent}    $0\n{indent}}};"),
+        "lete" => block(format!("let {variant}(${{1:_}}) = {{R}} else")) + ";",
         "for" => block("for ${1:ele} in {R}".into()),
         _ => return None,
     })

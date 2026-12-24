@@ -19,7 +19,7 @@ use std::collections::HashSet;
 use serde_json::Value;
 
 use super::owner_completion::{collect_through_iter_items, fixed_postfix_items, item, OwnerCompletionContext};
-use crate::live::{Cand, DotCompletion, PostfixFacts, TryEnum};
+use crate::live::{Cand, DotCompletion, Place, PostfixFacts, TryEnum};
 use crate::lsp::navigation as live_nav;
 use crate::lsp::protocol::lsp_completion_kind;
 use crate::overlay::OverlayManager;
@@ -34,18 +34,18 @@ const POSITIONAL_POSTFIX: [&str; 11] = ["let", "letm", "for", "match", "ifl", "l
 
 /// The positional postfix snippets rust-analyzer offers for `facts`, with their details.
 fn positional_postfix(facts: &PostfixFacts) -> Vec<(&'static str, &'static str)> {
-    let (some, ifl, lete, while_let) = match facts.try_enum {
-        Some(TryEnum::Result) => ("let Ok", "if let Ok {}", "let Ok else {}", "while let Ok {}"),
-        _ => ("let Some", "if let Some {}", "let Some else {}", "while let Some {}"),
+    let (some, some_mut, ifl, lete, while_let) = match facts.try_enum {
+        Some(TryEnum::Result) => ("let Ok(_)", "let Ok(mut _)", "if let Ok {}", "let Ok else {}", "while let Ok {}"),
+        _ => ("let Some(_)", "let Some(mut _)", "if let Some {}", "let Some else {}", "while let Some {}"),
     };
     let mut out = Vec::with_capacity(8);
-    if facts.in_condition {
+    if facts.place == Place::Condition {
         out.push(("let", if facts.try_enum.is_some() { some } else { "let" }));
         if facts.try_enum.is_some() {
-            out.push(("letm", "let mut"));
+            out.push(("letm", some_mut));
         }
     } else {
-        if facts.in_block || facts.in_arm_or_closure {
+        if matches!(facts.place, Place::Statement | Place::Body) {
             out.extend([("let", "let"), ("letm", "let mut")]);
         }
         out.push(("match", "match expr {}"));
