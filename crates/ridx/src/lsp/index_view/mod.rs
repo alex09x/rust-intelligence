@@ -79,16 +79,14 @@ struct Answer {
 fn edited(mr: &MultiRootWorkspace, ov: &OverlayManager) -> Files {
     let texts = |file: String| {
         let document = ov.get(&file).filter(|document| document.is_dirty())?;
-        let unrecorded = || {
-            let is_indexed = mr.find_workspace_for_path(Path::new(&file)).is_some_and(|ws| !ws.reader_indices_for_file(&file).is_empty());
-            // The source of a dependency is indexed as it is on disk. A file that no crate has can only be asked about as it is now.
-            if is_indexed {
-                document.disk_text.clone()
-            } else {
-                Some(document.text.clone())
-            }
+        let is_indexed = mr.find_workspace_for_path(Path::new(&file)).is_some_and(|ws| !ws.resolved_reader_file_ids(&file).is_empty());
+        let indexed = if is_indexed {
+            // The source of a dependency is indexed as it is on disk.
+            document.compiled_text.clone().or_else(|| document.disk_text.clone().filter(|_| document.unhashed_source))?
+        } else {
+            // A file that no crate has can only be asked about as it is now.
+            document.text.clone()
         };
-        let indexed = document.compiled_text.clone().or_else(|| document.unhashed_source.then(unrecorded)?)?;
         Some((file, Arc::new(Moved::new(indexed, document.text.clone()))))
     };
     ov.open_file_paths().into_iter().filter_map(texts).collect()

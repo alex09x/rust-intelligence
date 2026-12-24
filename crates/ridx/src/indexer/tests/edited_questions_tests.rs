@@ -296,6 +296,15 @@ fn a_rename_finds_the_uses_that_no_index_leads_to() {
         assert_eq!((&renamed[&lib], &renamed[&shapes]), (&early.replace("later", "after"), &new_shapes.replace("later", "after")), "{mark}");
     }
 
+    let callers = |e: &mut Edited, mark: &str| {
+        let item = e.ask("textDocument/prepareCallHierarchy", &shapes, mark, json!({}))["result"][0].clone();
+        let calls = e.server.send(json!({ "method": "callHierarchy/incomingCalls", "params": { "item": item } }))["result"].clone();
+        let mut callers: Vec<String> = calls.as_array().unwrap().iter().map(|call| call["from"]["name"].as_str().unwrap().to_string()).collect();
+        callers.sort();
+        callers
+    };
+    assert_eq!(callers(&mut e, "pub fn lat|er"), ["early"]);
+
     // A file that is not open, changed on disk and has a new use.
     let new_lib = LIB
         .replace("pub fn limit()", "pub fn more(shape: &Shape) -> u8 {\n    shape.side + area(shape)\n}\n\npub fn made() -> fn(&Shape) -> u8 {\n    area\n}\n\npub fn limit()")
@@ -307,11 +316,23 @@ fn a_rename_finds_the_uses_that_no_index_leads_to() {
     // The index knows no use of the field in it.
     let found = e.ask("textDocument/references", &shapes, "pub si|de", json!({ "context": { "includeDeclaration": false } }))["result"].clone();
     assert_eq!(e.lines(&found, &shapes, "side"), [lines_with(&new_lib, "lib", ".side"), lines_with(&new_shapes, "shapes", ".side")].concat());
-    let item = e.ask("textDocument/prepareCallHierarchy", &shapes, "pub fn ar|ea", json!({}))["result"][0].clone();
-    let calls = e.server.send(json!({ "method": "callHierarchy/incomingCalls", "params": { "item": item } }))["result"].clone();
-    let mut callers: Vec<&str> = calls.as_array().unwrap().iter().map(|call| call["from"]["name"].as_str().unwrap()).collect();
-    callers.sort();
-    assert_eq!(callers, ["made", "more", "second"]);
+    assert_eq!(callers(&mut e, "pub fn ar|ea"), ["made", "more", "second"]);
+}
+
+#[test]
+fn a_type_parameter_is_renamed_in_a_file_that_no_crate_compiles() {
+    let _lock = lock_indexer_test();
+    let Some(mut e) = Edited::with("ridx_edited_off", &format!("{LIB}\n#[cfg(any())]\nmod off;\n")) else { return };
+    let off = e.lib.with_file_name("off.rs");
+    let text = "pub fn held<K, V: Into<K>>(key: K, value: V) -> Vec<K> {\n    vec![key, value.into()]\n}\n\npub fn other<K>(key: K) -> K {\n    key\n}\n";
+    std::fs::write(&off, text).unwrap();
+    let now = format!("// New.\n{text}{BROKEN}");
+    e.edit(&off, &now);
+    for mark in ["held<|K", "(key: |K, value"] {
+        assert_eq!(e.ask("textDocument/prepareRename", &off, mark, json!({}))["result"]["placeholder"], "K", "{mark}");
+        let expected = now.replace("held<K, V: Into<K>>(key: K, value: V) -> Vec<K>", "held<Key, V: Into<Key>>(key: Key, value: V) -> Vec<Key>");
+        assert_eq!(e.renamed(&off, mark, "Key")[&off], expected, "{mark}");
+    }
 }
 
 #[test]

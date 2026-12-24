@@ -12,7 +12,7 @@
 
 use super::closed::add_changed;
 use super::places::{character_of, place, range, span, Place};
-use super::typed::{place_of, Same, Target, Texts, Uses};
+use super::typed::{place_of, Same, Target, Texts, Told, Uses};
 use super::uses::declared_at;
 use super::{byte_at, byte_of_place, in_index, of_index, Asked, Files, Handler, IndexView, World};
 use crate::live::LiveLocation;
@@ -87,13 +87,14 @@ impl IndexView {
         // Those on lines that were changed are looked for in new text.
         calls.retain(|call| call["fromRanges"].as_array().is_some_and(|ranges| !ranges.is_empty()));
         let asked = Asked::of(msg);
-        if let Some(ws) = world.mr.find_workspace_for_path(Path::new(&asked.file)).filter(|_| is_incoming) {
-            add_changed(&mut files, (ws, &self.sources.of(ws)), msg["params"]["item"]["name"].as_str().unwrap_or_default(), &mut world);
+        let sources = world.mr.find_workspace_for_path(Path::new(&asked.file)).filter(|_| is_incoming).map(|ws| (ws, self.sources.of(ws)));
+        if let Some((ws, sources)) = &sources {
+            add_changed(&mut files, (ws, sources), msg["params"]["item"]["name"].as_str().unwrap_or_default(), &mut world);
         }
         let at = place(&msg["params"]["item"]["selectionRange"]["start"]).or_else(|| place(&msg["params"]["item"]["range"]["start"]));
         if let (Some(at), false) = (at, files.is_empty()) {
-            if is_incoming {
-                incoming(msg, &asked, at, &files, &mut world, &mut calls);
+            if let Some((_, sources)) = &sources {
+                incoming(msg, (&asked, at), &files, sources, &mut world, &mut calls);
             } else if let Some(moved) = files.get(&asked.file) {
                 outgoing(&asked, at, moved, &files, &world, &mut calls);
             }
@@ -102,7 +103,7 @@ impl IndexView {
     }
 }
 
-fn incoming(msg: &Value, asked: &Asked, at: Place, files: &Files, world: &mut World<'_>, calls: &mut Vec<Value>) {
+fn incoming(msg: &Value, (asked, at): (&Asked, Place), files: &Files, sources: &[(String, u64)], world: &mut World<'_>, calls: &mut Vec<Value>) {
     let Some(ws) = world.mr.find_workspace_for_path(Path::new(&asked.file)) else { return };
     let mut conv = of_index(files);
     let question = if files.contains_key(&asked.file) { in_index(msg, asked, files, world) } else { Some(msg.clone()) };
@@ -115,15 +116,19 @@ fn incoming(msg: &Value, asked: &Asked, at: Place, files: &Files, world: &mut Wo
     };
     let name = msg["params"]["item"]["name"].as_str().unwrap_or_default();
     let uses = Uses { texts: Texts { ws, now: world.ov, files }, name, target: &target };
-    for (file, moved) in files.iter().filter(|(file, _)| uses.can_be_in(file)) {
-        let used = uses.in_new_text(file, moved, &mut conv).into_iter().filter(|(_, same)| *same == Same::Yes);
-        let used: Vec<(Place, Place)> = used.map(|(span, _)| span).collect();
+    let in_new = files.iter().filter(|(file, _)| uses.can_be_in(file)).map(|(file, moved)| (file.clone(), moved.now.clone(), uses.in_new_text(file, moved, &mut conv)));
+    let mut found: Vec<(String, String, Told)> = in_new.collect();
+    if matches!(target, Target::New(..)) {
+        found.extend(uses.in_indexed_text(sources, world.ov, &mut conv).into_iter().map(|(file, moved, found)| (file, moved.now, found)));
+    }
+    for (file, text, mut used) in found {
+        used.retain(|(_, same)| *same == Same::Yes);
         if used.is_empty() {
             continue;
         }
-        let (tree, uri) = (ridx_syntax::parse(&moved.now), world.ov.get(file).map_or_else(|| path_to_uri(file), |open| open.uri.clone()));
-        for (start, end) in used {
-            let at = byte_at(&moved.now, start);
+        let (tree, uri) = (ridx_syntax::parse(&text), world.ov.get(&file).map_or_else(|| path_to_uri(&file), |open| open.uri.clone()));
+        for ((start, end), _) in used {
+            let at = byte_at(&text, start);
             if let Some(caller) = (is_called(&tree, at) || is_value(&tree, at)).then(|| function_around(&tree, &uri, at)).flatten() {
                 add(calls, "from", caller, range(start, end));
             }

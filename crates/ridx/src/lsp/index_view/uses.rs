@@ -155,6 +155,7 @@ impl IndexView {
             Some(_) => in_index(msg, &asked, &files, &world),
         };
         let Some(question) = question else { return self.uses_of_new(msg, &asked, (at, &text), files, world, handler) };
+        let is_unindexed = files.get(&asked.file).is_some_and(|moved| moved.is_same());
         let is_elsewhere = Asked::of(&question).file != asked.file;
         let answer = if is_elsewhere && method == "textDocument/documentHighlight" {
             // Highlights of an item that is declared in another file are its references in this one.
@@ -170,6 +171,9 @@ impl IndexView {
         if answer.files.is_empty() {
             return answer.value;
         }
+        if is_unindexed && is_nothing(&answer.value) {
+            return self.uses_of_new(msg, &asked, (at, &text), answer.files, world, handler);
+        }
         now(msg, &asked, &question, ws, answer, &world)
     }
 
@@ -177,11 +181,7 @@ impl IndexView {
     fn uses_of_new(&mut self, msg: &Value, asked: &Asked, (at, text): (Place, &str), files: Files, world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
         let known = handler(msg, world.mr, world.ov, world.conv);
         let method = msg["method"].as_str().unwrap_or_default();
-        let is_unknown = match &known {
-            Ok(value) => value.as_array().is_none_or(Vec::is_empty) && value.get("changes").is_none(),
-            Err(error) => method == "textDocument/rename" && error.message.starts_with("No renameable symbol"),
-        };
-        let Some(ws) = world.mr.find_workspace_for_path(Path::new(&asked.file)).filter(|_| is_unknown) else { return known };
+        let Some(ws) = world.mr.find_workspace_for_path(Path::new(&asked.file)).filter(|_| is_nothing(&known)) else { return known };
         let byte = byte_at(text, at);
         let Some(name) = raw_names::token_at(text, byte).map(|name| raw_names::of_token(&text[name])).filter(|name| !is_keyword(name)) else { return known };
         let texts = Texts { ws, now: world.ov, files: &files };
@@ -196,13 +196,17 @@ impl IndexView {
         let mut found = Found::new(msg, if method == "textDocument/rename" { json!({ "changes": {} }) } else { json!([]) });
         let uses = Uses { texts, name, target: &target };
         for (file, moved) in files.iter().filter(|(file, _)| found.is_about(file, asked) && uses.can_be_in(file)).collect::<Vec<_>>() {
-            let names = uses.in_new_text(file, moved, world.conv);
+            // The index has no line of a file that no crate compiles.
+            let names = if moved.is_same() { uses.told(file, moved, |_, _| true, world.conv) } else { uses.in_new_text(file, moved, world.conv) };
             found.add((file, &uri_of(file, world.ov), moved), DefKind::Local, name, names)?;
         }
         if is_item && method != "textDocument/documentHighlight" {
             for (file, moved, names) in uses.in_indexed_text(&self.sources.of(ws), world.ov, world.conv) {
                 found.add((&file, &uri_of(&file, world.ov), &moved), DefKind::Local, name, names)?;
             }
+        }
+        if found.value["changes"].as_object().is_some_and(|changes| changes.is_empty()) {
+            return known;
         }
         Ok(found.value)
     }
@@ -215,7 +219,8 @@ impl IndexView {
         let text = text_of(&asked, &mut world);
         let (line, byte) = (text.lines().nth(at.0 as usize).unwrap_or_default(), byte_at(&text, at));
         let Some(name) = raw_names::token_at(line, byte_of(line, at.1)) else { return known };
-        if let Some((question, moved)) = in_index(msg, &asked, &files, &world).zip(files.get(&asked.file).cloned()) {
+        let moved = files.get(&asked.file).filter(|moved| !moved.is_same()).cloned();
+        if let Some((question, moved)) = in_index(msg, &asked, &files, &world).zip(moved) {
             let answer = self.ask(&question, files, &mut world, handler).value?;
             if kept(&asked, at, &moved, world.ov).is_some() {
                 let texts = |uri: &str| (uri_to_path(uri) == asked.file).then_some(&*moved);
@@ -231,6 +236,14 @@ impl IndexView {
         }
         let character = |byte: usize| super::places::character_of(line, byte);
         Ok(json!({ "range": range((at.0, character(name.start)), (at.0, character(name.end))), "placeholder": raw_names::of_token(&line[name]) }))
+    }
+}
+
+/// Whether a handler found nothing at the place asked about.
+fn is_nothing(answer: &LspResult<Value>) -> bool {
+    match answer {
+        Ok(value) => value.as_array().is_none_or(Vec::is_empty) && value.get("changes").is_none(),
+        Err(error) => error.message.starts_with("No renameable symbol"),
     }
 }
 
