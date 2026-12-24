@@ -81,9 +81,14 @@ pub(crate) fn rebase_new_file(ws: &WorkspaceIndex, file: &str, overlay_mgr: &mut
     if ws.source_hash_for_file(file).is_some() || overlay_mgr.get(file).is_none_or(|document| document.compiled_text.is_some()) {
         return;
     }
-    if navigation::live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).is_new_file(ws, file, Some(overlay_mgr)) {
+    if is_new_file(ws, file, overlay_mgr) {
         overlay_mgr.advance_compiled_baseline(file, String::new());
     }
+}
+
+/// Whether `file` is a module of the workspace that its index `ws` does not have yet.
+fn is_new_file(ws: &WorkspaceIndex, file: &str, overlay_mgr: &crate::overlay::OverlayManager) -> bool {
+    navigation::live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).is_new_file(ws, file, Some(overlay_mgr))
 }
 
 pub(crate) fn sync_reloaded_index(ws: &mut WorkspaceIndex, overlay_mgr: &mut crate::overlay::OverlayManager) -> bool {

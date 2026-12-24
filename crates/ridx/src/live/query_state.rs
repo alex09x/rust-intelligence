@@ -157,6 +157,7 @@ impl LiveEngine {
         let place = canonicalize_cached(&abs);
         if let Some(NewFile { unit, .. }) = self.place_of_new_file(ws, &place, (manual, overlays)) {
             let fid = self.ensure_file_id(ws, &place, &place, manual, overlays, clean_hint)?;
+            self.src.refresh(fid);
             self.mark_new(fid);
             return Some((unit, fid, place));
         }
