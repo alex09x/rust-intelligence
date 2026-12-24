@@ -12,6 +12,7 @@
 //! (`mod foo;`, inline `mod foo { ... }`, `#[path = "..."]`, `#[cfg(...)]` / `#![cfg(...)]` /
 //! `#[cfg_attr(...)]`, and `#[macro_use]` / item-position `macro_rules!` wrappers).
 
+use super::attr::{eval_inner_attrs, eval_outer_attrs};
 use super::db::{CrateId, Edition, FileId, ItemDb, ModuleId, SourceDb, VisKind};
 use super::mod_builder::Builder;
 use crate::sema_fn::norm_ident;
@@ -204,17 +205,17 @@ impl ModuleTree {
 
     /// The module of `file` that the byte `at` of `st` is in: the file's own, or an inline one. By the names of the modules,
     /// as this tree is kept over edits that move them. The module around an inline one that a `#[cfg]` leaves out.
-    pub fn module_around(&self, st: &SyntaxTree<'_>, file: FileId, at: u32) -> Option<ModuleId> {
-        self.walk_inward(st, file, at).map(|(module, _)| module)
+    pub fn module_around(&self, db: &dyn ItemDb, st: &SyntaxTree<'_>, file: FileId, at: u32) -> Option<ModuleId> {
+        self.walk_inward(db, st, file, at).map(|(module, _)| module)
     }
 
     /// [`Self::module_around`], but nothing for a place inside an inline module that is not in this tree.
-    pub fn compiled_module_around(&self, st: &SyntaxTree<'_>, file: FileId, at: u32) -> Option<ModuleId> {
-        self.walk_inward(st, file, at).filter(|&(_, is_innermost)| is_innermost).map(|(module, _)| module)
+    pub fn compiled_module_around(&self, db: &dyn ItemDb, st: &SyntaxTree<'_>, file: FileId, at: u32) -> Option<ModuleId> {
+        self.walk_inward(db, st, file, at).filter(|&(_, is_innermost)| is_innermost).map(|(module, _)| module)
     }
 
     /// The last module on the way from the root of `st` to the byte `at` that this tree has, and whether that is all the way.
-    fn walk_inward(&self, st: &SyntaxTree<'_>, file: FileId, at: u32) -> Option<(ModuleId, bool)> {
+    fn walk_inward(&self, db: &dyn ItemDb, st: &SyntaxTree<'_>, file: FileId, at: u32) -> Option<(ModuleId, bool)> {
         let mut module = self.modules_for_file(file).next()?;
         let mut items = st.root();
         let is_inside = |body| (st.range(body).start + 1..st.range(body).end).contains(&(at as usize));
@@ -222,9 +223,11 @@ impl ModuleTree {
             let body = st.child(n, SyntaxKind::ItemList).filter(|&body| is_inside(body))?;
             Some((n, body))
         }) {
-            let Some(known) = st.child(inner, SyntaxKind::Name).and_then(|name| self.find_child(module, st.text(name))) else {
-                return Some((module, false));
-            };
+            // The one of that name can be another declaration, for another platform.
+            let mut attrs = eval_outer_attrs(st, inner, db, self.krate);
+            eval_inner_attrs(st, body, db, self.krate, &mut attrs);
+            let known = st.child(inner, SyntaxKind::Name).filter(|_| attrs.enabled).and_then(|name| self.find_child(module, st.text(name)));
+            let Some(known) = known else { return Some((module, false)) };
             (module, items) = (known, body);
         }
         Some((module, true))

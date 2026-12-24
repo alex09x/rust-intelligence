@@ -64,7 +64,8 @@ impl ModuleLevel {
 pub(super) fn query_module_level(ws: &WorkspaceIndex, engine: &LiveEngine, r_idx: usize, fid: FileId, at: u32) -> Option<ModuleLevel> {
     let parsed = engine.parsed.as_ref()?;
     let (snap, mod_tree, dm) = engine.active_def_map(r_idx)?;
-    let scope = dm.scope(mod_tree.unwrap_or(&snap.mod_tree).compiled_module_around(&parsed.tree(), fid, at)?);
+    let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
+    let scope = dm.scope(mod_tree.unwrap_or(&snap.mod_tree).compiled_module_around(&db, &parsed.tree(), fid, at)?);
     let mut level = ModuleLevel::default();
     for (name, found) in &scope.entries {
         for (names, binding) in level.named.iter_mut().zip([found.types, found.values, found.macros]) {
@@ -93,23 +94,23 @@ pub(super) fn query_use_start(ws: &WorkspaceIndex, engine: &LiveEngine, r_idx: u
     let parsed = engine.parsed.as_ref()?;
     let (snap, mod_tree, dm) = engine.active_def_map(r_idx)?;
     let (st, name) = (parsed.tree(), norm_ident(name));
-    let found = dm.scope(mod_tree.unwrap_or(&snap.mod_tree).compiled_module_around(&st, fid, at)?).get(name).types?;
+    let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
+    let found = dm.scope(mod_tree.unwrap_or(&snap.mod_tree).compiled_module_around(&db, &st, fid, at)?).get(name).types?;
     let wins = match found.origin {
         BindingOrigin::Explicit => true,
         BindingOrigin::Glob => !dm.extern_prelude.contains_key(name),
         _ => false,
     };
-    let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
     wins.then(|| declared(&db, dm, canon, parsed, &st, found.def, found.local)).flatten()
 }
 
 /// The items called `name` that the file `fid` declares in other modules than the one around the byte `at`, which can see
 /// them: the path of each from the root of the crate, as the index would spell it, and its kind.
-pub(super) fn query_items_beside(engine: &LiveEngine, r_idx: usize, fid: FileId, at: u32, name: &str) -> Option<Vec<(String, DefKind)>> {
+pub(super) fn query_items_beside(ws: &WorkspaceIndex, engine: &LiveEngine, r_idx: usize, fid: FileId, at: u32, name: &str) -> Option<Vec<(String, DefKind)>> {
     let parsed = engine.parsed.as_ref()?;
     let (snap, mod_tree, dm) = engine.active_def_map(r_idx)?;
     let (st, mod_tree, name) = (parsed.tree(), mod_tree.unwrap_or(&snap.mod_tree), norm_ident(name));
-    let here = mod_tree.compiled_module_around(&st, fid, at)?;
+    let here = mod_tree.compiled_module_around(&RidxV5ItemDb::view(ws, &engine.src, &engine.state), &st, fid, at)?;
     let of_file = mod_tree.modules_for_file(fid).next()?;
     let mut items = Vec::new();
     let mut modules = vec![(of_file, st.root(), mod_tree.crate_path(of_file).to_string())];

@@ -132,15 +132,21 @@ pub(super) fn is_double_colon(toks: &[Token], idx: usize) -> bool {
     toks[idx].kind == T::Colon && toks[idx].is_joint() && toks.get(idx + 1).is_some_and(|t| t.kind == T::Colon)
 }
 
-pub(super) fn skip_leading_attrs_vis(toks: &[Token], mut idx: usize) -> Option<usize> {
+/// The first token of `toks` from `idx` on that is no attribute.
+pub(super) fn skip_leading_attrs(toks: &[Token], mut idx: usize) -> Option<usize> {
     loop {
         idx = next_sig_idx(toks, idx)?;
-        if toks[idx].kind == T::Hash {
-            let br = next_sig_idx(toks, idx + 1).filter(|&i| toks[i].kind == T::LBracket)?;
-            let end_b = matching_delim(toks, br)?;
-            idx = end_b + 1;
-            continue;
+        if toks[idx].kind != T::Hash {
+            return Some(idx);
         }
+        let br = next_sig_idx(toks, idx + 1).filter(|&i| toks[i].kind == T::LBracket)?;
+        idx = matching_delim(toks, br)? + 1;
+    }
+}
+
+pub(super) fn skip_leading_attrs_vis(toks: &[Token], mut idx: usize) -> Option<usize> {
+    loop {
+        idx = skip_leading_attrs(toks, idx)?;
         if toks[idx].kind == T::Pub {
             idx += 1;
             if let Some(lp) = next_sig_idx(toks, idx).filter(|&i| toks[i].kind == T::LParen) {

@@ -223,7 +223,7 @@ impl CrateSnapshot {
         }
         let (empty_gid, mut dummy_ep) = (HashMap::new(), HashMap::new());
         let (mut globs, mut defs, mut uses, mut named_buf) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let unbound = self.unbound_modules(file, st, byte_offset);
+        let unbound = self.unbound_modules(db, file, st, byte_offset);
         let mut ext_cache = self.ext_cache.borrow_mut();
         for mid in unbound {
             let midx = mid.0 as usize;
@@ -236,14 +236,14 @@ impl CrateSnapshot {
     }
 
     /// Whether [`Self::bind_indexed_file_at`] is needed before names of `file` are asked for at `byte_offset`.
-    pub fn is_unbound_at(&self, file: FileId, st: &SyntaxTree<'_>, byte_offset: Option<u32>) -> bool {
-        self.mod_tree.modules_for_file(file).next().is_none() || !self.unbound_modules(file, st, byte_offset).is_empty()
+    pub fn is_unbound_at(&self, db: &dyn ItemDb, file: FileId, st: &SyntaxTree<'_>, byte_offset: Option<u32>) -> bool {
+        self.mod_tree.modules_for_file(file).next().is_none() || !self.unbound_modules(db, file, st, byte_offset).is_empty()
     }
 
     /// The modules of `file` without a scope: its own, and of the inline ones those around the byte asked about, or all that
     /// have items.
-    fn unbound_modules(&self, file: FileId, st: &SyntaxTree<'_>, byte_offset: Option<u32>) -> Vec<ModuleId> {
-        let around = byte_offset.and_then(|at| self.mod_tree.module_around(st, file, at));
+    fn unbound_modules(&self, db: &dyn ItemDb, file: FileId, st: &SyntaxTree<'_>, byte_offset: Option<u32>) -> Vec<ModuleId> {
+        let around = byte_offset.and_then(|at| self.mod_tree.module_around(db, st, file, at));
         let is_asked = |m: ModuleId| match byte_offset {
             _ if !self.mod_tree.module(m).is_inline() => true,
             Some(_) => around.is_some_and(|inner| is_descendant_or_eq(&self.mod_tree, inner, m)),

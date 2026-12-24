@@ -136,7 +136,7 @@ pub(super) fn emit_step_fields(
             if use_cst && (def.krate == CrateId::LOCAL_OVERLAY || local_defs.fn_node_for_def(def) != u32::MAX) {
                 let (st, tree) = (parsed.tree(), &dm.mod_tree);
                 for field in local_defs.fields_in_text(def, &st) {
-                    let declared = tree.module_around(&st, parsed.file, field.start).unwrap_or(cur_mod);
+                    let declared = tree.module_around(db, &st, parsed.file, field.start).unwrap_or(cur_mod);
                     let within = compute_vis_mod(tree, declared, field.vis.0, field.vis.1).1;
                     if is_descendant_or_eq(tree, cur_mod, within) && seen.insert(field.name.clone()) {
                         let (sl, sc) = parsed.lines.to_line_col(&parsed.src, field.start);

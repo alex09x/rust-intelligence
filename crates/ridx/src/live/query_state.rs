@@ -227,7 +227,9 @@ impl LiveEngine {
         self.ensure_snapshot(ws, r_idx, fid);
         let changed = self.files_with_other_items(r_idx, manual, overlays);
         if changed.is_empty() {
-            self.dirty_crates.remove(&r_idx);
+            if self.dirty_crates.remove(&r_idx).is_some() {
+                self.state.changed_texts.retain(|(krate, _), _| krate.0 as usize != r_idx);
+            }
             self.bind_clean_file_if_indexed(ws, r_idx, fid, canon, byte_offset);
             return Some(0);
         }
@@ -245,6 +247,7 @@ impl LiveEngine {
             let db = RidxV5ItemDb::view(ws, &self.src, &self.state);
             self.snapshots.insert(r_idx, CrateSnapshot::build_clean(&db, &self.src, CrateId(r_idx as u32), root_fid));
         }
+        self.state.changed_texts.retain(|(krate, _), _| krate.0 as usize != r_idx);
         let mut texts = OverlaySourceDb::new(&self.src, self.src.files.len() as u32);
         for text in changed {
             texts.set_file_override(text.file, text.src.to_string());
@@ -265,7 +268,8 @@ impl LiveEngine {
     fn bind_clean_file_if_indexed(&mut self, ws: &WorkspaceIndex, r_idx: usize, fid: FileId, canon: &Path, byte_offset: Option<u32>) {
         let Some(parsed) = self.parsed.clone() else { return };
         let st = parsed.tree();
-        let Some(snap) = self.snapshots.get(&r_idx).filter(|snap| snap.is_indexed_only() && snap.is_unbound_at(fid, &st, byte_offset)) else { return };
+        let db = RidxV5ItemDb::view(ws, &self.src, &self.state);
+        let Some(snap) = self.snapshots.get(&r_idx).filter(|snap| snap.is_indexed_only() && snap.is_unbound_at(&db, fid, &st, byte_offset)) else { return };
         let is_new = snap.mod_tree.modules_for_file(fid).next().is_none();
         let mod_path = if is_new { super::query_unit::register_single_file_spans(ws, &self.src, &mut self.state, r_idx, fid, canon) } else { String::new() };
         if let Some(snap) = self.snapshots.get_mut(&r_idx) {

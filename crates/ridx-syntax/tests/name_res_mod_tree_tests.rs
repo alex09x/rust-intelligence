@@ -258,20 +258,34 @@ fn reports_ambiguous_missing_cyclic_duplicate_and_offset_lookup() {
 
     assert!(tree.module(tree.find_by_path("crate::missing").unwrap()).is_unresolved());
     let here_off = root_text.find("here").unwrap() as u32;
-    let m_at = tree.module_around(&parsed_root, root, here_off).unwrap();
+    let m_at = tree.module_around(&db, &parsed_root, root, here_off).unwrap();
     assert_eq!(tree.crate_path(m_at), "crate::inline_a::inline_b");
-    assert_eq!(tree.module_around(&parsed_root, root, 2), Some(ModuleId::ROOT));
+    assert_eq!(tree.module_around(&db, &parsed_root, root, 2), Some(ModuleId::ROOT));
     // The tree is asked about later texts of the file too, where the modules are at other places.
     let edited = format!("fn first() {{}}\n{}", root_text.replace("pub fn here() {}", "pub fn more() {}\n        pub fn here() {}\n        mod left_out {}"));
     let st = parse(&edited);
-    let around = |needle: &str| tree.module_around(&st, root, edited.find(needle).unwrap() as u32).map(|m| tree.crate_path(m).to_string());
+    let around = |needle: &str| tree.module_around(&db, &st, root, edited.find(needle).unwrap() as u32).map(|m| tree.crate_path(m).to_string());
     assert_eq!(
         [around("first"), around("here"), around("inline_b"), around("pub mod missing")].map(Option::unwrap),
         ["crate", "crate::inline_a::inline_b", "crate::inline_a", "crate"]
     );
     let left_out = edited.find("left_out {}").unwrap() as u32 + "left_out {".len() as u32;
-    assert_eq!(tree.module_around(&st, root, left_out), Some(m_at));
-    assert_eq!(tree.compiled_module_around(&st, root, left_out), None);
+    assert_eq!(tree.module_around(&db, &st, root, left_out), Some(m_at));
+    assert_eq!(tree.compiled_module_around(&db, &st, root, left_out), None);
+}
+
+#[test]
+fn a_place_in_a_module_for_another_platform_is_in_no_module_of_its_name() {
+    let db = make_db(&[], &["unix"]);
+    let text = "#[cfg(windows)]\nmod platform { fn on_windows() {} }\n#[cfg(unix)]\nmod platform { fn on_unix() {} }\nmod other { #![cfg(windows)] fn in_other() {} }\n";
+    let mut src = MemSourceDb::new();
+    let root = src.add_file("src/lib.rs", text);
+    let (tree, st) = (ModuleTree::build(&db, &src, CrateId(0), root), parse(text));
+    let platform = tree.find_by_path("crate::platform").unwrap();
+    for (name, around, compiled) in [("on_windows", ModuleId::ROOT, None), ("on_unix", platform, Some(platform)), ("in_other", ModuleId::ROOT, None)] {
+        let at = text.find(name).unwrap() as u32;
+        assert_eq!((tree.module_around(&db, &st, root, at), tree.compiled_module_around(&db, &st, root, at)), (Some(around), compiled), "{name}");
+    }
 }
 
 #[test]

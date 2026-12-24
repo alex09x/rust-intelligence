@@ -33,7 +33,8 @@ use super::visibility::is_def_visible_from;
 pub(crate) fn members_of(ws: &WorkspaceIndex, engine: &mut LiveEngine, r_idx: usize, fid: FileId, canon: &Path, fn_key: FnKey, probe_off: u32, recv_ty: InferTyId) -> Vec<Cand> {
     let Some((_, _, dm_ptr_check)) = engine.active_def_map(r_idx) else { return Vec::new() };
     let cur_krate = dm_ptr_check.krate;
-    let cur_mod = engine.parsed.as_ref().and_then(|text| dm_ptr_check.mod_tree.module_around(&text.tree(), fid, probe_off)).unwrap_or(ModuleId::ROOT);
+    let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
+    let cur_mod = engine.parsed.as_ref().and_then(|text| dm_ptr_check.mod_tree.module_around(&db, &text.tree(), fid, probe_off)).unwrap_or(ModuleId::ROOT);
 
     let mut steps_out = Vec::with_capacity(MAX_AUTODEREF_STEPS);
     let mut hits = Vec::with_capacity(64);

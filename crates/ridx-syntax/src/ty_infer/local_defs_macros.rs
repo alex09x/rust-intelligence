@@ -95,7 +95,8 @@ impl LocalCstDefs {
             return;
         }
         let krate = def_map.map_or(CrateId::NONE, |dm| dm.krate);
-        let cur_mod = def_map.and_then(|dm| dm.mod_tree.module_around(st, file, st.range(subtree).start as u32)).unwrap_or(ModuleId::ROOT);
+        let start = st.range(subtree).start as u32;
+        let cur_mod = def_map.and_then(|dm| dm.mod_tree.module_around(item_db.unwrap_or(&EmptyItemDb), st, file, start)).unwrap_or(ModuleId::ROOT);
         for node in st.descendants(subtree) {
             if st.kind(node) != K::MacroCall || self.body_macros.iter().any(|m| m.mac_node == node) {
                 continue;

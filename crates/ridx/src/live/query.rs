@@ -281,7 +281,7 @@ impl LiveDb {
     /// The path and kind of each item called `name` of the file's other modules that the one around `byte_offset` can see.
     pub fn items_beside(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, byte_offset: u32, name: &str, overlays: Option<&OverlayManager>) -> Option<Vec<(String, DefKind)>> {
         let (r_idx, fid, _) = self.activate(ws, file.as_ref(), byte_offset, overlays)?;
-        query_items_beside(self.engine.as_ref()?, r_idx, fid, byte_offset, name)
+        query_items_beside(ws, self.engine.as_ref()?, r_idx, fid, byte_offset, name)
     }
 
     /// The module or type `name` of the module around `byte_offset`, where a path of a `use` written there can start.

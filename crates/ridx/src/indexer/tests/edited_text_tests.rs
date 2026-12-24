@@ -81,6 +81,7 @@ const MEMBERS: &str = r#"pub mod outer {
             pub open: u8,
             pub(crate) wide: u8,
             pub(super) near: u8,
+            #[cfg_attr(any(), getter(pub))]
             hidden: u8,
         }
         pub struct Pair(pub u8, pub(crate) u8, pub(super) u8, u8);

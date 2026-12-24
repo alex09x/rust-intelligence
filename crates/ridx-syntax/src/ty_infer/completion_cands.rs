@@ -15,7 +15,7 @@ use super::autoderef::{build_autoderef_steps_with_owner, MAX_AUTODEREF_STEPS};
 use super::body_ctx::{BodyInferCtx, FnInferResult, Runner};
 use super::db::{CtorShapeKind, TyDefDb};
 use super::local_defs::LocalCstDefs;
-use super::tok_ty_scan::{for_each_top_comma, skip_leading_attrs_vis};
+use super::tok_ty_scan::{for_each_top_comma, skip_leading_attrs, skip_leading_attrs_vis};
 use super::ty::{InferTyId, InferTyKind};
 use crate::name_res::attr::visibility_of;
 use crate::name_res::{FileNameRes, GlobalDefId, ItemKind, VisKind};
@@ -219,8 +219,8 @@ impl LocalCstDefs {
         let Some(item) = self.find_item_by_def(def).filter(|item| matches!(item.kind, ItemKind::Struct | ItemKind::Union)) else { return fields };
         let Some((_, _, body)) = self.body_tokens_of(st, def, item.shape) else { return fields };
         for_each_top_comma(body, |field| {
-            let Some(at) = skip_leading_attrs_vis(field, 0) else { return };
-            let (first, vis) = (&field[at], visibility_of(&field[..at], st.src));
+            let Some((vis, at)) = skip_leading_attrs(field, 0).zip(skip_leading_attrs_vis(field, 0)) else { return };
+            let (first, vis) = (&field[at], visibility_of(&field[vis..at], st.src));
             let name = match first.kind {
                 _ if item.shape == CtorShapeKind::Tuple => fields.len().to_string(),
                 T::Ident | T::RawIdent => norm_ident(first.text(st.src)).to_string(),

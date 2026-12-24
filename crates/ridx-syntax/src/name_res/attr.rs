@@ -203,12 +203,12 @@ pub fn extract_visibility<'s>(tree: &SyntaxTree<'s>, item_node: NodeId) -> (VisK
     tree.child(item_node, K::Visibility).map_or((VisKind::Private, None), |vis| visibility_of(tree.tokens_of(vis), tree.src))
 }
 
-/// The visibility at the end of `toks`, the tokens of `src` in front of a name or a type.
+/// The visibility that `toks` spell, the tokens of `src` between the attributes and what is declared.
 pub(crate) fn visibility_of<'s>(toks: &[Token], src: &'s str) -> (VisKind, Option<&'s str>) {
-    let Some(from) = toks.iter().rposition(|t| t.kind == T::Pub) else {
+    if toks.is_empty() {
         return (VisKind::Private, None);
-    };
-    let Some(paren_inner) = paren_inner_tokens(&toks[from..]) else {
+    }
+    let Some(paren_inner) = paren_inner_tokens(toks) else {
         return (VisKind::Public, None);
     };
     let mut sig = paren_inner.iter().filter(|t| !t.is_trivia());
