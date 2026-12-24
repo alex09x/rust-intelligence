@@ -117,6 +117,7 @@ impl WorkspaceIndex {
         let by_unit = if need_reach { self.unit_match.unit_to_readers.clone() } else { HashMap::new() };
         let by_crate = if need_reach { self.unit_match.crate_to_readers.clone() } else { HashMap::new() };
         let versions = if need_reach { self.unit_match.crate_version_counts.clone() } else { HashMap::new() };
+        let kinds = if need_reach { self.target_kinds.clone() } else { Vec::new() };
         let extern_units = if need_reach { self.reader_extern_units.clone() } else { Vec::new() };
         let deps = if need_reach { self.reader_dependencies.clone() } else { Vec::new() };
         let _ = std::thread::Builder::new().name("ridx-warmup".into()).spawn(move || {
@@ -124,7 +125,7 @@ impl WorkspaceIndex {
                 let _ = super::cargo_targets::cached_cargo_metadata(&mp);
             }
             if need_reach && reach_cell.get().is_none() {
-                let links = Links { by_unit: &by_unit, by_crate: &by_crate, versions: &versions };
+                let links = Links { by_unit: &by_unit, by_crate: &by_crate, versions: &versions, kinds: &kinds };
                 let _ = reach_cell.get_or_init(|| UnitMatchIndex::compute_reachable_bits(n, &links, &extern_units, &deps));
             }
             for (idx, path) in ws_paths {

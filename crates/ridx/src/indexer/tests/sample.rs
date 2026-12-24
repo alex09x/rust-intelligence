@@ -28,7 +28,9 @@ pub(super) struct Sample {
     driver: PathBuf,
     builder: IndexBuilder,
     /// The files whose text no unit of the index has.
-    hidden: &'static [&'static str],
+    pub(super) hidden: &'static [&'static str],
+    /// Whether it is indexed with `--all-features`.
+    pub(super) all_features: bool,
 }
 
 /// A place in the workspace: the file, the line and the column.
@@ -98,7 +100,7 @@ impl Sample {
 
     pub(super) fn new(dir: &TestDir, driver: &Path, builder: IndexBuilder, hidden: &'static [&'static str]) -> Self {
         let root = dir.0.canonicalize().unwrap();
-        Self { ws: root.join(builder.to_string()), cas: root.join("cas"), driver: driver.to_path_buf(), builder, hidden }
+        Self { ws: root.join(builder.to_string()), cas: root.join("cas"), driver: driver.to_path_buf(), builder, hidden, all_features: false }
     }
 
     /// Indexes the workspace with `edits` in it, and says whether that took the builder.
@@ -107,7 +109,7 @@ impl Sample {
             write(&self.ws, file, text);
         }
         let before = self.checked();
-        let options = IndexOptions { builder: Some(self.builder), ..index_opts(&self.ws, &self.cas, &self.driver) };
+        let options = IndexOptions { builder: Some(self.builder), all_features: self.all_features, ..index_opts(&self.ws, &self.cas, &self.driver) };
         try_run_indexing(options).expect("index");
         self.checked() != before
     }

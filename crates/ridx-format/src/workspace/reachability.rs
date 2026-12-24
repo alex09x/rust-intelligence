@@ -12,7 +12,7 @@
 //! of the item: a crate can use it through others, by a re-export or the type of a field, however many are between them.
 
 use super::unit_match::{ReachableCache, UnitMatchIndex};
-use super::WorkspaceIndex;
+use super::{TargetKind, WorkspaceIndex};
 use std::collections::{HashMap, HashSet};
 
 /// Finds the shards of the libraries that a shard names.
@@ -21,21 +21,30 @@ pub(crate) struct Links<'a> {
     pub(crate) by_crate: &'a HashMap<String, Vec<usize>>,
     /// How many versions of each crate the index has.
     pub(crate) versions: &'a HashMap<String, usize>,
+    /// What each shard is of, a library or another target.
+    pub(crate) kinds: &'a [Option<TargetKind>],
 }
 
 impl Links<'_> {
     /// The shards that `externs` and `dependencies` lead to. A library compiled again can have another key, and a unit that
     /// was not compiled since names the one before. It is found by its name then, when the index has one version of it.
     fn of(&self, externs: Option<&HashMap<String, String>>, dependencies: Option<&Vec<String>>) -> Vec<usize> {
-        let of_extern = |(name, unit): (&String, &String)| {
-            self.by_unit.get(unit).or_else(|| {
-                // The name, or that of its file: `low-0bb668705afe59d6`.
-                let krate = name.split('-').next()?;
-                self.by_crate.get(krate).filter(|_| self.versions.get(krate).is_none_or(|versions| *versions == 1))
-            })
-        };
-        let of_dependencies = dependencies.into_iter().flatten().filter_map(|unit| self.by_unit.get(unit));
-        let mut readers: Vec<usize> = externs.into_iter().flatten().filter_map(of_extern).chain(of_dependencies).flatten().copied().collect();
+        let externs = || externs.into_iter().flatten().map(|(name, unit)| (name.as_str(), unit.as_str()));
+        let units = externs().map(|(_, unit)| unit).chain(dependencies.into_iter().flatten().map(String::as_str));
+        let mut readers: Vec<usize> = units.filter_map(|unit| self.by_unit.get(unit)).flatten().copied().collect();
+        let gone: Vec<(&str, &str)> = externs().filter(|(_, unit)| !self.by_unit.contains_key(*unit)).collect();
+        for (name, unit) in &gone {
+            // The file of a library has the name of its crate: `low-0bb668705afe59d6`. In the text it can have another.
+            let krate = match name.split_once('-') {
+                Some((krate, _)) => krate,
+                None if gone.iter().any(|(file, of)| of == unit && file.contains('-')) => continue,
+                None => name,
+            };
+            if self.versions.get(krate).is_none_or(|versions| *versions == 1) {
+                let is_library = |reader: &&usize| self.kinds.get(**reader).copied().flatten().is_none_or(|kind| kind.is_lib());
+                readers.extend(self.by_crate.get(krate).into_iter().flatten().filter(is_library));
+            }
+        }
         readers.sort_unstable();
         readers.dedup();
         readers
@@ -43,12 +52,12 @@ impl Links<'_> {
 }
 
 impl UnitMatchIndex {
-    pub(crate) fn links(&self) -> Links<'_> {
-        Links { by_unit: &self.unit_to_readers, by_crate: &self.crate_to_readers, versions: &self.crate_version_counts }
+    pub(crate) fn links<'a>(&'a self, kinds: &'a [Option<TargetKind>]) -> Links<'a> {
+        Links { by_unit: &self.unit_to_readers, by_crate: &self.crate_to_readers, versions: &self.crate_version_counts, kinds }
     }
 
-    fn reachable_bits(&self, reader_extern_units: &[HashMap<String, String>], reader_dependencies: &[Vec<String>]) -> &ReachableCache {
-        self.reachable_reader_bits.get_or_init(|| Self::compute_reachable_bits(self.resolved_uks.len(), &self.links(), reader_extern_units, reader_dependencies))
+    fn reachable_bits(&self, links: &Links, reader_extern_units: &[HashMap<String, String>], reader_dependencies: &[Vec<String>]) -> &ReachableCache {
+        self.reachable_reader_bits.get_or_init(|| Self::compute_reachable_bits(self.resolved_uks.len(), links, reader_extern_units, reader_dependencies))
     }
 
     /// For each of the `n` shards a bit for every shard it reaches, itself among them.
@@ -109,7 +118,8 @@ impl WorkspaceIndex {
             return true;
         }
         if self.unit_match.resolved_uks.len() == self.readers.len() {
-            let (counts, reached) = self.unit_match.reachable_bits(&self.reader_extern_units, &self.reader_dependencies);
+            let links = self.unit_match.links(&self.target_kinds);
+            let (counts, reached) = self.unit_match.reachable_bits(&links, &self.reader_extern_units, &self.reader_dependencies);
             let count = |reader: usize| (self.reader_extern_units.get(reader).map_or(0, HashMap::len), self.reader_dependencies.get(reader).map_or(0, Vec::len));
             if source_readers.iter().all(|&reader| counts.get(reader).copied() == Some(count(reader))) {
                 let (word, mask) = (target_reader_idx >> 6, 1u64 << (target_reader_idx & 63));
@@ -123,7 +133,7 @@ impl WorkspaceIndex {
     fn walks_to(&self, source_readers: &[usize], target: usize) -> bool {
         let key = self.unit_keys.get(target).and_then(|key| key.as_deref()).filter(|key| !key.is_empty());
         let Some(key) = key.or_else(|| self.readers.get(target).map(|reader| reader.unit_key()).filter(|key| !key.is_empty())) else { return false };
-        let links = self.unit_match.links();
+        let links = self.unit_match.links(&self.target_kinds);
         let (mut seen, mut left) = (HashSet::<usize>::from_iter(source_readers.iter().copied()), source_readers.to_vec());
         while let Some(reader) = left.pop() {
             let (externs, dependencies) = (self.reader_extern_units.get(reader), self.reader_dependencies.get(reader));

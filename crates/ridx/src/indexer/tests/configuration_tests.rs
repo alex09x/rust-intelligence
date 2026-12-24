@@ -85,6 +85,28 @@ fn test_edits_of_manifests_leave_each_crate_once_in_the_index() {
     });
 }
 
+/// With all features no target is left out, and nothing told which packages are of the workspace: the index kept the crates of
+/// the last configuration beside the ones that Cargo had compiled before.
+#[test]
+fn test_an_index_with_all_features_that_is_gone_is_made_again() {
+    let _lock = lock_indexer_test();
+    let Some(driver) = find_driver_binary() else { return };
+    let dir = new_test_dir("ridx_all_features");
+    let _env = EnvGuard::set("RUSTC_WRAPPER", "");
+    let mut sample = Sample::behind_features(&dir, &driver, IndexBuilder::Cargo);
+    (sample.all_features, sample.hidden) = (true, &[]);
+    sample.save(&[]);
+    sample.check("new");
+    let first = sample.variant().unwrap();
+    let workspace = fs::read_to_string(sample.ws.join("Cargo.toml")).unwrap();
+    sample.save(&[("Cargo.toml", &format!("{workspace}[profile.dev]\nopt-level = 1\n"))]);
+    sample.check("another profile");
+    fs::remove_dir_all(&first).unwrap();
+    sample.save(&[("Cargo.toml", &workspace)]);
+    assert_eq!(sample.variant().unwrap(), first);
+    sample.check("back to an index that is gone");
+}
+
 /// Every dependency was compiled again after a manifest was saved with a typo in it.
 #[test]
 fn test_a_typo_in_a_manifest_costs_nothing() {

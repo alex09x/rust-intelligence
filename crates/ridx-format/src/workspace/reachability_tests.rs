@@ -70,6 +70,25 @@ fn test_a_crate_compiled_again_is_reached_by_its_name() {
     assert!(!reaches(&two, "mid1", "low2") && !reaches(&two, "mid1", "low3"), "nothing tells which of the two it is");
 }
 
+/// The tests of a crate have its name too, and use crates that the library does not.
+#[test]
+fn test_a_crate_compiled_again_is_reached_as_a_library() {
+    let (_temp, mut index) = index(&[
+        ("app", "0.1.0", "app1", &[("renamed", "low1"), ("low-0a", "low1")]),
+        ("low", "0.1.0", "low2", &[("deep", "deep1")]),
+        ("low", "0.1.0", "low-tests", &[("deep", "deep1"), ("checks", "checks1")]),
+        ("deep", "0.1.0", "deep1", &[]),
+        ("checks", "0.1.0", "checks1", &[]),
+        ("renamed", "0.1.0", "renamed1", &[]),
+    ]);
+    let tests = at(&index, "low-tests");
+    index.target_kinds = (0..index.readers.len()).map(|at| Some(if at == tests { TargetKind::Test } else { TargetKind::Lib })).collect();
+    index.rebuild_unit_match();
+    assert!(reaches(&index, "app1", "low2") && reaches(&index, "app1", "deep1") && reaches(&index, "low-tests", "checks1"));
+    assert!(!reaches(&index, "app1", "low-tests") && !reaches(&index, "app1", "checks1"));
+    assert!(!reaches(&index, "app1", "renamed1"), "the name `app` gives `low`, and that of another crate");
+}
+
 #[test]
 fn test_crates_that_reach_each_other() {
     let (_temp, index) = index(&[

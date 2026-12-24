@@ -151,9 +151,9 @@ impl SkippedTargets {
     /// Those the check of `manifest_path` with `selection` leaves out.
     pub(super) fn of(manifest_path: &Path, selection: Selection) -> Self {
         let output = Command::new("cargo").args(["metadata", "--format-version", "1", "--no-deps", "--manifest-path"]).arg(manifest_path).output();
-        let metadata = output.ok().and_then(|output| serde_json::from_slice::<serde_json::Value>(&output.stdout).ok()).filter(|_| !selection.all);
+        let metadata = output.ok().and_then(|output| serde_json::from_slice::<serde_json::Value>(&output.stdout).ok());
         let features: Vec<String> = selection.features.unwrap_or_default().split([',', ' ']).filter(|f| !f.is_empty()).map(str::to_string).collect();
-        let targets = metadata.as_ref().map(|metadata| skipped_targets(metadata, &features, selection.no_default)).unwrap_or_default();
+        let targets = metadata.as_ref().filter(|_| !selection.all).map(|metadata| skipped_targets(metadata, &features, selection.no_default)).unwrap_or_default();
         let members = metadata.iter().flat_map(|metadata| metadata["packages"].as_array()).flatten().map(package_of).collect();
         Self { targets, features, members }
     }
@@ -201,6 +201,22 @@ mod tests {
         assert_eq!(args.len(), 2);
         assert!(args.iter().any(|a| a.ends_with(&["--example".into(), "find".into(), "--example".into(), "01_quick".into(), "--features".into(), "cargo".into()])));
         assert!(skipped_targets(&meta, &["cargo".to_string(), "derive".to_string()], false).is_empty());
+    }
+
+    #[test]
+    fn test_the_packages_are_known_with_all_features_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("Cargo.toml");
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/lib.rs"), "").unwrap();
+        std::fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+        let program = "[[bin]]\nname = \"app\"\npath = \"src/main.rs\"\nrequired-features = [\"ui\"]\n";
+        std::fs::write(&manifest, format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\n[features]\nui = []\n{program}")).unwrap();
+        let of = |all: bool| {
+            let left_out = SkippedTargets::of(&manifest, Selection { all, ..Selection::default() });
+            (left_out.targets.len(), left_out.members.into_keys().collect::<Vec<_>>())
+        };
+        assert_eq!((of(false), of(true)), ((1, vec!["app".to_string()]), (0, vec!["app".to_string()])));
     }
 
     #[test]
