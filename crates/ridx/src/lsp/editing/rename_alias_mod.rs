@@ -308,7 +308,7 @@ pub fn build_workspace_edit_json(changes_map: HashMap<String, Vec<Value>>, mod_f
     for doc_uri in sorted_uris {
         let edits = &changes_map[doc_uri];
         let doc_path = uri_to_path(doc_uri);
-        let version = overlay_mgr.get(&doc_path).map(|ov| json!(ov.version)).unwrap_or(Value::Null);
+        let version = overlay_mgr.get(&doc_path).and_then(|ov| ov.client_version()).map_or(Value::Null, Value::from);
         doc_changes.push(json!({ "textDocument": { "uri": doc_uri, "version": version }, "edits": edits }));
     }
     if !mod_file_rename.is_empty() {

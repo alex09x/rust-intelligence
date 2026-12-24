@@ -324,6 +324,13 @@ impl MultiRootWorkspace {
     pub fn source_hash_for_file(&self, file: &str) -> Option<u64> {
         self.find_workspace_for_path(Path::new(file)).and_then(|ws| ws.source_hash_for_file(file))
     }
+    /// `file` changed on disk, or a document that had another text was closed.
+    pub fn file_changed(&self, file: &str) {
+        if let Some(ws) = self.find_workspace_for_path(Path::new(file)) {
+            super::navigation::live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).file_changed(Path::new(file));
+        }
+    }
+
     pub fn handle_file_event(&mut self, method: &str, msg: &Value, overlay_mgr: &mut crate::overlay::OverlayManager, conv: &mut super::protocol::PositionConverter) {
         if method == "workspace/didRenameFiles" {
             if let Some(files) = msg["params"]["files"].as_array() {

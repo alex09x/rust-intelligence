@@ -9,7 +9,7 @@
  */
 
 //! Where the tokens of a file's text are in another text of it. The definitions of the index are known by their places in
-//! the text on disk, and those of unsaved items by the places they had when they were read.
+//! the text that was indexed, and those of new items by the places they had when they were read.
 
 use std::ops::Range;
 

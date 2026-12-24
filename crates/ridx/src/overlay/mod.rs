@@ -131,6 +131,9 @@ pub(crate) fn resolve_compiled_text(content_hash: u64, text: &str, disk_text: Op
 }
 
 impl DocumentOverlay {
+    /// The version of a file that no client has open: it is an overlay for the time of one question (`lsp::closed_files`).
+    pub const NOT_OPEN: i32 = i32::MIN;
+
     /// Parses source text into a detached overlay without disk I/O or baseline cloning.
     pub fn parse_detached(text: String) -> Self {
         let mut overlay = Self {
@@ -227,6 +230,11 @@ impl DocumentOverlay {
         self.content_hash = normalized_source_hash(text.as_bytes());
         self.text = text;
         self.reparse();
+    }
+
+    /// The version that the client knows this document by. A file that it does not have open has none.
+    pub fn client_version(&self) -> Option<i32> {
+        (self.version != Self::NOT_OPEN).then_some(self.version)
     }
 
     /// Whether this buffer has unsaved or unindexed edits relative to compiled index.

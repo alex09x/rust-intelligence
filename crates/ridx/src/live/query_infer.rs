@@ -29,9 +29,9 @@ pub(crate) struct FnKey {
     /// The unit that compiles the file here: another one may have other features.
     pub unit: usize,
     pub file: FileId,
-    /// The hash of the text, or [`super::parsed::ON_DISK`].
+    /// The hash of the text, or [`super::parsed::AS_INDEXED`].
     pub text: u64,
-    /// The number of the map with the unsaved items of the unit, 0 when it has none.
+    /// The number of the map with the new items of the unit, 0 when it has none.
     pub items: u64,
     /// The function, or the constant, in the tree of the text.
     pub node: NodeId,
@@ -47,7 +47,7 @@ pub(crate) struct CachedFnInfer {
 
 /// The innermost function with a body around the byte `at`, or the constant or static whose value it is in. The names in the
 /// signature of a function belong to it when the text is not the one of the index: that answers for them otherwise.
-pub(super) fn enclosing_fn(st: &SyntaxTree<'_>, at: u32, is_saved: bool) -> Option<NodeId> {
+pub(super) fn enclosing_fn(st: &SyntaxTree<'_>, at: u32, is_indexed: bool) -> Option<NodeId> {
     let is_in = |node| (st.range(node).start..=st.range(node).end).contains(&(at as usize));
     let (mut cur, mut function, mut constant) = (st.root(), None, None);
     while let Some(child) = st.children(cur).find(|&c| is_in(c)) {
@@ -60,7 +60,7 @@ pub(super) fn enclosing_fn(st: &SyntaxTree<'_>, at: u32, is_saved: bool) -> Opti
     }
     let is_after_start = |node| at as usize >= st.range(node).start;
     let is_name_of_param = |function| st.child(function, K::ParamList).is_some_and(is_in) && smallest_type_node_at(st, at, None).is_none();
-    let function = function.filter(|&f| !is_saved || st.child(f, K::BlockExpr).is_none_or(is_after_start) || is_name_of_param(f));
+    let function = function.filter(|&f| !is_indexed || st.child(f, K::BlockExpr).is_none_or(is_after_start) || is_name_of_param(f));
     let value = |constant| st.children(constant).find(|&c| st.kind(c).is_expr() || st.kind(c) == K::MacroCall);
     function.or_else(|| constant.filter(|&c| value(c).is_some_and(is_after_start)))
 }
@@ -72,7 +72,7 @@ impl LiveEngine {
         let parsed = Arc::clone(self.parsed.as_ref()?);
         let st = parsed.tree();
         let file = FnKey { unit: r_idx, file: fid, text: parsed.text_hash, items, node: st.root() };
-        let key = FnKey { node: enclosing_fn(&st, at, parsed.is_saved())?, ..file };
+        let key = FnKey { node: enclosing_fn(&st, at, parsed.is_indexed())?, ..file };
         if self.fn_cache.contains_key(&key) {
             return Some(key);
         }

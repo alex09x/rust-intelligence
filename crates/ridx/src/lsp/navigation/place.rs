@@ -75,7 +75,7 @@ pub(crate) fn as_of_now<'a>(ws: Option<&WorkspaceIndex>, def: &ResolvedDefinitio
     ResolvedDefinition { start_line, end_line: now(def.end_line).max(start_line), ..def.clone() }
 }
 
-/// A place the live layer names: in an open buffer as it is now, or in the text the index compiled.
+/// A place the live layer names: in the text that the file has now, open or on disk, or in the text the index compiled.
 pub(super) fn of_live(ws: &WorkspaceIndex, loc: &LiveLocation, overlays: &OverlayManager, conv: &mut PositionConverter) -> Option<Value> {
     let file = loc.file.to_str()?;
     let mut position = |line: u32, col: u32| -> Option<Position> {
@@ -83,7 +83,8 @@ pub(super) fn of_live(ws: &WorkspaceIndex, loc: &LiveLocation, overlays: &Overla
             let (line, col) = if !loc.live && open.is_dirty() { open.map_compiled_to_live(line, col)? } else { (line, col) };
             return Some((line, open.char_col_to_utf16_col(line, col)));
         }
-        let line = ws.source_hash_for_file(file).and_then(|h| crate::indexer::source_snapshots::disk_line_map(file, h)).map_or(Some(line), |m| m.to_live(line))?;
+        let moved = if loc.live { None } else { ws.source_hash_for_file(file).and_then(|h| crate::indexer::source_snapshots::disk_line_map(file, h)) };
+        let line = moved.map_or(Some(line), |m| m.to_live(line))?;
         Some((line, conv.char_col_to_utf16_col(file, line, col)))
     };
     let (start, end) = (position(loc.line, loc.col)?, position(loc.end_line, loc.end_col)?);

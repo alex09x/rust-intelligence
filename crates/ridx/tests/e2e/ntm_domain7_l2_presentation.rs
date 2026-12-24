@@ -256,7 +256,7 @@ fn test_l2_code_lens_types_count_implementations_like_rust_analyzer() {
     let mut lc = ridx::lsp::lifecycle::LifecycleManager::new();
     let init = json!({ "params": { "capabilities": { "experimental": { "commands": { "commands": ["rust-analyzer.showReferences"] } } } } });
     lc.handle_initialize(&init).expect("initialize");
-    assert!(lc.client_ra_show_references());
+    assert!(lc.ra_client_commands().show_references);
 }
 
 #[test]

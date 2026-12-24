@@ -42,7 +42,7 @@ impl OverlayManager {
         self.canon_to_key.get(&Self::canon_key(file_path)).map(String::as_str)
     }
 
-    fn insert_overlay(&mut self, file_path: &str, overlay: DocumentOverlay) {
+    pub(crate) fn insert_overlay(&mut self, file_path: &str, overlay: DocumentOverlay) {
         let key = file_path.to_string();
         self.canon_to_key.insert(Self::canon_key(file_path), key.clone());
         self.overlays.insert(key, overlay);
@@ -135,11 +135,10 @@ impl OverlayManager {
         }
     }
 
-    pub fn close(&mut self, file_path: &str) {
-        if let Some(key) = self.resolve_existing_key(file_path).map(str::to_string) {
-            self.overlays.remove(&key);
-            self.canon_to_key.remove(&Self::canon_key(&key));
-        }
+    pub fn close(&mut self, file_path: &str) -> Option<DocumentOverlay> {
+        let key = self.resolve_existing_key(file_path)?.to_string();
+        self.canon_to_key.remove(&Self::canon_key(&key));
+        self.overlays.remove(&key)
     }
 
     #[allow(dead_code)]

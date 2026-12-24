@@ -153,6 +153,7 @@ pub fn dispatch_lsp_message<W: Write>(
         reload_changed_index(writer, lifecycle, mr, ov)?;
     }
 
+    lifecycle.closed_files.open(&msg, mr, ov, &mut lifecycle.conv);
     if super::off_token::POSITION_METHODS.contains(&msg["method"].as_str().unwrap_or("")) {
         super::off_token::snap_to_word(&mut msg, ov, &mut lifecycle.conv);
     }
@@ -212,16 +213,8 @@ pub fn dispatch_lsp_message<W: Write>(
             let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap_or("");
             let text = msg["params"]["textDocument"]["text"].as_str().unwrap_or("");
             let version = msg["params"]["textDocument"]["version"].as_i64().unwrap_or(1) as i32;
-            let file = uri_to_path(uri);
-            let expected_hash = mr.source_hash_for_file(&file);
-            ov.open_with_source_hash(uri, &file, version, text.to_string(), expected_hash);
-            // Changed on disk since it was indexed: the buffer maps onto the index through the text it was compiled from.
-            if let Some(hash) = expected_hash.filter(|_| ov.get(&file).is_some_and(|o| o.compiled_text.is_none())) {
-                if let Some(compiled) = crate::indexer::source_snapshots::compiled_source_snapshot(&file, hash) {
-                    ov.advance_compiled_baseline(&file, compiled);
-                }
-            }
-            conv.invalidate(&file);
+            super::closed_files::open_document(uri, text, version, mr, ov);
+            conv.invalidate(&uri_to_path(uri));
             return Ok(true);
         }
 
@@ -249,6 +242,7 @@ pub fn dispatch_lsp_message<W: Write>(
             let file = uri_to_path(uri);
             ov.close_document(&file);
             conv.invalidate(&file);
+            mr.file_changed(&file);
             super::presentation::session_diag::on_close(uri, &file, lifecycle, ov, writer)?;
             return Ok(true);
         }
@@ -258,6 +252,7 @@ pub fn dispatch_lsp_message<W: Write>(
             let file = uri_to_path(uri);
             ov.save_document(&file);
             conv.invalidate(&file);
+            mr.file_changed(&file);
             if let Some(ref root) = workspace_root_of(mr, &lifecycle.reindex, Path::new(&file)) {
                 lifecycle.reindex.saved(root, Path::new(&file), &lifecycle.flycheck);
             }
@@ -394,5 +389,6 @@ pub fn dispatch_lsp_message<W: Write>(
         }
     }
 
+    lifecycle.closed_files.close(ov);
     Ok(true)
 }

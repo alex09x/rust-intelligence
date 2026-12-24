@@ -34,15 +34,15 @@ pub struct NameTarget {
     pub place: Option<LiveLocation>,
 }
 
-/// The text that the def map `dm` has the places of, for a file of its crate, and whether that is an open one with unsaved
-/// items.
+/// The text that the def map `dm` has the places of, for a file of its crate, and whether that is another one than was
+/// indexed.
 fn text_of<'d>(db: &'d RidxV5ItemDb<'_>, dm: &CrateDefMap, file: FileId) -> Option<(&'d str, &'d LineIndex, bool)> {
-    let on_disk = db.src.files.get(file.0 as usize)?;
+    let indexed = db.src.files.get(file.0 as usize)?;
     let changed = db.changed_texts.get(&(dm.krate, file)).filter(|_| dm.is_dirty_file(file));
-    Some(changed.map_or((on_disk.text.as_str(), &on_disk.lines, false), |c| (c.src.as_str(), &c.lines, true)))
+    Some(changed.map_or((indexed.text.as_str(), &indexed.lines, false), |c| (c.src.as_str(), &c.lines, true)))
 }
 
-/// Bytes of a file of the crate of `dm` as a place in its text: the open one for a file with unsaved changes.
+/// Bytes of a file of the crate of `dm` as a place in its text: the one it has now where that has other items.
 fn place_in_file(db: &RidxV5ItemDb<'_>, dm: &CrateDefMap, file: FileId, bytes: (u32, u32)) -> Option<LiveLocation> {
     let (text, lines, changed) = text_of(db, dm, file)?;
     Some(place(db.src.ws_root.join(&db.src.files[file.0 as usize].rel_path).as_path(), text, lines, bytes, changed))
@@ -73,7 +73,7 @@ fn place_of_module(db: &RidxV5ItemDb<'_>, dm: &CrateDefMap, module: ModuleId) ->
     }
     let st = ridx_syntax::parse(text_of(db, dm, m.decl_file)?.0);
     let names = (0..st.nodes.len() as u32).map(NodeId).filter(|&n| st.kind(n) == SyntaxKind::Module).filter_map(|n| st.child(n, SyntaxKind::Name));
-    // The module tree may have been made from the file as it was on disk: of two modules of one name, the closer one.
+    // The module tree may have been made from the file as it was indexed: of two modules of one name, the closer one.
     let name = names.filter(|&n| norm_ident(st.text(n)) == dm.mod_tree.name(module)).min_by_key(|&n| (st.range(n).start as u32).abs_diff(m.decl_start))?;
     let bytes = st.range(name);
     place_in_file(db, dm, m.decl_file, (bytes.start as u32, bytes.end as u32))

@@ -14,6 +14,7 @@
 //! a heavy background daemon or consuming persistent background RAM.
 
 mod cargo_root;
+mod closed_files;
 pub mod diag_refresh;
 pub mod dispatch;
 pub mod editing;
@@ -242,6 +243,7 @@ pub fn run_lsp_server_stream<R: BufRead + Send + 'static, W: Write>(mut reader: 
                         logger::log_info(&format!("request {method} panicked: {what}"));
                         // The panic may have left a live database half updated (a cache taken out, not put back).
                         navigation::clear_live_db_cache();
+                        lifecycle.closed_files.close(&mut overlay_mgr);
                         if let Some(id) = &id {
                             protocol::send_response(
                                 &mut writer,

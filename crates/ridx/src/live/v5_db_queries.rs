@@ -354,8 +354,8 @@ impl<'w> ItemDb for RidxV5ItemDb<'w> {
 
     fn def_at_byte_span(&self, krate: CrateId, file: FileId, start: u32, end: u32) -> GlobalDefId {
         let r_idx = krate.0 as usize;
-        // The index has the items on disk only.
-        let is_new = self.reading.is_some_and(|text| text.file == file && !text.has_disk_items);
+        // The index has the items of its own text only.
+        let is_new = self.reading.is_some_and(|text| text.file == file && !text.has_indexed_items);
         let Some((start, end)) = self.place_when_read(file, start, end).filter(|_| !is_new) else { return GlobalDefId::NONE };
         let found = self.shards.get(r_idx).and_then(|shard| shard.span_to_def_idx.get(&(file, start, end)));
         found.map_or(GlobalDefId::NONE, |&didx| GlobalDefId::new(krate, didx))

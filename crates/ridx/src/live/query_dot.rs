@@ -104,7 +104,7 @@ fn candidates_in_text(
 }
 
 /// The text that declares the type `def` otherwise than the index knows it, and the item there: the text asked about, or that of
-/// another file with unsaved items.
+/// another file with new items.
 fn text_with<'t>(db: &'t RidxV5ItemDb<'_>, dm: &CrateDefMap, parsed: &'t CachedParsed, local_defs: &LocalCstDefs, def: GlobalDefId) -> Option<(&'t CachedParsed, NodeId)> {
     let here = local_defs.fn_node_for_def(def);
     if here != u32::MAX {

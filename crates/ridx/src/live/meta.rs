@@ -11,7 +11,7 @@
 //! Corpus source loader (`CorpusSourceDb`), UTF-8 `(line, char_col)` <-> byte offset converter
 //! (`LineIndex`), and `.deps/*.json` compilation-unit metadata loader for `v5` parity runs.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -90,8 +90,13 @@ impl LineIndex {
 
 pub struct CorpusFile {
     pub rel_path: String,
+    /// The text that the index was made from. Of a file that the index does not have, and where that text is not known, the one on
+    /// disk when the file was read first.
     pub text: Arc<String>,
     pub lines: LineIndex,
+    /// The text on disk, where that is another one.
+    pub(super) newer: Option<Box<super::disk_text::Newer>>,
+    pub(super) stamp: Option<super::disk_text::Stamp>,
 }
 
 /// Workspace-wide `SourceDb` holding all `.rs` files under a corpus checkout.
@@ -104,61 +109,6 @@ pub struct CorpusSourceDb {
 }
 
 impl CorpusSourceDb {
-    pub fn load(ws_root: &Path) -> Self {
-        let canon_root = ws_root.canonicalize().unwrap_or_else(|_| ws_root.to_path_buf());
-        let mut raw_paths = Vec::new();
-        let mut ancestors = Vec::new();
-        collect_rs_files(ws_root, &mut ancestors, &mut raw_paths);
-        raw_paths.sort();
-
-        let mut files = Vec::with_capacity(raw_paths.len());
-        let mut by_rel = HashMap::with_capacity(raw_paths.len() * 2);
-        let mut by_abs = HashMap::with_capacity(raw_paths.len() * 2);
-
-        for abs in raw_paths {
-            let Ok(text) = fs::read_to_string(&abs) else { continue };
-            let rel_path = join_norm_path("", &abs.strip_prefix(ws_root).unwrap_or(&abs).to_string_lossy());
-            let (id, lines) = (FileId(files.len() as u32), LineIndex::new(&text));
-            by_rel.insert(rel_path.clone(), id);
-            by_abs.insert(abs.clone(), id);
-            if let Ok(ca) = abs.canonicalize() {
-                by_abs.entry(ca).or_insert(id);
-            }
-            files.push(CorpusFile { rel_path, text: Arc::new(text), lines });
-        }
-        Self { ws_root: ws_root.to_path_buf(), canon_root, files, by_rel, by_abs }
-    }
-
-    pub fn load_out_dirs(&mut self, metas: &[ReaderMeta]) {
-        let mut seen_dirs = HashSet::new();
-        for m in metas {
-            if m.is_dependency {
-                continue;
-            }
-            let Some(out_dir) = m.env.get("OUT_DIR").map(PathBuf::from) else { continue };
-            if !seen_dirs.insert(out_dir.clone()) || !out_dir.is_dir() {
-                continue;
-            }
-            let (mut extra, mut ancestors) = (Vec::new(), Vec::new());
-            collect_rs_files(&out_dir, &mut ancestors, &mut extra);
-            extra.sort();
-            for abs in extra {
-                if self.by_abs.contains_key(&abs) {
-                    continue;
-                }
-                let Ok(text) = fs::read_to_string(&abs) else { continue };
-                let (norm_abs, id, lines) = (join_norm_path("", &abs.to_string_lossy()), FileId(self.files.len() as u32), LineIndex::new(&text));
-                self.by_rel.entry(norm_abs.clone()).or_insert(id);
-                self.by_abs.insert(abs.clone(), id);
-                if let Ok(ca) = abs.canonicalize() {
-                    self.by_rel.entry(join_norm_path("", &ca.to_string_lossy())).or_insert(id);
-                    self.by_abs.entry(ca).or_insert(id);
-                }
-                self.files.push(CorpusFile { rel_path: norm_abs, text: Arc::new(text), lines });
-            }
-        }
-    }
-
     pub fn lookup_abs_or_rel(&self, source_root: Option<&Path>, raw_file: &str) -> Option<FileId> {
         let p = Path::new(raw_file);
         if p.is_absolute() {

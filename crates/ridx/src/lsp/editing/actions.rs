@@ -45,7 +45,7 @@ pub fn handle_code_action_with_options(msg: &Value, workspace: Option<&Workspace
     }
 
     let (doc_text, doc_version) =
-        if let Some(overlay) = overlay_mgr.get(&file) { (overlay.text.clone(), Some(overlay.version)) } else { (std::fs::read_to_string(&file).unwrap_or_default(), None) };
+        if let Some(overlay) = overlay_mgr.get(&file) { (overlay.text.clone(), overlay.client_version()) } else { (std::fs::read_to_string(&file).unwrap_or_default(), None) };
 
     let context = &params["context"];
     let only_kinds: Option<Vec<&str>> = context["only"].as_array().map(|arr| arr.iter().filter_map(|v| v.as_str()).collect());
@@ -188,12 +188,12 @@ pub fn handle_code_action_resolve(msg: &Value, workspace: Option<&WorkspaceIndex
     if let Some(data) = params.get("data") {
         if let Some(uri) = data.get("uri").and_then(|u| u.as_str()) {
             let file = uri_to_path(uri);
-            if let Some(ov) = overlay_mgr.get(&file) {
+            if let Some(version) = overlay_mgr.get(&file).and_then(|ov| ov.client_version()) {
                 if let Some(expected_ver) = data.get("version").and_then(|v| v.as_i64()) {
-                    if ov.version as i64 != expected_ver {
+                    if version as i64 != expected_ver {
                         return Err(LspError::content_modified(format!(
                             "Document '{uri}' was modified since code action was computed (version {} != expected {})",
-                            ov.version, expected_ver
+                            version, expected_ver
                         )));
                     }
                 }
@@ -223,7 +223,8 @@ pub fn handle_code_action_resolve(msg: &Value, workspace: Option<&WorkspaceIndex
         return Err(LspError::request_failed(format!("Cannot modify read-only external dependency: {file}")));
     }
 
-    let (doc_text, live_ver) = if let Some(ov) = overlay_mgr.get(&file) { (ov.text.clone(), Some(ov.version)) } else { (std::fs::read_to_string(&file).unwrap_or_default(), None) };
+    let (doc_text, live_ver) =
+        if let Some(ov) = overlay_mgr.get(&file) { (ov.text.clone(), ov.client_version()) } else { (std::fs::read_to_string(&file).unwrap_or_default(), None) };
 
     let kind = data.get("kind").and_then(|k| k.as_str()).unwrap_or("");
     let mut resolved = params.clone();

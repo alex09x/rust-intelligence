@@ -192,6 +192,11 @@ pub fn normalized_source_hash(bytes: &[u8]) -> u64 {
     fnv1a_64(&normalized)
 }
 
+/// Whether `text` is the source that an index records with `hash`.
+pub fn is_source_of(hash: u64, text: &[u8]) -> bool {
+    normalized_source_hash(text) == hash || fnv1a_64(text) == hash
+}
+
 /// Compile-time layout guarantees to ensure unambiguous on-disk structure sizes.
 const _: () = {
     assert!(std::mem::size_of::<Header>() == 416);
