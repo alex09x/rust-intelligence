@@ -331,10 +331,11 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                         edits.push(edit);
                     }
                     let text = cached_entry.as_deref().map(|entry| entry.0.as_str()).or(ref_ov.map(|open| open.text.as_str())).unwrap_or_default();
-                    let of_line = cached_line.or_else(|| text.lines().nth(sl as usize)).unwrap_or_default();
-                    if let Some((start, end)) = super::alias_again::named_again(text, mapped_line, of_line, end_col, target_name) {
-                        let (sc, ec) = utf16_cols_on_line(of_line, start, end);
-                        edits.push(json!({ "range": { "start": { "line": sl, "character": sc }, "end": { "line": sl, "character": ec } }, "newText": new_name }));
+                    let start = cached_entry.as_deref().and_then(|entry| Some(entry.1.get(sl as usize)?.0));
+                    let start = start.unwrap_or_else(|| text.split_inclusive('\n').take(sl as usize).map(str::len).sum());
+                    let end = text[start..].char_indices().nth(end_col as usize - 1).map_or(text.len(), |(byte, _)| start + byte);
+                    if let Some(again) = super::alias_again::named_again(text, end, target_name) {
+                        edits.push(json!({ "range": super::alias_again::range_of(text, &again), "newText": new_name }));
                     }
                 }
 

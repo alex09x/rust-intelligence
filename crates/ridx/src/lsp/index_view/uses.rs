@@ -241,7 +241,7 @@ impl IndexView {
 }
 
 /// Whether a handler found nothing at the place asked about.
-fn is_nothing(answer: &LspResult<Value>) -> bool {
+pub(super) fn is_nothing(answer: &LspResult<Value>) -> bool {
     match answer {
         Ok(value) => value.as_array().is_none_or(Vec::is_empty) && value.get("changes").is_none(),
         Err(error) => error.message.starts_with("No renameable symbol"),

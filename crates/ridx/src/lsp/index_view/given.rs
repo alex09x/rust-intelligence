@@ -13,7 +13,7 @@
 
 use super::places::character_of;
 use super::typed::{Same, Target, Texts, Uses};
-use super::uses::{is_keyword, starts, uri_of, Found};
+use super::uses::{is_keyword, is_nothing, starts, uri_of, Found};
 use super::{about, byte_at, byte_of_place, kept, of_index, Asked, Files, Handler, Place, World};
 use crate::live::LiveLocation;
 use crate::lsp::editing::alias_names::{not_given, Import, Parsed, Text};
@@ -144,8 +144,8 @@ fn name_of(item: &Item<'_>, files: &Files) -> String {
     }
 }
 
-/// Where the indexed text of a file has the name that `import` gives in `text`, its text of now: there, or in a `use` of the same item on
-/// a line that is gone.
+/// Where the indexed text of a file has the name that `import` gives in `text`, its text of now: there, or in a `use` of the same item in
+/// the same module, on a line that is gone.
 fn before(moved: &Moved, text: &Text, import: &Import) -> Option<Place> {
     let (alias, item) = (import.leaf.alias.as_ref()?, import.leaf.path.last()?);
     let indexed = text_of(&moved.indexed);
@@ -153,7 +153,11 @@ fn before(moved: &Moved, text: &Text, import: &Import) -> Option<Place> {
     let same_name = |import: &&Import| import.leaf.alias.as_ref().is_some_and(|of| indexed.plain(of) == text.plain(alias));
     let place = |import: &Import| Some(place_in(&indexed.text, import.leaf.alias.as_ref()?.start));
     let there = moved.name_before(place_in(&text.text, alias.start)).map(|(start, _)| start);
-    let of_item = |import: &&Import| import.leaf.path.last().is_some_and(|of| indexed.plain(of) == text.plain(item));
+    let modules = Parsed::new(text).modules_in_text(alias.start);
+    let of_item = |import: &&Import| {
+        let is_item = import.leaf.path.last().is_some_and(|of| indexed.plain(of) == text.plain(item));
+        is_item && parsed.modules_in_text(import.leaf.path[0].start) == modules
+    };
     let mut all = parsed.imports.iter().filter(same_name);
     let gone = || parsed.imports.iter().filter(same_name).filter(of_item).filter_map(place).find(|place| moved.line_now(place.0).is_none());
     there.filter(|there| all.any(|import| place(import) == Some(*there))).or_else(gone)
@@ -246,7 +250,8 @@ fn indexed_givers(ws: &WorkspaceIndex, item: &ResolvedDefinition<'_>, name: &str
 /// The rename of a name that a new `use … as` gives, in all new text.
 pub(super) fn rename_new(msg: &Value, asked: &Asked, (at, text): (Place, &str), files: &Files, world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
     let known = handler(msg, world.mr, world.ov, world.conv);
-    let Some(ws) = world.mr.find_workspace_for_path(Path::new(&asked.file)) else { return known };
+    let ws = world.mr.find_workspace_for_path(Path::new(&asked.file)).filter(|_| known.is_ok() || is_nothing(&known));
+    let Some(ws) = ws else { return known };
     let texts = Texts { ws, now: world.ov, files };
     let Some((item, word)) = item_now(asked, (at, text), &texts).zip(raw_names::token_at(text, byte_at(text, at))) else { return known };
     let (target, name) = (target_of(item), raw_names::of_token(&text[word]));

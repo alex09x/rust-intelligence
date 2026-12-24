@@ -256,6 +256,8 @@ fn a_name_given_by_a_use_is_renamed_after_its_use_was_edited() {
     files(&mut project, &lib, USER);
     project.open("many.rs", &plain(&many));
     rename_from_everywhere(&mut project, &[("lib.rs", &lib), ("many.rs", &many)], '³', "build");
+    let answer = ask(&mut project, "textDocument/rename", ("many.rs", &plain(&many), plain(&many).rfind("build").unwrap()), "no name");
+    assert!(answer["error"]["message"].as_str().is_some_and(|why| why.starts_with("Invalid name")), "{answer}");
 }
 
 /// `use made as made` gives the item its own name again.
