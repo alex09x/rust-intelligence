@@ -15,8 +15,12 @@ use crate::lsp::folders::Folders;
 use crate::lsp::fresh::Coverage;
 use crate::lsp::presentation::session_diag::Readiness;
 use crate::lsp::session_index::SessionIndexer;
+use ridx_format::NotIndexed;
 use serde_json::{json, Value};
 use std::path::PathBuf;
+
+/// A root, the generation of its index when one is loaded, and the targets that this one has no data for when it tells.
+type Root<'a> = (PathBuf, Option<String>, Option<&'a [NotIndexed]>);
 
 /// `ridx/status`: every root of the session and its index, and the given document's coverage.
 pub fn status(
@@ -30,19 +34,19 @@ pub fn status(
 ) -> Value {
     // The roots with an index loaded, and the client's folders' and those indexed this session without one, being
     // indexed for the first time or whose first index failed (review of a6909dbe: they were missing, with the reason).
-    let mut roots: Vec<(PathBuf, Option<String>)> = mr
+    let mut roots: Vec<Root> = mr
         .all_workspaces()
-        .filter_map(|ws| ws.workspace_root().map(|r| (ridx_format::canonicalize_best_effort(r), Some(format!("{}.{}", ws.instance_id(), ws.generation())))))
+        .filter_map(|ws| Some((ridx_format::canonicalize_best_effort(ws.workspace_root()?), Some(format!("{}.{}", ws.instance_id(), ws.generation())), ws.not_indexed())))
         .collect();
     for root in folders.roots().into_iter().chain(reindex.roots()) {
-        if !roots.iter().any(|(r, _)| *r == root) {
-            roots.push((root, None));
+        if !roots.iter().any(|(known, ..)| *known == root) {
+            roots.push((root, None, None));
         }
     }
-    roots.sort();
+    roots.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     let roots: Vec<Value> = roots
         .into_iter()
-        .map(|(root, generation)| {
+        .map(|(root, generation, not_indexed)| {
             let (building, error) = reindex.status_of(&root);
             let (session_building, session_answers) = session.state_of(&root);
             let (changed, building_ms) = reindex.staleness_of(&root);
@@ -60,6 +64,9 @@ pub fn status(
                 "changedFileCount": changed.len(),
                 "buildingForMs": building_ms,
                 "error": error,
+                // The targets that the loaded index has no data for, so that a list of references is known to be short of
+                // theirs (issue #156). An index of a version before 0.6.0 does not tell.
+                "notIndexed": not_indexed,
                 "sessionIndex": { "answers": session_answers, "building": session_building },
             })
         })
@@ -93,3 +100,7 @@ pub fn status(
     }
     out
 }
+
+#[cfg(test)]
+#[path = "fresh_status_tests.rs"]
+mod tests;

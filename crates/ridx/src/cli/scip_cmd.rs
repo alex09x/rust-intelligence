@@ -16,7 +16,7 @@ use crate::indexer::direct::published_variant;
 use crate::indexer::{run_indexing, IndexOptions};
 use crate::scip_export::export;
 use colored::*;
-use ridx_format::WorkspaceIndex;
+use ridx_format::{NotIndexed, WorkspaceIndex};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -28,6 +28,18 @@ fn fail(message: String) -> ! {
 /// Whether the index in `dir` (`target/ridx`) is of a build in which some crate failed.
 fn is_partial(dir: &Path) -> bool {
     published_variant(dir).is_some_and(|(_, complete)| !complete) || !not_built_here(&dir.join(NOT_BUILT_HERE)).is_empty()
+}
+
+/// How many of the targets without an index are named.
+const NAMED: usize = 20;
+
+/// Which targets of the workspace the file does not have, as they have no index.
+fn without_index(missing: &[NotIndexed]) -> Option<String> {
+    let named = missing.iter().take(NAMED).map(|of| format!("`{}` of {} ({}{})", of.target, of.package, of.kind, if of.tests { ", its unit tests" } else { "" }));
+    let named = named.collect::<Vec<_>>().join(", ");
+    let more = missing.len().checked_sub(NAMED).filter(|more| *more > 0).map(|more| format!(" and {more} more")).unwrap_or_default();
+    (!missing.is_empty())
+        .then(|| format!("{} target(s) have no index and are not in the file, `not_indexed` in `ridx_manifest.json` has the reasons: {named}{more}", missing.len()))
 }
 
 /// The index there is for `root`: its own, or for a member the one of its workspace.
@@ -53,6 +65,9 @@ pub fn cmd_scip(options: IndexOptions, no_index: bool, output: PathBuf) {
     if dir.is_some_and(|d| is_partial(&d)) {
         eprintln!("  warning: part of the workspace did not compile; the file has the crates that built, and the others as this configuration last built them");
     }
+    if let Some(missing) = ws.not_indexed().and_then(without_index) {
+        eprintln!("  warning: {missing}");
+    }
     if !done.other.is_empty() {
         eprintln!("  warning: left out, as they do not compile for this target and these features: {}", done.other.join(", "));
     }
@@ -76,6 +91,26 @@ pub fn cmd_scip(options: IndexOptions, no_index: bool, output: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ridx_format::WhyNotIndexed;
+
+    #[test]
+    fn test_the_targets_without_an_index_are_named() {
+        let missing = |n: usize| {
+            Vec::from_iter((0..n).map(|n| NotIndexed {
+                package: "my-app".into(),
+                target: format!("t{n}"),
+                kind: "bin".into(),
+                tests: n == 1,
+                reason: WhyNotIndexed::Unknown,
+                needs: vec![],
+            }))
+        };
+        assert_eq!(without_index(&missing(0)), None);
+        let two = without_index(&missing(2)).unwrap();
+        assert!(two.starts_with("2 target(s)") && two.ends_with(": `t0` of my-app (bin), `t1` of my-app (bin, its unit tests)"), "{two}");
+        assert!(without_index(&missing(NAMED)).unwrap().ends_with("`t19` of my-app (bin)"));
+        assert!(without_index(&missing(NAMED + 3)).unwrap().ends_with("`t19` of my-app (bin) and 3 more"));
+    }
 
     #[test]
     fn test_an_index_of_a_failed_build_is_partial() {

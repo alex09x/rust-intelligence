@@ -60,6 +60,9 @@ pub fn is_run_variable(name: &str) -> bool {
     name.starts_with("RIDX_") && !name.starts_with("RIDX_BUILD_")
 }
 
+/// In the driver's environment: the directory where it leaves a note of each crate that did not compile. A run of the builder
+/// asks for them.
+pub const FAILED_ENV: &str = "RIDX_FAILED_DIR";
 /// `=1` in the driver's environment: of a workspace crate only the record is written, in [`EXTRA_DIR`].
 pub const RECORD_ONLY_ENV: &str = "RIDX_RECORD_ONLY";
 /// The directory of an index with the records of the libraries that are not in it: a target behind features has a library

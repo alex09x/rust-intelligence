@@ -24,6 +24,7 @@ mod linked;
 pub mod manifest;
 mod module_items;
 pub mod navigation;
+mod not_indexed;
 mod notes;
 mod open;
 pub mod path_index;
@@ -85,6 +86,7 @@ pub use exports::Exports;
 pub use linked::LinkedCrates;
 pub use manifest::*;
 pub use module_items::PathIn;
+pub use not_indexed::{NotIndexed, WhyNotIndexed};
 pub use path_index::PathIndex;
 pub use prelude::is_prelude_trait;
 pub use rename_refusal::RenameRefusal;
@@ -134,6 +136,7 @@ pub struct WorkspaceIndex {
     pub(crate) manifest_generation: Option<u64>,
     pub(crate) manifest_ino: Option<u64>,
     pub(crate) active_variant_id: Option<String>,
+    pub(crate) not_indexed: Option<Vec<NotIndexed>>,
     pub(crate) sysroot_cas_key: Option<String>,
     pub(crate) instance_id: u64,
     pub(crate) generation: u64,

@@ -246,6 +246,9 @@ pub struct VariantManifest {
     pub cargo_lock_hash: Option<String>,
     #[serde(default)]
     pub crate_features: std::collections::BTreeMap<String, Vec<String>>,
+    /// The targets that the index has no data for. A manifest from before 0.6.0 does not tell.
+    #[serde(default)]
+    pub not_indexed: Option<Vec<super::NotIndexed>>,
 }
 
 pub(crate) fn default_manifest_version() -> String {

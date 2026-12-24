@@ -64,6 +64,8 @@ fn test_a_sidecar_without_the_hash_of_an_own_source_is_checked_again() {
         normal_or_build_deps: vec![],
         all_deps: vec![],
         feature_activated_deps: vec![],
+        build_deps: vec![],
+        targets: vec![],
     };
     let graph = ResolvedFeatureGraph {
         effective_target: TGT.into(),

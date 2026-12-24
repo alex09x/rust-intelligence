@@ -13,7 +13,7 @@
 //! variant's feature set, and what they are with these features is only recorded (`extra_libraries`).
 
 use super::adopt::adopt;
-use super::builder::IndexBuilder;
+use super::builder::{without_keep_going, IndexBuilder};
 use super::cargo_units::{hash_of, is_of, Units, NAME_UNITS};
 use super::check::Check;
 use super::direct::{after_cargo::Told, units::read_record, waiting::Waiting};
@@ -25,7 +25,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::time::SystemTime;
 
 /// Lets Mitts cache units compiled through a rustc wrapper (off by default: it cannot know the wrapper is deterministic).
@@ -114,7 +114,7 @@ impl SkippedTargets {
         let salt = format!("{}ridx-{}-{nonce}", std::env::var(MITTS_WRAPPER_SALT_ENV).unwrap_or_default(), std::process::id());
         let is_of_cargo = check.builder == IndexBuilder::Cargo;
         // Returns what the builder says when it fails without the cache, and the units Cargo names.
-        let run = |args: &[String], cached: bool| -> (String, Units) {
+        let run_once = |args: &[String], cached: bool| {
             let mut cmd = Command::new(check.builder.as_str());
             cmd.current_dir(check.work_dir).args(args).args(super::low_memory::job_args()).args(is_of_cargo.then_some(NAME_UNITS));
             cmd.env_remove(MITTS_WRAPPER_CACHE_ENV).envs(check.envs.iter().map(|(name, value)| (name, value))).env("RIDX_OUT_DIR", &scratch);
@@ -123,7 +123,13 @@ impl SkippedTargets {
                 cmd.env(MITTS_WRAPPER_SALT_ENV, &salt);
             }
             super::kept_files::tell_given(&mut cmd);
-            let output = match cmd.output() {
+            cmd.output()
+        };
+        let run = |args: &[String], cached: bool| -> (String, Units) {
+            // Mitts rejects a command line with an option it does not know (see `check`).
+            let is_rejected = |output: &Output| check.builder == IndexBuilder::Mitts && output.status.code() == Some(2);
+            let output = run_once(args, cached).and_then(|output| if is_rejected(&output) { run_once(&without_keep_going(args), cached) } else { Ok(output) });
+            let output = match output {
                 Ok(output) => output,
                 Err(e) => {
                     eprintln!("  warning: could not run check of required-feature targets: {e}");

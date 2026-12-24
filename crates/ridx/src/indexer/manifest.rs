@@ -36,6 +36,8 @@ pub struct ManifestParams<'a> {
     pub crate_features: &'a std::collections::BTreeMap<String, Vec<String>>,
     /// Whether every crate of the check built: a partial index sends the next run to Cargo again.
     pub complete: bool,
+    /// The targets that the index has no data for. `None` when that is not known.
+    pub not_indexed: Option<&'a [ridx_format::NotIndexed]>,
 }
 
 /// The `--target` the next build of a published index is given, from its manifest's `requested_target` and `target`: the
@@ -78,6 +80,7 @@ pub fn publish_manifest(params: ManifestParams<'_>) -> Result<(), String> {
         "package_filter": params.package,
         "config_hashes": config_hashes,
         "complete": params.complete,
+        "not_indexed": params.not_indexed,
         "timestamp_epoch_secs": std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())

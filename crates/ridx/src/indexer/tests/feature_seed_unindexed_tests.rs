@@ -34,6 +34,8 @@ fn node(name: &str, version: &str, dir: &Path, deps: &[&str]) -> ResolvedPackage
         normal_or_build_deps: deps.iter().map(|d| d.to_string()).collect(),
         all_deps: deps.iter().map(|d| d.to_string()).collect(),
         feature_activated_deps: vec![],
+        build_deps: vec![],
+        targets: vec![],
     }
 }
 

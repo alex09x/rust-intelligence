@@ -80,7 +80,9 @@ impl WorkspaceIndex {
                         }
 
                         let base_dir = mf.parent().unwrap_or_else(|| Path::new("."));
-                        if Some(&manifest.active_variant_id) != self.active_variant_id.as_ref() {
+                        if Some(&manifest.active_variant_id) == self.active_variant_id.as_ref() {
+                            self.not_indexed = manifest.not_indexed;
+                        } else {
                             let expected_variant_dir = format!("variants/{}", manifest.active_variant_id);
                             let vdir_str = manifest.variant_dir.trim();
                             if !manifest.active_variant_id.is_empty() && vdir_str == expected_variant_dir {
@@ -266,6 +268,7 @@ impl WorkspaceIndex {
                                         self.meta_mtimes = new_meta_mtimes;
                                         self.root_dir = Some(new_vdir);
                                         self.active_variant_id = Some(manifest.active_variant_id);
+                                        self.not_indexed = manifest.not_indexed;
                                         for idx in 0..self.readers.len() {
                                             self.record_reloaded_reader_files(idx);
                                         }

@@ -113,7 +113,8 @@ fn enabled_features(pkg: &serde_json::Value, requested: &[String], no_default_fe
     enabled
 }
 
-/// The `check` invocations covering `targets`: one per package and required-feature set, naming each target.
+/// The `check` invocations covering `targets`: one per package and required-feature set, naming each target. One of them that
+/// does not compile leaves the others out only with a builder that has no `--keep-going`.
 pub fn check_args(targets: &[SkippedTarget], manifest_path: &Path, features: &[String]) -> Vec<Vec<String>> {
     let mut groups: BTreeMap<(String, Vec<String>), Vec<&SkippedTarget>> = BTreeMap::new();
     for t in targets {
@@ -124,7 +125,7 @@ pub fn check_args(targets: &[SkippedTarget], manifest_path: &Path, features: &[S
     groups
         .into_iter()
         .map(|((package, feats), ts)| {
-            let mut args = vec!["check".to_string(), "--manifest-path".to_string(), manifest_path.display().to_string(), "-p".to_string(), package];
+            let mut args = vec!["check".to_string(), "--keep-going".to_string(), "--manifest-path".to_string(), manifest_path.display().to_string(), "-p".to_string(), package];
             for t in ts {
                 args.push(format!("--{}", t.kind));
                 args.push(t.name.clone());
@@ -199,6 +200,7 @@ mod tests {
         assert_eq!(names, ["find", "01_quick", "derive_ui"]);
         let args = check_args(&skipped, Path::new("/w/Cargo.toml"), &[]);
         assert_eq!(args.len(), 2);
+        assert!(args.iter().all(|args| args.iter().any(|arg| arg == "--keep-going")), "one that does not compile keeps none of the others out");
         assert!(args.iter().any(|a| a.ends_with(&["--example".into(), "find".into(), "--example".into(), "01_quick".into(), "--features".into(), "cargo".into()])));
         assert!(skipped_targets(&meta, &["cargo".to_string(), "derive".to_string()], false).is_empty());
     }
