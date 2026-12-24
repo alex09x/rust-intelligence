@@ -73,13 +73,25 @@ jobs:
       - name: Run benchmark harness unit tests
         run: pytest -q bench/
 
+      # The other jobs cannot turn a failed run green any more, so it ends here. In a pull request from a fork the
+      # token may not cancel, and nothing changes there.
+      - name: Cancel the run after a failure
+        if: failure()
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: gh run cancel "$RUN_ID"
+
   # The other platforms a release ships that have a prebuilt Mitts (Intel macOS has none). After a merge only: a pull
   # request would wait for macOS runners.
   platforms:
     name: Tests (${{ matrix.os }})
     if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         os: [ubuntu-22.04-arm, macos-15, windows-2022]
     runs-on: ${{ matrix.os }}
@@ -115,3 +127,15 @@ jobs:
         uses: alex09x/mitts/save@v0
         with:
           delete-superseded: 'true'
+
+      # The other jobs cannot turn a failed run green any more, so it ends here. In a pull request from a fork the
+      # token may not cancel, and nothing changes there.
+      - name: Cancel the run after a failure
+        if: failure()
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: gh run cancel "$RUN_ID"
