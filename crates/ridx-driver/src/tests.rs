@@ -32,6 +32,7 @@ mod trait_fn_paths;
 mod unit_identity;
 mod uses_and_vis;
 mod variant_fields;
+mod written_names;
 
 #[test]
 fn cargo_response_file_preserves_unit_and_features_for_metadata() {

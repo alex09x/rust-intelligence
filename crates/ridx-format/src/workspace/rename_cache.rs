@@ -176,7 +176,7 @@ impl RenameWorkspaceCache {
                     && reader.is_name_reference(r)
                     && sp.start_line() > 0
                     && sp.start_line() == sp.end_line()
-                    && crate::raw_names::is_width_of(sp.end_col().saturating_sub(sp.start_col()) as usize, short)
+                    && r.has_name(short)
                 {
                     span_name_refs.push((sp.file_id(), sp.start_line(), sp.start_col(), sp.end_col(), r_idx as u32));
                 }

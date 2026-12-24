@@ -80,6 +80,8 @@ mod action_struct_conv_value_use;
 mod action_suggest_name;
 mod action_wrap_return;
 pub mod actions;
+pub(in crate::lsp) mod alias_names;
+mod alias_scopes;
 pub mod apply_registry;
 mod assist_current;
 mod assist_ids;

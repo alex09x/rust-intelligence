@@ -14,7 +14,7 @@
 use super::*;
 
 /// The index of a crate of one file with the text `code`.
-fn index_of(name: &str, code: &str) -> ridx_format::IndexReader<Vec<u8>> {
+pub(super) fn index_of(name: &str, code: &str) -> ridx_format::IndexReader<Vec<u8>> {
     let _lock = DRIVER_TEST_LOCK.lock().unwrap();
     let temp_dir = std::env::temp_dir().join(format!("ridx_driver_{name}_{}", std::process::id()));
     let ws_dir = temp_dir.join("ws_ig");

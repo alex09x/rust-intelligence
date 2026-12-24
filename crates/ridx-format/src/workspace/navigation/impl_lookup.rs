@@ -152,6 +152,7 @@ impl WorkspaceIndex {
                         kind: DefKind::Impl,
                         is_write: false,
                         is_macro_expansion: impl_def.is_macro_expansion(),
+                        written: crate::format::Written::Unknown,
                         source_root,
                         unit_key,
                     });
@@ -306,7 +307,17 @@ impl WorkspaceIndex {
                     }
                     let span = impl_def.span();
                     let file = reader.get_file(span.file_id());
-                    let r = WorkspaceReference { crate_name: reader.crate_name(), file, span, kind: def.kind, is_write: false, is_macro_expansion: false, source_root, unit_key };
+                    let r = WorkspaceReference {
+                        crate_name: reader.crate_name(),
+                        file,
+                        span,
+                        kind: def.kind,
+                        is_write: false,
+                        is_macro_expansion: false,
+                        written: crate::format::Written::Unknown,
+                        source_root,
+                        unit_key,
+                    };
                     if seen_locs.insert((r.resolved_path().to_string_lossy().into_owned(), span.start_line(), span.start_col())) {
                         out.push(r);
                     }
@@ -325,7 +336,17 @@ impl WorkspaceIndex {
                 }
                 let span = impl_def.span();
                 let file = reader.get_file(span.file_id());
-                let r = WorkspaceReference { crate_name: reader.crate_name(), file, span, kind: def.kind, is_write: false, is_macro_expansion: false, source_root, unit_key };
+                let r = WorkspaceReference {
+                    crate_name: reader.crate_name(),
+                    file,
+                    span,
+                    kind: def.kind,
+                    is_write: false,
+                    is_macro_expansion: false,
+                    written: crate::format::Written::Unknown,
+                    source_root,
+                    unit_key,
+                };
                 if seen_locs.insert((r.resolved_path().to_string_lossy().into_owned(), span.start_line(), span.start_col())) {
                     out.push(r);
                 }

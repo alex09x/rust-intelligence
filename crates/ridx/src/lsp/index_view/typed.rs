@@ -18,7 +18,7 @@ use crate::lsp::position_converter::{Moved, PositionConverter};
 use crate::lsp::protocol::{path_to_uri, uri_to_path};
 use crate::overlay::OverlayManager;
 use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
-use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree, TokenKind};
+use ridx_syntax::{use_leaves, NodeId, SyntaxKind as K, SyntaxTree, TokenKind};
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -245,6 +245,12 @@ impl Uses<'_> {
             // The fields of a struct and the variants of an enum are not parsed.
             [K::Name, ..] | [K::TokenTree, K::Struct | K::Enum | K::Union, ..] => Look::Known(self.declares(file, moved, span)),
             _ if is_in(K::Attr) && !self.is_kind(&[DefKind::Macro, DefKind::Mod]) => Look::Known(Same::No),
+            // Behind `as` it is the item in front.
+            [K::Use, ..] => {
+                let leaves = use_leaves(tree, node);
+                let given = leaves.iter().find(|leaf| leaf.alias.as_ref().is_some_and(|alias| alias.start == at)).and_then(|leaf| leaf.path.last());
+                Look::Name(given.map_or(at, |item| item.start))
+            }
             _ => Look::Name(at),
         }
     }
@@ -258,7 +264,13 @@ impl Uses<'_> {
     }
 
     fn is_item(&self, def: &ResolvedDefinition<'_>, target: &ResolvedDefinition<'_>) -> bool {
-        def.kind == target.kind && self.texts.ws.full_path(def) == self.texts.ws.full_path(target)
+        // `Point(1, 2)` names the struct too.
+        let kind = |def: &ResolvedDefinition<'_>| match def.kind {
+            DefKind::StructCtor => DefKind::Struct,
+            DefKind::VariantCtor => DefKind::Variant,
+            kind => kind,
+        };
+        kind(def) == kind(target) && self.texts.ws.full_path(def) == self.texts.ws.full_path(target)
     }
 
     fn is_kind(&self, kinds: &[DefKind]) -> bool {

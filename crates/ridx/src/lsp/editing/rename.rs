@@ -16,7 +16,7 @@ use crate::lsp::error::{LspError, LspResult};
 use crate::lsp::protocol::{path_to_uri, uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
 use ridx_format::raw_names::is_token_of;
-use ridx_format::{DefKind, WorkspaceIndex};
+use ridx_format::{DefKind, WorkspaceIndex, Written};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -62,11 +62,10 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
         return Err(LspError::request_failed(format!("Invalid name '{new_name}': not a valid Rust identifier")));
     }
 
-    if full_text.is_none_or(|t| t.contains(" as ")) {
-        if let Some(mut alias_map) = super::rename_unindexed::try_rename_use_as_alias(workspace, &file, line_1based, col_1based, new_name, overlay_mgr, pre, conv) {
-            validate_and_dedup_edits(&mut alias_map)?;
-            return Ok(super::rename_unindexed::build_workspace_edit_json(alias_map, Vec::new(), overlay_mgr));
-        }
+    if let Some(places) = super::alias_names::of_name_at(workspace, (&file, line_1based, col_1based), overlay_mgr, conv) {
+        let edits = |ranges: Vec<Value>| ranges.into_iter().map(|range| json!({ "range": range, "newText": new_name })).collect();
+        let changes = places.map_err(LspError::request_failed)?.into_iter().map(|(file, ranges)| (path_to_uri(&file), edits(ranges))).collect();
+        return Ok(super::rename_unindexed::build_workspace_edit_json(changes, Vec::new(), overlay_mgr));
     }
 
     let mut changes_map: HashMap<String, Vec<Value>> = HashMap::new();
@@ -192,7 +191,8 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                     }));
                 }
 
-                for r in &loc_refs.references {
+                // A use of it under a name that a `use … as` gives stays.
+                for r in loc_refs.references.iter().filter(|r| r.written != Written::OtherName) {
                     let r_path = r.resolved_path();
                     if ws.is_external_path(&r_path) {
                         continue;

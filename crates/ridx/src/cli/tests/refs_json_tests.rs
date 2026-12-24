@@ -22,6 +22,7 @@ fn reference(is_macro_expansion: bool) -> WorkspaceReference<'static> {
         kind: DefKind::Fn,
         is_write: false,
         is_macro_expansion,
+        written: ridx_format::Written::Unknown,
         source_root: Some(Path::new("/ws/test_crate")),
         unit_key: None,
     }

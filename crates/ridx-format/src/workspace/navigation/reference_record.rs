@@ -13,7 +13,7 @@
 //! the index knows of a name that a rename found by the text.
 
 use super::*;
-use crate::format::RefEntry;
+use crate::format::{RefEntry, Written};
 use memmap2::Mmap;
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -60,7 +60,7 @@ pub(super) fn matches_reference_target(reader: &IndexReader<Mmap>, r: &RefEntry,
             p.rsplit("::").next().unwrap_or(p)
         });
         let width = span.end_col().saturating_sub(span.start_col()) as usize;
-        let as_wide = crate::raw_names::is_width_of(width, name);
+        let as_wide = r.has_name(name);
         if r.is_macro_expansion() {
             if !as_wide {
                 return false;
@@ -71,6 +71,7 @@ pub(super) fn matches_reference_target(reader: &IndexReader<Mmap>, r: &RefEntry,
         } else if target.name.is_some() {
             let valid_width = width == 0
                 || as_wide
+                || r.written() == Written::OtherName
                 // `Self` (four columns) naming the type of the enclosing impl.
                 || (width == 4 && matches!(r_kind, DefKind::Mod | DefKind::StructCtor | DefKind::Struct | DefKind::Enum | DefKind::Union))
                 || (width == 5 && r_kind == DefKind::Mod)
@@ -137,9 +138,9 @@ impl WorkspaceIndex {
             let last = |path: &str| path.rsplit("::").next() == Some(name);
             // Code that a macro made can be about any item at the place of the name.
             let is_use = |r: &&RefEntry| {
-                let width = r.span().end_col().saturating_sub(col) as usize;
                 let is_written = !r.is_macro_expansion() || last(reader.get_str(r.target_path_offset()));
-                r.span().end_line() == line && crate::raw_names::is_width_of(width, name) && is_written && reader.is_name_reference(r)
+                let is_name = r.written() == Written::OtherName || r.has_name(name);
+                r.span().end_line() == line && is_name && is_written && reader.is_name_reference(r)
             };
             let uses = reader.references_at_start(fid, line, col).iter().filter(is_use).map(|r| (r.kind, r.target_path_offset()));
             let defs = self.unit_match.defs_in_file_up_to(idx, fid, line).iter().rev().take_while(|&&(_, start, _)| start == line);
@@ -183,6 +184,7 @@ pub(super) fn push_reference<'a>(
         kind: DefKind::from(r.kind),
         is_write: r.is_write != 0,
         is_macro_expansion: r.is_macro_expansion(),
+        written: r.written(),
         source_root,
         unit_key: reader_unit,
     });

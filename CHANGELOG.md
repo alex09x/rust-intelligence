@@ -97,6 +97,8 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - A file that was created after the last index has types in hover, inlay hints and completion before the next one. The file does not have to be open. Its `mod` line can be in an open or a saved file, and until there is one, the file is read as the module that its folder and its name make of it. The first test or example of a package can name the library too. Traits of the crate and macros by their place are known there as well (#152).
 - On Windows, answers about code under `#[cfg(test)]` come from the tests of the crate that the file is in. In a package that has a library and a program of the same name they could come from the other one, and hover, inlay hints and completion knew no types there.
 - A target with `required-features` is in the index also when another one with the same features does not compile. The check of these targets stopped at the first failure, and the rest was left out or not, as the jobs came.
+- Renaming a name that a `use … as` gives changes its uses in all files, and nothing else that is called so. It changed every such name in the file, other items too, and most other files kept the old one. At a use of the name in another file, it changed the item behind the name. Two modules that each give an item the same name are told apart (#116).
+- Find References has the uses of an item under a name from a `use … as`, and those of an ordinary name that is written with `r#`. A rename changes the second kind too. `r#made()` stayed as it was after a rename of `made`, and the code did not compile (#116).
 
 The index writes names differently than before, so the first run after the update builds it anew.
 

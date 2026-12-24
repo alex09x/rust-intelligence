@@ -265,8 +265,7 @@ impl WorkspaceIndex {
                     if !check_m2 || matches!(DefKind::from(r.kind), DefKind::Macro | DefKind::Use) {
                         continue;
                     }
-                    let width = sp.end_col().saturating_sub(sp.start_col()) as usize;
-                    if sp.start_line() == 0 || sp.start_line() != sp.end_line() || !crate::raw_names::is_width_of(width, target_name) {
+                    if sp.start_line() == 0 || sp.start_line() != sp.end_line() || !r.has_name(target_name) {
                         continue;
                     }
                     for r2 in reader.references_at_start(sp.file_id(), sp.start_line(), sp.start_col()) {

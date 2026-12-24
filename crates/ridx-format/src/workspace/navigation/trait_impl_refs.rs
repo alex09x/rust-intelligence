@@ -113,6 +113,7 @@ impl WorkspaceIndex {
                                             kind: def.kind,
                                             is_write: false,
                                             is_macro_expansion: false,
+                                            written: crate::format::Written::Unknown,
                                             source_root: sr,
                                             unit_key: uk,
                                         });
@@ -295,6 +296,7 @@ impl WorkspaceIndex {
                             kind: DefKind::from(impl_def.kind),
                             is_write: false,
                             is_macro_expansion: false,
+                            written: crate::format::Written::Unknown,
                             source_root,
                             unit_key,
                         });
@@ -349,6 +351,7 @@ impl WorkspaceIndex {
                         kind: DefKind::from(impl_def.kind),
                         is_write: false,
                         is_macro_expansion: false,
+                        written: crate::format::Written::Unknown,
                         source_root,
                         unit_key,
                     });

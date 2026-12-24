@@ -8,160 +8,18 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! `use ... as` alias rename, generic parameter expansion, module file rename,
-//! and LSP `WorkspaceEdit` serialization.
+//! Generic parameter expansion, module file rename, and LSP `WorkspaceEdit` serialization.
 
-use super::ident::{extract_ident_at_col, ident_places};
+use super::ident::ident_places;
 use crate::lsp::protocol::{path_to_uri, uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
-use ridx_format::raw_names::{columns, is_token_of, keywords, of_token, token_at};
+use ridx_format::raw_names::{columns, of_token};
 use ridx_format::rename_cache::RenameWorkspaceCache;
 use ridx_format::rename_parse::ParsedUnindexedTarget;
-use ridx_format::{DefKind, LocationReferences, WorkspaceIndex};
+use ridx_format::{DefKind, LocationReferences};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
-
-/// The line and the column of the alias `alias_name` where a `use … as alias_name` makes it.
-fn find_use_as_alias_decl_in_lines(lines: &[&str], alias_name: &str) -> Option<(u32, u32)> {
-    for (idx, &line) in lines.iter().enumerate() {
-        let code = line.split("//").next().unwrap_or(line);
-        let Some(import) = keywords(code, "use").next().filter(|_| code.contains(" as ")) else { continue };
-        if let Some(alias) = ident_places(code, alias_name).find(|place| place.start > import && code[..place.start].ends_with(" as ")) {
-            let before_as = code[..alias.start - " as ".len()].trim_end();
-            let original = token_at(before_as, before_as.len()).map(|token| &before_as[token]);
-            if original.is_some_and(|name| !is_token_of(name, of_token(alias_name))) && alias_name != "_" {
-                return Some(((idx + 1) as u32, columns(line, &alias).0));
-            }
-        }
-    }
-    None
-}
-
-pub fn try_prepare_rename_use_as_alias(
-    file: &str,
-    line_1based: u32,
-    col_1based: u32,
-    overlay_mgr: &OverlayManager,
-    preloaded: Option<&str>,
-    conv: &mut PositionConverter,
-) -> Option<Value> {
-    let ov = overlay_mgr.get(file);
-    let owned_text;
-    let text = if let Some(o) = ov {
-        o.text.as_str()
-    } else if let Some(s) = preloaded {
-        s
-    } else {
-        owned_text = std::fs::read_to_string(file).ok()?;
-        owned_text.as_str()
-    };
-    let cur_line = text.lines().nth(line_1based.saturating_sub(1) as usize)?;
-    let (sc_1, cursor_ident) = super::rename_special::extract_full_ident_around_col(cur_line, col_1based)?;
-    if cursor_ident == "_" || !text.contains(" as ") {
-        return None;
-    }
-    let lines: Vec<&str> = text.lines().collect();
-    let (decl_line_1, decl_col_1) = find_use_as_alias_decl_in_lines(&lines, cursor_ident)?;
-    if line_1based == decl_line_1 && col_1based < decl_col_1 {
-        return None;
-    }
-    let ec_1 = sc_1 + cursor_ident.chars().count() as u32;
-    let sc = ov.map(|o| o.char_col_to_utf16_col(line_1based, sc_1)).unwrap_or_else(|| conv.char_col_to_utf16_col(file, line_1based, sc_1));
-    let ec = ov.map(|o| o.char_col_to_utf16_col(line_1based, ec_1)).unwrap_or_else(|| conv.char_col_to_utf16_col(file, line_1based, ec_1));
-    let l0 = line_1based.saturating_sub(1);
-    Some(json!({
-        "range": { "start": { "line": l0, "character": sc }, "end": { "line": l0, "character": ec } },
-        "placeholder": cursor_ident
-    }))
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn try_rename_use_as_alias(
-    ws: Option<&WorkspaceIndex>,
-    file: &str,
-    line_1based: u32,
-    col_1based: u32,
-    new_name: &str,
-    overlay_mgr: &OverlayManager,
-    preloaded: Option<&str>,
-    conv: &mut PositionConverter,
-) -> Option<HashMap<String, Vec<Value>>> {
-    let ov = overlay_mgr.get(file);
-    let owned_text;
-    let text = if let Some(o) = ov {
-        o.text.as_str()
-    } else if let Some(s) = preloaded {
-        s
-    } else {
-        owned_text = std::fs::read_to_string(file).ok()?;
-        owned_text.as_str()
-    };
-    let cur_line = text.lines().nth(line_1based.saturating_sub(1) as usize)?;
-    let (_, cursor_ident) = super::rename_special::extract_full_ident_around_col(cur_line, col_1based)?;
-    if cursor_ident == "_" || !text.contains(" as ") {
-        return None;
-    }
-    let lines: Vec<&str> = text.lines().collect();
-    let (decl_line_1, decl_col_1) = find_use_as_alias_decl_in_lines(&lines, cursor_ident)?;
-    if line_1based == decl_line_1 && col_1based < decl_col_1 {
-        return None;
-    }
-
-    let mut changes_map: HashMap<String, Vec<Value>> = HashMap::new();
-    let doc_uri = path_to_uri(file);
-
-    for (idx, &ln_str) in lines.iter().enumerate() {
-        let ln_1 = (idx + 1) as u32;
-        for place in ident_places(ln_str, cursor_ident) {
-            let before = ln_str[..place.start].trim_end();
-            if before.ends_with('.') || (before.ends_with("::") && !before.ends_with("self::")) {
-                continue;
-            }
-            let (from, to) = columns(ln_str, &place);
-            let sc = ov.map(|o| o.char_col_to_utf16_col(ln_1, from)).unwrap_or_else(|| conv.char_col_to_utf16_col(file, ln_1, from));
-            let ec = ov.map(|o| o.char_col_to_utf16_col(ln_1, to)).unwrap_or_else(|| conv.char_col_to_utf16_col(file, ln_1, to));
-            let edit = json!({
-                "range": { "start": { "line": ln_1 - 1, "character": sc }, "end": { "line": ln_1 - 1, "character": ec } },
-                "newText": new_name
-            });
-            let edits = changes_map.entry(doc_uri.clone()).or_default();
-            if !edits.iter().any(|e| e["range"] == edit["range"]) {
-                edits.push(edit);
-            }
-        }
-    }
-
-    let decl_is_pub = lines.get(decl_line_1.saturating_sub(1) as usize).is_some_and(|l| l.contains("pub"));
-    if let Some(w) = ws.filter(|_| decl_is_pub) {
-        if let Some(Ok(loc_refs)) = w.try_find_rename_references_at(file, line_1based, col_1based) {
-            for r in loc_refs.references {
-                let r_path = r.resolved_path();
-                if w.is_external_path(&r_path) {
-                    continue;
-                }
-                let Some(r_str) = r_path.to_str().filter(|&s| s != file) else { continue };
-                let Some(r_text) = conv.text_of(r_str) else { continue };
-                let (r_line, r_col) = (r.span.start_line(), r.span.start_col());
-                let written = r_text.lines().nth(r_line.saturating_sub(1) as usize).and_then(|ln| extract_ident_at_col(ln, r_col));
-                if let Some(written) = written.filter(|written| is_token_of(written, of_token(cursor_ident))) {
-                    let sc = conv.char_col_to_utf16_col(r_str, r_line, r_col);
-                    let ec = conv.char_col_to_utf16_col(r_str, r_line, r_col + written.chars().count() as u32);
-                    let edit = json!({
-                        "range": { "start": { "line": r_line - 1, "character": sc }, "end": { "line": r_line - 1, "character": ec } },
-                        "newText": new_name
-                    });
-                    let edits = changes_map.entry(path_to_uri(r_str)).or_default();
-                    if !edits.iter().any(|e| e["range"] == edit["range"]) {
-                        edits.push(edit);
-                    }
-                }
-            }
-        }
-    }
-
-    (!changes_map.is_empty()).then_some(changes_map)
-}
 
 pub fn expand_generic_param_edits(
     loc_refs: &LocationReferences<'_>,
