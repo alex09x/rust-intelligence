@@ -45,12 +45,12 @@ pub(crate) fn query_path_candidates(ws: &WorkspaceIndex, engine: &mut LiveEngine
     let Some((_, mt_opt, dm)) = engine.active_def_map(r_idx) else { return Vec::new() };
     let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
     let mod_tree: &ModuleTree = mt_opt.unwrap_or(&dm.mod_tree);
-    let cur_mod = mod_tree.module_around(&db, &st, fid, colon2_start).unwrap_or(ModuleId::ROOT);
+    let cur_mod = mod_tree.module_around(&db, st, fid, colon2_start).unwrap_or(ModuleId::ROOT);
     let cur_krate = dm.krate;
 
     let mut scope_traits = Vec::new();
     let local_defs_opt = fn_key_opt.and_then(|k| engine.fn_cache.get(&k)).map(|e| {
-        let at_node = deepest_node_at(&st, e.fn_node, colon2_start);
+        let at_node = deepest_node_at(st, e.fn_node, colon2_start);
         e.file_res.collect_traits_in_scope_at(at_node, &mut scope_traits);
         &e.local_defs
     });
@@ -75,7 +75,7 @@ pub(crate) fn query_path_candidates(ws: &WorkspaceIndex, engine: &mut LiveEngine
     }
 
     if qual == "Self" {
-        if let Some(owner) = find_enclosing_impl_or_trait(&st, colon2_start) {
+        if let Some(owner) = find_enclosing_impl_or_trait(st, colon2_start) {
             if st.kind(owner) == K::Trait {
                 if let Some(nn) = st.child(owner, K::Name) {
                     let tname = st.text(nn).trim_start_matches("r#");
@@ -84,7 +84,7 @@ pub(crate) fn query_path_candidates(ws: &WorkspaceIndex, engine: &mut LiveEngine
                         return out;
                     }
                 }
-            } else if let Some(head) = resolve_enclosing_impl_head(&db, dm, mod_tree, cur_mod, &st, owner) {
+            } else if let Some(head) = resolve_enclosing_impl_head(&db, dm, mod_tree, cur_mod, st, owner) {
                 emit_type_head_cands(&db, dm, cur_krate, cur_mod, canon, parsed, local_defs_opt, head, &scope_traits, &mut seen, &mut out);
                 return out;
             }
@@ -95,7 +95,7 @@ pub(crate) fn query_path_candidates(ws: &WorkspaceIndex, engine: &mut LiveEngine
         if let Some(fn_key) = fn_key_opt {
             if let Some(entry) = engine.fn_cache.get(&fn_key) {
                 let fn_gid = entry.local_defs.fn_def_for_node(entry.fn_node);
-                if let Some(pidx) = match_enclosing_type_param(&st, entry.fn_node, &qual) {
+                if let Some(pidx) = match_enclosing_type_param(st, entry.fn_node, &qual) {
                     let mut ptraits = Vec::new();
                     if fn_gid.is_some() {
                         db.param_trait_bounds(fn_gid, pidx, &mut ptraits);
@@ -292,7 +292,7 @@ fn emit_type_head_cands(
         for nid in (0..st.nodes.len() as u32).map(ridx_syntax::NodeId) {
             if st.kind(nid) == K::Impl
                 && !st.own_tokens(nid).any(|(_, t)| t.kind == ridx_syntax::TokenKind::For)
-                && resolve_enclosing_impl_head(db, dm, mod_tree, cur_mod, &st, nid) == Some(head)
+                && resolve_enclosing_impl_head(db, dm, mod_tree, cur_mod, st, nid) == Some(head)
             {
                 if let Some(il) = st.child(nid, K::ItemList) {
                     for ch in st.children(il) {

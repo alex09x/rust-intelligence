@@ -14,7 +14,7 @@ use super::db::CtorShapeKind;
 use super::local_defs::{def_sort_key, effective_local_def_id, LocalCstDefs, LocalImplNode, LocalItemNode, LocalTraitNode};
 use super::local_defs_macros::count_cst_generics;
 use crate::name_res::def_collect_index::start_behind_attributes;
-use crate::name_res::{CrateDefMap, CrateId, FileId, GlobalDefId, ItemDb, ItemKind};
+use crate::name_res::{eval_outer_attrs, CrateDefMap, CrateId, FileId, GlobalDefId, ItemDb, ItemKind};
 use crate::syntax_kind::SyntaxKind as K;
 use crate::token::TokenKind as T;
 use crate::tree::{NodeId, SyntaxTree};
@@ -56,6 +56,15 @@ impl Known {
 }
 
 impl LocalCstDefs {
+    /// Reads the items of `st` that the index does not know as they are there, but not those in the bodies of functions.
+    pub(super) fn index_declarations(&mut self, st: &SyntaxTree<'_>, map: &CrateDefMap, item_db: &dyn ItemDb, file: FileId) {
+        self.clear();
+        self.file_krate = map.krate;
+        let known = Known::of_file(Some(map), Some(item_db), file);
+        self.scan_container(st, st.root(), None, Some(map), Some(item_db), file, known, Some((u32::MAX, u32::MAX)));
+        self.finish_scan();
+    }
+
     /// Sorts what [`Self::scan_container`] found.
     pub(super) fn finish_scan(&mut self) {
         for (idx, it) in self.items.iter().enumerate() {
@@ -81,6 +90,9 @@ impl LocalCstDefs {
         target: Option<(u32, u32)>,
     ) {
         for ch in st.children(container) {
+            if item_db.zip(def_map).is_some_and(|(db, map)| is_left_out(st, ch, db, map.krate)) {
+                continue;
+            }
             let is_known = known.is_known(st, ch, def_map, item_db, file);
             let skip_type_items = is_known && (known == Known::Kept || def_map.is_some_and(|dm| dm.indexed_clean));
             let overlaps = target.is_none_or(|(ts, te)| ch.0 < te && ts < st.node(ch).subtree_end);
@@ -112,7 +124,7 @@ impl LocalCstDefs {
                 K::Trait => {
                     let def = resolve_item_node_def(st, ch, false, def_map, item_db, file);
                     if def.is_some() {
-                        self.traits.push(LocalTraitNode { def, node: ch, trait_generics: count_cst_generics(st, ch) });
+                        self.traits.push(LocalTraitNode { def, node: ch, trait_generics: count_cst_generics(st, ch), is_new: !is_known });
                     }
                     if overlaps || !is_known {
                         if let Some(il) = st.child(ch, K::ItemList) {
@@ -193,6 +205,11 @@ impl LocalCstDefs {
             }
         }
     }
+}
+
+/// Whether the configuration of `krate` leaves `item` out.
+fn is_left_out(st: &SyntaxTree<'_>, item: NodeId, db: &dyn ItemDb, krate: CrateId) -> bool {
+    st.children(item).next().is_some_and(|first| st.kind(first) == K::Attr) && !eval_outer_attrs(st, item, db, krate).enabled
 }
 
 fn resolve_item_node_def(st: &SyntaxTree<'_>, node: NodeId, is_assoc: bool, def_map: Option<&CrateDefMap>, item_db: Option<&dyn ItemDb>, file: FileId) -> GlobalDefId {

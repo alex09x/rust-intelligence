@@ -11,15 +11,16 @@
 //! Pre-indexed `WorkspaceIndex` (`v5` `.ridx`) adapter state (`RidxV5ItemDb`) mapping
 //! compiler shards, `TyArena` definitions/types, and `ImplEntry` tables onto `ItemDb`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ridx_format::{DefKind, TyArenaView, TyDefId, TyKindView, UseOwner, WherePredKind, WorkspaceIndex};
 use ridx_syntax::name_res::{eval_outer_attrs, CrateId, FileId, GlobalDefId, ImplTargetKey, IndexedImpl};
 use ridx_syntax::{parse, SyntaxKind as K};
 
+use super::changed_texts::{ChangedText, CrateNow};
 use super::meta::{CorpusSourceDb, ReaderMeta};
 use super::v5_lazy::{AtomicDefCell, LiveStateRef, SourceStore};
-use super::v5_shard::{build_shard_tables, collect_shard_alias_pairs, ShardTables};
+use super::v5_shard::ShardTables;
 use super::v5_ty_inst::slice_flat_group;
 use super::v5_ty_tables::V5TyTables;
 
@@ -55,7 +56,7 @@ pub struct LiveState {
     pub ty_tables: V5TyTables,
     pub active_owner_def: AtomicDefCell,
     /// The texts of files with new items that the map of their crate has the places of.
-    pub(crate) changed_texts: HashMap<(CrateId, FileId), std::sync::Arc<super::parsed::CachedParsed>>,
+    pub(crate) changed_texts: BTreeMap<(CrateId, FileId), ChangedText>,
 }
 
 impl LiveState {
@@ -86,6 +87,10 @@ pub struct RidxV5ItemDb<'a> {
     pub state: LiveStateRef<'a>,
     /// The text whose names are looked up, when it may differ from the one that was indexed.
     pub(super) reading: Option<&'a super::parsed::CachedParsed>,
+    /// The crate whose types are asked about, for what the texts of its other files declare.
+    pub(super) within: Option<CrateNow<'a>>,
+    /// How many texts led here.
+    pub(super) hops: u8,
 }
 
 impl std::ops::Deref for RidxV5ItemDb<'_> {
@@ -99,59 +104,12 @@ impl std::ops::Deref for RidxV5ItemDb<'_> {
 impl<'a> RidxV5ItemDb<'a> {
     #[inline]
     pub fn view(ws: &'a WorkspaceIndex, src: &'a CorpusSourceDb, state: &'a LiveState) -> Self {
-        Self { ws, src: SourceStore::Borrowed(src), state: LiveStateRef::Borrowed(state), reading: None }
+        Self { ws, src: SourceStore::Borrowed(src), state: LiveStateRef::Borrowed(state), reading: None, within: None, hops: 0 }
     }
 
     #[inline]
     pub(crate) fn view_mut(ws: &'a WorkspaceIndex, src: &'a mut CorpusSourceDb, state: &'a mut LiveState) -> Self {
-        Self { ws, src: SourceStore::BorrowedMut(src), state: LiveStateRef::BorrowedMut(state), reading: None }
-    }
-
-    pub fn build(ws: &'a WorkspaceIndex, src: &'a CorpusSourceDb, metas: Vec<ReaderMeta>) -> Self {
-        let n = ws.crate_count();
-        let mut sysroot_by_name = HashMap::new();
-        for (idx, meta) in metas.iter().enumerate() {
-            if matches!(meta.crate_name.as_str(), "core" | "alloc" | "std" | "proc_macro") {
-                sysroot_by_name.entry(meta.crate_name.clone()).or_insert(idx);
-            }
-        }
-        let mut shards = Vec::with_capacity(n);
-        let mut valid_alias_leaf_pairs = HashSet::new();
-        for (idx, (rdr, meta)) in ws.readers().iter().zip(metas.iter()).enumerate().take(n) {
-            shards.push(build_shard_tables(idx, rdr, meta, src, true));
-            collect_shard_alias_pairs(rdr, &mut valid_alias_leaf_pairs);
-        }
-        let mut ty_tables = V5TyTables::default();
-        ty_tables.raw_ty_def_gids.resize_with(n, Vec::new);
-        ty_tables.ty_def_gids.resize_with(n, Vec::new);
-        let state = LiveState {
-            bench_mode: true,
-            metas,
-            meta_loaded: vec![true; n],
-            shards,
-            shard_loaded: vec![true; n],
-            shard_expanded_depth: vec![0; n],
-            units_by_file: HashMap::new(),
-            units_complete: false,
-            sysroot_by_name,
-            impls_arena: Vec::new(),
-            impls_by_adt: HashMap::new(),
-            impls_by_other: HashMap::new(),
-            trait_supertraits: HashMap::new(),
-            impl_assoc_parent: HashMap::new(),
-            impl_self_target: HashMap::new(),
-            valid_alias_leaf_pairs,
-            ty_tables,
-            active_owner_def: AtomicDefCell::new(GlobalDefId::NONE),
-            changed_texts: HashMap::new(),
-        };
-        let all: Vec<usize> = (0..n).collect();
-        let mut db = Self { ws, src: SourceStore::Borrowed(src), state: LiveStateRef::Owned(Box::new(state)), reading: None };
-        db.index_proc_macro_exports_for(&all);
-        db.populate_raw_ty_def_gids_for(&all);
-        db.index_impls_and_traits_for(&all);
-        db.build_ty_tables_for(&all);
-        db
+        Self { ws, src: SourceStore::BorrowedMut(src), state: LiveStateRef::BorrowedMut(state), reading: None, within: None, hops: 0 }
     }
 
     fn register_synth_macro(&mut self, r_idx: usize, name: &str) {

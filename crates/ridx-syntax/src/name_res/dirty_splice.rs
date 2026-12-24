@@ -13,6 +13,7 @@
 
 use std::collections::HashMap;
 
+use super::attr::{eval_inner_attrs, eval_outer_attrs};
 use super::db::{FileId, GlobalDefId, ItemDb, ItemKind, ModuleId, SourceDb};
 use super::db_impls::LocalImplId;
 use super::def_collect::{assign_overlay_item_ids, CollectedCrate, Collector, LocalItemData, MacroScopeVec};
@@ -140,7 +141,7 @@ impl CollectedCrate {
                 Some(t) => t,
                 None => &owned_dirty[&m.file],
             };
-            let Some(container) = find_module_container_in_file(mod_tree, m.id, st) else {
+            let Some(container) = find_module_container_in_file(mod_tree, m.id, st, db) else {
                 continue;
             };
             let mod_def = coll.out.mod_index_defs[m.id.0 as usize];
@@ -223,21 +224,17 @@ fn copy_clean_local_impls(src: &LocalImplArena, clean_items: &[LocalItemData], d
     dst
 }
 
-pub(super) fn find_module_container_in_file(tree: &ModuleTree, mod_id: ModuleId, st: &SyntaxTree<'_>) -> Option<NodeId> {
+pub(super) fn find_module_container_in_file(tree: &ModuleTree, mod_id: ModuleId, st: &SyntaxTree<'_>, db: &dyn ItemDb) -> Option<NodeId> {
     let m = tree.module(mod_id);
     if !m.is_inline() {
         return Some(st.root());
     }
-    let parent_cont = find_module_container_in_file(tree, m.parent, st)?;
-    let target_name = tree.name(mod_id);
-    for ch in st.children(parent_cont) {
-        if st.kind(ch) == K::Module {
-            if let Some(nn) = st.child(ch, K::Name) {
-                if norm_ident(st.text(nn)) == target_name {
-                    return st.child(ch, K::ItemList);
-                }
-            }
-        }
-    }
-    None
+    let parent_cont = find_module_container_in_file(tree, m.parent, st, db)?;
+    let is_it = |&node: &NodeId| st.kind(node) == K::Module && st.child(node, K::Name).is_some_and(|name| norm_ident(st.text(name)) == tree.name(mod_id));
+    // There may be another one of that name that the configuration leaves out.
+    st.children(parent_cont).filter(is_it).find_map(|node| {
+        let (body, mut attrs) = (st.child(node, K::ItemList)?, eval_outer_attrs(st, node, db, tree.krate));
+        eval_inner_attrs(st, body, db, tree.krate, &mut attrs);
+        attrs.enabled.then_some(body)
+    })
 }

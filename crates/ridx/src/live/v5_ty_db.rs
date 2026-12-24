@@ -8,22 +8,21 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! Full [`ridx_syntax::ty_infer::TyDefDb`] implementation on [`super::v5_db::RidxV5ItemDb`]
-//! backed by `.ridx` `v5` `FnSigEntry`, `DefTyEntry`, `FieldEntry`, `ImplEntry`, `WherePredEntry`,
-//! and pre-indexed [`super::v5_ty_tables::V5TyTables`].
+//! What the index answers to [`ridx_syntax::ty_infer::TyDefDb`]: from its `FnSigEntry`, `DefTyEntry`, `FieldEntry`, `ImplEntry` and
+//! `WherePredEntry`, and from [`super::v5_ty_tables::V5TyTables`]. See [`super::ty_db`].
 
 use ridx_format::{CtorShape, DefKind, TyKindView, WherePredKind};
 use ridx_syntax::name_res::{CrateId, GlobalDefId, ImplTargetKey};
 use ridx_syntax::ty_infer::uf_table::InlineTyBuf;
-use ridx_syntax::ty_infer::{CtorShapeKind, InferTyArena, InferTyId, InferTyKind, MethodCand, TraitAssocFnMeta, TyDefDb, TyLangItem, UnionFindTable, WhereObligation};
+use ridx_syntax::ty_infer::{CtorShapeKind, InferTyArena, InferTyId, InferTyKind, MethodCand, TyDefDb, TyLangItem, UnionFindTable};
 
 use super::query_dot::canon_head;
 use super::v5_db::RidxV5ItemDb;
 use super::v5_ty_lower::{lower_generic_args, lower_v5_ty, ParamRemap};
 use super::v5_ty_tables::fnv1a_str;
 
-impl<'w> TyDefDb for RidxV5ItemDb<'w> {
-    fn fn_sig(&self, raw_def: GlobalDefId, arena: &mut InferTyArena, inputs_out: &mut Vec<InferTyId>) -> Option<(u16, InferTyId)> {
+impl RidxV5ItemDb<'_> {
+    pub(super) fn v5_fn_sig(&self, raw_def: GlobalDefId, arena: &mut InferTyArena, inputs_out: &mut Vec<InferTyId>) -> Option<(u16, InferTyId)> {
         let def = self.canonical_def(raw_def);
         let r_idx = def.krate.0 as usize;
         let reader = self.reader_with(def)?;
@@ -39,7 +38,7 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
         Some((remap.non_lt_count, out))
     }
 
-    fn def_ty(&self, raw_def: GlobalDefId, arena: &mut InferTyArena) -> Option<(u16, CtorShapeKind, InferTyId)> {
+    pub(super) fn v5_def_ty(&self, raw_def: GlobalDefId, arena: &mut InferTyArena) -> Option<(u16, CtorShapeKind, InferTyId)> {
         let def = self.canonical_def(raw_def);
         let r_idx = def.krate.0 as usize;
         let reader = self.reader_with(def)?;
@@ -56,7 +55,7 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
         Some((remap.non_lt_count, shape, ty))
     }
 
-    fn ctor_tuple_fields(&self, raw_def: GlobalDefId, arena: &mut InferTyArena, fields_out: &mut Vec<InferTyId>) -> Option<u16> {
+    pub(super) fn v5_ctor_tuple_fields(&self, raw_def: GlobalDefId, arena: &mut InferTyArena, fields_out: &mut Vec<InferTyId>) -> Option<u16> {
         let def = self.canonical_def(raw_def);
         let r_idx = def.krate.0 as usize;
         let reader = self.reader_with(def)?;
@@ -64,7 +63,7 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
         if dt.ctor_shape() != CtorShape::Tuple {
             return None;
         }
-        if let Some((gc, _)) = self.fn_sig(def, arena, fields_out) {
+        if let Some((gc, _)) = self.v5_fn_sig(def, arena, fields_out) {
             return Some(gc);
         }
         let gen_owner = dt.parent_def_index().unwrap_or(def.index);
@@ -77,11 +76,7 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
         Some(remap.non_lt_count)
     }
 
-    fn field_ty(&self, owner_def: GlobalDefId, name: &str, arena: &mut InferTyArena) -> Option<(u16, InferTyId)> {
-        self.field_ty_and_def(owner_def, name, arena).map(|(gc, ty, _)| (gc, ty))
-    }
-
-    fn field_ty_and_def(&self, raw_owner: GlobalDefId, name: &str, arena: &mut InferTyArena) -> Option<(u16, InferTyId, GlobalDefId)> {
+    pub(super) fn v5_field_ty_and_def(&self, raw_owner: GlobalDefId, name: &str, arena: &mut InferTyArena) -> Option<(u16, InferTyId, GlobalDefId)> {
         let owner = self.canonical_def(raw_owner);
         let r_idx = owner.krate.0 as usize;
         let reader = self.ws.readers().get(r_idx)?;
@@ -94,25 +89,7 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
         Some((remap.non_lt_count, fty, fgid))
     }
 
-    fn lang_item(&self, item: TyLangItem) -> Option<GlobalDefId> {
-        self.ty_tables.lang_to_gid.get(&(item as u16)).copied()
-    }
-
-    fn lang_item_of_def(&self, def: GlobalDefId) -> Option<TyLangItem> {
-        self.ty_tables.gid_to_lang.get(&self.canonical_def(def)).copied()
-    }
-
-    fn cstr_def(&self) -> Option<GlobalDefId> {
-        self.ty_tables.cstr_gid
-    }
-
-    fn project_assoc_ty(&self, assoc_item: TyLangItem, self_ty: InferTyId, trait_args: &[InferTyId], arena: &mut InferTyArena, vars: &mut UnionFindTable) -> Option<InferTyId> {
-        let (tr_lang, aname) = assoc_item.assoc_ty()?;
-        let tr_gid = self.lang_item(tr_lang)?;
-        self.project_by_trait_and_name(tr_gid, aname, self_ty, trait_args, arena, vars)
-    }
-
-    fn project_trait_assoc(
+    pub(super) fn v5_project_trait_assoc(
         &self,
         trait_def: GlobalDefId,
         assoc_def: GlobalDefId,
@@ -147,7 +124,7 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
         self.project_by_trait_and_name(tgid, aname, self_ty, trait_args, arena, vars)
     }
 
-    fn param_fn_bound(&self, raw_owner: GlobalDefId, param_idx: u16, arena: &mut InferTyArena, inputs_out: &mut Vec<InferTyId>) -> Option<(TyLangItem, InferTyId)> {
+    pub(super) fn v5_param_fn_bound(&self, raw_owner: GlobalDefId, param_idx: u16, arena: &mut InferTyArena, inputs_out: &mut Vec<InferTyId>) -> Option<(TyLangItem, InferTyId)> {
         let owner = self.canonical_def(raw_owner);
         let r_idx = owner.krate.0 as usize;
         let reader = self.reader_with(owner)?;
@@ -201,7 +178,7 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
         Some((tl, out_rhs.unwrap_or(InferTyId::UNIT)))
     }
 
-    fn inherent_method_cands(&self, target: ImplTargetKey, method_name: &str, _arena: &mut InferTyArena, out: &mut Vec<MethodCand>) {
+    pub(super) fn v5_inherent_method_cands(&self, target: ImplTargetKey, method_name: &str, out: &mut Vec<MethodCand>) {
         let key = (canon_head(self, target), fnv1a_str(method_name));
         let list = self.ty_tables.inherent_slice(&key);
         for info in list.iter().filter(|i| i.name.as_str(self.ws) == method_name) {
@@ -224,7 +201,19 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
         }
     }
 
-    fn trait_impl_method_cands(
+    /// The method `name` that the trait `of` declares itself, with the numbers of parameters of the trait and of the method. One that was
+    /// added since is in a text.
+    fn method_of_trait(&self, of: GlobalDefId, name: &str, arena: &mut InferTyArena) -> Option<(GlobalDefId, u16, u16)> {
+        let known = self.ty_tables.trait_assoc_fns.get(&(of, fnv1a_str(name))).filter(|known| known.has_self && known.name.as_str(self.ws) == name);
+        let known = known.map(|known| (GlobalDefId::new(of.krate, known.method_didx), known.trait_gc, known.method_gc));
+        known.filter(|&(method, ..)| !self.is_stale(method)).or_else(|| {
+            let added = self.in_texts(true, |text| text.method_of_trait(of, name, arena))?;
+            Some((added.method_def, added.fixed_trait_args.len, added.method_generics))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn v5_trait_impl_method_cands(
         &self,
         raw_target: ImplTargetKey,
         raw_trait: GlobalDefId,
@@ -236,14 +225,11 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
     ) {
         let trait_def = self.canonical_def(raw_trait);
         let target = canon_head(self, raw_target);
-        let Some(&tm_info) = self.ty_tables.trait_assoc_fns.get(&(trait_def, fnv1a_str(method_name))).filter(|i| i.has_self && i.name.as_str(self.ws) == method_name) else {
-            return;
-        };
+        let Some((trait_mdef, trait_gc, method_gc)) = self.method_of_trait(trait_def, method_name, arena) else { return };
         let impls = if target == ImplTargetKey::Param { self.ty_tables.blanket_impls(&trait_def) } else { self.ty_tables.concrete_impls(&(trait_def, target)) };
         if impls.is_empty() {
             return;
         }
-        let trait_mdef = GlobalDefId::new(trait_def.krate, tm_info.method_didx);
 
         for imp in impls {
             let imp_owner = GlobalDefId::new(CrateId(imp.r_idx), imp.impl_idx);
@@ -280,7 +266,7 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
                 }
             } else {
                 let mut padded = InlineTyBuf::new();
-                for i in 0..tm_info.trait_gc as usize {
+                for i in 0..trait_gc as usize {
                     padded.push(raw_targs.as_slice().get(i).copied().unwrap_or(InferTyId::UNKNOWN));
                 }
                 let args_r = arena.intern_slice(padded.as_slice());
@@ -290,7 +276,7 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
                     bound_owner_def: trait_mdef,
                     impl_owner: imp_owner,
                     container_generics: imp.impl_gc,
-                    method_generics: tm_info.method_gc,
+                    method_generics: method_gc,
                     has_fixed_trait_subst: true,
                     fixed_self_ty: raw_self,
                     fixed_trait_args: args_r,
@@ -301,7 +287,14 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
         }
     }
 
-    fn trait_decl_method_cand(&self, raw_trait: GlobalDefId, trait_args: &[InferTyId], self_ty: InferTyId, method_name: &str, arena: &mut InferTyArena) -> Option<MethodCand> {
+    pub(super) fn v5_trait_decl_method_cand(
+        &self,
+        raw_trait: GlobalDefId,
+        trait_args: &[InferTyId],
+        self_ty: InferTyId,
+        method_name: &str,
+        arena: &mut InferTyArena,
+    ) -> Option<MethodCand> {
         let mut trait_def = self.canonical_def(raw_trait);
         let nh = fnv1a_str(method_name);
         let tm = match self.ty_tables.trait_assoc_fns.get(&(trait_def, nh)).filter(|i| i.has_self && i.name.as_str(self.ws) == method_name) {
@@ -321,7 +314,7 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
             padded.push(trait_args.get(i).copied().unwrap_or(InferTyId::NONE));
         }
         let args_r = arena.intern_slice(padded.as_slice());
-        let mdef = GlobalDefId::new(trait_def.krate, tm.method_didx);
+        let mdef = Some(GlobalDefId::new(trait_def.krate, tm.method_didx)).filter(|&method| !self.is_stale(method))?;
         Some(MethodCand {
             method_def: mdef,
             trait_def,
@@ -337,9 +330,9 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
         })
     }
 
-    fn trait_supertraits(&self, raw_trait: GlobalDefId, out: &mut Vec<GlobalDefId>) {
+    pub(super) fn v5_trait_supertraits(&self, raw_trait: GlobalDefId, out: &mut Vec<GlobalDefId>) {
         let trait_def = self.canonical_def(raw_trait);
-        if let Some(supers) = self.trait_supertraits.get(&trait_def) {
+        if let Some(supers) = self.trait_supertraits.get(&trait_def).filter(|_| !self.is_stale(trait_def)) {
             for &s in supers {
                 let cs = self.canonical_def(s);
                 if cs.is_some() && !out.contains(&cs) {
@@ -347,48 +340,5 @@ impl<'w> TyDefDb for RidxV5ItemDb<'w> {
                 }
             }
         }
-    }
-
-    fn param_trait_bounds(&self, raw_owner: GlobalDefId, param_idx: u16, out: &mut Vec<GlobalDefId>) {
-        self.v5_param_trait_bounds(raw_owner, param_idx, out);
-    }
-    fn assoc_ty_parent_trait(&self, assoc_def: GlobalDefId) -> Option<GlobalDefId> {
-        self.v5_assoc_ty_parent_trait(assoc_def)
-    }
-    fn assoc_ty_name(&self, assoc_def: GlobalDefId) -> Option<&str> {
-        self.ty_tables.assoc_ty_names.get(&self.canonical_def(assoc_def)).map(|name| name.as_str(self.ws))
-    }
-    fn assoc_ty_trait_bounds(&self, assoc_def: GlobalDefId, out: &mut Vec<GlobalDefId>) {
-        self.v5_assoc_ty_trait_bounds(assoc_def, out);
-    }
-    fn check_blanket_method_bounds(&self, cand: &MethodCand, subst: &[InferTyId], arena: &mut InferTyArena, vars: &mut UnionFindTable) -> bool {
-        self.v5_check_blanket_method_bounds(cand, subst, arena, vars)
-    }
-    fn trait_of_assoc_fn(&self, assoc_fn: GlobalDefId) -> Option<TraitAssocFnMeta> {
-        self.v5_trait_of_assoc_fn(assoc_fn)
-    }
-    fn refine_inherent_assoc_fn(&self, assoc_fn: GlobalDefId, qself_ty: InferTyId, arena: &mut InferTyArena, vars: &mut UnionFindTable) -> GlobalDefId {
-        self.v5_refine_inherent_assoc_fn(assoc_fn, qself_ty, arena, vars)
-    }
-    fn trait_assoc_fn_by_name(&self, trait_def: GlobalDefId, fn_name: &str) -> Option<TraitAssocFnMeta> {
-        self.v5_trait_assoc_fn_by_name(trait_def, fn_name)
-    }
-    fn owner_where_obligations(&self, owner_def: GlobalDefId, arena: &mut InferTyArena, out: &mut Vec<WhereObligation>) {
-        self.v5_owner_where_obligations(owner_def, arena, out);
-    }
-    fn impl_trait_bounds(&self, cand: &MethodCand, arena: &mut InferTyArena, out: &mut Vec<WhereObligation>) {
-        self.v5_impl_trait_bounds(cand, arena, out);
-    }
-    fn solve_trait_obligation(&self, trait_def: GlobalDefId, self_ty: InferTyId, trait_args: &[InferTyId], arena: &mut InferTyArena, vars: &mut UnionFindTable) -> bool {
-        self.v5_solve_trait_obligation(trait_def, self_ty, trait_args, arena, vars)
-    }
-    fn project_param_assoc(&self, owner: GlobalDefId, pidx: u16, tr: GlobalDefId, assoc: GlobalDefId, targs: &[InferTyId], arena: &mut InferTyArena) -> Option<InferTyId> {
-        self.v5_project_param_assoc(owner, pidx, tr, assoc, targs, arena)
-    }
-    fn generic_param_default_ty(&self, def: GlobalDefId, param_idx: u16, arena: &mut InferTyArena) -> Option<InferTyId> {
-        self.v5_generic_param_default_ty(def, param_idx, arena)
-    }
-    fn std_macro_ty(&self, kind: ridx_syntax::ty_infer::StdMacroTy, arena: &mut InferTyArena) -> Option<InferTyId> {
-        self.v5_std_macro_ty(kind, arena)
     }
 }

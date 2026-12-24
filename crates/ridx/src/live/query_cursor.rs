@@ -223,7 +223,8 @@ pub(crate) fn lower_cst_type_with_owners(
     if let Some(alias_ty) = try_lower_unnormalized_cst_assoc(&env, db, table, ty_node, impl_node, off) {
         return alias_ty;
     }
-    env.lower_cst_ty(table, ty_node)
+    let ty = env.lower_cst_ty(table, ty_node);
+    table.vars.deep_resolve(&mut table.arena, ty, false)
 }
 
 fn res_def_gid(r: ResTarget) -> GlobalDefId {

@@ -12,13 +12,14 @@
 //! `WherePred` bound checker, `owner_where_obligations`, and `<Param as Trait>::Assoc` projection.
 
 use ridx_format::WherePredKind;
-use ridx_syntax::name_res::{GlobalDefId, ImplTargetKey, PrimTy};
+use ridx_syntax::name_res::{GlobalDefId, PrimTy};
 use ridx_syntax::ty_infer::autoderef::impl_target_key_of_ty;
 use ridx_syntax::ty_infer::uf_table::InlineTyBuf;
 use ridx_syntax::ty_infer::{
     unify, vars_has_unresolved_infer, InferTyArena, InferTyId, InferTyKind, MethodCand, TraitAssocFnMeta, TyLangItem, TyVarKind, UnionFindTable, WhereObligation,
 };
 
+use super::query_dot::canon_head;
 use super::v5_db::RidxV5ItemDb;
 use super::v5_ty_lower::{lower_generic_args, lower_v5_ty, ParamRemap};
 use super::v5_ty_proj::instantiate_v5;
@@ -79,7 +80,7 @@ impl<'w> RidxV5ItemDb<'w> {
     pub fn v5_owner_where_obligations(&self, raw_owner: GlobalDefId, arena: &mut InferTyArena, out: &mut Vec<WhereObligation>) {
         let owner = self.canonical_def(raw_owner);
         let r_idx = owner.krate.0 as usize;
-        let Some(reader) = self.ws.readers().get(r_idx) else { return };
+        let Some(reader) = self.reader_with(owner) else { return };
         let remap = ParamRemap::for_def(self, r_idx, owner.index, false, arena);
         let va = reader.ty_arena();
         for wp in self.iter_owner_where_preds(r_idx, owner.index) {
@@ -287,7 +288,7 @@ impl<'w> RidxV5ItemDb<'w> {
                     oa.push(x);
                 }
                 if cp == trait_gid {
-                    return trait_args.iter().zip(oa.as_slice()).all(|(&ta, &o)| unify::equate(arena, vars, ta, o).is_ok());
+                    return trait_args.iter().zip(oa.as_slice()).all(|(&ta, &o)| o == InferTyId::LEFT_OUT || unify::equate(arena, vars, ta, o).is_ok());
                 }
                 if self.trait_supertraits.get(&cp).is_some_and(|s| s.iter().any(|&x| self.canonical_def(x) == trait_gid)) {
                     if !trait_args.is_empty() {
@@ -345,20 +346,21 @@ impl<'w> RidxV5ItemDb<'w> {
             _ => {}
         }
 
-        let raw_head = impl_target_key_of_ty(arena, cur);
-        let head = match raw_head {
-            ImplTargetKey::Adt(d) => ImplTargetKey::Adt(self.canonical_def(d)),
-            ImplTargetKey::Dyn(d) => ImplTargetKey::Dyn(self.canonical_def(d)),
-            other => other,
-        };
+        let head = canon_head(self, impl_target_key_of_ty(arena, cur));
         let concrete = self.ty_tables.concrete_impls(&(trait_gid, head));
         let blanket = self.ty_tables.blanket_impls(&trait_gid);
 
         let concrete_fn =
             matches!(arena.kind(cur), InferTyKind::FnDef { .. } | InferTyKind::Closure { .. } | InferTyKind::FnPtr { .. }) && !vars_has_unresolved_infer(arena, vars, cur);
         let has_infer = !concrete_fn && (vars_has_unresolved_infer(arena, vars, cur) || trait_args.iter().any(|&t| vars_has_unresolved_infer(arena, vars, t)));
+        // Who asked has asked the text that is read, but not about what the question led to.
+        let question = (trait_gid, cur, trait_args);
+        let in_texts = self.texts_with_impl(depth > 0, question, arena, vars);
+        if !has_infer && !in_texts.is_empty() {
+            return true;
+        }
         let total_cands = concrete.len() + blanket.len();
-        let mut match_count = 0usize;
+        let mut match_count = in_texts.len();
         let mut unique_imp: Option<TraitImplInfo> = None;
         for (i, &imp) in concrete.iter().chain(blanket.iter()).enumerate() {
             let snap = vars.start_snapshot();
@@ -378,6 +380,9 @@ impl<'w> RidxV5ItemDb<'w> {
             }
         }
         if match_count == 1 {
+            if let [text] = in_texts[..] {
+                return self.is_solved_in(text, question, arena, vars);
+            }
             if let Some(imp) = unique_imp {
                 let snap = vars.start_snapshot();
                 if self.try_bind_v5_trait_impl(&imp, cur, trait_args, arena, vars, depth) {

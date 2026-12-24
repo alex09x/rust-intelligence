@@ -17,6 +17,8 @@ use super::body_ctx::Runner;
 use super::db::{TyDefDb, TyLangItem};
 use super::expectation::Expectation;
 use super::local_defs::LocalCstDefs;
+use super::lower_ty::LowerTyEnv;
+use super::trait_solve::project_cst_param_assoc;
 use super::ty::{InferTyId, InferTyKind};
 use super::uf_table::InlineTyBuf;
 use super::InferenceTable;
@@ -229,6 +231,15 @@ pub fn infer_index_op_with_local(
         let text = local_ctx.map(|(defs, st, names, _)| (defs, st, names));
         if let Some(out) = project(table, db, text, TyLangItem::IndexOutput, cur, &[idx_res]) {
             return table.shallow_resolve(out);
+        }
+        // By the bound of a parameter: `C: IndexMut<Ix, Output = Node>`.
+        if let (InferTyKind::Param { idx, .. }, Some((local_defs, st, file_res, owner))) = (table.arena.kind(cur), local_ctx) {
+            let (self_ty, impl_owner, impl_generics, item_owner) = (owner.self_ty, owner.impl_node, owner.impl_gc, owner.fn_node);
+            let env = LowerTyEnv { st, file_res, db, local_defs, self_ty, impl_owner, impl_generics, item_owner, in_body: false, sub_map: None };
+            let known = db.lang_item(TyLangItem::Index).zip(db.lang_item(TyLangItem::IndexOutput));
+            if let Some(out) = known.and_then(|(of, output)| project_cst_param_assoc(&env, table, idx, of, output, &[idx_res], 0)) {
+                return table.shallow_resolve(out);
+            }
         }
         let next_opt = match local_ctx {
             Some((ld, st, fr, _)) => autoderef_step(table, db, ld, st, fr, cur),

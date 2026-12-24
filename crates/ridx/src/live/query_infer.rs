@@ -18,7 +18,7 @@ use ridx_syntax::ty_infer::{FnInferResult, FrozenTyArena, LocalCstDefs};
 use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree};
 
 use super::query_cursor::smallest_type_node_at;
-use super::query_state::LiveEngine;
+use super::query_state::{crate_now, LiveEngine};
 use super::v5_db::RidxV5ItemDb;
 
 const MAX_CACHED_FNS: usize = 256;
@@ -72,14 +72,15 @@ impl LiveEngine {
         let parsed = Arc::clone(self.parsed.as_ref()?);
         let st = parsed.tree();
         let file = FnKey { unit: r_idx, file: fid, text: parsed.text_hash, items, node: st.root() };
-        let key = FnKey { node: enclosing_fn(&st, at, parsed.is_indexed())?, ..file };
+        let key = FnKey { node: enclosing_fn(st, at, parsed.is_indexed())?, ..file };
         if self.fn_cache.contains_key(&key) {
             return Some(key);
         }
         let mut entry = self.entry_to_fill(key.node);
         let snap = self.snapshots.get(&r_idx)?;
-        let (mod_tree, dm) = self.dirty_crates.get(&r_idx).map_or((None, &snap.clean_def_map), |krate| (krate.new_mod_tree.as_ref(), &krate.def_map));
-        let db = RidxV5ItemDb::view(ws, &self.src, &self.state).reading(&parsed);
+        let now = crate_now(&self.snapshots, &self.dirty_crates, r_idx)?;
+        let (_, mod_tree, dm) = now;
+        let db = RidxV5ItemDb::view(ws, &self.src, &self.state).reading(&parsed).within(now);
         let has_signatures = ws.readers().get(r_idx).is_some_and(|r| !r.fn_sigs().is_empty());
         // Of items that the index does not know the types are read from the text, with the names in all of it.
         let needs_file = !has_signatures || dm.is_dirty_file(fid);
@@ -90,9 +91,9 @@ impl LiveEngine {
             snap.put_ext_cache(std::mem::take(&mut self.shared_ext_cache));
             names.swap_scratch(&mut self.shared_file_res);
             if needs_file {
-                snap.resolve_dirty_file_paths_into(&db, mod_tree, dm, fid, &st, &mut names);
+                snap.resolve_dirty_file_paths_into(&db, mod_tree, dm, fid, st, &mut names);
             } else {
-                snap.resolve_dirty_fn_paths_into(&db, mod_tree, dm, fid, &st, key.node, &mut names);
+                snap.resolve_dirty_fn_paths_into(&db, mod_tree, dm, fid, st, key.node, &mut names);
             }
             names.swap_scratch(&mut self.shared_file_res);
             self.shared_ext_cache = snap.take_ext_cache();
@@ -107,12 +108,12 @@ impl LiveEngine {
         }
         entry.local_defs.swap_macro_caches(&mut self.shared_macro_defs);
         if has_signatures {
-            entry.local_defs.index_target_fn_with_item_db(&st, Some(dm), Some(&db), fid, key.node);
+            entry.local_defs.index_target_fn_with_item_db(st, Some(dm), Some(&db), fid, key.node);
         } else {
-            entry.local_defs.index_file(&st, Some(dm), fid);
+            entry.local_defs.index_file(st, Some(dm), fid);
         }
         entry.local_defs.swap_macro_caches(&mut self.shared_macro_defs);
-        self.infer_ctx.infer_fn_into(&st, &entry.file_res, &db, &entry.local_defs, key.node, &mut entry.result);
+        self.infer_ctx.infer_fn_into(st, &entry.file_res, &db, &entry.local_defs, key.node, &mut entry.result);
         entry.arena.copy_from(&self.infer_ctx.table.arena);
         self.fn_fifo.push_back(key);
         self.fn_cache.insert(key, entry);

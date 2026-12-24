@@ -12,12 +12,16 @@
 
 use ridx_format::{item_path, ItemVis};
 use ridx_syntax::name_res::per_ns::is_descendant_or_eq;
-use ridx_syntax::name_res::{CrateDefMap, CrateId, GlobalDefId, ModuleId, ModuleTree};
+use ridx_syntax::name_res::{CrateDefMap, CrateId, GlobalDefId, ModuleId, ModuleTree, VisKind};
 
 use super::v5_db::RidxV5ItemDb;
 
 /// Whether the item or member `raw_def` can be used in the module `cur_mod` of the crate `cur_krate`.
 pub(super) fn is_def_visible_from(db: &RidxV5ItemDb<'_>, cur_krate: CrateId, cur_mod: ModuleId, dm: &CrateDefMap, raw_def: GlobalDefId) -> bool {
+    // The members of an `impl` that was edited have the visibility of now.
+    if let Some(member) = dm.local_impls.assoc_items.iter().find(|member| member.def == raw_def) {
+        return matches!(member.vis, VisKind::Public | VisKind::Crate) || is_descendant_or_eq(&dm.mod_tree, cur_mod, member.vis_mod);
+    }
     if raw_def.krate == CrateId::LOCAL_OVERLAY {
         return true;
     }

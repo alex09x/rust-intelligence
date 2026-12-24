@@ -14,6 +14,7 @@
 use super::autoderef::impl_target_key_of_ty;
 use super::db::{MethodCand, TraitAssocFnMeta, TyDefDb};
 use super::local_defs::{count_cst_generics, LocalCstDefs};
+use super::local_defs_assoc::is_for_any;
 use super::lower_ty::{effective_target_def, LowerTyEnv};
 use super::mem_ty_db::instantiate_in_arena;
 use super::ty::{InferTyId, InferTyKind};
@@ -123,7 +124,7 @@ impl LocalCstDefs {
                         has_fixed_trait_subst: false,
                         fixed_self_ty: InferTyId::NONE,
                         fixed_trait_args: super::ty::TySliceRange::EMPTY,
-                        is_blanket_impl: is_blanket,
+                        is_blanket_impl: is_for_any(&table.arena, self_ty),
                         impl_owner: imp_owner,
                         cst_fn_node: fn_node.0,
                     });
@@ -138,7 +139,7 @@ impl LocalCstDefs {
                 dc.has_fixed_trait_subst = true;
                 dc.fixed_self_ty = self_ty;
                 dc.fixed_trait_args = table.arena.intern_slice(tr_args.as_slice());
-                dc.is_blanket_impl = is_blanket;
+                dc.is_blanket_impl = is_for_any(&table.arena, self_ty);
                 dc.impl_owner = imp_owner;
                 out.push(dc);
             }
@@ -345,7 +346,7 @@ impl LocalCstDefs {
             LowerTyEnv { st, file_res, db, local_defs: self, self_ty: None, impl_owner: Some(impl_node), impl_generics: impl_gc, item_owner: None, in_body: false, sub_map: None };
         let mut tr_args = InlineTyBuf::new();
         if let Some(tail) = st.children(tr_path).filter(|&c| st.kind(c) == K::PathSegment).last() {
-            env.collect_segment_args(table, tail, false, &mut tr_args, 0);
+            env.collect_segment_args(table, tail, &mut tr_args, 0);
         }
         let self_ty = env.lower_cst_ty(table, self_node);
         // `impl Add for X` is one of `Add<X>`: what is not written has the default of the trait.
@@ -353,7 +354,7 @@ impl LocalCstDefs {
             let mut known = InlineTyBuf::new();
             [self_ty].iter().chain(tr_args.as_slice()).for_each(|&ty| known.push(ty));
             let next = tr_args.as_slice().len() as u16;
-            let default = db.generic_param_default_ty(tr_def, next, &mut table.arena).or_else(|| self.default_in_trait(tr_def, next, st, file_res, db, table));
+            let default = db.generic_param_default_ty(tr_def, next, &mut table.arena).or_else(|| self.default_in_trait(tr_def, next, st, file_res, db, table, 0));
             let Some(default) = default else { return Some((tr_def, tr_args, self_ty)) };
             tr_args.push(instantiate_in_arena(&mut table.arena, default, known.as_slice()));
         }

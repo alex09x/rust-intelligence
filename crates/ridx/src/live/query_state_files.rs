@@ -21,6 +21,7 @@ use ridx_syntax::name_res::{CrateId, CrateSnapshot, FileId};
 
 use crate::overlay::OverlayManager;
 
+use super::changed_texts::ChangedText;
 use super::parsed::{CachedParsed, AS_INDEXED};
 use super::places::Places;
 use super::query_loc::lookup_live_text;
@@ -191,11 +192,11 @@ impl LiveEngine {
         }
         changed.iter().all(|text| {
             let Some(made_from) = self.state.changed_texts.get_mut(&(CrateId(r_idx as u32), text.file)) else { return false };
-            if Arc::ptr_eq(made_from, text) {
+            if Arc::ptr_eq(&made_from.parsed, text) {
                 return true;
             }
-            let places = Places::between(&made_from.tree(), &text.tree());
-            *made_from = Arc::clone(text);
+            let places = Places::between(made_from.parsed.tree(), text.tree());
+            *made_from = ChangedText::new(Arc::clone(text));
             self.maps += 1;
             places.is_some_and(|places| krate.def_map.move_places(text.file, &|start, end| places.of(start, end)))
         })

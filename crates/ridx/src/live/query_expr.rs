@@ -11,12 +11,12 @@
 //! What the types say about one expression of a function and about a method called in it, for an edit that moves the expression.
 
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ridx_format::{GenericArgView, TyKindView, WorkspaceIndex};
 use ridx_syntax::name_res::{CrateDefMap, FileId, GlobalDefId, LocalItemId, PrimTy};
 use ridx_syntax::ty_infer::{InferTyArena, InferTyId, InferTyKind, InferenceTable, LocalCstDefs, TyDefDb, TyLangItem};
-use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree};
+use ridx_syntax::{token_at, NodeId, SyntaxKind as K, SyntaxTree, TokenKind as T};
 
 use super::query::{LiveDb, LiveTy};
 use super::query_cursor::ty_contains_placeholder;
@@ -81,6 +81,23 @@ impl Body<'_> {
         self.entry.result.dot_refs.iter().find(|d| d.start == self.at && d.def.is_some()).map(|d| d.def)
     }
 
+    /// The function that a path stands for whose last name starts at the byte asked about: `Reader::open`.
+    fn function(&self) -> Option<GlobalDefId> {
+        let (st, types) = (self.parsed.tree(), &self.entry.result);
+        let is_last = |path: NodeId| st.children(path).filter(|&part| st.kind(part) == K::PathSegment).last().is_some_and(|last| st.range(last).start as u32 == self.at);
+        let in_tree = types.expr_tys.iter().filter(|&&(node, _)| st.kind(node) == K::PathExpr && st.child(node, K::Path).is_some_and(is_last)).map(|&(_, ty)| ty);
+        let end = st.tokens.get(token_at(&st.tokens, self.at)?)?.end;
+        let in_macros = types.macro_expr_tys.iter().filter(|m| m.kind == K::PathExpr && m.end == end).map(|m| m.ty);
+        in_tree.chain(in_macros).find_map(|ty| match self.entry.arena.kind(ty) {
+            InferTyKind::FnDef { def, .. } => Some(def),
+            _ => None,
+        })
+    }
+
+    fn target(&self, def: GlobalDefId) -> Option<NameTarget> {
+        declared(&self.db, self.dm, self.canon, self.parsed, self.parsed.tree(), def, LocalItemId::NONE)
+    }
+
     fn shown(&self, arena: &InferTyArena, ty: InferTyId) -> String {
         // The types of the function are in another arena.
         build_live_ty(&self.db, self.dm, self.canon, self.parsed, Some(&self.entry.local_defs), None, self.at, Some(self.entry.fn_node), arena, ty).display
@@ -91,8 +108,9 @@ impl LiveEngine {
     /// The type of the expression that takes the bytes `expr` of the file read last. Its unit `r_idx` has the map number `items`.
     pub(super) fn type_of_expr(&mut self, ws: &WorkspaceIndex, r_idx: usize, (fid, canon): (FileId, &Path), items: u64, expr: &Range<u32>) -> Option<LiveTy> {
         let key = self.ensure_fn_inferred(ws, r_idx, fid, items, expr.start)?;
-        let (parsed, entry, (_, _, dm)) = (self.parsed.as_ref()?, self.fn_cache.get(&key)?, self.active_def_map(r_idx)?);
-        let body = Body { db: RidxV5ItemDb::view(ws, &self.src, &self.state), dm, parsed, entry, canon, at: expr.start };
+        let (parsed, entry, now) = (self.parsed.as_ref()?, self.fn_cache.get(&key)?, self.active_def_map(r_idx)?);
+        let (db, (_, _, dm)) = (RidxV5ItemDb::view(ws, &self.src, &self.state).reading(parsed).within(now), now);
+        let body = Body { db, dm, parsed, entry, canon, at: expr.start };
         let ty = body.type_of(&(expr.start as usize..expr.end as usize))?;
         Some(build_live_ty(&body.db, dm, canon, parsed, Some(&entry.local_defs), Some(&entry.result), expr.start, Some(entry.fn_node), &entry.arena, ty))
     }
@@ -109,16 +127,28 @@ impl LiveDb {
         answer: impl FnOnce(&Body<'_>, &mut InferenceTable) -> Option<R>,
     ) -> Option<R> {
         let at = u32::try_from(at).ok()?;
-        let (r_idx, fid, canon) = self.activate(ws, file, at, overlays)?;
+        let unit = self.activate(ws, file, at, overlays)?;
+        self.in_body_of(ws, &unit, at, answer)
+    }
+
+    /// The same for the file and the unit that were asked about last.
+    fn in_body_of<R>(
+        &mut self,
+        ws: &WorkspaceIndex,
+        (r_idx, fid, canon): &(usize, FileId, PathBuf),
+        at: u32,
+        answer: impl FnOnce(&Body<'_>, &mut InferenceTable) -> Option<R>,
+    ) -> Option<R> {
+        let (r_idx, fid) = (*r_idx, *fid);
         let engine = self.engine.as_mut()?;
         let items = engine.dirty_crates.get(&r_idx).map_or(0, |krate| krate.number);
         let key = engine.ensure_fn_inferred(ws, r_idx, fid, items, at)?;
         let mut table = std::mem::take(&mut engine.infer_ctx.table);
         table.clear();
         let known = engine.parsed.as_ref().zip(engine.fn_cache.get(&key)).zip(engine.active_def_map(r_idx));
-        let found = known.and_then(|((parsed, entry), (_, _, dm))| {
-            let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state).reading(parsed);
-            answer(&Body { db, dm, parsed, entry, canon: &canon, at }, &mut table)
+        let found = known.and_then(|((parsed, entry), now)| {
+            let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state).reading(parsed).within(now);
+            answer(&Body { db, dm: now.2, parsed, entry, canon, at }, &mut table)
         });
         engine.infer_ctx.table = table;
         found
@@ -129,7 +159,7 @@ impl LiveDb {
         self.in_body(ws, file.as_ref(), expr.start, overlays, |body, table| {
             let ty = clone_reader_ty(&body.entry.arena, body.type_of(&expr)?, &mut table.arena);
             let owner = body.entry.local_defs.fn_def_for_node(body.entry.fn_node);
-            let may_borrow = may_borrow(&body.db, &body.entry.local_defs, &body.parsed.tree(), &table.arena, ty);
+            let may_borrow = may_borrow(&body.db, &body.entry.local_defs, body.parsed.tree(), &table.arena, ty);
             Some(ExprType { display: body.shown(&table.arena, ty), is_copy: is_copy(&body.db, owner, table, ty), may_borrow })
         })
     }
@@ -147,8 +177,7 @@ impl LiveDb {
             }
             let (st, names, defs, db) = (body.parsed.tree(), &body.entry.file_res, &body.entry.local_defs, &body.db);
             let of_function = |table: &mut InferenceTable, inputs: &mut Vec<InferTyId>| {
-                let of_text =
-                    defs.fn_sig(def, &st, names, db, table, inputs).or_else(|| defs.ctor_tuple_fields(def, &st, names, db, table, inputs).map(|n| (n, InferTyId::UNKNOWN)));
+                let of_text = defs.fn_sig(def, st, names, db, table, inputs).or_else(|| defs.ctor_tuple_fields(def, st, names, db, table, inputs).map(|n| (n, InferTyId::UNKNOWN)));
                 of_text.or_else(|| db.fn_sig(def, &mut table.arena, inputs)).map(|_| ()).or_else(|| db.ctor_tuple_fields(def, &mut table.arena, inputs).map(|_| ()))
             };
             of_function(table, &mut inputs)?;
@@ -167,10 +196,29 @@ impl LiveDb {
 
     /// What the field or method stands for whose name starts at the byte `name` of `file`, by the type of what is before the dot.
     pub fn member_target(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, name: usize, overlays: Option<&OverlayManager>) -> Option<NameTarget> {
-        self.in_body(ws, file.as_ref(), name, overlays, |body, _| {
-            let def = body.member()?;
-            declared(&body.db, body.dm, body.canon, body.parsed, &body.parsed.tree(), def, LocalItemId::NONE)
-        })
+        self.in_body(ws, file.as_ref(), name, overlays, |body, _| body.target(body.member()?))
+    }
+
+    /// `found` for the names at the bytes `names` of the file that was asked about last. For the last name of a path like `Reader::open`,
+    /// where name resolution does not tell it, the function that the types say.
+    pub(super) fn with_functions_of_types(
+        &mut self,
+        ws: &WorkspaceIndex,
+        unit: &(usize, FileId, PathBuf),
+        names: &[u32],
+        found: Vec<Option<NameTarget>>,
+    ) -> Vec<Option<NameTarget>> {
+        let Some(parsed) = self.engine.as_ref().and_then(|engine| engine.parsed.clone()) else { return found };
+        let tokens = &parsed.tree().tokens;
+        let mut by_type = |name: u32| {
+            let at = token_at(tokens, name)?;
+            let mut before = tokens[..at].iter().rev().filter(|token| !token.is_trivia());
+            if !(0..2).all(|_| before.next().is_some_and(|token| token.kind == T::Colon)) {
+                return None;
+            }
+            self.in_body_of(ws, unit, tokens[at].start, |body, _| body.target(body.function()?))
+        };
+        found.into_iter().zip(names).map(|(found, &name)| found.or_else(|| by_type(name))).collect()
     }
 
     /// The method whose name starts at the byte `name` of `file`, as it is called there.
@@ -178,14 +226,14 @@ impl LiveDb {
         self.in_body(ws, file.as_ref(), name, overlays, |body, table| {
             let method = body.member()?;
             let (st, defs, mut inputs) = (body.parsed.tree(), &body.entry.local_defs, Vec::new());
-            let of_text = defs.fn_sig(method, &st, &body.entry.file_res, &body.db, table, &mut inputs);
+            let of_text = defs.fn_sig(method, st, &body.entry.file_res, &body.db, table, &mut inputs);
             let (_, returned) = of_text.or_else(|| body.db.fn_sig(method, &mut table.arena, &mut inputs))?;
             let takes = match table.arena.kind(*inputs.first()?) {
                 InferTyKind::Ref { is_mut: true, .. } => Takes::Mut,
                 InferTyKind::Ref { .. } => Takes::Shared,
                 _ => Takes::Value,
             };
-            let is_lending = takes != Takes::Value && may_borrow(&body.db, defs, &st, &table.arena, returned);
+            let is_lending = takes != Takes::Value && may_borrow(&body.db, defs, st, &table.arena, returned);
             Some(Method { takes, is_lending, returns_nothing: returned == InferTyId::UNIT })
         })
     }
@@ -207,9 +255,9 @@ fn may_borrow(db: &RidxV5ItemDb<'_>, local_defs: &LocalCstDefs, st: &SyntaxTree<
 
 /// How many lifetimes the type `def` is generic over, when that is known. `st` is the text that `local_defs` was read from.
 pub(super) fn lifetimes_of(db: &RidxV5ItemDb<'_>, local_defs: Option<&LocalCstDefs>, st: &SyntaxTree<'_>, def: GlobalDefId) -> Option<usize> {
-    let in_text = local_defs.map(|defs| defs.fn_node_for_def(def)).filter(|&node| node != u32::MAX);
-    if let Some(node) = in_text {
-        let generics = st.child(NodeId(node), K::GenericParamList);
+    let here = local_defs.map(|defs| defs.fn_node_for_def(def)).filter(|&node| node != u32::MAX).map(|node| (st, NodeId(node)));
+    if let Some((st, item)) = here.or_else(|| db.item_in_text(def).map(|(text, item)| (text.tree(), item))) {
+        let generics = st.child(item, K::GenericParamList);
         return Some(generics.map_or(0, |generics| st.children(generics).filter(|&param| st.kind(param) == K::LifetimeParam).count()));
     }
     let def = db.canonical_def(def);

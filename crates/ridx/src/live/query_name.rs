@@ -39,7 +39,7 @@ pub struct NameTarget {
 fn text_of<'d>(db: &'d RidxV5ItemDb<'_>, dm: &CrateDefMap, file: FileId) -> Option<(&'d str, &'d LineIndex, bool)> {
     let indexed = db.src.files.get(file.0 as usize)?;
     let changed = db.changed_texts.get(&(dm.krate, file)).filter(|_| dm.is_dirty_file(file));
-    Some(changed.map_or((indexed.text.as_str(), &indexed.lines, false), |c| (c.src.as_str(), &c.lines, true)))
+    Some(changed.map_or((indexed.text.as_str(), &indexed.lines, false), |c| (c.parsed.src.as_str(), &c.parsed.lines, true)))
 }
 
 /// Bytes of a file of the crate of `dm` as a place in its text: the one it has now where that has other items.
@@ -93,9 +93,9 @@ pub(super) fn query_names_at(ws: &WorkspaceIndex, engine: &mut LiveEngine, r_idx
         return vec![None; at.len()];
     };
     snap.put_ext_cache(cache);
-    let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state).reading(parsed);
+    let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state).reading(parsed).within((snap, mod_tree, dm));
     let mut names = FileNameRes::new();
-    snap.resolve_dirty_file_paths_into(&db, mod_tree, dm, fid, &st, &mut names);
+    snap.resolve_dirty_file_paths_into(&db, mod_tree, dm, fid, st, &mut names);
     let cache = snap.take_ext_cache();
     let target = |&at: &u32| {
         let found = names.ref_at_offset(at).or_else(|| names.ref_at_offset(at.checked_sub(1)?))?;
@@ -106,9 +106,9 @@ pub(super) fn query_names_at(ws: &WorkspaceIndex, engine: &mut LiveEngine, r_idx
             ResTarget::Local(id) => in_file(names.local_data(id).name_start, names.local_data(id).name_end),
             ResTarget::Generic(id) => in_file(names.generic_data(id).name_start, names.generic_data(id).name_end),
             ResTarget::Prim(_) => None,
-            ResTarget::Def { def, local, .. } => declared(&db, dm, canon, parsed, &st, def, local),
-            ResTarget::SelfTy { target: ImplTargetKey::Adt(def), .. } => declared(&db, dm, canon, parsed, &st, def, LocalItemId::NONE),
-            ResTarget::SelfTy { trait_def, .. } => declared(&db, dm, canon, parsed, &st, trait_def, LocalItemId::NONE),
+            ResTarget::Def { def, local, .. } => declared(&db, dm, canon, parsed, st, def, local),
+            ResTarget::SelfTy { target: ImplTargetKey::Adt(def), .. } => declared(&db, dm, canon, parsed, st, def, LocalItemId::NONE),
+            ResTarget::SelfTy { trait_def, .. } => declared(&db, dm, canon, parsed, st, trait_def, LocalItemId::NONE),
         }
     };
     let targets = at.iter().map(target).collect();
@@ -134,7 +134,7 @@ pub(super) fn declared(
     def: GlobalDefId,
     local: LocalItemId,
 ) -> Option<NameTarget> {
-    let in_index = def.is_some() && def.krate != CrateId::LOCAL_OVERLAY;
+    let in_index = def.is_some() && def.krate != CrateId::LOCAL_OVERLAY && def.place_in_another_text().is_none();
     let canonical = if in_index { db.canonical_def(def) } else { def };
     let numbered = in_index && canonical.index & (IMPL_SYNTH_BIT | PROC_MACRO_SYNTH_BIT | TY_DEF_SYNTH_BIT) == 0;
     let indexed = numbered.then_some((canonical.krate.0 as usize, canonical.index));
@@ -143,20 +143,25 @@ pub(super) fn declared(
     (indexed.is_some() || place.is_some()).then_some(NameTarget { indexed, place })
 }
 
+/// The bytes of the name that starts at the byte `start` of `text`.
+fn name_at(text: &str, start: u32) -> Option<std::ops::Range<usize>> {
+    let start = start as usize;
+    let len = text.get(start..)?.find(|c: char| !(c == '_' || c == '#' || c.is_alphanumeric()));
+    Some(start..len.map_or(text.len(), |len| start + len))
+}
+
 /// Where the text of the crate declares the item `local`, or the one known as `def`.
 fn place_in_text(db: &RidxV5ItemDb<'_>, dm: &CrateDefMap, canon: &Path, parsed: &CachedParsed, st: &SyntaxTree<'_>, def: GlobalDefId, local: LocalItemId) -> Option<LiveLocation> {
     // An item inside a function body is numbered by its node, or by the byte its name starts at (a variant).
     let in_body = if def.is_overlay() { def.index >> 28 } else { 0 };
     if matches!(in_body, 0x9..=0xB) {
         let number = def.index & 0x0FFF_FFFF;
-        let name = if in_body == 0x9 {
-            st.range(st.child(NodeId(number), SyntaxKind::Name)?)
-        } else {
-            let start = number as usize;
-            let len = st.src.get(start..)?.find(|c: char| !(c == '_' || c == '#' || c.is_alphanumeric()));
-            start..len.map_or(st.src.len(), |n| start + n)
-        };
+        let name = if in_body == 0x9 { st.range(st.child(NodeId(number), SyntaxKind::Name)?) } else { name_at(st.src, number)? };
         return Some(place(canon, &parsed.src, &parsed.lines, (name.start as u32, name.end as u32), true));
+    }
+    if let Some((text, start)) = db.text_with_place(def) {
+        let name = name_at(&text.parsed.src, start)?;
+        return place_in_file(db, dm, text.parsed.file, (name.start as u32, name.end as u32));
     }
     if let Some(it) = dm.items.get(local.0 as usize).filter(|it| it.file.is_some() && it.span_end > it.span_start) {
         return place_in_file(db, dm, it.file, (it.span_start, it.span_end));

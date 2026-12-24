@@ -24,7 +24,7 @@ use super::query::Cand;
 use super::query_dot::{canon_head, deepest_node_at, emit_step_fields};
 use super::query_infer::FnKey;
 use super::query_loc::{def_signature_detail, resolve_def_location, write_def_name};
-use super::query_state::LiveEngine;
+use super::query_state::{crate_now, LiveEngine};
 use super::v5_db::RidxV5ItemDb;
 use super::visibility::is_def_visible_from;
 
@@ -33,8 +33,11 @@ use super::visibility::is_def_visible_from;
 pub(crate) fn members_of(ws: &WorkspaceIndex, engine: &mut LiveEngine, r_idx: usize, fid: FileId, canon: &Path, fn_key: FnKey, probe_off: u32, recv_ty: InferTyId) -> Vec<Cand> {
     let Some((_, _, dm_ptr_check)) = engine.active_def_map(r_idx) else { return Vec::new() };
     let cur_krate = dm_ptr_check.krate;
-    let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
-    let cur_mod = engine.parsed.as_ref().and_then(|text| dm_ptr_check.mod_tree.module_around(&db, &text.tree(), fid, probe_off)).unwrap_or(ModuleId::ROOT);
+    let Some(now) = crate_now(&engine.snapshots, &engine.dirty_crates, r_idx) else { return Vec::new() };
+    let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state).within(now);
+    let db = engine.parsed.iter().fold(db, |db, text| db.reading(text));
+    let (names_in_texts, has_impls_in_texts) = db.methods_in_texts();
+    let cur_mod = engine.parsed.as_ref().and_then(|text| dm_ptr_check.mod_tree.module_around(&db, text.tree(), fid, probe_off)).unwrap_or(ModuleId::ROOT);
 
     let mut steps_out = Vec::with_capacity(MAX_AUTODEREF_STEPS);
     let mut hits = Vec::with_capacity(64);
@@ -43,17 +46,17 @@ pub(crate) fn members_of(ws: &WorkspaceIndex, engine: &mut LiveEngine, r_idx: us
         let parsed = engine.parsed.as_ref().unwrap();
         let st = parsed.tree();
         let entry = engine.fn_cache.get(&fn_key).unwrap();
-        let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state).reading(parsed);
-        let at_node = deepest_node_at(&st, entry.fn_node, probe_off);
+        let at_node = deepest_node_at(st, entry.fn_node, probe_off);
         let fn_gid = entry.local_defs.fn_def_for_node(entry.fn_node);
 
         let snap = engine.infer_ctx.table.start_snapshot();
         let owner = NormOwner { fn_def: fn_gid, impl_node: None, impl_gc: 0, fn_node: Some(entry.fn_node), self_ty: None };
         let mut preview = [InferTyId::UNKNOWN; MAX_AUTODEREF_STEPS];
-        let plen = build_autoderef_steps_with_owner(&mut engine.infer_ctx.table, &db, &entry.local_defs, &st, &entry.file_res, owner, recv_ty, &mut preview);
+        let plen = build_autoderef_steps_with_owner(&mut engine.infer_ctx.table, &db, &entry.local_defs, st, &entry.file_res, owner, recv_ty, &mut preview);
         engine.infer_ctx.table.rollback_to(snap);
 
-        entry.local_defs.collect_cst_method_names(&st, &mut cand_names);
+        entry.local_defs.collect_cst_method_names(st, &mut cand_names);
+        cand_names.extend(names_in_texts);
         let mut traits: Vec<GlobalDefId> = Vec::with_capacity(64);
         entry.file_res.collect_traits_in_scope_at(at_node, &mut traits);
         // Only the receiver's own bounds bring supertrait methods along; a supertrait of a trait in lexical scope is not in scope.
@@ -84,7 +87,7 @@ pub(crate) fn members_of(ws: &WorkspaceIndex, engine: &mut LiveEngine, r_idx: us
                 }
                 InferTyKind::Param { .. } => {
                     let mut bounds = Vec::new();
-                    engine.infer_ctx.param_bounds_for_completion(&st, &entry.file_res, &db, &entry.local_defs, entry.fn_node, st_ty, &mut bounds);
+                    engine.infer_ctx.param_bounds_for_completion(st, &entry.file_res, &db, &entry.local_defs, entry.fn_node, st_ty, &mut bounds);
                     for bt in bounds {
                         extra_traits.push(db.canonical_def(bt));
                         if !traits.contains(&bt) {
@@ -104,13 +107,14 @@ pub(crate) fn members_of(ws: &WorkspaceIndex, engine: &mut LiveEngine, r_idx: us
         while cursor < traits.len() && traits.len() < 128 {
             let tdef = traits[cursor];
             cursor += 1;
-            entry.local_defs.collect_supertraits_into(tdef, &st, &entry.file_res, &db, &mut traits);
+            entry.local_defs.collect_supertraits_into(tdef, st, &entry.file_res, &db, &mut traits);
         }
-        let has_local_impls = entry.local_defs.has_own_impls();
+        let has_local_impls = entry.local_defs.has_own_impls() || has_impls_in_texts;
         let mut known: Vec<GlobalDefId> = Vec::with_capacity(traits.len());
         let mut declared: Vec<(&str, GlobalDefId)> = Vec::with_capacity(512);
         for &tdef in &traits {
-            if let Some(ns) = engine.trait_method_names.get(&db.canonical_def(tdef)) {
+            // A trait that was edited may have other methods now.
+            if let Some(ns) = engine.trait_method_names.get(&db.canonical_def(tdef)).filter(|_| !db.is_stale(db.canonical_def(tdef))) {
                 known.push(tdef);
                 declared.extend(ns.iter().map(|p| (p.as_str(ws), tdef)));
             }
@@ -149,7 +153,7 @@ pub(crate) fn members_of(ws: &WorkspaceIndex, engine: &mut LiveEngine, r_idx: us
         let hints = CompletionTraitHints { known: &known, ranges: &ranges, declaring: &declaring };
 
         engine.infer_ctx.collect_ordered_completion_methods(
-            &st,
+            st,
             &entry.file_res,
             &db,
             &entry.local_defs,
@@ -165,8 +169,7 @@ pub(crate) fn members_of(ws: &WorkspaceIndex, engine: &mut LiveEngine, r_idx: us
 
     let parsed = engine.parsed.as_ref().unwrap();
     let entry = engine.fn_cache.get(&fn_key).unwrap();
-    let (_, _, dm) = engine.active_def_map(r_idx).unwrap();
-    let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
+    let (_, _, dm) = now;
     let mut out = Vec::with_capacity(hits.len() + 8);
     let mut seen_fields = HashSet::new();
     let mut seen_methods: HashSet<(String, Option<String>)> = HashSet::new();

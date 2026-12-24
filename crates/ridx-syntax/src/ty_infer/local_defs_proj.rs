@@ -8,87 +8,23 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! Local CST associated-type projection (`Deref::Target` & `<T as Trait>::Assoc`) and unindexed
-//! UFCS associated-function fallback on [`LocalCstDefs`].
+//! Local CST associated-type projection (`Deref::Target` & `<T as Trait>::Assoc`) on [`LocalCstDefs`].
 
-use super::autoderef::impl_target_key_of_ty;
+use super::bounds::named_in_bound;
 use super::db::{TyDefDb, TyLangItem};
-use super::local_defs::LocalCstDefs;
-use super::local_defs_impl::find_assoc_fn;
+use super::local_defs::{count_cst_generics, LocalCstDefs};
+use super::local_defs_assoc::{assoc_ty_in, is_for_any};
 use super::lower_ty::{effective_target_def, LowerTyEnv};
 use super::ty::{InferTyId, InferTyKind};
 use super::uf_table::InlineTyBuf;
-use super::InferenceTable;
-use crate::name_res::{FileNameRes, GlobalDefId, ImplTargetKey, ItemKind};
+use super::{InferenceTable, MAX_NESTED_IMPLS};
+use crate::name_res::{FileNameRes, GlobalDefId, ItemKind};
 use crate::sema_fn::norm_ident;
 use crate::syntax_kind::SyntaxKind as K;
 use crate::token::TokenKind as T;
 use crate::tree::{NodeId, SyntaxTree};
 
 impl LocalCstDefs {
-    pub(super) fn resolve_local_trait_assoc_def(&self, trait_def: GlobalDefId, raw_assoc_def: GlobalDefId, assoc_name: &str, st: &SyntaxTree<'_>) -> GlobalDefId {
-        if !assoc_name.is_empty() && trait_def.is_some() {
-            if let Some(tr) = self.traits.iter().find(|t| t.def == trait_def) {
-                if let Some(it) = self
-                    .items
-                    .iter()
-                    .find(|i| i.impl_node == Some(tr.node) && i.kind == ItemKind::TypeAlias && st.child(i.node, K::Name).is_some_and(|n| norm_ident(st.text(n)) == assoc_name))
-                {
-                    return it.def;
-                }
-            }
-        }
-        raw_assoc_def
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn resolve_assoc_trait_and_args(
-        &self,
-        qtrait_def: GlobalDefId,
-        assoc_def: GlobalDefId,
-        assoc_name: &str,
-        sty: InferTyId,
-        self_ty: Option<InferTyId>,
-        impl_owner: Option<NodeId>,
-        explicit_args: &[InferTyId],
-        st: &SyntaxTree<'_>,
-        table: &mut InferenceTable,
-    ) -> (GlobalDefId, GlobalDefId, InlineTyBuf) {
-        let mut args = InlineTyBuf::new();
-        for &a in explicit_args {
-            args.push(a);
-        }
-        let mut tdef = qtrait_def;
-        if !tdef.is_some() {
-            // `Self::Item` of `trait Longer: Iterator` is the one of `Iterator`.
-            let declares = |owner| assoc_name.is_empty() || assoc_ty_in(st, owner, assoc_name).is_some();
-            if let Some(owner) = impl_owner.filter(|&o| st.kind(o) == K::Trait && declares(o)) {
-                if self_ty == Some(sty) {
-                    if let Some(tr) = self.traits.iter().find(|t| t.node == owner) {
-                        tdef = tr.def;
-                        if args.as_slice().is_empty() {
-                            for i in 0..tr.trait_generics {
-                                args.push(table.arena.mk_param(1 + i, GlobalDefId::NONE));
-                            }
-                        }
-                    }
-                }
-            }
-            if !tdef.is_some() && self.traits.iter().any(|t| t.def == assoc_def) {
-                tdef = assoc_def;
-            }
-            if !tdef.is_some() {
-                if let Some(tr_node) = self.find_item_by_def(assoc_def).and_then(|i| i.impl_node) {
-                    if let Some(tr) = self.traits.iter().find(|t| t.node == tr_node) {
-                        tdef = tr.def;
-                    }
-                }
-            }
-        }
-        let canon_assoc = self.resolve_local_trait_assoc_def(tdef, assoc_def, assoc_name, st);
-        (tdef, canon_assoc, args)
-    }
-
     pub fn project_local_deref(&self, self_ty: InferTyId, st: &SyntaxTree<'_>, file_res: &FileNameRes, db: &dyn TyDefDb, table: &mut InferenceTable) -> Option<InferTyId> {
         let deref_tr = db.lang_item(TyLangItem::Deref).unwrap_or(GlobalDefId::NONE);
         self.project_local_assoc_by_name(deref_tr, "Deref", "Target", self_ty, &[], st, file_res, db, table, 0)
@@ -143,7 +79,23 @@ impl LocalCstDefs {
         table: &mut InferenceTable,
     ) -> Option<InferTyId> {
         let (of, name) = item.assoc_ty().filter(|_| !self.impls.is_empty())?;
-        self.project_local_assoc_by_name(db.lang_item(of)?, "", name, self_ty, args, st, file_res, db, table, 0)
+        self.project_by_name(db.lang_item(of)?, name, self_ty, args, st, file_res, db, table)
+    }
+
+    /// The same for the associated type `name` of the trait `of`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn project_by_name(
+        &self,
+        of: GlobalDefId,
+        name: &str,
+        self_ty: InferTyId,
+        args: &[InferTyId],
+        st: &SyntaxTree<'_>,
+        file_res: &FileNameRes,
+        db: &dyn TyDefDb,
+        table: &mut InferenceTable,
+    ) -> Option<InferTyId> {
+        self.project_local_assoc_by_name(of, "", name, self_ty, args, st, file_res, db, table, 0)
     }
 
     /// What `Self::Item` is in an `impl` of the text that has the `type Item` of the number `def`.
@@ -163,6 +115,29 @@ impl LocalCstDefs {
         trait_def: GlobalDefId,
         fallback_trait_name: &str,
         assoc_name: &str,
+        self_ty: InferTyId,
+        args: &[InferTyId],
+        st: &SyntaxTree<'_>,
+        file_res: &FileNameRes,
+        db: &dyn TyDefDb,
+        table: &mut InferenceTable,
+        depth: u8,
+    ) -> Option<InferTyId> {
+        if depth > 10 || table.nested_impls >= MAX_NESTED_IMPLS {
+            return None;
+        }
+        table.nested_impls += 1;
+        let found = self.project_by_impls(trait_def, fallback_trait_name, assoc_name, self_ty, args, st, file_res, db, table, depth);
+        table.nested_impls -= 1;
+        found
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn project_by_impls(
+        &self,
+        trait_def: GlobalDefId,
+        fallback_trait_name: &str,
+        assoc_name: &str,
         raw_self: InferTyId,
         actual_args: &[InferTyId],
         st: &SyntaxTree<'_>,
@@ -171,12 +146,13 @@ impl LocalCstDefs {
         table: &mut InferenceTable,
         depth: u8,
     ) -> Option<InferTyId> {
-        if depth > 10 {
-            return None;
-        }
         let actual_self = table.shallow_resolve(raw_self);
         if matches!(table.arena.kind(actual_self), InferTyKind::Unknown | InferTyKind::Infer(_) | InferTyKind::Param { .. } | InferTyKind::Alias { .. }) {
             return None;
+        }
+        let is_it = |of| trait_def.is_some() && of == trait_def;
+        if let Some(written) = named_in_bound(actual_self, assoc_name, is_it, &table.arena, db, Some((self, st, file_res))) {
+            return Some(written);
         }
         let args_have_infer = actual_args.iter().any(|&a| {
             let ra = table.shallow_resolve(a);
@@ -201,7 +177,7 @@ impl LocalCstDefs {
                     continue;
                 };
                 let is_blanket = matches!(table.arena.kind(imp_self), InferTyKind::Param { .. });
-                if is_blanket != want_blanket {
+                if is_blanket != want_blanket || imp_self == InferTyId::UNKNOWN {
                     continue;
                 }
                 let tr_match = (trait_def.is_some() && imp_tr == trait_def) || (!fallback_trait_name.is_empty() && impl_trait_tail_name(st, imp.node) == Some(fallback_trait_name));
@@ -222,20 +198,18 @@ impl LocalCstDefs {
                 let (made, snap) = (table.vars.var_count(), table.start_snapshot());
                 let inst_self = table.instantiate(imp_self, subst.as_slice());
                 let mut ok = table.equate(actual_self, inst_self).is_ok();
+                // The arguments of the trait, and those of the type itself: `<Emit as Mode>::Output<T>`.
+                let (of_trait, of_type) = actual_args.split_at(actual_args.len().min(imp_args.as_slice().len()));
                 if ok && !actual_args.is_empty() {
-                    if imp_args.as_slice().len() != actual_args.len() {
-                        ok = false;
-                    } else {
-                        for (i, &aa) in actual_args.iter().enumerate() {
-                            let ia = table.instantiate(imp_args.as_slice()[i], subst.as_slice());
-                            if table.coerce(aa, ia).is_err() {
-                                ok = false;
-                                break;
-                            }
-                        }
-                    }
+                    ok = of_trait.len() == imp_args.as_slice().len() && of_type.len() == count_cst_generics(st, ta_node) as usize;
+                    ok = ok
+                        && of_trait.iter().zip(imp_args.as_slice()).all(|(&actual, &arg)| {
+                            let arg = table.instantiate(arg, subst.as_slice());
+                            table.coerce(actual, arg).is_ok()
+                        });
                 }
-                if ok && is_blanket {
+                of_type.iter().for_each(|&arg| subst.push(arg));
+                if ok && is_for_any(&table.arena, imp_self) {
                     ok = super::trait_solve::check_cst_impl_bounds_in_table(self, imp.node, imp.impl_generics, subst.as_slice(), st, file_res, db, table, false, depth + 1);
                 }
                 if ok {
@@ -309,66 +283,6 @@ impl LocalCstDefs {
         }
         None
     }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn resolve_ufcs_assoc_fn(
-        &self,
-        target: ImplTargetKey,
-        trait_def: GlobalDefId,
-        fn_name: &str,
-        st: &SyntaxTree<'_>,
-        file_res: &FileNameRes,
-        db: &dyn TyDefDb,
-        table: &mut InferenceTable,
-    ) -> GlobalDefId {
-        if trait_def.is_some() {
-            if let Some(tr) = self.traits.iter().find(|t| t.def == trait_def) {
-                if let Some(fn_node) = find_assoc_fn(st, tr.node, fn_name, false) {
-                    return self.fn_def_for_node(fn_node);
-                }
-            }
-            if let Some(meta) = db.trait_assoc_fn_by_name(trait_def, fn_name) {
-                return meta.trait_fn_def;
-            }
-        }
-        for imp in &self.impls {
-            if imp.is_negative {
-                continue;
-            }
-            let Some(fn_node) = find_assoc_fn(st, imp.node, fn_name, false) else {
-                continue;
-            };
-            let (_, self_ty) = self.lower_impl_self_ty(imp.node, st, file_res, db, table);
-            if impl_target_key_of_ty(&table.arena, self_ty) == target {
-                return self.fn_def_for_node(fn_node);
-            }
-        }
-        GlobalDefId::NONE
-    }
-
-    pub(super) fn assoc_ty_cst_bounds(&self, assoc_def: GlobalDefId, st: &SyntaxTree<'_>, file_res: &FileNameRes, out: &mut Vec<GlobalDefId>) {
-        let Some(it) = self.find_item_by_def(assoc_def) else { return };
-        for ch in st.children(it.node) {
-            if st.kind(ch) == K::TypeBoundList {
-                for tb in st.children(ch).filter(|&b| st.kind(b) == K::TypeBound) {
-                    if let Some(p) = st.child(tb, K::Path).or_else(|| st.child(tb, K::PathType).and_then(|pt| st.child(pt, K::Path))) {
-                        if let Some(r) = file_res.path_tail_ref_in_st(st, p) {
-                            let td = effective_target_def(r.target);
-                            if td.is_some() && !out.contains(&td) {
-                                out.push(td);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// The `type name` that the trait or `impl` `owner` has.
-fn assoc_ty_in(st: &SyntaxTree<'_>, owner: NodeId, name: &str) -> Option<NodeId> {
-    let is_it = |&item: &NodeId| st.kind(item) == K::TypeAlias && st.child(item, K::Name).is_some_and(|n| norm_ident(st.text(n)) == name);
-    st.children(st.child(owner, K::ItemList)?).find(is_it)
 }
 
 fn impl_trait_tail_name<'s>(st: &'s SyntaxTree<'s>, impl_node: NodeId) -> Option<&'s str> {

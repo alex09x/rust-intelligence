@@ -40,6 +40,7 @@ pub(crate) mod cfg_select;
 pub mod crate_snapshot;
 pub mod db;
 pub mod db_impls;
+mod declarations;
 mod def_collect;
 pub(crate) mod def_collect_index;
 mod def_collect_items;

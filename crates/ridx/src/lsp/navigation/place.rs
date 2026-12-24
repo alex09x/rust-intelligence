@@ -11,7 +11,7 @@
 //! Where a definition is now, as a location of the protocol: the index has the lines it compiled, an open buffer or the
 //! file on disk may have changed since.
 
-use super::{module_file, type_definition_parse};
+use super::{declared, module_file, type_definition_parse};
 use crate::live::LiveLocation;
 use crate::lsp::position_converter::OnDisk;
 use crate::lsp::protocol::{path_to_uri, uri_to_path, PositionConverter};
@@ -70,7 +70,7 @@ pub(super) fn of_name(ws: &WorkspaceIndex, file: &str, name: &str, start: Positi
 }
 
 /// `def` with the lines it has in its file as it is now: the open buffer, or the file on disk. For reading its declaration
-/// and its docs there; when its own line was changed since the index compiled it, the line it most likely is.
+/// and its docs there. Of an item that is there no more the line is 0.
 pub(crate) fn as_of_now<'a>(ws: Option<&WorkspaceIndex>, def: &ResolvedDefinition<'a>, overlays: Option<&OverlayManager>) -> ResolvedDefinition<'a> {
     let path = type_definition_parse::on_disk(def.resolved_path());
     let file = path.to_str().unwrap_or(def.file);
@@ -80,7 +80,12 @@ pub(crate) fn as_of_now<'a>(ws: Option<&WorkspaceIndex>, def: &ResolvedDefinitio
         None => ws.and_then(|w| w.source_hash_for_file(file)).and_then(|h| crate::indexer::source_snapshots::disk_line_map(file, h)),
     };
     let now = |line: u32| lines.as_ref().map_or(line, |m| m.near_live(line));
-    let start_line = now(def.start_line);
+    let mut start_line = now(def.start_line);
+    if lines.as_ref().is_some_and(|lines| lines.to_live(def.start_line).is_none()) {
+        let text = overlays.and_then(|o| o.get(file)).map(|open| open.text.clone()).or_else(|| std::fs::read_to_string(file).ok());
+        let found = text.and_then(|text| declared::line_of(&text, def, start_line));
+        start_line = found.unwrap_or(if declared::is_told(def.kind) { 0 } else { start_line });
+    }
     ResolvedDefinition { start_line, end_line: now(def.end_line).max(start_line), ..def.clone() }
 }
 

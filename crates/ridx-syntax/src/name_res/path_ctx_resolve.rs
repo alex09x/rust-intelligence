@@ -160,7 +160,7 @@ impl<'a, 's> FileResolver<'a, 's> {
         } else if self_param_gid.is_some() {
             self.resolve_on_type_param(self_param_gid, seg0.name, ns)
         } else {
-            self.resolve_on_self_or_target(self_key, GlobalDefId::NONE, seg0.name, ns)
+            self.resolve_on_self_or_target(self_key, GlobalDefId::NONE, false, seg0.name, ns)
         };
         self.walk_segment_args(seg0.seg_node, GlobalDefId::NONE);
         let (target0, _) = resolved0?;

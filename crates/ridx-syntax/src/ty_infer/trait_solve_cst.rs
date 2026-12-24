@@ -13,7 +13,7 @@
 
 use super::{
     autoderef::NormOwner,
-    db::{TyDefDb, WhereObligation},
+    db::{TyDefDb, TyLangItem, WhereObligation},
     local_defs::LocalCstDefs,
     lower_ty::{effective_target_def, LowerTyEnv},
     trait_solve::{solve_obligation_senv, SolveEnv},
@@ -106,7 +106,7 @@ fn eval_cst_bound_list(env: &LowerTyEnv<'_, '_>, senv: SolveEnv<'_, '_>, table: 
         let mut bargs = InlineTyBuf::new();
         if let Some(tail) = env.st.children(p).filter(|&c| env.st.kind(c) == K::PathSegment).last() {
             let mut raw_a = InlineTyBuf::new();
-            env.collect_segment_args(table, tail, false, &mut raw_a, d + 1);
+            env.collect_segment_args(table, tail, &mut raw_a, d + 1);
             for &ra in raw_a.as_slice() {
                 bargs.push(table.instantiate(ra, subst));
             }
@@ -135,6 +135,21 @@ pub(super) fn collect_cst_fn_obligations(
         scan_owner_cst_obligations(&env, table, im, base, out);
     }
     scan_owner_cst_obligations(&env, table, fn_node, impl_gc, out);
+}
+
+/// What an `impl` of the text asks of its parameters.
+pub(super) fn collect_cst_impl_obligations(
+    local_defs: &LocalCstDefs,
+    impl_node: NodeId,
+    st: &SyntaxTree<'_>,
+    file_res: &FileNameRes,
+    db: &dyn TyDefDb,
+    table: &mut InferenceTable,
+    out: &mut Vec<WhereObligation>,
+) {
+    let (impl_generics, self_ty) = local_defs.lower_impl_self_ty(impl_node, st, file_res, db, table);
+    let env = LowerTyEnv { st, file_res, db, local_defs, self_ty: Some(self_ty), impl_owner: Some(impl_node), impl_generics, item_owner: None, in_body: false, sub_map: None };
+    scan_owner_cst_obligations(&env, table, impl_node, 0, out);
 }
 
 fn scan_owner_cst_obligations(env: &LowerTyEnv<'_, '_>, table: &mut InferenceTable, owner_node: NodeId, base_idx: u16, out: &mut Vec<WhereObligation>) {
@@ -179,10 +194,18 @@ fn emit_tbl_obligations(env: &LowerTyEnv<'_, '_>, table: &mut InferenceTable, lh
         let mut targs = InlineTyBuf::new();
         let tail = env.st.children(p).filter(|&c| env.st.kind(c) == K::PathSegment).last();
         if let Some(tseg) = tail {
-            env.collect_segment_args(table, tseg, false, &mut targs, 0);
+            env.collect_segment_args(table, tseg, &mut targs, 0);
         }
         let args_r = table.arena.intern_slice(targs.as_slice());
         out.push(WhereObligation::TraitBound { lhs_ty, trait_def, trait_args: args_r });
+        // `F: Fn(A) -> B` also says what it returns. What an async function returns is the output of its future.
+        let is_fn = |item: TyLangItem| item.is_fn_trait() && !item.is_async_fn_trait();
+        if let (&[takes, returns], true) = (targs.as_slice(), env.db.lang_item_of_def(trait_def).is_some_and(is_fn)) {
+            if let Some(assoc_def) = env.db.lang_item(TyLangItem::FnOnceOutput) {
+                let trait_args = table.arena.intern_slice(&[takes]);
+                out.push(WhereObligation::ProjectionEq { lhs_ty, trait_def, assoc_def, trait_args, rhs_ty: returns });
+            }
+        }
         if targs.as_slice().is_empty() && out.len() < 32 {
             if let Some(tr) = env.local_defs.traits.iter().find(|t| t.def == trait_def) {
                 if let Some(stbl) = env.st.child(tr.node, K::TypeBoundList) {
@@ -208,28 +231,31 @@ fn emit_tbl_obligations(env: &LowerTyEnv<'_, '_>, table: &mut InferenceTable, lh
     }
 }
 
-/// Projects `<Param(param_idx) as trait_def<trait_args>>::assoc_def` from CST inline/`where` bounds.
+/// Projects `<Param(param_idx) as trait_def<trait_args>>::assoc_def` from CST inline/`where` bounds. What is not known yet of the arguments
+/// is as the bound has it.
 pub(super) fn project_cst_param_assoc(
     env: &LowerTyEnv<'_, '_>,
     table: &mut InferenceTable,
     param_idx: u16,
     trait_def: GlobalDefId,
     assoc_def: GlobalDefId,
-    _trait_args: &[InferTyId],
+    trait_args: &[InferTyId],
     depth: u8,
 ) -> Option<InferTyId> {
     if depth > 10 {
         return None;
     }
     let assoc_name = env.local_defs.find_item_by_def(assoc_def).and_then(|i| env.st.child(i.node, K::Name)).map(|nn| norm_ident(env.st.text(nn)));
+    // `IndexMut<Output = u8>` names a type of the trait above it.
+    let assoc_name = assoc_name.or_else(|| env.db.assoc_ty_name(assoc_def));
     if let Some(im) = env.impl_owner {
-        if let Some(t) = scan_owner_param_assoc(env, table, im, u16::from(env.st.kind(im) == K::Trait), param_idx, trait_def, assoc_def, assoc_name, depth) {
+        if let Some(t) = scan_owner_param_assoc(env, table, im, u16::from(env.st.kind(im) == K::Trait), param_idx, trait_def, trait_args, assoc_def, assoc_name, depth) {
             return Some(t);
         }
     }
     if let Some(it) = env.item_owner {
         let base = if env.impl_owner.is_some() { env.impl_generics } else { 0 };
-        if let Some(t) = scan_owner_param_assoc(env, table, it, base, param_idx, trait_def, assoc_def, assoc_name, depth) {
+        if let Some(t) = scan_owner_param_assoc(env, table, it, base, param_idx, trait_def, trait_args, assoc_def, assoc_name, depth) {
             return Some(t);
         }
     }
@@ -244,12 +270,13 @@ fn scan_owner_param_assoc(
     base_idx: u16,
     param_idx: u16,
     trait_def: GlobalDefId,
+    trait_args: &[InferTyId],
     assoc_def: GlobalDefId,
     assoc_name: Option<&str>,
     depth: u8,
 ) -> Option<InferTyId> {
     if env.st.kind(owner_node) == K::Trait && param_idx == 0 {
-        if let Some(t) = env.st.child(owner_node, K::TypeBoundList).and_then(|tbl| match_tbl_assoc_eq(env, table, tbl, trait_def, assoc_def, assoc_name, depth)) {
+        if let Some(t) = env.st.child(owner_node, K::TypeBoundList).and_then(|tbl| match_tbl_assoc_eq(env, table, tbl, trait_def, trait_args, assoc_def, assoc_name, depth)) {
             return Some(t);
         }
     }
@@ -257,7 +284,7 @@ fn scan_owner_param_assoc(
         for (lidx, gp) in env.st.children(gpl).filter(|&c| matches!(env.st.kind(c), K::TypeParam | K::ConstParam)).enumerate() {
             if env.st.kind(gp) == K::TypeParam && base_idx + lidx as u16 == param_idx {
                 if let Some(tbl) = env.st.child(gp, K::TypeBoundList) {
-                    if let Some(t) = match_tbl_assoc_eq(env, table, tbl, trait_def, assoc_def, assoc_name, depth) {
+                    if let Some(t) = match_tbl_assoc_eq(env, table, tbl, trait_def, trait_args, assoc_def, assoc_name, depth) {
                         return Some(t);
                     }
                 }
@@ -271,7 +298,7 @@ fn scan_owner_param_assoc(
             };
             let lhs = env.lower_cst_ty_rec(table, tn, depth + 1);
             if matches!(table.arena.kind(lhs), InferTyKind::Param { idx, .. } if idx == param_idx) {
-                if let Some(t) = match_tbl_assoc_eq(env, table, tbl, trait_def, assoc_def, assoc_name, depth) {
+                if let Some(t) = match_tbl_assoc_eq(env, table, tbl, trait_def, trait_args, assoc_def, assoc_name, depth) {
                     return Some(t);
                 }
             }
@@ -280,11 +307,13 @@ fn scan_owner_param_assoc(
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn match_tbl_assoc_eq(
     env: &LowerTyEnv<'_, '_>,
     table: &mut InferenceTable,
     tbl: NodeId,
     trait_def: GlobalDefId,
+    trait_args: &[InferTyId],
     assoc_def: GlobalDefId,
     assoc_name: Option<&str>,
     depth: u8,
@@ -298,9 +327,22 @@ fn match_tbl_assoc_eq(
         if trait_def.is_some() && btr.is_some() && btr != trait_def && !trait_has_super(senv, table, btr, trait_def) {
             continue;
         }
-        let Some(gal) = env.st.children(p).filter(|&c| env.st.kind(c) == K::PathSegment).last().and_then(|s| env.st.child(s, K::GenericArgList)) else {
+        let last = env.st.children(p).filter(|&c| env.st.kind(c) == K::PathSegment).last();
+        let Some(gal) = last.and_then(|s| env.st.child(s, K::GenericArgList)) else {
             continue;
         };
+        let mut args = InlineTyBuf::new();
+        last.into_iter().for_each(|last| env.collect_segment_args(table, last, &mut args, depth + 1));
+        let (is_whole, before) = (args.as_slice().len() == trait_args.len(), table.start_snapshot());
+        if is_whole && trait_args.iter().zip(args.as_slice()).all(|(&asked, &arg)| table.equate(asked, arg).is_ok()) {
+            table.commit(before);
+        } else {
+            table.rollback_to(before);
+            // `IndexMut<Ix>` has the arguments of `Index<Ix>`, but another trait can give the one above it others than its own.
+            if is_whole && btr == trait_def {
+                continue;
+            }
+        }
         for ga in env.st.children(gal).filter(|&c| env.st.kind(c) == K::AssocTypeArg) {
             if !env.st.own_tokens(ga).any(|(_, t)| t.kind == T::Eq) {
                 continue;

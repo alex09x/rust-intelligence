@@ -42,6 +42,12 @@ impl<'a> UnsavedName<'a> {
         (def.is_some() || target.place.is_some()).then_some(Self { def, place: target.place })
     }
 
+    /// The field or method whose name starts at the byte `name` of `file`, by the type of what is before the dot.
+    pub(crate) fn of_member(ws: &'a WorkspaceIndex, overlays: &OverlayManager, file: &str, name: usize) -> Option<Self> {
+        let target = live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).member_target(ws, file, name, Some(overlays))?;
+        Some(Self { def: target.indexed.and_then(|(reader, number)| ws.definition_by_number(reader, number)), place: target.place })
+    }
+
     /// Where it is defined, as a location of the protocol.
     pub(super) fn location(&self, ws: &WorkspaceIndex, overlays: &OverlayManager, conv: &mut PositionConverter) -> Option<Value> {
         if let Some(v) = self.place.as_ref().and_then(|p| place::of_live(ws, p, overlays, conv)) {

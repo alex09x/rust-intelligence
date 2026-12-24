@@ -168,7 +168,7 @@ server keeps two things for each open buffer:
   auto-deref, method resolution and a trait solver. Every type and item outside the edited code — a
   dependency, `std`, another file of the crate — is read from the index through an adapter
   (`RidxV5ItemDb`) that loads each crate's tables when it is first needed, so the live layer never
-  analyzes a whole crate.
+  analyzes a whole crate. Of another open file, the items that were typed or edited are read from its text.
 
 When the next index arrives, each buffer is matched to it through the recorded hash, and the overlay
 starts over from the new compiled text.

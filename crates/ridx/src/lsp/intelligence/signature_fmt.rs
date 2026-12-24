@@ -13,7 +13,7 @@
 use super::super::protocol::PositionConverter;
 use super::hover::format_signature;
 use super::hover_enrich::extract_source_decl_header;
-use super::signature_literal::declaration_of_literal;
+use super::signature_literal::{declaration_of_call, declaration_of_literal};
 use crate::overlay::OverlayManager;
 use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
 use serde_json::{json, Value};
@@ -88,6 +88,7 @@ pub(crate) fn extract_callee_before_delim(chars: &[char], delim_pos: usize) -> O
     Some((name_start, name_end, is_macro))
 }
 
+/// The label of `def`, at the lines that its file has now.
 pub(crate) fn format_resolved_def_sig(
     def: &ResolvedDefinition<'_>,
     callee_name: &str,
@@ -103,12 +104,16 @@ pub(crate) fn format_resolved_def_sig(
             DefKind::Variant => ("enum", def.path),
             _ => return None,
         };
-        let now = crate::lsp::navigation::place::as_of_now(Some(ws), def, Some(overlay_mgr));
-        return declaration_of_literal(&now, overlay_mgr, conv).or_else(|| Some(format!("{keyword} {name} {{ }}")));
+        return declaration_of_literal(def, overlay_mgr, conv).or_else(|| Some(format!("{keyword} {name} {{ }}")));
     }
     if let Some(sig) = def.signature {
         if sig.starts_with(&format!("fn {callee_name}")) || sig.starts_with(&format!("pub fn {callee_name}")) {
             return Some(sig.to_string());
+        }
+    }
+    if matches!(def.kind, DefKind::Struct | DefKind::StructCtor | DefKind::Variant | DefKind::VariantCtor) {
+        if let Some(label) = declaration_of_call(def, overlay_mgr, conv) {
+            return Some(label);
         }
     }
     if matches!(def.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Struct | DefKind::StructCtor) {

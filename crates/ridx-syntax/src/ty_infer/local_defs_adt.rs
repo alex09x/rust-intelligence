@@ -159,6 +159,7 @@ impl LocalCstDefs {
     }
 
     /// The default of the parameter `index` of a trait of the text. `Self` is the parameter in front of the first.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn default_in_trait(
         &self,
         def: GlobalDefId,
@@ -167,6 +168,7 @@ impl LocalCstDefs {
         file_res: &FileNameRes,
         db: &dyn TyDefDb,
         table: &mut InferenceTable,
+        depth: u8,
     ) -> Option<InferTyId> {
         let owner = self.traits.iter().find(|t| t.def == def)?.node;
         let mut params = st.children(st.child(owner, K::GenericParamList)?).filter(|&c| matches!(st.kind(c), K::TypeParam | K::ConstParam));
@@ -177,7 +179,7 @@ impl LocalCstDefs {
         let value = st.children(param).find(|&c| st.kind(c).is_type())?;
         let self_ty = Some(table.arena.mk_param(0, GlobalDefId::NONE));
         let env = LowerTyEnv { st, file_res, db, local_defs: self, self_ty, impl_owner: Some(owner), impl_generics: 0, item_owner: None, in_body: false, sub_map: None };
-        Some(env.lower_cst_ty(table, value))
+        Some(env.lower_cst_ty_rec(table, value, depth))
     }
 
     pub fn const_or_static_ty(&self, def: GlobalDefId, st: &SyntaxTree<'_>, file_res: &FileNameRes, db: &dyn TyDefDb, table: &mut InferenceTable) -> Option<InferTyId> {
@@ -288,7 +290,8 @@ fn scan_bound_list_for_fn(
         }
         let tail = st.children(p).filter(|&c| st.kind(c) == K::PathSegment).last()?;
         let mut args = InlineTyBuf::new();
-        env.collect_segment_args(table, tail, true, &mut args, 0);
+        env.collect_segment_args(table, tail, &mut args, 0);
+        env.named_types(table, tail, 0).into_iter().for_each(|(_, ty)| args.push(ty));
         if args.as_slice().len() >= 2 {
             let tup = args.as_slice()[0];
             let ret = args.as_slice()[1];

@@ -72,6 +72,8 @@ pub(super) struct LocalTraitNode {
     pub def: GlobalDefId,
     pub node: NodeId,
     pub trait_generics: u16,
+    /// Whether the index does not know it as it is. All its members are among the items then.
+    pub is_new: bool,
 }
 
 /// Reusable per-file CST definition table for unindexed or dirty-overlay items.
@@ -136,9 +138,9 @@ impl LocalCstDefs {
         self.impls.iter().any(|imp| !imp.indexed_in_clean_db)
     }
 
-    /// Whether the index knows `def` as it is now: it is not in the text, or was there when that was indexed.
-    pub fn is_indexed(&self, def: GlobalDefId) -> bool {
-        def.is_some() && !def.is_overlay() && (self.clean_indexed || self.find_item_by_def(def).is_none_or(|item| item.is_indexed))
+    /// Whether another one than this text knows `def`: it is not in it, or was already there when that was indexed.
+    pub fn is_known_elsewhere(&self, def: GlobalDefId) -> bool {
+        def.is_some() && self.find_item_by_def(def).is_none_or(|item| item.is_indexed)
     }
 
     #[inline]

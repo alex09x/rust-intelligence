@@ -12,18 +12,20 @@
 //! `impl` compatibility probing, and parameter index remapping on [`RidxV5ItemDb`].
 
 use ridx_format::{GenericParamKind, WherePredIter, WherePredView};
-use ridx_syntax::name_res::{GlobalDefId, ImplTargetKey};
+use ridx_syntax::name_res::{CrateId, GlobalDefId};
 use ridx_syntax::ty_infer::autoderef::impl_target_key_of_ty;
+use ridx_syntax::ty_infer::bounds::named_in_bound;
 use ridx_syntax::ty_infer::uf_table::InlineTyBuf;
 use ridx_syntax::ty_infer::{unify, InferTyArena, InferTyId, InferTyKind, TyDefDb, UnionFindTable};
 
+use super::query_dot::canon_head;
 use super::v5_db::RidxV5ItemDb;
 use super::v5_ty_lower::{lower_generic_args, lower_v5_ty, ParamRemap};
 use super::v5_ty_tables::{fnv1a_str, TraitImplInfo};
 
 pub struct ChainedWherePreds<'a> {
     first: Option<WherePredIter<'a>>,
-    second: WherePredIter<'a>,
+    second: Option<WherePredIter<'a>>,
 }
 
 impl<'a> Iterator for ChainedWherePreds<'a> {
@@ -35,19 +37,23 @@ impl<'a> Iterator for ChainedWherePreds<'a> {
             return Some(v);
         }
         self.first = None;
-        self.second.next()
+        self.second.as_mut()?.next()
     }
 }
 
 impl<'w> RidxV5ItemDb<'w> {
+    /// The bounds of an item and of the `impl` or the trait around it. None for one that was edited, itself or with what is around it.
     pub fn iter_owner_where_preds(&self, r_idx: usize, didx: u32) -> ChainedWherePreds<'_> {
         let reader = &self.ws.readers()[r_idx];
+        if self.is_stale(GlobalDefId::new(CrateId(r_idx as u32), didx)) {
+            return ChainedWherePreds { first: None, second: None };
+        }
         let first = if let Some(impl_idx) = self.shards[r_idx].lookup_assoc_impl(didx) {
             Some(reader.where_preds_for_impl(impl_idx))
         } else {
             self.shards[r_idx].trait_parent_of_assoc.get(&didx).map(|&tdidx| reader.where_preds_for_def(tdidx))
         };
-        ChainedWherePreds { first, second: reader.where_preds_for_def(didx) }
+        ChainedWherePreds { first, second: Some(reader.where_preds_for_def(didx)) }
     }
 
     pub fn raw_to_dense_param_idx(&self, r_idx: usize, didx: u32, target_raw: u32) -> Option<u16> {
@@ -119,11 +125,11 @@ impl<'w> RidxV5ItemDb<'w> {
         }
         let mut trait_gid = self.canonical_def(raw_trait_gid);
         let nh = fnv1a_str(assoc_name);
-        if !self.ty_tables.trait_assoc_tys.get(&(trait_gid, nh)).is_some_and(|&(_, s, _)| s.as_str(self.ws) == assoc_name) && trait_args.is_empty() {
+        if !self.ty_tables.trait_assoc_tys.get(&(trait_gid, nh)).is_some_and(|&(_, s)| s.as_str(self.ws) == assoc_name) && trait_args.is_empty() {
             if let Some(supers) = self.trait_supertraits.get(&trait_gid) {
                 for &sup in supers {
                     let csup = self.canonical_def(sup);
-                    if self.ty_tables.trait_assoc_tys.get(&(csup, nh)).is_some_and(|&(_, s, _)| s.as_str(self.ws) == assoc_name) {
+                    if self.ty_tables.trait_assoc_tys.get(&(csup, nh)).is_some_and(|&(_, s)| s.as_str(self.ws) == assoc_name) {
                         trait_gid = csup;
                         break;
                     }
@@ -198,26 +204,19 @@ impl<'w> RidxV5ItemDb<'w> {
         if matches!(arena.kind(self_ty), InferTyKind::Unknown | InferTyKind::Infer(_)) {
             return None;
         }
-        if let InferTyKind::Opaque { def, args } | InferTyKind::Dyn { principal: def, args } = arena.kind(self_ty) {
-            let cdef = self.canonical_def(def);
-            if cdef == trait_gid || self.trait_supertraits.get(&cdef).is_some_and(|s| s.iter().any(|&x| self.canonical_def(x) == trait_gid)) {
-                let tgc = self.ty_tables.trait_non_lt_gc.get(&cdef).copied().unwrap_or(0) as usize;
-                let ord = self.ty_tables.trait_assoc_tys.get(&(trait_gid, nh)).map_or(0, |&(_, _, o)| o as usize);
-                if let Some(&t) = arena.slice(args).get(tgc + ord) {
-                    return Some(vars.shallow_resolve(arena, t));
-                }
-            }
-            if matches!(arena.kind(self_ty), InferTyKind::Opaque { .. }) {
-                return None;
-            }
+        if let Some(named) = named_in_bound(self_ty, assoc_name, |of| self.canonical_def(of) == trait_gid, arena, self, None) {
+            return Some(vars.shallow_resolve(arena, named));
+        }
+        if matches!(arena.kind(self_ty), InferTyKind::Opaque { .. }) {
+            return None;
         }
 
-        let raw_head = impl_target_key_of_ty(arena, self_ty);
-        let head = match raw_head {
-            ImplTargetKey::Adt(d) => ImplTargetKey::Adt(self.canonical_def(d)),
-            ImplTargetKey::Dyn(d) => ImplTargetKey::Dyn(self.canonical_def(d)),
-            other => other,
-        };
+        if depth > 0 {
+            if let Some(found) = self.in_texts(true, |text| text.project(trait_gid, assoc_name, self_ty, trait_args, arena, vars)) {
+                return Some(found);
+            }
+        }
+        let head = canon_head(self, impl_target_key_of_ty(arena, self_ty));
         let concrete = self.ty_tables.concrete_impls(&(trait_gid, head));
         let blanket = self.ty_tables.blanket_impls(&trait_gid);
         let args_have_infer = trait_args.iter().any(|&a| matches!(arena.kind(vars.shallow_resolve(arena, a)), InferTyKind::Infer(_)));
@@ -306,7 +305,7 @@ impl<'w> RidxV5ItemDb<'w> {
                     vars.commit(snap);
                     return Some(vars.shallow_resolve(arena, resolved_rhs));
                 }
-                if let Some(&(agid, _, _)) = self.ty_tables.trait_assoc_tys.get(&(trait_gid, nh)).filter(|&&(_, s, _)| s.as_str(self.ws) == assoc_name) {
+                if let Some(&(agid, _)) = self.ty_tables.trait_assoc_tys.get(&(trait_gid, nh)).filter(|&&(_, s)| s.as_str(self.ws) == assoc_name) {
                     let tr_r = agid.krate.0 as usize;
                     let tr_rdr = &self.ws.readers()[tr_r];
                     if let Some(dt) = tr_rdr.def_ty_for_def(agid.index).filter(|dt| dt.is_default_assoc_ty()) {

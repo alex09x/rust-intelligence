@@ -255,6 +255,12 @@ impl<'a, 's> Runner<'a, 's> {
     }
 
     fn instantiate_fn_bound_for_call(&mut self, fn_def: GlobalDefId, param_idx: u16, subst: &[InferTyId]) -> Option<(InlineTyBuf, InferTyId, bool)> {
+        self.fn_bound(fn_def, param_idx, Some(subst))
+    }
+
+    /// What the parameter `param_idx` of `fn_def` takes and returns as it is bound, and whether it is async. Without `subst` for a
+    /// parameter of the function that is read itself.
+    fn fn_bound(&mut self, fn_def: GlobalDefId, param_idx: u16, subst: Option<&[InferTyId]>) -> Option<(InlineTyBuf, InferTyId, bool)> {
         let mut raw_b_ins = core::mem::take(&mut self.ctx.bound_inputs_buf);
         let b_opt = self
             .db
@@ -263,10 +269,10 @@ impl<'a, 's> Runner<'a, 's> {
         let res = b_opt.map(|(li, raw_ret)| {
             let mut ins = InlineTyBuf::new();
             for &inp in &raw_b_ins {
-                let inst_i = self.ctx.table.instantiate(inp, subst);
+                let inst_i = subst.map_or(inp, |subst| self.ctx.table.instantiate(inp, subst));
                 ins.push(self.norm(inst_i));
             }
-            let inst_r = self.ctx.table.instantiate(raw_ret, subst);
+            let inst_r = subst.map_or(raw_ret, |subst| self.ctx.table.instantiate(raw_ret, subst));
             let ret = self.norm(inst_r);
             (ins, ret, li.is_async_fn_trait())
         });
@@ -317,6 +323,15 @@ impl<'a, 's> Runner<'a, 's> {
                     let _ = self.ctx.table.equate(fi, bi);
                 }
                 let _ = self.ctx.table.coerce(f_ret, b_ret);
+            }
+            // The function around the call was given it, and passes it on.
+            InferTyKind::Param { idx, .. } if self.fn_def.is_some() => {
+                let Some((takes, returns, _)) = self.instantiate_fn_bound_for_call(bound_owner_def, gp_idx, subst) else { return };
+                let Some((own_takes, own_returns, _)) = self.fn_bound(self.fn_def, idx, None) else { return };
+                for (&own, &arg) in own_takes.as_slice().iter().zip(takes.as_slice()) {
+                    let _ = self.ctx.table.equate(own, arg);
+                }
+                let _ = self.ctx.table.coerce(own_returns, returns);
             }
             _ => {}
         }

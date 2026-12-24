@@ -16,7 +16,10 @@ use super::body_ctx::Runner;
 use super::db::{TraitAssocFnMeta, TyDefDb, TyLangItem, WhereObligation};
 use super::local_defs::LocalCstDefs;
 use super::lower_ty::effective_target_def;
-pub(super) use super::trait_solve_cst::{check_cst_impl_bounds_in_table, check_cst_impl_bounds_senv, collect_cst_fn_obligations, project_cst_param_assoc};
+pub(super) use super::trait_solve_cst::{
+    check_cst_impl_bounds_in_table, check_cst_impl_bounds_senv, collect_cst_fn_obligations, collect_cst_impl_obligations, project_cst_param_assoc,
+};
+use super::trait_solve_ufcs::callable_sig;
 pub(super) use super::trait_solve_ufcs::{param_has_active_bound, trait_has_super, try_solve_local_cst_impls};
 use super::ty::{InferTyId, InferTyKind};
 use super::uf_table::InlineTyBuf;
@@ -106,7 +109,7 @@ impl<'a, 's> Runner<'a, 's> {
             }
         } else if matches!(target, ResTarget::Def { kind: ItemKind::AssocFn, .. }) && qself_adt.is_some() {
             if let Some(tseg) = self.st.children(path_node).filter(|&c| self.st.kind(c) == K::PathSegment).last() {
-                self.ty_env(true).collect_segment_args(&mut self.ctx.table, tseg, false, &mut explicit, 0);
+                self.ty_env(true).collect_segment_args(&mut self.ctx.table, tseg, &mut explicit, 0);
             }
         } else {
             self.collect_path_turbofish(path_node, &mut explicit);
@@ -184,7 +187,7 @@ impl<'a, 's> Runner<'a, 's> {
             let sty =
                 if let Some(tn) = self.st.children(fseg).find(|&c| self.st.kind(c).is_type()) { tenv.lower_cst_ty(&mut self.ctx.table, tn) } else { self.ctx.table.new_ty_var() };
             if let Some(tp_tail) = self.st.child(fseg, K::Path).and_then(|tp| self.st.children(tp).filter(|&c| self.st.kind(c) == K::PathSegment).last()) {
-                tenv.collect_segment_args(&mut self.ctx.table, tp_tail, false, &mut q_targs, 0);
+                tenv.collect_segment_args(&mut self.ctx.table, tp_tail, &mut q_targs, 0);
             }
             sty
         } else if let Some(qseg) = qual_seg {
@@ -194,7 +197,7 @@ impl<'a, 's> Runner<'a, 's> {
         };
         let mut m_args = InlineTyBuf::new();
         if let Some(tseg) = tail_seg {
-            tenv.collect_segment_args(&mut self.ctx.table, tseg, false, &mut m_args, 0);
+            tenv.collect_segment_args(&mut self.ctx.table, tseg, &mut m_args, 0);
         }
         let mut subst = InlineTyBuf::new();
         subst.push(self_ty);
@@ -235,11 +238,11 @@ impl<'a, 's> Runner<'a, 's> {
     pub(super) fn solve_call_obligations(&mut self, bound_owner_def: GlobalDefId, cst_fn_node: u32, subst: &[InferTyId]) {
         let mut obls = core::mem::take(&mut self.ctx.where_obls_buf);
         obls.clear();
-        let indexed_owner = self.local_defs.is_indexed(bound_owner_def);
-        if indexed_owner {
+        let is_elsewhere = self.local_defs.is_known_elsewhere(bound_owner_def);
+        if is_elsewhere {
             self.db.owner_where_obligations(bound_owner_def, &mut self.ctx.table.arena, &mut obls);
         }
-        if obls.is_empty() && cst_fn_node != u32::MAX && !indexed_owner {
+        if obls.is_empty() && cst_fn_node != u32::MAX && !is_elsewhere {
             collect_cst_fn_obligations(self.local_defs, NodeId(cst_fn_node), self.root_st, self.root_file_res, self.db, &mut self.ctx.table, &mut obls);
         }
         for obl in obls.iter().copied() {
@@ -335,35 +338,8 @@ pub(super) fn solve_obligation_senv(
         _ => {}
     }
     if matches!(senv.db.lang_item_of_def(trait_def), Some(TyLangItem::Fn | TyLangItem::FnMut | TyLangItem::FnOnce)) {
-        let mut fn_self = self_ty;
-        while let InferTyKind::Ref { inner, .. } = table.arena.kind(fn_self) {
-            fn_self = table.shallow_resolve(inner);
-        }
-        let fn_sig = match table.arena.kind(fn_self) {
-            InferTyKind::Closure { sig, .. } | InferTyKind::FnPtr { sig } if sig.len >= 1 => {
-                let mut sb = InlineTyBuf::new();
-                for &x in table.arena.slice(sig) {
-                    sb.push(x);
-                }
-                Some(sb)
-            }
-            InferTyKind::FnDef { def, args } => table.arena.overlay_fn_sig(def).filter(|s| s.len >= 1).map(|sig| {
-                let (mut fa, mut raw, mut sb) = (InlineTyBuf::new(), InlineTyBuf::new(), InlineTyBuf::new());
-                for &x in table.arena.slice(args) {
-                    fa.push(x);
-                }
-                for &x in table.arena.slice(sig) {
-                    raw.push(x);
-                }
-                for &x in raw.as_slice() {
-                    sb.push(table.instantiate(x, fa.as_slice()));
-                }
-                sb
-            }),
-            _ => None,
-        };
-        if let Some(sb) = fn_sig {
-            let sl = sb.as_slice();
+        if let Some(sig) = callable_sig(senv.db, table, self_ty) {
+            let sl = sig.as_slice();
             let (ret_ty, tup) = (sl[sl.len() - 1], table.arena.mk_tuple(&sl[..sl.len() - 1]));
             let snap = table.start_snapshot();
             if targs.as_slice().first().is_none_or(|&a0| table.equate(a0, tup).is_ok()) && targs.as_slice().get(1).is_none_or(|&a1| table.coerce(ret_ty, a1).is_ok()) {
@@ -388,7 +364,7 @@ pub(super) fn solve_obligation_senv(
             for &x in table.arena.slice(args) {
                 oa.push(x);
             }
-            return targs.as_slice().iter().zip(oa.as_slice()).all(|(&ta, &o)| table.equate(ta, o).is_ok());
+            return targs.as_slice().iter().zip(oa.as_slice()).all(|(&ta, &o)| o == InferTyId::LEFT_OUT || table.equate(ta, o).is_ok());
         }
         if trait_has_super(senv, table, principal, trait_def) {
             return true;

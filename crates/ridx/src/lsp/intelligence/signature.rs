@@ -15,7 +15,7 @@ use super::super::protocol::{uri_to_path, PositionConverter};
 use super::hover::format_signature;
 use super::signature_decl::{opens_body, opens_declaration};
 use super::signature_fmt::{extract_callee_before_delim, extract_parameters_from_sig, format_resolved_def_sig};
-use crate::lsp::navigation::unsaved_name::UnsavedName;
+use crate::lsp::navigation::{place::as_of_now, unsaved_name::UnsavedName};
 use crate::overlay::{DocumentOverlay, OverlayManager};
 use ridx_format::{item_path, raw_names, DefKind, WorkspaceIndex};
 use ridx_syntax::sema_fn::norm_ident;
@@ -179,7 +179,7 @@ pub fn handle_signature_help(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
             for (line, col) in compiled.into_iter().flat_map(|(l, c)| [(l, c), (l, c.saturating_add(1))]) {
                 if let Some(def) = ws.find_definition_at(&file, line, col) {
                     if def.name == callee_name {
-                        sig_opt = format_resolved_def_sig(&def, &callee_name, is_brace_literal, ws, overlay_mgr, conv);
+                        sig_opt = format_resolved_def_sig(&as_of_now(workspace, &def, Some(overlay_mgr)), &callee_name, is_brace_literal, ws, overlay_mgr, conv);
                         if sig_opt.is_some() {
                             decl_def = Some(def);
                             break;
@@ -191,13 +191,23 @@ pub fn handle_signature_help(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
             let by_path = sig_opt.is_none() && !is_dot_call;
             if let Some(found) = by_path.then(|| UnsavedName::at(ws, overlay_mgr, conv, &file, callee_line_1based, callee_col_1based)).flatten() {
                 is_known = true;
-                let place = found.place.filter(|p| p.live).and_then(|p| Some((overlay_mgr.get(p.file.to_str()?)?, p.line)));
-                if let Some((buffer, line)) = place.filter(|_| !is_brace_literal) {
-                    sig_opt = super::fn_params::signature_in(&buffer.text, line, &callee_name);
-                    buffer_decl = sig_opt.is_some().then_some((buffer, line));
+                if let Some((buffer, file, at)) =
+                    found.place.as_ref().filter(|p| p.live).and_then(|p| Some((overlay_mgr.get(p.file.to_str()?)?, p.file.to_str()?, (p.line, p.col))))
+                {
+                    if !is_brace_literal {
+                        sig_opt = super::fn_params::signature_in(&buffer.text, at.0, &callee_name);
+                        buffer_decl = sig_opt.is_some().then_some((buffer, at.0));
+                    }
+                    let mut of_item = || {
+                        super::open_item::with_item(ws, overlay_mgr, conv, file, at, |item, conv| {
+                            format_resolved_def_sig(item, &callee_name, is_brace_literal, ws, overlay_mgr, conv)
+                        })
+                    };
+                    sig_opt = sig_opt.or_else(&mut of_item);
                 }
                 if let Some(def) = found.def {
-                    sig_opt = sig_opt.or_else(|| format_resolved_def_sig(&def, &callee_name, is_brace_literal, ws, overlay_mgr, conv));
+                    let now = as_of_now(workspace, &def, Some(overlay_mgr));
+                    sig_opt = sig_opt.or_else(|| format_resolved_def_sig(&now, &callee_name, is_brace_literal, ws, overlay_mgr, conv));
                     decl_def = Some(def);
                 }
             }
@@ -219,7 +229,7 @@ pub fn handle_signature_help(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
                 let owner_path = owner.as_ref().map_or(qualifier.as_ref().into(), |d| item_path::full(d.path, krate));
                 let method_path = format!("{owner_path}::{callee_name}");
                 if let Some(method_def) = ws.find_definition_by_path(&method_path) {
-                    sig_opt = format_resolved_def_sig(&method_def, &callee_name, is_brace_literal, ws, overlay_mgr, conv);
+                    sig_opt = format_resolved_def_sig(&as_of_now(workspace, &method_def, Some(overlay_mgr)), &callee_name, is_brace_literal, ws, overlay_mgr, conv);
                     decl_def = Some(method_def);
                 }
             }
@@ -265,8 +275,8 @@ pub fn handle_signature_help(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
         }
     }
 
-    // 4. Fallback to workspace symbol search
-    if sig_opt.is_none() && !is_known {
+    // 4. Fallback to workspace symbol search. Not for a function of a type or a value: another one of its name is not meant.
+    if sig_opt.is_none() && !is_known && !is_colon_call && !is_dot_call {
         if let Some(ws) = workspace {
             for s in ws.search_symbols(&callee_name) {
                 if s.name != callee_name {
@@ -321,12 +331,13 @@ pub fn handle_signature_help(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
     if !is_brace_literal {
         if let Some(d) = decl_def.as_ref().filter(|d| matches!(d.kind, DefKind::Fn | DefKind::AssocFn)) {
             let name = d.name.rsplit("::").next().unwrap_or(d.name);
-            let now = crate::lsp::navigation::place::as_of_now(workspace, d, Some(overlay_mgr));
+            let now = as_of_now(workspace, d, Some(overlay_mgr));
+            let is_there = now.start_line > 0;
             let decl_file = super::hover_render::def_file(d);
             // Of an open file with unsaved text the buffer says what the parameters are.
-            buffer_decl = buffer_decl.or_else(|| Some((overlay_mgr.get(decl_file.to_str()?).filter(|o| o.is_dirty())?, now.start_line)));
+            buffer_decl = buffer_decl.or_else(|| Some((overlay_mgr.get(decl_file.to_str()?).filter(|o| is_there && o.is_dirty())?, now.start_line)));
             let on_disk = || std::fs::read_to_string(&decl_file).ok().and_then(|t| super::fn_params::signature_in(&t, now.start_line, name));
-            if let Some(source_sig) = buffer_decl.is_none().then(on_disk).flatten() {
+            if let Some(source_sig) = (is_there && buffer_decl.is_none()).then(on_disk).flatten() {
                 sig = source_sig;
             }
             documentation = super::hover_enrich::extract_source_doc_comment(&now, workspace, Some(overlay_mgr), conv, Some(&file));

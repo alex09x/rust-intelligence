@@ -10,6 +10,7 @@
 
 //! Live compiler-free name resolution and type inference adapter over `WorkspaceIndex` (`v5` `.ridx` mmap shards).
 
+mod changed_texts;
 mod disk_text;
 mod kept;
 pub mod meta;
@@ -35,6 +36,8 @@ mod query_state;
 mod query_state_files;
 mod query_ty_fmt;
 mod query_unit;
+mod ty_db;
+mod ty_fmt;
 mod types_now;
 pub mod v5_db;
 pub mod v5_db_queries;

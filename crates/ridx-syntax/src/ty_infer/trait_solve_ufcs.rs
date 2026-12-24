@@ -11,19 +11,48 @@
 //! Active generic parameter bound checks, supertrait BFS traversal, local CST `impl`
 //! solving, and unindexed UFCS path target fallback for [`super::trait_solve`].
 
-use super::autoderef::impl_target_key_of_ty;
+use super::autoderef::{impl_target_key_of_ty, normalize_ty_with_owner, NormOwner};
 use super::body_ctx::Runner;
+use super::db::TyDefDb;
 use super::lower_ty::effective_target_def;
 use super::trait_solve::SolveEnv;
 use super::trait_solve_cst::check_cst_impl_bounds_senv;
 use super::ty::{InferTyId, InferTyKind};
 use super::uf_table::InlineTyBuf;
-use super::InferenceTable;
+use super::{InferenceTable, MAX_NESTED_IMPLS};
 use crate::name_res::{GlobalDefId, ImplTargetKey, ItemKind, LocalItemId, ResTarget};
 use crate::sema_fn::norm_ident;
 use crate::syntax_kind::SyntaxKind as K;
 use crate::token::TokenKind as T;
 use crate::tree::NodeId;
+
+/// What a closure, a function or a pointer to one takes and, last, what it returns. References to one are called the same way.
+pub(super) fn callable_sig(db: &dyn TyDefDb, table: &mut InferenceTable, mut callee: InferTyId) -> Option<InlineTyBuf> {
+    while let InferTyKind::Ref { inner, .. } = table.arena.kind(callee) {
+        callee = table.shallow_resolve(inner);
+    }
+    let (mut args, mut known) = (InlineTyBuf::new(), InlineTyBuf::new());
+    match table.arena.kind(callee) {
+        InferTyKind::Closure { sig, .. } | InferTyKind::FnPtr { sig } if sig.len >= 1 => {
+            table.arena.slice(sig).iter().for_each(|&ty| known.push(ty));
+            return Some(known);
+        }
+        InferTyKind::FnDef { def, args: of_function } => {
+            table.arena.slice(of_function).iter().for_each(|&ty| args.push(ty));
+            if let Some(sig) = table.arena.overlay_fn_sig(def).filter(|sig| sig.len >= 1) {
+                table.arena.slice(sig).iter().for_each(|&ty| known.push(ty));
+            } else {
+                let mut inputs = Vec::new();
+                let (_, returned) = db.fn_sig(def, &mut table.arena, &mut inputs)?;
+                inputs.into_iter().chain([returned]).for_each(|ty| known.push(ty));
+            }
+        }
+        _ => return None,
+    }
+    let mut sig = InlineTyBuf::new();
+    known.as_slice().iter().for_each(|&ty| sig.push(table.instantiate(ty, args.as_slice())));
+    Some(sig)
+}
 
 pub(super) fn param_has_active_bound(senv: SolveEnv<'_, '_>, table: &mut InferenceTable, idx: u16, pdef: GlobalDefId, target_trait: GlobalDefId) -> bool {
     let mut scratch = core::mem::take(&mut table.gid_scratch);
@@ -78,6 +107,16 @@ pub(super) fn try_solve_local_cst_impls(
     table: &mut InferenceTable,
     depth: u8,
 ) -> bool {
+    if table.nested_impls >= MAX_NESTED_IMPLS {
+        return false;
+    }
+    table.nested_impls += 1;
+    let is_solved = solve_by_impls(senv, trait_def, self_ty, trait_args, table, depth);
+    table.nested_impls -= 1;
+    is_solved
+}
+
+fn solve_by_impls(senv: SolveEnv<'_, '_>, trait_def: GlobalDefId, self_ty: InferTyId, trait_args: &[InferTyId], table: &mut InferenceTable, depth: u8) -> bool {
     let self_head = impl_target_key_of_ty(&table.arena, self_ty);
     let self_is_var = matches!(table.arena.kind(self_ty), InferTyKind::Infer(_));
     let has_infer = table.has_unresolved_infer(self_ty) || trait_args.iter().any(|&t| table.has_unresolved_infer(t));
@@ -102,7 +141,7 @@ pub(super) fn try_solve_local_cst_impls(
             continue;
         }
         let snap = table.start_snapshot();
-        let ok = bind_and_check_cst_impl(senv, (imp.node, imp.impl_generics, imp_self, is_blanket), imp_args.as_slice(), self_ty, trait_args, table, depth);
+        let ok = bind_and_check_cst_impl(senv, (imp.node, imp.impl_generics, imp_self), imp_args.as_slice(), self_ty, trait_args, table, depth);
         if ok && !has_infer {
             table.commit(snap);
             return true;
@@ -120,9 +159,8 @@ pub(super) fn try_solve_local_cst_impls(
         if let Some((node, igc, (_, imp_args, imp_self))) =
             unique_imp.and_then(|(n, g)| senv.local_defs.lower_trait_impl_header(n, g, senv.st, senv.file_res, senv.db, table).map(|h| (n, g, h)))
         {
-            let is_b = matches!(table.arena.kind(imp_self), InferTyKind::Param { .. });
             let snap = table.start_snapshot();
-            if bind_and_check_cst_impl(senv, (node, igc, imp_self, is_b), imp_args.as_slice(), self_ty, trait_args, table, depth) {
+            if bind_and_check_cst_impl(senv, (node, igc, imp_self), imp_args.as_slice(), self_ty, trait_args, table, depth) {
                 table.commit(snap);
             } else {
                 table.rollback_to(snap);
@@ -134,7 +172,7 @@ pub(super) fn try_solve_local_cst_impls(
 
 fn bind_and_check_cst_impl(
     senv: SolveEnv<'_, '_>,
-    (imp_node, imp_gc, imp_self, is_blanket): (NodeId, u16, InferTyId, bool),
+    (imp_node, imp_gc, imp_self): (NodeId, u16, InferTyId),
     imp_args: &[InferTyId],
     self_ty: InferTyId,
     trait_args: &[InferTyId],
@@ -149,19 +187,31 @@ fn bind_and_check_cst_impl(
     if table.equate(self_ty, inst_self).is_err() {
         return false;
     }
-    if !trait_args.is_empty() {
-        if imp_args.len() == trait_args.len() {
-            for (&ta, &ia_raw) in trait_args.iter().zip(imp_args) {
-                let ia = table.instantiate(ia_raw, subst.as_slice());
-                if table.equate(ta, ia).is_err() {
-                    return false;
-                }
+    if !trait_args.is_empty() && imp_args.len() != trait_args.len() && (!imp_args.is_empty() || trait_args.len() != 1 || table.equate(trait_args[0], inst_self).is_err()) {
+        return false;
+    }
+    for (&arg, &of_impl) in trait_args.iter().zip(imp_args) {
+        if !table.arena.flags(of_impl).has_alias() {
+            let of_impl = table.instantiate(of_impl, subst.as_slice());
+            if table.equate(arg, of_impl).is_err() {
+                return false;
             }
-        } else if !imp_args.is_empty() || trait_args.len() != 1 || table.equate(trait_args[0], inst_self).is_err() {
-            return false;
         }
     }
-    !is_blanket || check_cst_impl_bounds_senv(senv, imp_node, imp_gc, subst.as_slice(), table, false, depth)
+    if imp_gc > 0 && !check_cst_impl_bounds_senv(senv, imp_node, imp_gc, subst.as_slice(), table, false, depth) {
+        return false;
+    }
+    // What a projection stands for is known once the parameters of the `impl` are: `FromIterator<A::Item> for SmallVec<A>`.
+    for (&arg, &of_impl) in trait_args.iter().zip(imp_args) {
+        if table.arena.flags(of_impl).has_alias() {
+            let of_impl = table.instantiate(of_impl, subst.as_slice());
+            let of_impl = normalize_ty_with_owner(table, senv.db, senv.local_defs, senv.st, senv.file_res, NormOwner::NONE, of_impl);
+            if table.equate(arg, of_impl).is_err() {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 impl<'a, 's> Runner<'a, 's> {

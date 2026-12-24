@@ -12,7 +12,6 @@
 
 use super::unsaved_name::UnsavedName;
 use super::*;
-use ridx_format::raw_names::is_token_of;
 
 pub(super) fn lookup(workspace: Option<&WorkspaceIndex>, overlays: &OverlayManager, conv: &mut PositionConverter, file: &str, line: u32, col: u32) -> Option<Value> {
     let doc = overlays.get(file)?;
@@ -24,14 +23,8 @@ pub(super) fn lookup(workspace: Option<&WorkspaceIndex>, overlays: &OverlayManag
     let before = doc.text.get(..offset)?.trim_end();
     if before.ends_with('.') && !before.ends_with("..") {
         // Do not pick an unrelated global of the same name for a member.
-        let ws = workspace.filter(|_| doc.is_dirty())?;
-        if doc.is_opaque(offset) {
-            return None;
-        }
-        let db = live_db_for(ws);
-        let completion = db.lock().unwrap_or_else(|e| e.into_inner()).dot_completion(ws, file, offset as u32, Some(overlays));
-        let loc = completion.cands.into_iter().find(|c| is_token_of(&written, &c.label) && c.kind == DefKind::Field)?.def_location?;
-        return place::of_live(ws, &loc, overlays, conv);
+        let ws = workspace.filter(|_| !doc.is_opaque(offset))?;
+        return UnsavedName::of_member(ws, overlays, file, offset)?.location(ws, overlays, conv);
     }
     let prefix = doc.get_path_prefix_at(line, col);
     if prefix.is_none() && before.ends_with("::") {

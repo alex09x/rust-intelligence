@@ -1,0 +1,64 @@
+use std::fmt;
+pub struct Far {
+    pub known: u32,
+    pub kept: u8,
+}
+impl Far {
+    pub fn get(&self) -> u16 {
+        1
+    }
+    pub fn made(by: u8) -> Far {
+        panic!()
+    }
+    pub fn gone(&self) -> u8 {
+        1
+    }
+}
+pub struct Held<T> {
+    pub of: T,
+}
+impl<T> Held<T> {
+    pub fn new(of: T) -> Self {
+        Held { of }
+    }
+}
+pub struct Lost<T = u8>(pub T);
+pub fn lost() -> Lost {
+    Lost(1)
+}
+pub struct Told(pub u8);
+pub enum Kind {
+    One(u8),
+}
+pub const LIMIT: u16 = 1;
+pub type Alias = u8;
+pub fn plain(value: u8) -> u8 {
+    1
+}
+pub fn list() -> Vec<Far> {
+    vec![]
+}
+pub trait Tr {
+    type Out;
+    fn first(&self) -> u8 {
+        1
+    }
+    fn out(&self) -> Self::Out;
+}
+impl Tr for Far {
+    type Out = u8;
+    fn out(&self) -> u8 {
+        1
+    }
+}
+pub trait Above {
+    fn above(&self) -> u8 {
+        1
+    }
+}
+impl Above for Far {}
+impl fmt::Display for Far {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Ok(())
+    }
+}

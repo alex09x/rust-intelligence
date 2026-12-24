@@ -11,17 +11,16 @@
 //! Whether an edit changed the types of code that it did not touch. The index has the types of before. The live engine is asked for
 //! the type in the indexed texts and in those of now: where the two answers are the same, the one of the index still holds.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::path::Path;
-use std::sync::Arc;
 
 use ridx_format::WorkspaceIndex;
 use ridx_syntax::name_res::{CrateId, FileId};
 use ridx_syntax::SyntaxKind as K;
 
+use super::changed_texts::ChangedText;
 use super::disk_text::Newer;
-use super::parsed::CachedParsed;
 use super::query::{LiveDb, LiveTy};
 use super::query_infer::enclosing_fn;
 use super::query_state::{CachedDirtyCrate, LiveEngine};
@@ -48,7 +47,7 @@ pub enum TypeNow {
 /// What the engine knows of the edits, while it answers for the indexed texts.
 struct Edits {
     crates: HashMap<usize, CachedDirtyCrate>,
-    texts: HashMap<(CrateId, FileId), Arc<CachedParsed>>,
+    texts: BTreeMap<(CrateId, FileId), ChangedText>,
     newer: Vec<(usize, Box<Newer>)>,
 }
 
@@ -148,7 +147,7 @@ impl LiveEngine {
             return true;
         }
         let st = parsed.tree();
-        let Some(function) = enclosing_fn(&st, at, false) else { return false };
+        let Some(function) = enclosing_fn(st, at, false) else { return false };
         let body = st.range(st.child(function, K::BlockExpr).unwrap_or(function));
         parsed.places.of(body.start as u32, body.end as u32).is_some()
     }

@@ -11,6 +11,7 @@
 //! Multi-segment path stepping (`Seg0::Seg1::...`), `Self::Assoc`, and generic `T::Assoc`
 //! resolution methods for [`super::body_walk::FileResolver`].
 
+use super::body_ribs::norm_byte_span;
 use super::body_walk::FileResolver;
 use super::db::{GlobalDefId, ItemKind, ModuleId, NsMask, VisKind};
 use super::db_impls::ImplTargetKey;
@@ -18,6 +19,8 @@ use super::path_ctx_resolve::RawSeg;
 use super::path_res::{GenericBindId, PathCtx, ResTarget};
 use super::per_ns::{BindingOrigin, LocalItemId, PerNs, ResolvedBinding};
 use super::type_head_eval::{binding_to_res_target, ctx_ns, StepState};
+use crate::sema_fn::norm_ident;
+use crate::syntax_kind::SyntaxKind as K;
 use crate::tree::NodeId;
 
 impl<'a, 's> FileResolver<'a, 's> {
@@ -25,7 +28,7 @@ impl<'a, 's> FileResolver<'a, 's> {
         let is_last = rest.len() == 1;
         let ns = if is_last { ctx_ns(ctx) } else { NsMask::TYPE };
         let seg0 = rest[0];
-        let res = self.resolve_on_self_or_target(target, trait_def, seg0.name, ns);
+        let res = self.resolve_on_self_or_target(target, trait_def, true, seg0.name, ns);
         self.walk_segment_args(seg0.seg_node, GlobalDefId::NONE);
         let (rt0, _) = res?;
         self.emit_ref(seg0.start, seg0.end, path_node, rt0, ctx, is_last);
@@ -147,7 +150,8 @@ impl<'a, 's> FileResolver<'a, 's> {
         Some((binding_to_res_target(chosen)?, None, owner_tr))
     }
 
-    pub(super) fn resolve_on_self_or_target(&mut self, target: ImplTargetKey, trait_def: GlobalDefId, seg: &str, ns: NsMask) -> Option<(ResTarget, GlobalDefId)> {
+    /// What `seg` is in `Self::seg`, where `is_self` holds, or in `<target>::seg`.
+    pub(super) fn resolve_on_self_or_target(&mut self, target: ImplTargetKey, trait_def: GlobalDefId, is_self: bool, seg: &str, ns: NsMask) -> Option<(ResTarget, GlobalDefId)> {
         if let ImplTargetKey::Adt(adt_def) = target {
             if let Some(lid) = self.find_local_enum_by_def(adt_def) {
                 let pns = self.lookup_local_enum_variant(lid, seg);
@@ -161,6 +165,14 @@ impl<'a, 's> FileResolver<'a, 's> {
                 }
             }
         }
+        // Other `impl`s may have the same head: those of a trait for `&A` and for `&B`, `Mul<A>` and `Mul<B>` for one type.
+        if let Some(own) = self.member_of_impl_around(seg, ns).filter(|_| is_self) {
+            // In the `impl` of a trait, what the type itself has by that name goes first.
+            let of_type = self.map.resolve_inherent_assoc_cached(self.db, self.ext_cache, self.mod_tree, self.cur_mod, target, seg, ns);
+            if trait_def == GlobalDefId::NONE || target == ImplTargetKey::Unknown || of_type.is_none() {
+                return Some((own, trait_def));
+            }
+        }
         if target != ImplTargetKey::Unknown {
             if let Some(hit) = self.resolve_on_type_target(target, seg, ns) {
                 return Some(hit);
@@ -172,6 +184,32 @@ impl<'a, 's> FileResolver<'a, 's> {
             }
         }
         None
+    }
+
+    /// The member `name` that the `impl` around the path has itself.
+    fn member_of_impl_around(&self, name: &str, ns: NsMask) -> Option<ResTarget> {
+        let members = self.st.child(self.ribs.self_ctx?.node?, K::ItemList)?;
+        let kind_of = |node: NodeId| match self.st.kind(node) {
+            K::Fn => Some(ItemKind::AssocFn),
+            K::Const => Some(ItemKind::AssocConst),
+            K::TypeAlias => Some(ItemKind::AssocTy),
+            _ => None,
+        };
+        let found = self.st.children(members).find_map(|node| {
+            let kind = kind_of(node).filter(|kind| kind.ns_mask(false).0 & ns.0 != 0)?;
+            let place = self.st.range(self.st.child(node, K::Name).filter(|&found| norm_ident(self.st.text(found)) == name)?);
+            self.node_cfg_enabled(node).then_some((kind, place))
+        });
+        let (kind, place) = found?;
+        let (start, end) = norm_byte_span(self.st.src, place.clone());
+        let indexed = self.db.def_at_byte_span(self.map.krate, self.file, start, end);
+        // The index has what a type of an `impl` is with the one of the trait.
+        if indexed.is_some() && kind == ItemKind::AssocTy {
+            return None;
+        }
+        let in_text = || self.map.member_at(Some(self.db), self.file, place.start as u32, place.end as u32).map(|member| member.def);
+        let def = Some(indexed).filter(|def| def.is_some()).or_else(in_text).filter(|def| def.is_some())?;
+        Some(ResTarget::Def { def, local: LocalItemId::NONE, kind })
     }
 
     pub(super) fn resolve_on_type_param(&mut self, gid: GenericBindId, seg: &str, ns: NsMask) -> Option<(ResTarget, GlobalDefId)> {

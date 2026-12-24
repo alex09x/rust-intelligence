@@ -253,7 +253,7 @@ impl CrateSnapshot {
         let is_asked = |m: ModuleId| match byte_offset {
             _ if !self.mod_tree.module(m).is_inline() => true,
             Some(_) => around.is_some_and(|inner| is_descendant_or_eq(&self.mod_tree, inner, m)),
-            None => find_module_container_in_file(&self.mod_tree, m, st).is_some_and(|items| st.children(items).next().is_some()),
+            None => find_module_container_in_file(&self.mod_tree, m, st, db).is_some_and(|items| st.children(items).next().is_some()),
         };
         self.mod_tree.modules_for_file(file).filter(|&m| self.clean_def_map.scopes[m.0 as usize].visible_traits_hash == 0 && is_asked(m)).collect()
     }
