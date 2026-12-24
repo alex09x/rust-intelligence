@@ -183,10 +183,9 @@ impl LiveDb {
             let db = super::v5_db::RidxV5ItemDb::view(ws, &engine.src, &engine.state);
             let parsed = engine.parsed.as_ref()?;
             let st = parsed.tree();
-            super::query_cursor::is_cursor_on_typeable_token(&st, byte_offset) && !super::query_cfg::is_inside_inactive_target_cfg(&st, byte_offset, &db, r_idx, canon) && {
-                let macro_tt = super::query_cursor::enclosing_macro_tt_span(&st, byte_offset);
-                super::query_infer::enclosing_fn(&st, byte_offset, parsed.is_indexed()).is_some()
-                    || super::query_cursor::smallest_type_node_at(&st, byte_offset, macro_tt).is_some()
+            super::query_cursor::is_cursor_on_typeable_token(st, byte_offset) && !super::query_cfg::is_inside_inactive_target_cfg(st, byte_offset, &db, r_idx, canon) && {
+                let macro_tt = super::query_cursor::enclosing_macro_tt_span(st, byte_offset);
+                super::query_infer::enclosing_fn(st, byte_offset, parsed.is_indexed()).is_some() || super::query_cursor::smallest_type_node_at(st, byte_offset, macro_tt).is_some()
             }
         };
         if !can_infer {
@@ -252,7 +251,8 @@ impl LiveDb {
         let (r_idx, fid, canon) = self.activate(ws, file.as_ref(), *byte_offsets.first()?, overlays)?;
         let engine = self.engine.as_mut()?;
         let parsed = engine.parsed.clone()?;
-        Some(query_names_at(ws, engine, r_idx, fid, &canon, &parsed, byte_offsets))
+        let found = query_names_at(ws, engine, r_idx, fid, &canon, &parsed, byte_offsets);
+        Some(self.with_functions_of_types(ws, file.as_ref(), byte_offsets, found, overlays))
     }
 
     /// What the names at the bytes `names` of `new` would stand for, were `new` written at `byte_offset` of the file.

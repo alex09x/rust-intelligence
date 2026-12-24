@@ -16,7 +16,7 @@ use crate::live::LiveLocation;
 use crate::lsp::position_converter::OnDisk;
 use crate::lsp::protocol::{path_to_uri, uri_to_path, PositionConverter};
 use crate::overlay::{DocumentOverlay, OverlayManager};
-use ridx_format::{DefKind, ResolvedDefinition, WorkspaceIndex};
+use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
 use serde_json::{json, Value};
 
 /// A 1-based line, and in it a character column (from 1) of the index or a UTF-16 one (from 0) of the protocol.
@@ -80,8 +80,28 @@ pub(crate) fn as_of_now<'a>(ws: Option<&WorkspaceIndex>, def: &ResolvedDefinitio
         None => ws.and_then(|w| w.source_hash_for_file(file)).and_then(|h| crate::indexer::source_snapshots::disk_line_map(file, h)),
     };
     let now = |line: u32| lines.as_ref().map_or(line, |m| m.near_live(line));
-    let start_line = now(def.start_line);
+    let mut start_line = now(def.start_line);
+    if lines.as_ref().is_some_and(|lines| lines.to_live(def.start_line).is_none()) {
+        let text = overlays.and_then(|o| o.get(file)).map(|open| open.text.clone()).or_else(|| std::fs::read_to_string(file).ok());
+        start_line = text.and_then(|text| declared_near(&text, start_line, def.name.rsplit("::").next()?)).unwrap_or(start_line);
+    }
     ResolvedDefinition { start_line, end_line: now(def.end_line).max(start_line), ..def.clone() }
+}
+
+/// The 1-based line of `text` nearest to `line`, not far from it, that declares `name`.
+fn declared_near(text: &str, line: u32, name: &str) -> Option<u32> {
+    let lines: Vec<&str> = text.lines().collect();
+    let declares = |at: usize| lines.get(at).is_some_and(|line| raw_names::places(line, name).any(|place| is_declared(&line[..place.start], &line[place.end..])));
+    let at = line.saturating_sub(1) as usize;
+    (0..=50).find_map(|far| [at.checked_sub(far), Some(at + far)].into_iter().flatten().find(|&at| declares(at))).map(|at| at as u32 + 1)
+}
+
+/// Whether a name between `before` and `after` on its line is declared there: an item, or a field or a variant.
+fn is_declared(before: &str, after: &str) -> bool {
+    const ITEMS: [&str; 11] = ["fn", "struct", "enum", "union", "trait", "type", "const", "static", "mut", "mod", "macro_rules!"];
+    let before = before.trim();
+    let is_part = before.is_empty() || (before.starts_with("pub") && !before.contains(char::is_whitespace));
+    before.split_whitespace().last().is_some_and(|word| ITEMS.contains(&word)) || (is_part && after.trim_start().starts_with([':', '(', '{', ',', '=']) && !after.starts_with("::"))
 }
 
 /// A place the live layer names: in the text that the file has now, open or on disk, or in the text the index compiled.

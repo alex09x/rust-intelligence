@@ -69,7 +69,7 @@ impl RidxV5ItemDb<'_> {
             return None;
         }
         let r_idx = def.krate.0 as usize;
-        let reader = self.ws.readers().get(r_idx)?;
+        let reader = self.reader_with(def)?;
         let param = reader.generic_params_for_def(def.index).filter(|p| !matches!(p.kind, GenericParamKind::Lifetime) && !p.is_self()).nth(param_idx as usize)?;
         if matches!(param.kind, GenericParamKind::Const) && param.has_default() {
             return Some(arena.mk_array(InferTyId::NEVER, u64::MAX));
@@ -270,8 +270,8 @@ impl RidxV5ItemDb<'_> {
             for &x in arena.slice(args) {
                 targs.push(vars.shallow_resolve(arena, x));
             }
-            if let Some(&aname) = self.ty_tables.assoc_ty_names.get(&self.canonical_def(assoc_def)) {
-                if let Some(p) = self.project_by_trait_and_name_depth(trait_def, aname.as_str(self.ws), self_ty, targs.as_slice(), arena, vars, depth) {
+            if let Some(name) = self.assoc_ty_name(assoc_def) {
+                if let Some(p) = self.project_by_trait_and_name_depth(trait_def, name, self_ty, targs.as_slice(), arena, vars, depth) {
                     return p;
                 }
             }

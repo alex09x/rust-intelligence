@@ -158,3 +158,22 @@ fn tier1_and_tier2_incremental_solves_match_full_rebuild_with_globs_and_deletion
     assert!(inc2.scopes[ModuleId::ROOT.0 as usize].get("ReExportedOpt").types.is_some());
     assert!(inc2.scopes[ModuleId::ROOT.0 as usize].get("AlphaPub").types.is_none());
 }
+
+#[test]
+fn of_two_modules_of_one_name_the_one_that_is_compiled_is_read() {
+    let clean = "#[cfg(off)]\nmod inner {\n    pub struct Off;\n}\n#[cfg(not(off))]\nmod inner {\n    pub struct On;\n}\npub use inner::*;\n";
+    let mut sources = MemSourceDb::new();
+    let f_lib = sources.add_file("src/lib.rs", clean);
+    let mut db = MemItemDb::new();
+    let krate = db.add_crate("app", Edition::Edition2021);
+    db.set_crate_root_def(krate, def(krate.0, 0));
+    let snap = CrateSnapshot::build_clean(&db, &sources, krate, f_lib);
+
+    let edited = format!("{clean}pub struct Added;\n");
+    let mut ov = OverlaySourceDb::new(&sources, sources.len() as u32);
+    ov.set_file_override(f_lib, &edited);
+    let parsed = parse(&edited);
+    let (_, map) = snap.with_dirty_files(&db, &ov, ov.dirty_files(), |fid| (fid == f_lib).then_some(&parsed));
+    let has = |name: &str| map.scopes[0].get(name).types.is_some();
+    assert_eq!(["On", "Off", "Added"].map(has), [true, false, true]);
+}

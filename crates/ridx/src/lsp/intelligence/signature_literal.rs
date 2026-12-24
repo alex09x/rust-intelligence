@@ -8,10 +8,13 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! The label that signature help has for a literal of a struct, a union or a variant: its declaration.
+//! The label that signature help has for a value of a struct, a union or a variant: its declaration.
 
 use super::super::protocol::PositionConverter;
+use super::fn_params::generics_end;
+use super::hover_render::def_file;
 use super::use_place::attribute;
+use crate::lsp::editing::action_struct_conv_tuple_fields::parse_tuple_fields_clean;
 use crate::overlay::OverlayManager;
 use ridx_format::{DefKind, ResolvedDefinition};
 use ridx_syntax::{lex, TokenKind};
@@ -59,15 +62,13 @@ fn code_of(text: &str) -> String {
     code
 }
 
-/// The declaration whose fields a literal of `def` names, on one line: `pub struct User { name: String, }`, and `enum
-/// shapes::Shape::Square { side: u32 }` for a variant. `None` for one without named fields.
-pub(super) fn declaration_of_literal(def: &ResolvedDefinition<'_>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Option<String> {
+/// The code that declares `def`, from its name on or from the start of the line of that, as far as a declaration goes.
+fn declared_code(def: &ResolvedDefinition<'_>, is_from_name: bool, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Option<String> {
     if def.start_line == 0 || def.file.is_empty() || def.file == "external" {
         return None;
     }
-    let resolved = def.resolved_path();
-    let file_str = resolved.to_str().unwrap_or(def.file);
-    let is_variant = def.kind == DefKind::Variant;
+    let file = def_file(def);
+    let file_str = file.to_str().unwrap_or(def.file);
     let mut text = String::new();
     for line_no in def.start_line..=(def.start_line + 30) {
         let line_opt = if let Some(ov) = overlay_mgr.get(file_str) {
@@ -76,11 +77,33 @@ pub(super) fn declaration_of_literal(def: &ResolvedDefinition<'_>, overlay_mgr: 
             conv.get_line(file_str, line_no).map(|s| s.to_string())
         };
         let Some(line) = line_opt else { break };
-        // Before the name of a variant its line may hold others.
-        let skipped = if is_variant && line_no == def.start_line { name_on_line(&line, def.name, def.start_col)? } else { 0 };
+        let skipped = if is_from_name && line_no == def.start_line { name_on_line(&line, def.name, def.start_col)? } else { 0 };
         text.extend([&line[skipped..], "\n"]);
     }
-    let text = code_of(&text);
+    Some(code_of(&text))
+}
+
+/// The call that makes a value of `def`, with the types of its fields: `struct Pair(u8, u8)`, `enum Shape::Line(u8)`. `None` for one that
+/// is no tuple.
+pub(super) fn declaration_of_call(def: &ResolvedDefinition<'_>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Option<String> {
+    let code = declared_code(def, true, overlay_mgr, conv)?;
+    let after = code.strip_prefix(def.name)?.trim_start();
+    let after = if after.starts_with('<') { after[generics_end(after)? + 1..].trim_start() } else { after };
+    let fields = after.strip_prefix('(')?;
+    let fields = parse_tuple_fields_clean(&fields[..first_outside(fields, &[')'])?])?;
+    let types = fields.into_iter().map(|(_, _, ty)| ty).collect::<Vec<_>>().join(", ");
+    Some(match def.kind {
+        DefKind::Variant | DefKind::VariantCtor => format!("enum {}::{}({types})", def.path.rsplit("::").nth(1)?, def.name),
+        _ => format!("struct {}({types})", def.name),
+    })
+}
+
+/// The declaration whose fields a literal of `def` names, on one line: `pub struct User { name: String, }`, and `enum
+/// Shape::Square { side: u32 }` for a variant. `None` for one without named fields.
+pub(super) fn declaration_of_literal(def: &ResolvedDefinition<'_>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Option<String> {
+    let is_variant = def.kind == DefKind::Variant;
+    // Before the name of a variant its line may hold others.
+    let text = declared_code(def, is_variant, overlay_mgr, conv)?;
     // What ends the declaration of a unit or a tuple comes before any brace.
     let ends: &[char] = if is_variant { &['{', '(', ',', '=', '}'] } else { &['{', ';'] };
     let open = first_outside(&text, ends).filter(|&at| text[at..].starts_with('{'))?;
@@ -94,7 +117,7 @@ pub(super) fn declaration_of_literal(def: &ResolvedDefinition<'_>, overlay_mgr: 
         (depth == 0).then_some(open + at + 1)
     });
     let declared = text[..close.unwrap_or(text.len())].split_whitespace().collect::<Vec<_>>().join(" ");
-    Some(if is_variant { format!("enum {}::{declared}", def.path.rsplit_once("::").map_or(def.name, |(owner, _)| owner)) } else { declared })
+    Some(if is_variant { format!("enum {}::{declared}", def.path.rsplit("::").nth(1)?) } else { declared })
 }
 
 #[cfg(test)]

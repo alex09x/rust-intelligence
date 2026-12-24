@@ -25,9 +25,9 @@ use ridx_syntax::{NodeId, SyntaxTree};
 
 use super::query::Cand;
 use super::query_loc::resolve_def_location;
-use super::query_name::{item_numbered, place};
+use super::query_name::place;
 use super::query_postfix::PostfixFacts;
-use super::query_state::{CachedParsed, LiveEngine};
+use super::query_state::{crate_now, CachedParsed, LiveEngine};
 use super::v5_db::RidxV5ItemDb;
 use super::v5_ty_inst::clone_reader_ty;
 use super::visibility::is_visible_from;
@@ -73,7 +73,7 @@ fn candidates_in_text(
     let recv_ty = {
         let parsed = engine.parsed.as_ref()?;
         let entry = engine.fn_cache.get(&fn_key)?;
-        let raw_ty = entry.result.receiver_ty_at_dot(&parsed.tree(), dot_end).or_else(|| macro_recv_at_dot(&parsed.src, &entry.result, dot_end))?;
+        let raw_ty = entry.result.receiver_ty_at_dot(parsed.tree(), dot_end).or_else(|| macro_recv_at_dot(&parsed.src, &entry.result, dot_end))?;
         raw_ty.is_some().then(|| clone_reader_ty(&entry.arena, raw_ty, &mut engine.infer_ctx.table.arena))?
     };
     if !is_known(&engine.infer_ctx.table.arena, recv_ty) {
@@ -82,15 +82,16 @@ fn candidates_in_text(
 
     let mut out = super::query_members::members_of(ws, engine, r_idx, fid, canon, fn_key, probe_off, recv_ty);
     let (facts, await_out) = {
-        let parsed = engine.parsed.as_ref().unwrap();
-        let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
-        let facts = super::query_postfix::postfix_facts(&parsed.tree(), dot_end, &db, &engine.infer_ctx.table.arena, recv_ty, &out);
+        let (parsed, now) = (engine.parsed.as_ref()?, crate_now(&engine.snapshots, &engine.dirty_crates, r_idx)?);
+        let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state).reading(parsed).within(now);
+        let facts = super::query_postfix::postfix_facts(parsed.tree(), dot_end, &db, &engine.infer_ctx.table.arena, recv_ty, &out);
         (facts, unwrap_await_ty(&mut engine.infer_ctx.table, &db, None, recv_ty))
     };
     // A future also completes `await` and, as `await.name`, the members of its output (rust-analyzer's auto-await).
     let mut facts = facts;
     let is_future = {
-        let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
+        let (parsed, now) = (engine.parsed.as_ref()?, engine.active_def_map(r_idx)?);
+        let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state).reading(parsed).within(now);
         implements_future(&db, &engine.infer_ctx.table.arena, recv_ty)
     };
     if is_future && await_out.is_some() && !matches!(engine.infer_ctx.table.arena.kind(await_out), InferTyKind::Unknown | InferTyKind::Alias { .. } | InferTyKind::Infer(_)) {
@@ -113,11 +114,7 @@ fn text_with<'t>(db: &'t RidxV5ItemDb<'_>, dm: &CrateDefMap, parsed: &'t CachedP
         let has_fields = || db.ws.readers().get(indexed.krate.0 as usize).is_some_and(|r| r.fields_for_owner(indexed.index).next().is_some());
         return (is_new(indexed, parsed.file) || !has_fields()).then_some((parsed, NodeId(here)));
     }
-    let item = item_numbered(dm, def).filter(|item| dm.is_dirty_file(item.file) && item.span_start < item.span_end && is_new(def, item.file))?;
-    let text = db.changed_texts.get(&(dm.krate, item.file))?;
-    let st = text.tree();
-    let declared = st.parent(st.covering(item.span_start as usize))?;
-    Some((text, declared))
+    db.item_in_text(def)
 }
 
 /// Whether `ty` is a type. A reference to something unknown has the methods of all traits that are implemented for references.
@@ -157,8 +154,8 @@ pub(super) fn emit_step_fields(
             if let Some((text, item)) = text_with(db, dm, parsed, local_defs, def) {
                 let (st, tree) = (text.tree(), &dm.mod_tree);
                 let file = if text.file == parsed.file { canon.to_path_buf() } else { db.src.ws_root.join(&db.src.files[text.file.0 as usize].rel_path) };
-                for field in fields_in_text(&st, item, db, dm.krate) {
-                    let declared = tree.module_around(db, &st, text.file, field.start).unwrap_or(cur_mod);
+                for field in fields_in_text(st, item, db, dm.krate) {
+                    let declared = tree.module_around(db, st, text.file, field.start).unwrap_or(cur_mod);
                     let within = compute_vis_mod(tree, declared, field.vis.0, field.vis.1).1;
                     if is_descendant_or_eq(tree, cur_mod, within) && seen.insert(field.name.clone()) {
                         let loc = place(&file, &text.src, &text.lines, (field.start, field.end), true);
@@ -246,7 +243,9 @@ fn implements_future(db: &RidxV5ItemDb<'_>, arena: &InferTyArena, ty: InferTyId)
             InferTyKind::Adt { def, args } if matches!(db.lang_item_of_def(def), Some(TyLangItem::Pin | TyLangItem::OwnedBox)) && args.len >= 1 => cur = arena.slice(args)[0],
             _ => {
                 let head = canon_head(db, ridx_syntax::ty_infer::autoderef::impl_target_key_of_ty(arena, cur));
-                return head != ImplTargetKey::Unknown && traits.iter().any(|&t| !db.ty_tables.concrete_impls(&(t, head)).is_empty());
+                let has_impl =
+                    |&of: &GlobalDefId| !db.ty_tables.concrete_impls(&(of, head)).is_empty() || db.in_texts(true, |text| text.has_impl(of, head).then_some(())).is_some();
+                return head != ImplTargetKey::Unknown && traits.iter().any(has_impl);
             }
         }
     }

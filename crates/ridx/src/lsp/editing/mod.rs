@@ -75,7 +75,7 @@ mod action_struct_conv_index;
 mod action_struct_conv_macro;
 mod action_struct_conv_named;
 mod action_struct_conv_outside;
-mod action_struct_conv_tuple_fields;
+pub(crate) mod action_struct_conv_tuple_fields;
 mod action_struct_conv_value_use;
 mod action_suggest_name;
 mod action_wrap_return;

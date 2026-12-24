@@ -24,6 +24,7 @@ mod char_class;
 mod keyword;
 mod lexer;
 pub mod name_res;
+mod owned_tree;
 pub mod parser;
 mod scan_char;
 mod scan_lit;
@@ -40,6 +41,7 @@ pub mod ty_infer;
 
 pub use char_class::is_ident_continue_char;
 pub use lexer::lex;
+pub use owned_tree::OwnedTree;
 pub use parser::{parse, parse_for_offset};
 pub use syntax_kind::SyntaxKind;
 pub use token::{token_at, Token, TokenKind, HAS_ERROR, JOINT_NEXT};

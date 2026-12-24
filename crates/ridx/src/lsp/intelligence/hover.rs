@@ -95,7 +95,7 @@ pub fn handle_hover(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr
 
     // 2. Check overlay definition and inferred signature (for dirty buffers or when index has no info)
     if let Some(def) = overlay_mgr.find_definition_at(&file, line_1based, col_1based) {
-        return Ok(super::hover_unindexed::declaration_hover(workspace, overlay_mgr, &file, &def));
+        return Ok(super::hover_unindexed::declaration_hover(workspace, overlay_mgr, conv, &file, &def));
     }
 
     if let Some(ws) = workspace {

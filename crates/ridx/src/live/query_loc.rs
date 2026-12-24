@@ -16,8 +16,8 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 use ridx_format::{item_path, join_resolving_overlap, DefKind};
-use ridx_syntax::name_res::{CrateDefMap, CrateId, GlobalDefId, ItemKind as IK};
-use ridx_syntax::ty_infer::LocalCstDefs;
+use ridx_syntax::name_res::{CrateDefMap, CrateId, GlobalDefId, ItemDb, ItemKind as IK};
+use ridx_syntax::ty_infer::{LocalCstDefs, TyDefDb};
 use ridx_syntax::{NodeId, SyntaxKind as K};
 
 use crate::overlay::OverlayManager;
@@ -46,10 +46,8 @@ pub(crate) fn write_def_name(
                 }
             }
         }
-        if let Some(it) = item_numbered(dm, raw_def) {
-            return out.write_str(dm.item_name(it.id));
-        }
-        return out.write_str("{local}");
+        let of_member = || dm.local_impls.assoc_items.iter().find(|member| member.def == raw_def).map(|member| dm.local_impls.assoc_name(member));
+        return out.write_str(item_numbered(dm, raw_def).map(|item| dm.item_name(item.id)).or_else(of_member).unwrap_or("{local}"));
     }
     let def = db.canonical_def(raw_def);
     let r_idx = def.krate.0 as usize;
@@ -75,16 +73,12 @@ pub(crate) fn write_def_name(
 }
 
 pub(crate) fn def_signature_detail(db: &RidxV5ItemDb<'_>, parsed: &CachedParsed, local_defs: Option<&LocalCstDefs>, raw_def: GlobalDefId) -> Option<String> {
-    if raw_def.krate == CrateId::LOCAL_OVERLAY {
-        let nraw = local_defs?.fn_node_for_def(raw_def);
-        if nraw == u32::MAX {
-            return None;
-        }
-        let st = parsed.tree();
-        let node = NodeId(nraw);
-        let r = st.range(node);
-        let end = st.child(node, K::BlockExpr).map_or(r.end, |b| st.range(b).start);
-        return parsed.src.get(r.start..end).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let here = || local_defs.map(|defs| defs.fn_node_for_def(raw_def)).filter(|&node| node != u32::MAX).map(|node| (parsed, NodeId(node)));
+    let in_text = if raw_def.krate == CrateId::LOCAL_OVERLAY { here() } else { None };
+    if let Some((text, item)) = in_text.or_else(|| db.item_in_text(raw_def)) {
+        let (st, whole) = (text.tree(), text.tree().range(item));
+        let end = st.child(item, K::BlockExpr).map_or(whole.end, |body| st.range(body).start);
+        return text.src.get(whole.start..end).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     }
     let def = db.canonical_def(raw_def);
     let rdr = db.ws.readers().get(def.krate.0 as usize)?;
@@ -125,6 +119,33 @@ pub(crate) fn is_trait(db: &RidxV5ItemDb<'_>, dm: &CrateDefMap, raw_def: GlobalD
     let def = db.canonical_def(raw_def);
     let entry = db.ws.readers().get(def.krate.0 as usize).and_then(|reader| reader.definitions().get(def.index as usize));
     entry.is_some_and(|entry| DefKind::from(entry.kind) == DefKind::Trait)
+}
+
+/// How many types and constants the trait `def` is generic over, its `Self` not among them.
+pub(crate) fn trait_params(db: &RidxV5ItemDb<'_>, local_defs: Option<&LocalCstDefs>, def: GlobalDefId) -> u16 {
+    let in_text = local_defs.and_then(|defs| defs.trait_params(def)).or_else(|| db.text_of(def)?.1.defs().trait_params(def));
+    in_text.or_else(|| db.ty_tables.trait_non_lt_gc.get(&db.canonical_def(def)).copied()).unwrap_or(0)
+}
+
+/// The names of the associated types of the trait `def`, in the order in which `impl Trait<Name = …>` has them: of one without any those of
+/// the traits above it.
+pub(crate) fn assoc_types(db: &RidxV5ItemDb<'_>, parsed: &CachedParsed, local_defs: Option<&LocalCstDefs>, def: GlobalDefId) -> Vec<String> {
+    let own = |def: GlobalDefId| {
+        let here = local_defs.and_then(|defs| defs.assoc_types(def, parsed.tree()));
+        let in_text = here.or_else(|| db.text_of(def).and_then(|(text, declared)| declared.defs().assoc_types(def, text.parsed.tree())));
+        in_text.map(|names| names.into_iter().map(str::to_string).collect()).unwrap_or_else(|| {
+            let mut members = Vec::new();
+            ItemDb::assoc_items(db, db.canonical_def(def), &mut members);
+            members.iter().filter(|member| member.kind == IK::AssocTy).map(|member| member.name.to_string()).collect::<Vec<_>>()
+        })
+    };
+    let names = own(def);
+    if !names.is_empty() {
+        return names;
+    }
+    let mut above = Vec::new();
+    TyDefDb::trait_supertraits(db, def, &mut above);
+    above.into_iter().flat_map(own).collect()
 }
 
 pub(crate) use super::query_defs::collect_ty_def_locs;

@@ -28,6 +28,8 @@ pub(super) struct SelfCtx {
     pub target: ImplTargetKey,
     pub trait_def: GlobalDefId,
     pub self_has_value_ctor: bool,
+    /// The `impl` itself. None for a trait.
+    pub node: Option<NodeId>,
 }
 
 /// Associated item declared on an `impl` or `trait` inside a block expression.

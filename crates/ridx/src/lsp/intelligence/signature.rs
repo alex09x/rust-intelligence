@@ -191,10 +191,19 @@ pub fn handle_signature_help(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
             let by_path = sig_opt.is_none() && !is_dot_call;
             if let Some(found) = by_path.then(|| UnsavedName::at(ws, overlay_mgr, conv, &file, callee_line_1based, callee_col_1based)).flatten() {
                 is_known = true;
-                let place = found.place.filter(|p| p.live).and_then(|p| Some((overlay_mgr.get(p.file.to_str()?)?, p.line)));
-                if let Some((buffer, line)) = place.filter(|_| !is_brace_literal) {
-                    sig_opt = super::fn_params::signature_in(&buffer.text, line, &callee_name);
-                    buffer_decl = sig_opt.is_some().then_some((buffer, line));
+                if let Some((buffer, file, at)) =
+                    found.place.as_ref().filter(|p| p.live).and_then(|p| Some((overlay_mgr.get(p.file.to_str()?)?, p.file.to_str()?, (p.line, p.col))))
+                {
+                    if !is_brace_literal {
+                        sig_opt = super::fn_params::signature_in(&buffer.text, at.0, &callee_name);
+                        buffer_decl = sig_opt.is_some().then_some((buffer, at.0));
+                    }
+                    let mut of_item = || {
+                        super::open_item::with_item(ws, overlay_mgr, conv, file, at, |item, conv| {
+                            format_resolved_def_sig(item, &callee_name, is_brace_literal, ws, overlay_mgr, conv)
+                        })
+                    };
+                    sig_opt = sig_opt.or_else(&mut of_item);
                 }
                 if let Some(def) = found.def {
                     sig_opt = sig_opt.or_else(|| format_resolved_def_sig(&def, &callee_name, is_brace_literal, ws, overlay_mgr, conv));
@@ -265,8 +274,8 @@ pub fn handle_signature_help(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
         }
     }
 
-    // 4. Fallback to workspace symbol search
-    if sig_opt.is_none() && !is_known {
+    // 4. Fallback to workspace symbol search. Not for a function of a type or a value: another one of its name is not meant.
+    if sig_opt.is_none() && !is_known && !is_colon_call && !is_dot_call {
         if let Some(ws) = workspace {
             for s in ws.search_symbols(&callee_name) {
                 if s.name != callee_name {

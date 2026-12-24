@@ -26,6 +26,7 @@ pub mod autoderef;
 pub mod body_ctx;
 pub mod completion_cands;
 pub mod db;
+mod declarations;
 pub mod dirty_fn;
 pub mod dirty_fn_scan;
 pub mod expectation;
@@ -40,6 +41,7 @@ pub mod infer_pat;
 pub mod lang_ops;
 pub mod local_defs;
 mod local_defs_adt;
+mod local_defs_assoc;
 mod local_defs_fields;
 mod local_defs_impl;
 mod local_defs_macro_lookup;
@@ -65,6 +67,7 @@ pub use arena::InferTyArena;
 pub use body_ctx::{BodyInferCtx, FnInferResult, MacroExprTy, ResolvedDotRef};
 pub use completion_cands::{fields_in_text, CompletionMethodHit, CompletionTraitHints, FieldInText};
 pub use db::{clone_ty_into, CtorShapeKind, EmptyTyDefDb, MethodCand, StdMacroTy, TraitAssocFnMeta, TyDefDb, TyLangItem, WhereObligation};
+pub use declarations::{Declarations, TextItems};
 pub use dirty_fn::{DirtyFileTracker, DirtyFnUpdateStats};
 pub use dirty_fn_scan::{extract_file_fn_summaries, CachedDirtyFn, FnBodySummary, FrozenTyArena};
 pub use expectation::{BranchCoercer, Expectation};
@@ -84,7 +87,12 @@ pub struct InferenceTable {
     pub arena: InferTyArena,
     pub vars: UnionFindTable,
     pub(crate) gid_scratch: Vec<crate::name_res::GlobalDefId>,
+    /// How many `impl`s are being looked into, each for the sake of the one before.
+    pub(crate) nested_impls: u8,
 }
+
+/// Two `impl`s that need each other would be looked into forever.
+pub(crate) const MAX_NESTED_IMPLS: u8 = 12;
 
 impl InferenceTable {
     pub fn new() -> Self {
@@ -92,7 +100,7 @@ impl InferenceTable {
     }
 
     pub fn with_capacity(arena_cap: usize, var_cap: usize) -> Self {
-        Self { arena: InferTyArena::with_capacity(arena_cap), vars: UnionFindTable::with_capacity(var_cap), gid_scratch: Vec::with_capacity(48) }
+        Self { arena: InferTyArena::with_capacity(arena_cap), vars: UnionFindTable::with_capacity(var_cap), gid_scratch: Vec::with_capacity(48), nested_impls: 0 }
     }
 
     /// Resets all dynamic types and inference variables while keeping allocated buffers.
@@ -101,6 +109,7 @@ impl InferenceTable {
         self.arena.clear();
         self.vars.clear();
         self.gid_scratch.clear();
+        self.nested_impls = 0;
     }
 
     #[inline]

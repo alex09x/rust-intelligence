@@ -14,16 +14,10 @@ use ridx_format::{DefKind, LangItemKind, UseOwner, USE_FLAG_GLOB, USE_FLAG_PRELU
 use ridx_syntax::name_res::{CrateId, Edition, FileId, GlobalDefId, ImplTargetKey, IndexedDef, IndexedImpl, IndexedUse, ItemDb, ItemKind, VisKind};
 use ridx_syntax::sema_fn::norm_ident;
 
-use super::parsed::CachedParsed;
 use super::v5_db::{RidxV5ItemDb, CRATE_ROOT_DEF_IDX, IMPL_SYNTH_BIT, PROC_MACRO_SYNTH_BIT};
 use super::v5_shard::{def_has_value_ctor, map_ridx_kind, map_use_prim, map_vis};
 
 impl<'w> RidxV5ItemDb<'w> {
-    /// For names of `text`: the index and the map of its crate know the definitions in it by their places in other texts.
-    pub(super) fn reading(self, text: &'w CachedParsed) -> Self {
-        Self { reading: Some(text), ..self }
-    }
-
     fn push_def_idx<'a>(&'a self, r_idx: usize, didx: u32, out: &mut Vec<IndexedDef<'a>>) {
         if (didx & PROC_MACRO_SYNTH_BIT) != 0 {
             let sym_idx = (didx & !PROC_MACRO_SYNTH_BIT) as usize;

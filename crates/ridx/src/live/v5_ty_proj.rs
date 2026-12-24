@@ -12,11 +12,12 @@
 //! `impl` compatibility probing, and parameter index remapping on [`RidxV5ItemDb`].
 
 use ridx_format::{GenericParamKind, WherePredIter, WherePredView};
-use ridx_syntax::name_res::{GlobalDefId, ImplTargetKey};
+use ridx_syntax::name_res::GlobalDefId;
 use ridx_syntax::ty_infer::autoderef::impl_target_key_of_ty;
 use ridx_syntax::ty_infer::uf_table::InlineTyBuf;
 use ridx_syntax::ty_infer::{unify, InferTyArena, InferTyId, InferTyKind, TyDefDb, UnionFindTable};
 
+use super::query_dot::canon_head;
 use super::v5_db::RidxV5ItemDb;
 use super::v5_ty_lower::{lower_generic_args, lower_v5_ty, ParamRemap};
 use super::v5_ty_tables::{fnv1a_str, TraitImplInfo};
@@ -212,12 +213,12 @@ impl<'w> RidxV5ItemDb<'w> {
             }
         }
 
-        let raw_head = impl_target_key_of_ty(arena, self_ty);
-        let head = match raw_head {
-            ImplTargetKey::Adt(d) => ImplTargetKey::Adt(self.canonical_def(d)),
-            ImplTargetKey::Dyn(d) => ImplTargetKey::Dyn(self.canonical_def(d)),
-            other => other,
-        };
+        if depth > 0 {
+            if let Some(found) = self.in_texts(true, |text| text.project(trait_gid, assoc_name, self_ty, trait_args, arena, vars)) {
+                return Some(found);
+            }
+        }
+        let head = canon_head(self, impl_target_key_of_ty(arena, self_ty));
         let concrete = self.ty_tables.concrete_impls(&(trait_gid, head));
         let blanket = self.ty_tables.blanket_impls(&trait_gid);
         let args_have_infer = trait_args.iter().any(|&a| matches!(arena.kind(vars.shallow_resolve(arena, a)), InferTyKind::Infer(_)));

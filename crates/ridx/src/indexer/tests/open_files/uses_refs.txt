@@ -1,0 +1,22 @@
+use crate::one::{One, Refs};
+use crate::two::Two;
+pub fn typed(one: &One<u8, u16>, two: &Two<u32, u64, char>) {
+    let a = one.refs();
+    let b = two.refs();
+    for c in one.refs() {
+        let c = c;
+    }
+    for d in two.refs() {
+        let d = d;
+    }
+}
+pub fn generic<N, E, T>(one: &One<N, E>, two: &Two<N, E, T>) {
+    let a = one.refs();
+    let b = two.refs();
+    for c in one.refs() {
+        let c = c;
+    }
+    for d in two.refs() {
+        let d = d;
+    }
+}

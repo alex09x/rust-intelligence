@@ -147,7 +147,7 @@ impl LiveState {
             valid_alias_leaf_pairs: HashSet::new(),
             ty_tables,
             active_owner_def: AtomicDefCell::new(GlobalDefId::NONE),
-            changed_texts: HashMap::new(),
+            changed_texts: Default::default(),
         };
         (CorpusSourceDb::empty(&ws_root), state)
     }

@@ -1,0 +1,80 @@
+use std::fmt;
+pub struct Far {
+    pub known: i64,
+    pub kept: u8,
+    pub more: char,
+}
+impl Far {
+    pub fn get(&self) -> i16 {
+        1
+    }
+    pub fn made(by: u8, and: u8) -> Option<Far> {
+        panic!()
+    }
+    pub fn added(&self) -> bool {
+        true
+    }
+}
+pub struct Held<T, U = u8> {
+    pub of: T,
+    pub with: U,
+}
+impl<T, U: Default> Held<T, U> {
+    pub fn new(of: T) -> Self {
+        Held { of, with: U::default() }
+    }
+}
+pub enum Kind {
+    One(u32),
+    Two { two: Far },
+}
+pub const LIMIT: i32 = 1;
+pub type Alias = u64;
+pub fn plain<T>(value: T) -> Vec<T> {
+    vec![value]
+}
+pub fn list() -> Vec<Held<Far>> {
+    vec![]
+}
+pub trait Tr: Sized {
+    type Out;
+    fn first(&self) -> i8 {
+        1
+    }
+    fn second(&self, by: u8) -> (u8, u8) {
+        (1, by)
+    }
+    fn third<X>(&self, by: X) -> (Self::Out, X) {
+        (self.out(), by)
+    }
+    fn out(&self) -> Self::Out;
+}
+impl Tr for Far {
+    type Out = char;
+    fn out(&self) -> char {
+        'c'
+    }
+}
+pub trait Above: Below {
+    fn above(&self) -> u8 {
+        1
+    }
+}
+pub trait Below {
+    fn below(&self) -> u128 {
+        1
+    }
+}
+impl Above for Far {}
+impl Below for Far {}
+impl Below for crate::kept::Mine {}
+impl fmt::Display for Far {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Ok(())
+    }
+}
+impl From<Far> for u8 {
+    fn from(_: Far) -> u8 {
+        1
+    }
+}

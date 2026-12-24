@@ -14,6 +14,7 @@
 use super::autoderef::impl_target_key_of_ty;
 use super::db::{MethodCand, TraitAssocFnMeta, TyDefDb};
 use super::local_defs::{count_cst_generics, LocalCstDefs};
+use super::local_defs_assoc::is_for_any;
 use super::lower_ty::{effective_target_def, LowerTyEnv};
 use super::mem_ty_db::instantiate_in_arena;
 use super::ty::{InferTyId, InferTyKind};
@@ -123,7 +124,7 @@ impl LocalCstDefs {
                         has_fixed_trait_subst: false,
                         fixed_self_ty: InferTyId::NONE,
                         fixed_trait_args: super::ty::TySliceRange::EMPTY,
-                        is_blanket_impl: is_blanket,
+                        is_blanket_impl: is_for_any(&table.arena, self_ty),
                         impl_owner: imp_owner,
                         cst_fn_node: fn_node.0,
                     });
@@ -138,7 +139,7 @@ impl LocalCstDefs {
                 dc.has_fixed_trait_subst = true;
                 dc.fixed_self_ty = self_ty;
                 dc.fixed_trait_args = table.arena.intern_slice(tr_args.as_slice());
-                dc.is_blanket_impl = is_blanket;
+                dc.is_blanket_impl = is_for_any(&table.arena, self_ty);
                 dc.impl_owner = imp_owner;
                 out.push(dc);
             }

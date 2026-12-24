@@ -1,0 +1,25 @@
+pub trait Refs: Sized {
+    type Ref;
+    type Out: Iterator<Item = Self::Ref>;
+    fn refs(self) -> Self::Out;
+}
+pub struct One<N, E> {
+    pub n: Vec<N>,
+    pub e: E,
+}
+pub struct OneRefs<'a, N> {
+    pub of: std::slice::Iter<'a, N>,
+}
+impl<'a, N> Iterator for OneRefs<'a, N> {
+    type Item = &'a N;
+    fn next(&mut self) -> Option<&'a N> {
+        self.of.next()
+    }
+}
+impl<'a, N: 'a, E: 'a> Refs for &'a One<N, E> {
+    type Ref = &'a N;
+    type Out = OneRefs<'a, N>;
+    fn refs(self) -> Self::Out {
+        panic!()
+    }
+}

@@ -1,0 +1,49 @@
+use crate::edited::{self, Above, Below, Far, Tr};
+use crate::kept::{self, Mine};
+pub fn typed(far: Far, mine: Mine, kind: edited::Kind, alias: edited::Alias) {
+    let known = far.known;
+    let kept = far.kept;
+    let more = far.more;
+    let get = far.get();
+    let made = Far::made(1, 2);
+    let added = far.added();
+    let held = edited::Held::<_, char>::new(1u8);
+    let with = held.with;
+    let limit = edited::LIMIT;
+    let al = alias;
+    let plain = edited::plain("a");
+    let list = edited::list();
+    let of = &list[0].of;
+    let first = far.first();
+    let second = far.second(1);
+    let third = far.third('c');
+    let out = far.out();
+    let above = far.above();
+    let below = far.below();
+    let mfirst = mine.first();
+    let msecond = mine.second(1);
+    let mthird = mine.third("b");
+    let mout = mine.out();
+    let mabove = mine.above();
+    let mbelow = mine.below();
+    let mknown = mine.far.known;
+    let wrapped = kept::wrapped(mine);
+    let both = kept::both();
+    let more = both.1.far.more;
+    let string = far.to_string();
+    let into = list.into_iter().map(|held| held.of.into()).collect::<Vec<u8>>();
+    match kind {
+        edited::Kind::One(one) => {
+            let one2 = one;
+        }
+        edited::Kind::Two { two } => {
+            let two2 = two;
+        }
+    }
+}
+pub fn over<T: Tr + Above>(of: T) {
+    let first = of.first();
+    let second = of.second(1);
+    let third = of.third(1u8);
+    let below = of.below();
+}

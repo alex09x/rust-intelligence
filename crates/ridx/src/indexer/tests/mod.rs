@@ -138,6 +138,8 @@ pub mod lsp_server;
 pub mod macro_call_tests;
 pub mod missing_name_tests;
 pub mod mitts_index_tests;
+pub mod open_files_tests;
+pub mod open_project;
 pub mod path_answers_tests;
 pub mod path_module_tests;
 pub mod pipeline_tests;

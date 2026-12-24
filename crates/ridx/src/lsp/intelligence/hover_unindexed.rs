@@ -16,6 +16,7 @@
 use super::hover::{format_hover_full, HoverCursor};
 use super::hover_binding::binding_hover;
 use super::inlay::binding_type_complete;
+use crate::live::LiveLocation;
 use crate::lsp::navigation::unsaved_name::UnsavedName;
 use crate::lsp::protocol::PositionConverter;
 use crate::overlay::{DocumentOverlay, OverlayDefinition, OverlayManager};
@@ -38,18 +39,23 @@ pub(super) fn hover_unindexed(
 ) -> Option<Value> {
     let at = line_text.char_indices().nth(col.saturating_sub(1) as usize).map_or(line_text.len(), |(at, _)| at);
     let place = raw_names::token_at(line_text, at)?;
-    let (start, end) = raw_names::columns(line_text, &place);
+    let (start, _) = raw_names::columns(line_text, &place);
     let (before, token, after) = (&line_text[..place.start], &line_text[place.clone()], &line_text[place.end..]);
-    let def = if before.ends_with('.') && !before.ends_with("..") {
-        method_def(ws, file, overlay.filter(|_| edited)?, line, end, token, overlay_mgr)?
+    let is_member = before.ends_with('.') && !before.ends_with("..");
+    let found = if is_member {
+        let name = overlay.filter(|_| edited)?.line_char_col_to_byte(line, start);
+        Some(UnsavedName::of_member(ws, overlay_mgr, file, name)?)
     } else {
-        match UnsavedName::at(ws, overlay_mgr, conv, file, line, start) {
-            Some(UnsavedName { def: Some(def), .. }) => def,
-            Some(UnsavedName { place: Some(at), .. }) => return new_declaration_hover(ws, overlay_mgr, at.file.to_str()?, at.line, at.col),
-            _ => {
-                let in_comment = super::hover::in_comment(overlay, line_text, line, col);
-                path_def(ws, file, before, token, edited, in_comment).filter(|d| !after.starts_with("::") || ridx_format::is_type_or_module(d.kind))?
-            }
+        UnsavedName::at(ws, overlay_mgr, conv, file, line, start)
+    };
+    let is_edited =
+        |at: &LiveLocation| at.live && at.file.to_str().and_then(|file| overlay_mgr.get(file)).is_some_and(|open| open.is_dirty() && open.map_line_to_compiled(at.line).is_none());
+    let def = match found {
+        Some(UnsavedName { place: Some(at), def }) if def.is_none() || is_edited(&at) => return new_declaration_hover(ws, overlay_mgr, conv, at.file.to_str()?, at.line, at.col),
+        Some(UnsavedName { def: Some(def), .. }) => def,
+        _ => {
+            let in_comment = super::hover::in_comment(overlay, line_text, line, col);
+            path_def(ws, file, before, token, edited, in_comment).filter(|d| !after.starts_with("::") || ridx_format::is_type_or_module(d.kind))?
         }
     };
     let hover = WorkspaceHover { definition: Some(def), inferred_type: None };
@@ -58,9 +64,12 @@ pub(super) fn hover_unindexed(
 
 /// The hover of what only the open buffer of `file` has: an item's declaration as it is written there, a binding with the
 /// type inferred for it.
-pub(super) fn declaration_hover(ws: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, file: &str, def: &OverlayDefinition) -> Value {
+pub(super) fn declaration_hover(ws: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter, file: &str, def: &OverlayDefinition) -> Value {
     if let Some(typed) = ws.filter(|_| def.kind == DefKind::Local).and_then(|ws| new_binding_hover(ws, overlay_mgr, file, def)) {
         return typed;
+    }
+    if let Some(item) = ws.and_then(|ws| super::open_item::hover(ws, overlay_mgr, conv, file, def.start_line, def.start_col)) {
+        return item;
     }
     let declaration = def.signature.clone().unwrap_or_else(|| format!("{} {}", def.kind.as_str(), def.name));
     json!({ "contents": { "kind": "markdown", "value": format!("```rust\n{declaration}\n```") } })
@@ -74,31 +83,16 @@ fn new_binding_hover(ws: &WorkspaceIndex, overlay_mgr: &OverlayManager, file: &s
 
 /// The hover of what the open buffer of `file` declares at 1-based `line`/`col`: an item, a binding, or by its line what
 /// the buffer keeps no record of (an enum variant).
-fn new_declaration_hover(ws: &WorkspaceIndex, overlay_mgr: &OverlayManager, file: &str, line: u32, col: u32) -> Option<Value> {
+fn new_declaration_hover(ws: &WorkspaceIndex, overlay_mgr: &OverlayManager, conv: &mut PositionConverter, file: &str, line: u32, col: u32) -> Option<Value> {
+    if let Some(item) = super::open_item::hover(ws, overlay_mgr, conv, file, line, col) {
+        return Some(item);
+    }
     if let Some(def) = overlay_mgr.find_definition_at(file, line, col) {
-        return Some(declaration_hover(Some(ws), overlay_mgr, file, &def));
+        return Some(declaration_hover(Some(ws), overlay_mgr, conv, file, &def));
     }
     let text = overlay_mgr.get(file)?.text.lines().nth(line.checked_sub(1)? as usize)?;
     let declaration = text.trim().trim_end_matches(['{', ',', ';']).trim_end();
     Some(json!({ "contents": { "kind": "markdown", "value": format!("```rust\n{declaration}\n```") } }))
-}
-
-/// The method the identifier `token` names, of the receiver before the `.`, from the receiver's inferred type.
-fn method_def<'a>(
-    ws: &'a WorkspaceIndex,
-    file: &str,
-    overlay: &DocumentOverlay,
-    line: u32,
-    end_col: u32,
-    token: &str,
-    overlay_mgr: &OverlayManager,
-) -> Option<ResolvedDefinition<'a>> {
-    let off = overlay.line_char_col_to_byte(line, end_col) as u32;
-    let db = crate::lsp::navigation::live_db_for(ws);
-    let mut db = db.lock().unwrap_or_else(|e| e.into_inner());
-    let cand = db.dot_completion(ws, file, off, Some(overlay_mgr)).cands.into_iter().find(|c| raw_names::is_token_of(token, &c.label))?;
-    let loc = cand.def_location?;
-    ws.find_definition_at(loc.file.to_str()?, loc.line, loc.col).filter(|d| d.name.rsplit("::").next().is_some_and(|name| raw_names::is_token_of(token, name)))
 }
 
 /// What the index calls the name or path `written`, in a comment or in code.

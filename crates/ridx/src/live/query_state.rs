@@ -21,9 +21,9 @@ use ridx_syntax::ty_infer::{BodyInferCtx, LocalCstDefs};
 
 use crate::overlay::OverlayManager;
 
+use super::changed_texts::{ChangedText, CrateNow};
 use super::meta::CorpusSourceDb;
 pub(crate) use super::parsed::CachedParsed;
-use super::parsed::TreeLease;
 use super::query_infer::{CachedFnInfer, FnKey};
 use super::query_loc::lookup_live_text;
 use super::v5_db::{LiveState, RidxV5ItemDb};
@@ -258,14 +258,14 @@ impl LiveEngine {
         let mut texts = OverlaySourceDb::new(&self.src, self.src.files.len() as u32);
         for text in changed {
             texts.set_file_override(text.file, text.src.to_string());
-            self.state.changed_texts.insert((CrateId(r_idx as u32), text.file), Arc::clone(text));
+            self.state.changed_texts.insert((CrateId(r_idx as u32), text.file), ChangedText::new(Arc::clone(text)));
         }
         let files: Vec<FileId> = changed.iter().map(|text| text.file).collect();
-        let trees: HashMap<FileId, TreeLease<'_>> = changed.iter().map(|text| (text.file, text.tree())).collect();
+        let tree_of = |file| changed.iter().find(|text| text.file == file).map(|text| text.tree());
         let db = RidxV5ItemDb::view(ws, &self.src, &self.state);
         let snap = self.snapshots.get_mut(&r_idx)?;
         snap.ensure_dirty_base(&db, &self.src);
-        let (new_mod_tree, def_map) = snap.with_dirty_files(&db, &texts, &files, |file| trees.get(&file).map(|tree| &**tree));
+        let (new_mod_tree, def_map) = snap.with_dirty_files(&db, &texts, &files, tree_of);
         self.maps += 1;
         self.dirty_crates.insert(r_idx, CachedDirtyCrate { number: self.maps, new_mod_tree, def_map });
         Some(())
@@ -276,22 +276,25 @@ impl LiveEngine {
         let Some(parsed) = self.parsed.clone() else { return };
         let st = parsed.tree();
         let db = RidxV5ItemDb::view(ws, &self.src, &self.state);
-        let Some(snap) = self.snapshots.get(&r_idx).filter(|snap| snap.is_indexed_only() && snap.is_unbound_at(&db, fid, &st, byte_offset)) else { return };
+        let Some(snap) = self.snapshots.get(&r_idx).filter(|snap| snap.is_indexed_only() && snap.is_unbound_at(&db, fid, st, byte_offset)) else { return };
         let is_new = snap.mod_tree.modules_for_file(fid).next().is_none();
         let mod_path = if is_new { super::query_unit::register_single_file_spans(ws, &self.src, &mut self.state, r_idx, fid, canon) } else { String::new() };
         if let Some(snap) = self.snapshots.get_mut(&r_idx) {
             snap.put_ext_cache(std::mem::take(&mut self.shared_ext_cache));
             let db = RidxV5ItemDb::view(ws, &self.src, &self.state);
-            snap.bind_indexed_file_at(&db, fid, &st, &mod_path, byte_offset);
+            snap.bind_indexed_file_at(&db, fid, st, &mod_path, byte_offset);
             self.shared_ext_cache = snap.take_ext_cache();
         }
     }
 
-    pub fn active_def_map(&self, r_idx: usize) -> Option<(&CrateSnapshot, Option<&ModuleTree>, &CrateDefMap)> {
-        let snap = self.snapshots.get(&r_idx)?;
-        Some(match self.dirty_crates.get(&r_idx) {
-            Some(dc) => (snap, dc.new_mod_tree.as_ref(), &dc.def_map),
-            None => (snap, None, &snap.clean_def_map),
-        })
+    pub fn active_def_map(&self, r_idx: usize) -> Option<CrateNow<'_>> {
+        crate_now(&self.snapshots, &self.dirty_crates, r_idx)
     }
+}
+
+/// The unit `r_idx` as it is now, for one who changes something else of the engine meanwhile.
+pub(super) fn crate_now<'a>(snapshots: &'a HashMap<usize, CrateSnapshot>, changed: &'a HashMap<usize, CachedDirtyCrate>, r_idx: usize) -> Option<CrateNow<'a>> {
+    let snapshot = snapshots.get(&r_idx)?;
+    let indexed = (snapshot, None, &snapshot.clean_def_map);
+    Some(changed.get(&r_idx).map_or(indexed, |krate| (snapshot, krate.new_mod_tree.as_ref(), &krate.def_map)))
 }

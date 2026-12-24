@@ -312,6 +312,6 @@ impl super::query_state::LiveEngine {
         let Some(parsed) = self.parsed.as_ref() else { return file_unit };
         let st = parsed.tree();
         let db = RidxV5ItemDb::view(ws, &self.src, &self.state);
-        super::query_cfg::unit_enabling_cursor(&st, off, &db, file_unit, canon).unwrap_or(file_unit)
+        super::query_cfg::unit_enabling_cursor(st, off, &db, file_unit, canon).unwrap_or(file_unit)
     }
 }

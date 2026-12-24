@@ -1,0 +1,22 @@
+use crate::one::Refs;
+pub struct Two<N, E, T> {
+    pub n: Vec<N>,
+    pub e: E,
+    pub t: T,
+}
+pub struct TwoRefs<'a, N, E> {
+    pub of: std::slice::Iter<'a, (N, E)>,
+}
+impl<'a, N, E> Iterator for TwoRefs<'a, N, E> {
+    type Item = &'a (N, E);
+    fn next(&mut self) -> Option<&'a (N, E)> {
+        self.of.next()
+    }
+}
+impl<'a, N, E, T> Refs for &'a Two<N, E, T> {
+    type Ref = &'a (N, E);
+    type Out = TwoRefs<'a, N, E>;
+    fn refs(self) -> Self::Out {
+        panic!()
+    }
+}

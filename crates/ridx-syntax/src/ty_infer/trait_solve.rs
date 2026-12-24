@@ -16,7 +16,10 @@ use super::body_ctx::Runner;
 use super::db::{TraitAssocFnMeta, TyDefDb, TyLangItem, WhereObligation};
 use super::local_defs::LocalCstDefs;
 use super::lower_ty::effective_target_def;
-pub(super) use super::trait_solve_cst::{check_cst_impl_bounds_in_table, check_cst_impl_bounds_senv, collect_cst_fn_obligations, project_cst_param_assoc};
+pub(super) use super::trait_solve_cst::{
+    check_cst_impl_bounds_in_table, check_cst_impl_bounds_senv, collect_cst_fn_obligations, collect_cst_impl_obligations, project_cst_param_assoc,
+};
+use super::trait_solve_ufcs::callable_sig;
 pub(super) use super::trait_solve_ufcs::{param_has_active_bound, trait_has_super, try_solve_local_cst_impls};
 use super::ty::{InferTyId, InferTyKind};
 use super::uf_table::InlineTyBuf;
@@ -235,11 +238,11 @@ impl<'a, 's> Runner<'a, 's> {
     pub(super) fn solve_call_obligations(&mut self, bound_owner_def: GlobalDefId, cst_fn_node: u32, subst: &[InferTyId]) {
         let mut obls = core::mem::take(&mut self.ctx.where_obls_buf);
         obls.clear();
-        let indexed_owner = self.local_defs.is_indexed(bound_owner_def);
-        if indexed_owner {
+        let is_elsewhere = self.local_defs.is_known_elsewhere(bound_owner_def);
+        if is_elsewhere {
             self.db.owner_where_obligations(bound_owner_def, &mut self.ctx.table.arena, &mut obls);
         }
-        if obls.is_empty() && cst_fn_node != u32::MAX && !indexed_owner {
+        if obls.is_empty() && cst_fn_node != u32::MAX && !is_elsewhere {
             collect_cst_fn_obligations(self.local_defs, NodeId(cst_fn_node), self.root_st, self.root_file_res, self.db, &mut self.ctx.table, &mut obls);
         }
         for obl in obls.iter().copied() {
@@ -335,35 +338,8 @@ pub(super) fn solve_obligation_senv(
         _ => {}
     }
     if matches!(senv.db.lang_item_of_def(trait_def), Some(TyLangItem::Fn | TyLangItem::FnMut | TyLangItem::FnOnce)) {
-        let mut fn_self = self_ty;
-        while let InferTyKind::Ref { inner, .. } = table.arena.kind(fn_self) {
-            fn_self = table.shallow_resolve(inner);
-        }
-        let fn_sig = match table.arena.kind(fn_self) {
-            InferTyKind::Closure { sig, .. } | InferTyKind::FnPtr { sig } if sig.len >= 1 => {
-                let mut sb = InlineTyBuf::new();
-                for &x in table.arena.slice(sig) {
-                    sb.push(x);
-                }
-                Some(sb)
-            }
-            InferTyKind::FnDef { def, args } => table.arena.overlay_fn_sig(def).filter(|s| s.len >= 1).map(|sig| {
-                let (mut fa, mut raw, mut sb) = (InlineTyBuf::new(), InlineTyBuf::new(), InlineTyBuf::new());
-                for &x in table.arena.slice(args) {
-                    fa.push(x);
-                }
-                for &x in table.arena.slice(sig) {
-                    raw.push(x);
-                }
-                for &x in raw.as_slice() {
-                    sb.push(table.instantiate(x, fa.as_slice()));
-                }
-                sb
-            }),
-            _ => None,
-        };
-        if let Some(sb) = fn_sig {
-            let sl = sb.as_slice();
+        if let Some(sig) = callable_sig(senv.db, table, self_ty) {
+            let sl = sig.as_slice();
             let (ret_ty, tup) = (sl[sl.len() - 1], table.arena.mk_tuple(&sl[..sl.len() - 1]));
             let snap = table.start_snapshot();
             if targs.as_slice().first().is_none_or(|&a0| table.equate(a0, tup).is_ok()) && targs.as_slice().get(1).is_none_or(|&a1| table.coerce(ret_ty, a1).is_ok()) {

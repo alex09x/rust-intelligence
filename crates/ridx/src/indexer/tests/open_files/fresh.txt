@@ -1,0 +1,309 @@
+use std::collections::HashMap;
+use std::fmt;
+use std::ops::{Add, Deref, Index, Neg};
+pub struct Far {
+    pub known: u32,
+    pub more: i16,
+}
+impl Far {
+    pub fn get(&self) -> u16 {
+        1
+    }
+    pub fn added(&self) -> i32 {
+        1
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Plain {
+    pub at: u8,
+}
+pub struct Fresh {
+    pub inner: i64,
+    pub map: HashMap<String, Plain>,
+    secret: u8,
+}
+impl Fresh {
+    pub const SIZE: usize = 1;
+    pub fn made(size: u8) -> Fresh {
+        Fresh { inner: 1, map: HashMap::new(), secret: size }
+    }
+    pub fn part(&self) -> i8 {
+        1
+    }
+    fn own(&self) -> u8 {
+        self.secret
+    }
+    pub fn parts(&self) -> std::vec::IntoIter<Plain> {
+        panic!()
+    }
+    pub fn counted() -> impl Iterator<Item = Plain> {
+        [Plain { at: 1 }].into_iter()
+    }
+    pub fn with<R>(&self, f: impl FnOnce(&Plain) -> R) -> R {
+        f(&Plain { at: 1 })
+    }
+    pub fn try_it(&self) -> Result<Plain, Failed> {
+        Ok(Plain { at: 1 })
+    }
+}
+pub struct Failed;
+impl From<fmt::Error> for Failed {
+    fn from(_: fmt::Error) -> Self {
+        Failed
+    }
+}
+impl Clone for Fresh {
+    fn clone(&self) -> Self {
+        Fresh::made(1)
+    }
+}
+impl fmt::Display for Fresh {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Ok(())
+    }
+}
+impl Iterator for Fresh {
+    type Item = u16;
+    fn next(&mut self) -> Option<u16> {
+        None
+    }
+}
+impl Add for Fresh {
+    type Output = u64;
+    fn add(self, other: Fresh) -> u64 {
+        1
+    }
+}
+impl Add<u8> for Plain {
+    type Output = u32;
+    fn add(self, other: u8) -> u32 {
+        1
+    }
+}
+impl Neg for Plain {
+    type Output = i128;
+    fn neg(self) -> i128 {
+        1
+    }
+}
+impl Index<usize> for Fresh {
+    type Output = Plain;
+    fn index(&self, at: usize) -> &Plain {
+        &Plain { at: 1 }
+    }
+}
+impl From<u8> for Fresh {
+    fn from(from: u8) -> Self {
+        Fresh::made(from)
+    }
+}
+impl Default for Fresh {
+    fn default() -> Self {
+        Fresh::made(1)
+    }
+}
+pub struct Wrap(pub Fresh);
+impl Deref for Wrap {
+    type Target = Fresh;
+    fn deref(&self) -> &Fresh {
+        &self.0
+    }
+}
+pub struct Bag<T>(pub Vec<T>);
+impl<T> IntoIterator for Bag<T> {
+    type Item = T;
+    type IntoIter = std::vec::IntoIter<T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+impl<'a, T> IntoIterator for &'a Bag<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+impl<T> FromIterator<T> for Bag<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+        Bag(iter.into_iter().collect())
+    }
+}
+pub struct Wait;
+impl std::future::Future for Wait {
+    type Output = char;
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<char> {
+        std::task::Poll::Pending
+    }
+}
+pub enum Kind {
+    One(u8),
+    Two { two: u16 },
+    Three(Box<Kind>, Plain),
+}
+pub trait Has {
+    type Made;
+    const LEN: u8;
+    fn has(&self) -> u32 {
+        1
+    }
+    fn make(&self) -> Self::Made;
+    fn list(&self) -> Vec<Self::Made> {
+        vec![self.make()]
+    }
+    fn stat() -> Self::Made where Self: Sized;
+}
+impl Has for Fresh {
+    type Made = char;
+    const LEN: u8 = 1;
+    fn make(&self) -> char {
+        'c'
+    }
+    fn stat() -> char {
+        'c'
+    }
+}
+impl Has for Far {
+    type Made = Plain;
+    const LEN: u8 = 1;
+    fn make(&self) -> Plain {
+        Plain { at: 1 }
+    }
+    fn stat() -> Plain {
+        Plain { at: 1 }
+    }
+}
+impl Has for u8 {
+    type Made = Fresh;
+    const LEN: u8 = 1;
+    fn make(&self) -> Fresh {
+        Fresh::made(1)
+    }
+    fn stat() -> Fresh {
+        Fresh::made(1)
+    }
+}
+pub trait More: Has {
+    fn more(&self) -> f32;
+    fn both(&self) -> (u32, Self::Made);
+}
+impl<T: Has> More for T {
+    fn more(&self) -> f32 {
+        1.0
+    }
+    fn both(&self) -> (u32, T::Made) {
+        (self.has(), self.make())
+    }
+}
+pub fn boxed() -> Box<dyn Fn(u8) -> i8> {
+    panic!()
+}
+pub fn hidden() -> impl Has<Made = i8> {
+    Fine
+}
+#[derive(Clone)]
+pub struct Fine;
+impl Has for Fine {
+    type Made = i8;
+    const LEN: u8 = 1;
+    fn make(&self) -> i8 {
+        1
+    }
+    fn stat() -> i8 {
+        1
+    }
+}
+pub fn made_of<T: Has>(of: &T) -> T::Made {
+    of.make()
+}
+pub fn pick<I>(from: I) -> Option<I::Item>
+where
+    I: IntoIterator,
+{
+    from.into_iter().next()
+}
+pub fn apply<T, U>(value: T, with: impl Fn(T) -> U) -> U {
+    with(value)
+}
+pub type Res<T> = Result<T, Failed>;
+pub fn res() -> Res<Vec<Plain>> {
+    Ok(vec![])
+}
+pub async fn later() -> Res<Fresh> {
+    Err(Failed)
+}
+pub mod deep {
+    pub struct Down {
+        pub up: super::Fresh,
+    }
+    pub fn down() -> Down {
+        panic!()
+    }
+    pub static ALL: &[Down] = &[];
+}
+pub struct Arr<const N: usize> {
+    pub bytes: [u8; N],
+}
+pub fn arr() -> Arr<4> {
+    panic!()
+}
+#[macro_export]
+macro_rules! fresh {
+    () => {
+        $crate::fresh::Fresh::made(1)
+    };
+}
+pub struct Vector;
+impl std::ops::Mul<u8> for Vector {
+    type Output = u8;
+    fn mul(self, by: u8) -> Self::Output {
+        by
+    }
+}
+impl std::ops::Mul<Vector> for Vector {
+    type Output = Vector;
+    fn mul(self, by: Vector) -> Self::Output {
+        by
+    }
+}
+pub trait Mode {
+    type Out<T>;
+    fn bind<T>(value: T) -> Self::Out<T>;
+}
+pub struct Emit;
+impl Mode for Emit {
+    type Out<T> = Option<T>;
+    fn bind<T>(value: T) -> Self::Out<T> {
+        Some(value)
+    }
+}
+pub trait Walk {
+    fn iter(self) -> u8
+    where
+        Self: Sized,
+    {
+        1
+    }
+}
+impl<W: Walk> Walk for &mut W {}
+pub fn pairs<I, K, F, L>(from: I, key: F, less: L) -> Option<K>
+where
+    I: Iterator,
+    F: FnMut(&I::Item) -> K,
+    L: FnMut(&K, &K) -> bool,
+{
+    None
+}
+#[cfg(any())]
+mod chosen {
+    pub fn choose() -> u8 {
+        1
+    }
+}
+#[cfg(not(any()))]
+mod chosen {
+    pub fn choose() -> u16 {
+        1
+    }
+}
+pub use chosen::choose;

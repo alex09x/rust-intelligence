@@ -45,8 +45,8 @@ pub(super) fn query_names_in_scope(
     let parsed = engine.parsed.as_ref()?;
     let (snap, mod_tree, dm) = engine.active_def_map(r_idx)?;
     let (st, db) = (parsed.tree(), RidxV5ItemDb::view(ws, &engine.src, &engine.state).reading(parsed));
-    let module = dm.scope(mod_tree.unwrap_or(&snap.mod_tree).compiled_module_around(&db, &st, fid, at)?);
-    let mut scopes = snap.names_of_blocks_around(&db, mod_tree, dm, fid, &st, at);
+    let module = dm.scope(mod_tree.unwrap_or(&snap.mod_tree).compiled_module_around(&db, st, fid, at)?);
+    let mut scopes = snap.names_of_blocks_around(&db, mod_tree, dm, fid, st, at);
     scopes.push(module.entries.iter().map(|(name, &found)| (name.as_str().to_string(), found)).collect());
     let (mut names, mut taken): (Vec<ScopeName>, HashSet<(String, usize)>) = Default::default();
     for mut scope in scopes {
@@ -60,7 +60,7 @@ pub(super) fn query_names_in_scope(
                 if !taken.insert((name.clone(), namespace)) || kind == DefKind::Other || binding.ambiguous {
                     continue;
                 }
-                let Some(target) = declared(&db, dm, canon, parsed, &st, binding.def, binding.local) else { continue };
+                let Some(target) = declared(&db, dm, canon, parsed, st, binding.def, binding.local) else { continue };
                 // A struct and its constructor are one item.
                 if !names.iter().rev().take_while(|known| known.name == name).any(|known| known.target == target) {
                     names.push(ScopeName { name: name.clone(), kind, target, is_from_glob: binding.origin == BindingOrigin::Glob });

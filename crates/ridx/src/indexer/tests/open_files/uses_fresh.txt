@@ -1,0 +1,145 @@
+use crate::fresh::{self, Bag, Far, Fresh, Has, Kind, More, Plain, Wait, Wrap};
+use std::fmt::Write;
+pub fn start(far: Far) {
+    let known = far.known;
+    let more = far.more;
+    let added = far.added();
+    let made = far.make();
+    let list = far.list();
+}
+pub async fn typed(kind: Kind) -> Result<(), fresh::Failed> {
+    let fresh = Fresh::made(1);
+    let map = &fresh.map;
+    let plain = fresh.map["a"];
+    let got = fresh.map.get("a");
+    let values = fresh.map.values().map(|v| v.at).collect::<Vec<_>>();
+    let parts = fresh.parts();
+    let first = fresh.parts().next();
+    let with = fresh.with(|p| p.at);
+    let tried = fresh.try_it()?;
+    let cloned = fresh.clone();
+    let twice = Some(fresh.clone()).clone();
+    let many = vec![fresh.clone()].clone();
+    let text = fresh.to_string();
+    let size = Fresh::SIZE;
+    let next = fresh.clone().next();
+    let mapped = fresh.clone().map(|x| x + 1).collect::<Vec<_>>();
+    let zipped = fresh.clone().zip(1u8..).next();
+    let sum = fresh.clone() + fresh.clone();
+    let plus = plain + 1u8;
+    let neg = -plain;
+    let at = fresh[0];
+    let from = Fresh::from(1u8);
+    let def = Fresh::default();
+    let or = None.unwrap_or_else(Fresh::default);
+    let un = Some(1u8).map(Fresh::from);
+    let wrap = Wrap(Fresh::made(1));
+    let through = wrap.part();
+    let inner = wrap.inner;
+    let star = wrap.clone();
+    let bag = [Plain { at: 1 }].into_iter().collect::<Bag<_>>();
+    for one in &bag {
+        let one2 = one;
+    }
+    for one in bag {
+        let one3 = one;
+    }
+    for num in Fresh::made(1) {
+        let num2 = num;
+    }
+    let wait = Wait.await;
+    match kind {
+        Kind::One(one) => {
+            let one4 = one;
+        }
+        Kind::Two { two } => {
+            let two2 = two;
+        }
+        Kind::Three(boxed, plain) => {
+            let boxed2 = boxed;
+            let plain2 = plain;
+        }
+    }
+    let Plain { at } = plain;
+    let taken = at;
+    let has = fresh.has();
+    let make = fresh.make();
+    let list = fresh.list();
+    let stat = Fresh::stat();
+    let len = <Fresh as Has>::LEN;
+    let more = fresh.more();
+    let both = fresh.both();
+    let on = 1u8.make();
+    let onmore = 1u8.both();
+    let dynamic = fresh::boxed();
+    let called = dynamic(1);
+    let counted = Fresh::counted();
+    let least = Fresh::counted().min_by_key(|p| p.at);
+    let hidden = fresh::hidden();
+    let hidmade = hidden.make();
+    let of = fresh::made_of(&fresh);
+    let of2 = fresh::made_of(&1u8);
+    let pick = fresh::pick(vec![Plain { at: 1 }]);
+    let pick2 = fresh::pick(Fresh::made(1));
+    let apply = fresh::apply(Plain { at: 1 }, |p| p.at);
+    let res = fresh::res()?;
+    let later = fresh::later().await?;
+    let down = fresh::deep::down();
+    let up = down.up.part();
+    let all = fresh::deep::ALL;
+    let every = all.iter().map(|d| d.up.inner).max();
+    let arr = fresh::arr();
+    let bytes = arr.bytes;
+    let refs = [&fresh, &later].map(|f| f.inner);
+    let plains = vec![plain; 3];
+    let eq = plain == plain;
+    let copied = Some(&plain).copied();
+    let cl = (|x: &Plain| x.at)(&plain);
+    let sorted = { let mut v = vec![plain]; v.sort_by_key(|p| p.at); v };
+    let mac = crate::fresh!();
+    Ok(())
+}
+pub fn generic<T: Has>(value: T) {
+    let made = value.make();
+    let more = value.more();
+    let made2 = fresh::made_of(&value);
+}
+pub struct Mine(pub Fresh);
+impl Mine {
+    pub fn take(&self) {
+        let own = &self.0;
+        let deep = self.0.part();
+    }
+}
+impl Has for Mine {
+    type Made = Kind;
+    const LEN: u8 = 2;
+    fn make(&self) -> Kind {
+        let l = Self::LEN;
+        panic!()
+    }
+    fn stat() -> Kind {
+        panic!()
+    }
+}
+pub fn mine(mine: Mine) {
+    let kind = mine.make();
+    let has = mine.has();
+    let kinds = mine.list();
+    let both = mine.both();
+    let of = fresh::made_of(&mine);
+}
+pub fn more_of_it(mut numbers: Vec<u8>) {
+    use crate::fresh::{Emit, Mode, Vector, Walk};
+    let scaled = Vector * 2u8;
+    let multiplied = Vector * Vector;
+    let bound = Emit::bind('c');
+    let walked = numbers.iter();
+    let chosen = fresh::choose();
+}
+pub fn passes_on<K: PartialOrd, F: FnMut(&u8) -> K>(key: F) {
+    let least = fresh::pairs([1u8].into_iter(), key, |one, other| {
+        let one = one;
+        one < other
+    });
+}

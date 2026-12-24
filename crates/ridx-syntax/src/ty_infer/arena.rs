@@ -54,6 +54,20 @@ impl InferTyArena {
         arena
     }
 
+    /// One without any type, which holds the place of another while that is lent.
+    pub(super) fn hollow() -> Self {
+        Self {
+            kinds: Vec::new(),
+            flags: Vec::new(),
+            ty_lists: Vec::new(),
+            hashes: Vec::new(),
+            next: Vec::new(),
+            buckets: Vec::new(),
+            dynamic_count: 0,
+            overlay_fn_sigs: Vec::new(),
+        }
+    }
+
     fn seed_builtins(&mut self) {
         self.push_raw(InferTyKind::Unknown, TyFlags::HAS_UNKNOWN, 0);
         self.push_raw(InferTyKind::Never, TyFlags::EMPTY, 0);

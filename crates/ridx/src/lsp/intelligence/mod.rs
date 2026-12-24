@@ -40,6 +40,7 @@ mod imported_at;
 pub mod inlay;
 mod live_completion;
 pub(crate) mod missing_name;
+mod open_item;
 pub mod owner_completion;
 mod package_roots;
 pub mod scope_cache;

@@ -18,6 +18,8 @@ impl CrateId {
     pub const NONE: Self = Self(u32::MAX);
     /// Synthetic crate slot used for dirty-file local items not yet present in the compiler index.
     pub const LOCAL_OVERLAY: Self = Self(u32::MAX - 1);
+    /// For what is numbered by its place in the text of another file than the one that is read.
+    const ANOTHER_TEXT: Self = Self(u32::MAX - 3);
 
     #[inline]
     pub const fn is_some(self) -> bool {
@@ -97,6 +99,27 @@ impl GlobalDefId {
     #[inline]
     pub const fn is_overlay(self) -> bool {
         self.krate.0 == CrateId::LOCAL_OVERLAY.0 && self.index != u32::MAX
+    }
+
+    /// Whether it is numbered by its node or its place in the text that is read: an item in the body of a function, a field.
+    #[inline]
+    pub const fn is_in_body(self) -> bool {
+        self.is_overlay() && matches!(self.index >> 28, 0x9..=0xB)
+    }
+
+    /// The number of what is at `place` in the text of the file `file` of those with other items than the index.
+    pub fn in_another_text(file: usize, place: u32) -> Self {
+        let is_in_range = file < 1 << 8 && place < 1 << 24;
+        if is_in_range {
+            Self::new(CrateId::ANOTHER_TEXT, (file as u32) << 24 | place)
+        } else {
+            Self::NONE
+        }
+    }
+
+    /// The file and the place that [`Self::in_another_text`] numbered.
+    pub fn place_in_another_text(self) -> Option<(usize, u32)> {
+        (self.krate == CrateId::ANOTHER_TEXT && self.is_some()).then_some(((self.index >> 24) as usize, self.index & 0x00FF_FFFF))
     }
 
     /// The number of a module that only the text of its crate has: the index has none for it.

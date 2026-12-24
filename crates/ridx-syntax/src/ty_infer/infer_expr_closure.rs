@@ -17,7 +17,7 @@ use super::infer_expr::is_expr_node;
 use super::infer_pat::BindingMode;
 use super::lang_ops::{extract_expected_callable_sig, unwrap_await_ty};
 use super::lower_ty::effective_target_def;
-use super::trait_solve::SolveEnv;
+use super::trait_solve::{collect_cst_impl_obligations, SolveEnv};
 use super::trait_solve_ufcs::param_has_active_bound;
 use super::ty::{InferTyId, InferTyKind};
 use super::uf_table::InlineTyBuf;
@@ -278,12 +278,16 @@ impl<'a, 's> Runner<'a, 's> {
         }
     }
 
-    /// The index-side bound check accepts any type parameter for any trait. Where an impl bound lands on a type
+    /// The check of the bounds accepts any type parameter for any trait. Where an impl bound lands on a type
     /// parameter of the code being completed, that parameter must carry the bound itself (directly or through a supertrait).
     fn impl_bounds_hold_on_params(&mut self, cand: &MethodCand, impl_subst: &[InferTyId]) -> bool {
         let mut obls = core::mem::take(&mut self.ctx.where_obls_buf);
         obls.clear();
-        self.db.impl_trait_bounds(cand, &mut self.ctx.table.arena, &mut obls);
+        if cand.impl_owner.krate == CrateId::LOCAL_OVERLAY {
+            collect_cst_impl_obligations(self.local_defs, NodeId(cand.impl_owner.index), self.root_st, self.root_file_res, self.db, &mut self.ctx.table, &mut obls);
+        } else {
+            self.db.impl_trait_bounds(cand, &mut self.ctx.table.arena, &mut obls);
+        }
         let mut ok = true;
         for obl in obls.iter().copied() {
             let WhereObligation::TraitBound { lhs_ty, trait_def, .. } = obl else { continue };
@@ -372,8 +376,9 @@ impl<'a, 's> Runner<'a, 's> {
             ok = if cand.impl_owner.krate == CrateId::LOCAL_OVERLAY {
                 self.check_local_cst_impl_bounds(NodeId(cand.impl_owner.index), cand.container_generics, impl_subst)
             } else {
-                self.db.check_blanket_method_bounds(cand, impl_subst, &mut self.ctx.table.arena, &mut self.ctx.table.vars) && self.impl_bounds_hold_on_params(cand, impl_subst)
+                self.db.check_blanket_method_bounds(cand, impl_subst, &mut self.ctx.table.arena, &mut self.ctx.table.vars)
             };
+            ok = ok && self.impl_bounds_hold_on_params(cand, impl_subst);
         }
         self.ctx.table.rollback_to(snap);
         ok

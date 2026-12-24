@@ -35,6 +35,8 @@ pub(super) struct FileResolver<'a, 's> {
     pub out: &'a mut FileNameRes,
     pub ribs: RibStack,
     pub target_range: Option<(u32, u32)>,
+    /// Leaves out the bodies of functions, values and calls of macros.
+    pub only_declarations: bool,
 }
 
 impl<'a, 's> FileResolver<'a, 's> {
@@ -50,7 +52,7 @@ impl<'a, 's> FileResolver<'a, 's> {
         ribs: RibStack,
     ) -> Self {
         let cur_mod = mod_tree.modules_for_file(file).next().unwrap_or(ModuleId::ROOT);
-        Self { map, db, mod_tree, ext_cache, file, cur_mod, st, out, ribs, target_range: None }
+        Self { map, db, mod_tree, ext_cache, file, cur_mod, st, out, ribs, target_range: None, only_declarations: false }
     }
 
     #[inline]
@@ -160,7 +162,7 @@ impl<'a, 's> FileResolver<'a, 's> {
                     self.walk_container_items(il, false);
                 }
             }
-            K::MacroCall => self.walk_macro_call_node(item, false),
+            K::MacroCall if !self.only_declarations => self.walk_macro_call_node(item, false),
             _ => {}
         }
         if let Some(s) = saved {
@@ -245,7 +247,7 @@ impl<'a, 's> FileResolver<'a, 's> {
                 self.walk_type(tn);
             }
         }
-        if let Some(body) = self.st.child(fn_node, K::BlockExpr).filter(|&b| self.overlaps_target(b)) {
+        if let Some(body) = self.st.child(fn_node, K::BlockExpr).filter(|&b| !self.only_declarations && self.overlaps_target(b)) {
             self.walk_block_expr(body, true);
         }
         self.ribs.locals_active.truncate(loc_mark);
@@ -276,7 +278,7 @@ impl<'a, 's> FileResolver<'a, 's> {
         if trait_def.is_some() {
             self.out.self_trait_scopes.push((impl_node, NodeId(self.st.node(impl_node).subtree_end), trait_def));
         }
-        self.ribs.self_ctx = Some(SelfCtx { target, trait_def, self_has_value_ctor: true });
+        self.ribs.self_ctx = Some(SelfCtx { target, trait_def, self_has_value_ctor: true, node: Some(impl_node) });
         if let Some(il) = self.st.child(impl_node, K::ItemList) {
             if in_block {
                 self.register_block_impl_assocs(il, target, trait_def);
@@ -307,7 +309,7 @@ impl<'a, 's> FileResolver<'a, 's> {
         }
         let (gm, bm) = self.push_item_generics(trait_node, trait_def);
         let prev_self = self.ribs.self_ctx;
-        self.ribs.self_ctx = Some(SelfCtx { target: ImplTargetKey::Unknown, trait_def, self_has_value_ctor: false });
+        self.ribs.self_ctx = Some(SelfCtx { target: ImplTargetKey::Unknown, trait_def, self_has_value_ctor: false, node: None });
         for tbl in self.st.children(trait_node).filter(|&c| self.st.kind(c) == K::TypeBoundList) {
             self.walk_type_bound_list(tbl, GenericBindId::NONE);
         }
@@ -331,7 +333,7 @@ impl<'a, 's> FileResolver<'a, 's> {
                 K::Fn => self.walk_fn_item(ch),
                 K::TypeAlias => self.walk_type_alias(ch),
                 K::Const => self.walk_const_or_static(ch),
-                K::MacroCall => self.walk_macro_call_node(ch, false),
+                K::MacroCall if !self.only_declarations => self.walk_macro_call_node(ch, false),
                 _ => {}
             }
             self.ribs.local_barrier = lb;
@@ -362,7 +364,7 @@ impl<'a, 's> FileResolver<'a, 's> {
         for ch in self.st.children(node) {
             if self.st.kind(ch).is_type() {
                 self.walk_type(ch);
-            } else if super::body_walk_expr::is_expr_or_macro(self.st.kind(ch)) {
+            } else if !self.only_declarations && super::body_walk_expr::is_expr_or_macro(self.st.kind(ch)) {
                 self.walk_expr(ch);
             }
         }

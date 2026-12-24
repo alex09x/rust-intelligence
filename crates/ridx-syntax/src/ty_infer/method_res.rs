@@ -238,8 +238,10 @@ impl<'a, 's> Runner<'a, 's> {
             {
                 continue;
             }
+            // For a list the methods of a supertrait count only where that trait is in scope itself.
+            let is_any = !self.ctx.compl_exact_scope || self.ctx.compl_name_traits.contains(&tdef);
             let declares = self.local_defs.trait_decl_method_cand_direct(tdef, &[], InferTyId::UNKNOWN, method_name, self.root_st, &mut self.ctx.table).is_some()
-                || self.db.trait_decl_method_cand(tdef, &[], InferTyId::UNKNOWN, method_name, &mut self.ctx.table.arena).is_some();
+                || self.db.trait_decl_method_cand(tdef, &[], InferTyId::UNKNOWN, method_name, &mut self.ctx.table.arena).is_some_and(|found| is_any || found.trait_def == tdef);
             if !declares {
                 continue;
             }

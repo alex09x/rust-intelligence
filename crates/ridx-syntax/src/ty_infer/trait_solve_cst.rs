@@ -13,7 +13,7 @@
 
 use super::{
     autoderef::NormOwner,
-    db::{TyDefDb, WhereObligation},
+    db::{TyDefDb, TyLangItem, WhereObligation},
     local_defs::LocalCstDefs,
     lower_ty::{effective_target_def, LowerTyEnv},
     trait_solve::{solve_obligation_senv, SolveEnv},
@@ -137,6 +137,21 @@ pub(super) fn collect_cst_fn_obligations(
     scan_owner_cst_obligations(&env, table, fn_node, impl_gc, out);
 }
 
+/// What an `impl` of the text asks of its parameters.
+pub(super) fn collect_cst_impl_obligations(
+    local_defs: &LocalCstDefs,
+    impl_node: NodeId,
+    st: &SyntaxTree<'_>,
+    file_res: &FileNameRes,
+    db: &dyn TyDefDb,
+    table: &mut InferenceTable,
+    out: &mut Vec<WhereObligation>,
+) {
+    let (impl_generics, self_ty) = local_defs.lower_impl_self_ty(impl_node, st, file_res, db, table);
+    let env = LowerTyEnv { st, file_res, db, local_defs, self_ty: Some(self_ty), impl_owner: Some(impl_node), impl_generics, item_owner: None, in_body: false, sub_map: None };
+    scan_owner_cst_obligations(&env, table, impl_node, 0, out);
+}
+
 fn scan_owner_cst_obligations(env: &LowerTyEnv<'_, '_>, table: &mut InferenceTable, owner_node: NodeId, base_idx: u16, out: &mut Vec<WhereObligation>) {
     if env.st.kind(owner_node) == K::Trait {
         if let Some(tbl) = env.st.child(owner_node, K::TypeBoundList) {
@@ -183,6 +198,13 @@ fn emit_tbl_obligations(env: &LowerTyEnv<'_, '_>, table: &mut InferenceTable, lh
         }
         let args_r = table.arena.intern_slice(targs.as_slice());
         out.push(WhereObligation::TraitBound { lhs_ty, trait_def, trait_args: args_r });
+        // `F: Fn(A) -> B` also says what it returns.
+        if let (&[takes, returns], true) = (targs.as_slice(), env.db.lang_item_of_def(trait_def).is_some_and(TyLangItem::is_fn_trait)) {
+            if let Some(assoc_def) = env.db.lang_item(TyLangItem::FnOnceOutput) {
+                let trait_args = table.arena.intern_slice(&[takes]);
+                out.push(WhereObligation::ProjectionEq { lhs_ty, trait_def, assoc_def, trait_args, rhs_ty: returns });
+            }
+        }
         if targs.as_slice().is_empty() && out.len() < 32 {
             if let Some(tr) = env.local_defs.traits.iter().find(|t| t.def == trait_def) {
                 if let Some(stbl) = env.st.child(tr.node, K::TypeBoundList) {
