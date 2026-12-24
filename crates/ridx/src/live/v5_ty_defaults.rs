@@ -351,30 +351,3 @@ pub const fn u16_to_ty_lang(raw: u16) -> Option<TyLangItem> {
         _ => None,
     }
 }
-
-pub(crate) const fn assoc_lang_to_trait_and_name(item: TyLangItem) -> Option<(TyLangItem, &'static str)> {
-    match item {
-        TyLangItem::DerefTarget => Some((TyLangItem::Deref, "Target")),
-        TyLangItem::TryOutput => Some((TyLangItem::Try, "Output")),
-        TyLangItem::FutureOutput => Some((TyLangItem::Future, "Output")),
-        TyLangItem::IntoFutureOutput => Some((TyLangItem::IntoFuture, "Output")),
-        TyLangItem::IndexOutput => Some((TyLangItem::Index, "Output")),
-        TyLangItem::IntoIteratorItem => Some((TyLangItem::IntoIterator, "Item")),
-        TyLangItem::IteratorItem => Some((TyLangItem::Iterator, "Item")),
-        TyLangItem::FnOnceOutput => Some((TyLangItem::FnOnce, "Output")),
-        TyLangItem::AsyncFnOnceOutput => Some((TyLangItem::AsyncFnOnce, "Output")),
-        TyLangItem::Add
-        | TyLangItem::Sub
-        | TyLangItem::Mul
-        | TyLangItem::Div
-        | TyLangItem::Rem
-        | TyLangItem::Neg
-        | TyLangItem::Not
-        | TyLangItem::BitXor
-        | TyLangItem::BitAnd
-        | TyLangItem::BitOr
-        | TyLangItem::Shl
-        | TyLangItem::Shr => Some((item, "Output")),
-        _ => None,
-    }
-}

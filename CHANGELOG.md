@@ -66,6 +66,13 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - A field behind a `#[cfg]` that does not hold is not offered in unsaved text. A field declared twice for two configurations has the type of the one that is compiled.
 - In unsaved text, a bound that a method has for itself (`where T: Clone`) counts in that method only. After an edit in the file it counted in all methods of the `impl`, and completion offered what they cannot call.
 - Type parameters keep their names in unsaved text. Hover showed `T0` and `T1` for some after an item was typed, and the name of the trait in place of `Self`.
+- In unsaved text, an edited item has its new type. After a field, the return type of a function, a constant or a type alias was changed, code in the file still had the old one: hover, inlay hints and completion took it from the index (#151).
+- Hover on a variable and inlay hints show the type that the variable has now, also on a line that the edit left as it was. They showed the type from before until the file was indexed again. A line below `let first = 1u8;` kept `u8` when that became `1u64` (#151).
+- An `impl` counts as soon as it is typed: `for` over a new iterator, `.await` on a new future, `x[0]`, `a + b` and `collect()` have their types in unsaved text, and so has `Self::Item` in it.
+- In unsaved text, calling a closure that a type holds (`(self.keep)(&item)`) has a type when the bound `F: FnMut(…) -> bool` stands on the `impl`.
+- `Self::Item` in `trait Longer: Iterator` is shown as `<Self as Iterator>::Item` in unsaved text. It named the wrong trait.
+- Types in unsaved text are shown with their lifetimes, `Iter<'_, u8>`, as the index has them.
+- Hover leaves out the size of a type or variable that was edited since the index was made.
 
 The index writes names differently than before, so the first run after the update builds it anew.
 

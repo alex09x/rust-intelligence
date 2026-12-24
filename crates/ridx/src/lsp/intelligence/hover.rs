@@ -12,6 +12,7 @@
 
 use super::super::error::LspResult;
 use super::super::protocol::{uri_to_path, PositionConverter};
+use super::types_now::{changed_type, is_crate_edited};
 use crate::lsp::editing::ident::is_keyword_of_file;
 use crate::overlay::{DocumentOverlay, OverlayManager};
 use ridx_format::{raw_names, DefKind, WorkspaceIndex};
@@ -51,7 +52,17 @@ pub fn handle_hover(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr
             Some(o) => o.map_live_to_compiled(line_1based, col_1based),
         };
         if let Some((il, ic)) = index_pos {
-            if let Some(hover) = ws.hover_at(&file, il, ic) {
+            let start_col = word_start_col(conv, overlay_opt, &file, line_1based, col_1based);
+            let mut found = ws.hover_at(&file, il, ic);
+            let has_type = found.as_ref().is_some_and(|hover| hover.inferred_type.is_some());
+            let changed = has_type.then(|| changed_type(ws, overlay_mgr, &file, (line_1based, start_col))).flatten();
+            if let (Some(hover), Some(now)) = (&mut found, &changed) {
+                hover.inferred_type = now.as_ref().map(|ty| ty.full_display.as_str());
+            }
+            // The size of a type may be another one after an edit of any item.
+            let is_edited = changed.is_some() || is_crate_edited(ws, overlay_mgr, &file);
+            // Not a variable whose type nothing tells any more.
+            if let Some(hover) = found.filter(|hover| hover.definition.is_some() || hover.inferred_type.is_some()) {
                 // A literal names nothing: inside a macro's arguments the index's widest reference there is the call
                 // the macro expands to (`println!(.., f(2))` → `std::io::_print`), which is not what the cursor is on.
                 if hover.definition.is_some() && is_literal_at(&line_text, col_1based) {
@@ -60,6 +71,9 @@ pub fn handle_hover(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr
                 if let (None, Some(ty)) = (&hover.definition, hover.inferred_type) {
                     // The pattern's own position, in the coordinates the index recorded (the name's line may differ).
                     let layout_at = |l0: u32, c: u32| {
+                        if is_edited {
+                            return None;
+                        }
                         let (cl, cc) = match overlay_opt.filter(|o| o.is_dirty()) {
                             Some(o) => o.map_live_to_compiled(l0 + 1, c)?,
                             None => (l0 + 1, c),
@@ -71,10 +85,10 @@ pub fn handle_hover(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr
                         return Ok(h);
                     }
                 }
-                let start_col = word_start_col(conv, overlay_opt, &file, line_1based, col_1based);
-                let call_args = ws.note_at(&file, il, start_col, ridx_format::NOTE_CALL_ARGS);
+                let call_args = ws.note_at(&file, il, start_col, ridx_format::NOTE_CALL_ARGS).filter(|_| changed.is_none());
                 let at_definition = hover.definition.as_ref().is_some_and(|d| d.start_line == il && d.start_col == start_col && file.ends_with(d.file.trim_start_matches("./")));
-                return Ok(format_hover_full(&hover, Some(ws), Some(overlay_mgr), Some(conv), Some(&file), HoverCursor { call_args, at_definition }));
+                let cursor = HoverCursor { call_args, at_definition, is_edited };
+                return Ok(format_hover_full(&hover, Some(ws), Some(overlay_mgr), Some(conv), Some(&file), cursor));
             }
         }
     }
@@ -196,6 +210,8 @@ pub(crate) struct HoverCursor<'a> {
     pub call_args: Option<&'a str>,
     /// Whether the cursor is on the definition's own name (layouts show there, as in rust-analyzer).
     pub at_definition: bool,
+    /// Whether the sizes that the index has may be old.
+    pub is_edited: bool,
 }
 
 /// The 1-based char column where the identifier under `col` starts (notes are recorded at a name's start).
@@ -223,7 +239,8 @@ pub(crate) fn format_hover_full(
         let now = now.as_ref().unwrap_or(d);
         // The source-based renderer reads arbitrary (macro-generated, std) source; a slip must cost the layout, not the server.
         let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let layout = (cursor.at_definition || d.kind == DefKind::Local).then(|| w.note_at_definition(d, ridx_format::NOTE_LAYOUT)).flatten();
+            let has_layout = (cursor.at_definition || d.kind == DefKind::Local) && !cursor.is_edited;
+            let layout = has_layout.then(|| w.note_at_definition(d, ridx_format::NOTE_LAYOUT)).flatten();
             super::hover_render::render_hover(now, hover.inferred_type, cursor.call_args, layout, w, overlay_mgr, c)
         }));
         if let Ok(Some(mut text)) = rendered {

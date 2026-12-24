@@ -85,7 +85,7 @@ fn candidates_in_text(
         let parsed = engine.parsed.as_ref().unwrap();
         let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state);
         let facts = super::query_postfix::postfix_facts(&parsed.tree(), dot_end, &db, &engine.infer_ctx.table.arena, recv_ty, &out);
-        (facts, unwrap_await_ty(&mut engine.infer_ctx.table, &db, recv_ty))
+        (facts, unwrap_await_ty(&mut engine.infer_ctx.table, &db, None, recv_ty))
     };
     // A future also completes `await` and, as `await.name`, the members of its output (rust-analyzer's auto-await).
     let mut facts = facts;

@@ -134,7 +134,9 @@ pub(super) fn resolve_local_impls_and_assocs(map: &mut CrateDefMap, db: &dyn Ite
         let matched_prior = prior_crate_impls
             .iter()
             .enumerate()
-            .find(|&(pi, p)| !claimed_prior[pi] && p.file == imp.file && p.target == target && p.trait_def == trait_def && p.is_negative == imp.is_negative)
+            .filter(|&(pi, p)| !claimed_prior[pi] && p.file == imp.file && p.target == target && p.trait_def == trait_def && p.is_negative == imp.is_negative)
+            // One that was not edited is read from the index: `From<u8>` beside this `From<u16>`.
+            .find(|(_, p)| !db.is_def_kept(p.id))
             .map(|(pi, p)| {
                 claimed_prior[pi] = true;
                 p.id

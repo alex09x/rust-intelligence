@@ -361,7 +361,7 @@ impl<'a, 's> Runner<'a, 's> {
         let cst_ret_opt = cst_ret_tn.filter(|_| !cst_has_impl_tr).map(|tn| tenv.lower_cst_ty(&mut self.ctx.table, tn));
         let body_ret_ty = if let Some((_, idx_ret)) = indexed_sig {
             let unwr = if is_async_fn {
-                let u = super::lang_ops::unwrap_await_ty(&mut self.ctx.table, self.db, idx_ret);
+                let u = super::lang_ops::unwrap_await_ty(&mut self.ctx.table, self.db, None, idx_ret);
                 if u != InferTyId::UNKNOWN {
                     u
                 } else {

@@ -14,15 +14,15 @@ use std::ops::Range;
 use std::path::Path;
 
 use ridx_format::{GenericArgView, TyKindView, WorkspaceIndex};
-use ridx_syntax::name_res::{CrateDefMap, GlobalDefId, LocalItemId, PrimTy};
+use ridx_syntax::name_res::{CrateDefMap, FileId, GlobalDefId, LocalItemId, PrimTy};
 use ridx_syntax::ty_infer::{InferTyArena, InferTyId, InferTyKind, InferenceTable, LocalCstDefs, TyDefDb, TyLangItem};
 use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree};
 
-use super::query::LiveDb;
+use super::query::{LiveDb, LiveTy};
 use super::query_cursor::ty_contains_placeholder;
 use super::query_infer::CachedFnInfer;
 use super::query_name::{declared, NameTarget};
-use super::query_state::CachedParsed;
+use super::query_state::{CachedParsed, LiveEngine};
 use super::query_ty_fmt::build_live_ty;
 use super::v5_db::RidxV5ItemDb;
 use super::v5_ty_inst::{clone_reader_ty, instantiate_v5};
@@ -84,6 +84,17 @@ impl Body<'_> {
     fn shown(&self, arena: &InferTyArena, ty: InferTyId) -> String {
         // The types of the function are in another arena.
         build_live_ty(&self.db, self.dm, self.canon, self.parsed, Some(&self.entry.local_defs), None, self.at, Some(self.entry.fn_node), arena, ty).display
+    }
+}
+
+impl LiveEngine {
+    /// The type of the expression that takes the bytes `expr` of the file read last. Its unit `r_idx` has the map number `items`.
+    pub(super) fn type_of_expr(&mut self, ws: &WorkspaceIndex, r_idx: usize, (fid, canon): (FileId, &Path), items: u64, expr: &Range<u32>) -> Option<LiveTy> {
+        let key = self.ensure_fn_inferred(ws, r_idx, fid, items, expr.start)?;
+        let (parsed, entry, (_, _, dm)) = (self.parsed.as_ref()?, self.fn_cache.get(&key)?, self.active_def_map(r_idx)?);
+        let body = Body { db: RidxV5ItemDb::view(ws, &self.src, &self.state), dm, parsed, entry, canon, at: expr.start };
+        let ty = body.type_of(&(expr.start as usize..expr.end as usize))?;
+        Some(build_live_ty(&body.db, dm, canon, parsed, Some(&entry.local_defs), Some(&entry.result), expr.start, Some(entry.fn_node), &entry.arena, ty))
     }
 }
 
@@ -189,22 +200,23 @@ fn may_borrow(db: &RidxV5ItemDb<'_>, local_defs: &LocalCstDefs, st: &SyntaxTree<
         InferTyKind::Param { .. } | InferTyKind::Alias { .. } => false,
         InferTyKind::Tuple(parts) => any(parts),
         InferTyKind::Slice(inner) | InferTyKind::Array { elem: inner, .. } => may_borrow(db, local_defs, st, arena, inner),
-        InferTyKind::Adt { def, args } => {
-            let in_text = local_defs.fn_node_for_def(def);
-            let has_lifetime = if in_text != u32::MAX {
-                st.child(NodeId(in_text), K::GenericParamList).is_some_and(|generics| st.child(generics, K::LifetimeParam).is_some())
-            } else {
-                let def = db.canonical_def(def);
-                let reader = db.ws.readers().get(def.krate.0 as usize);
-                let declared = reader.and_then(|reader| Some(reader.ty_arena().kind(reader.def_ty_for_def(def.index)?.ty())));
-                match declared {
-                    Some(TyKindView::Adt { mut args, .. }) => args.any(|arg| matches!(arg, GenericArgView::Lifetime(_))),
-                    _ => true,
-                }
-            };
-            has_lifetime || any(args)
-        }
+        InferTyKind::Adt { def, args } => lifetimes_of(db, Some(local_defs), st, def) != Some(0) || any(args),
         _ => true,
+    }
+}
+
+/// How many lifetimes the type `def` is generic over, when that is known. `st` is the text that `local_defs` was read from.
+pub(super) fn lifetimes_of(db: &RidxV5ItemDb<'_>, local_defs: Option<&LocalCstDefs>, st: &SyntaxTree<'_>, def: GlobalDefId) -> Option<usize> {
+    let in_text = local_defs.map(|defs| defs.fn_node_for_def(def)).filter(|&node| node != u32::MAX);
+    if let Some(node) = in_text {
+        let generics = st.child(NodeId(node), K::GenericParamList);
+        return Some(generics.map_or(0, |generics| st.children(generics).filter(|&param| st.kind(param) == K::LifetimeParam).count()));
+    }
+    let def = db.canonical_def(def);
+    let reader = db.ws.readers().get(def.krate.0 as usize)?;
+    match reader.ty_arena().kind(reader.def_ty_for_def(def.index)?.ty()) {
+        TyKindView::Adt { args, .. } => Some(args.filter(|arg| matches!(arg, GenericArgView::Lifetime(_))).count()),
+        _ => None,
     }
 }
 

@@ -109,7 +109,7 @@ impl<'a, 's> LowerTyEnv<'a, 's> {
                 let inner = &toks[i0 + 1..close];
                 if let Some(semi) = find_top_tok(inner, T::Semi) {
                     let elem = self.lower_tok_slice_ty(table, &inner[..semi], depth + 1);
-                    let len = next_sig_idx(&inner[semi + 1..], 0).and_then(|k| parse_uint_lit(inner[semi + 1 + k].text(self.st.src))).unwrap_or(u64::MAX);
+                    let len = self.array_len_in_field(table, &inner[semi + 1..]);
                     table.arena.mk_array(elem, len)
                 } else {
                     let elem = self.lower_tok_slice_ty(table, inner, depth + 1);

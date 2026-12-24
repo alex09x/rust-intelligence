@@ -283,7 +283,7 @@ impl<'a, 's> Runner<'a, 's> {
         let inner_exp = if is_async {
             expectation
                 .only_has_type(&mut self.ctx.table)
-                .map(|t| super::lang_ops::unwrap_await_ty(&mut self.ctx.table, self.db, t))
+                .map(|t| super::lang_ops::unwrap_await_ty(&mut self.ctx.table, self.db, None, t))
                 .filter(|&t| t != InferTyId::UNKNOWN)
                 .map_or(Expectation::None, Expectation::HasType)
         } else {

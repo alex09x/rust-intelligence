@@ -13,6 +13,7 @@
 //! `..` range constructors, and expected `Fn*` / `AsyncFn*` signature extraction for closures.
 
 use super::autoderef::{autoderef_step, normalize_ty_with_owner, NormOwner};
+use super::body_ctx::Runner;
 use super::db::{TyDefDb, TyLangItem};
 use super::expectation::Expectation;
 use super::local_defs::LocalCstDefs;
@@ -21,6 +22,59 @@ use super::uf_table::InlineTyBuf;
 use super::InferenceTable;
 use crate::name_res::{FileNameRes, GlobalDefId, PrimTy};
 use crate::tree::SyntaxTree;
+
+impl TyLangItem {
+    /// The trait of an associated type, and its name there.
+    pub const fn assoc_ty(self) -> Option<(TyLangItem, &'static str)> {
+        match self {
+            TyLangItem::DerefTarget => Some((TyLangItem::Deref, "Target")),
+            TyLangItem::TryOutput => Some((TyLangItem::Try, "Output")),
+            TyLangItem::FutureOutput => Some((TyLangItem::Future, "Output")),
+            TyLangItem::IntoFutureOutput => Some((TyLangItem::IntoFuture, "Output")),
+            TyLangItem::IndexOutput => Some((TyLangItem::Index, "Output")),
+            TyLangItem::IntoIteratorItem => Some((TyLangItem::IntoIterator, "Item")),
+            TyLangItem::IteratorItem => Some((TyLangItem::Iterator, "Item")),
+            TyLangItem::FnOnceOutput => Some((TyLangItem::FnOnce, "Output")),
+            TyLangItem::AsyncFnOnceOutput => Some((TyLangItem::AsyncFnOnce, "Output")),
+            TyLangItem::Add
+            | TyLangItem::Sub
+            | TyLangItem::Mul
+            | TyLangItem::Div
+            | TyLangItem::Rem
+            | TyLangItem::Neg
+            | TyLangItem::Not
+            | TyLangItem::BitXor
+            | TyLangItem::BitAnd
+            | TyLangItem::BitOr
+            | TyLangItem::Shl
+            | TyLangItem::Shr => Some((self, "Output")),
+            _ => None,
+        }
+    }
+}
+
+/// The items of the text that is being read: the index does not have an `impl` that was just typed.
+pub type InText<'a, 's> = Option<(&'a LocalCstDefs, &'a SyntaxTree<'s>, &'a FileNameRes)>;
+
+/// The associated type `item` of its trait for `ty`: `Index::Output`, `Iterator::Item`.
+fn project(table: &mut InferenceTable, db: &dyn TyDefDb, text: InText<'_, '_>, item: TyLangItem, ty: InferTyId, args: &[InferTyId]) -> Option<InferTyId> {
+    db.project_assoc_ty(item, ty, args, &mut table.arena, &mut table.vars).or_else(|| {
+        let (defs, st, names) = text?;
+        defs.project_lang_assoc(item, ty, args, st, names, db, table)
+    })
+}
+
+impl<'a, 's> Runner<'a, 's> {
+    pub(super) fn in_text(&self) -> InText<'a, 's> {
+        Some((self.local_defs, self.root_st, self.root_file_res))
+    }
+
+    /// What the operator `item` makes of `ty` and `args`.
+    pub(super) fn project_op(&mut self, item: TyLangItem, ty: InferTyId, args: &[InferTyId]) -> Option<InferTyId> {
+        let text = self.in_text();
+        project(&mut self.ctx.table, self.db, text, item, ty, args)
+    }
+}
 
 /// Performs one dereference step (`&T`/`*const T` -> `T`, `Box<T>` -> `T`, `String` -> `str`, `Deref::Target`).
 pub fn deref_step(table: &mut InferenceTable, db: &dyn TyDefDb, ty: InferTyId) -> Option<InferTyId> {
@@ -95,7 +149,7 @@ pub fn unwrap_try_ty(table: &mut InferenceTable, db: &dyn TyDefDb, operand: Infe
 }
 
 /// Unwraps `expr.await` via `Opaque`/`Dyn` `Future`/`IntoFuture`, `IntoFuture::Output`, `Future::Output`, or `Pin`/`Box`/`&mut` wrappers.
-pub fn unwrap_await_ty(table: &mut InferenceTable, db: &dyn TyDefDb, operand: InferTyId) -> InferTyId {
+pub fn unwrap_await_ty(table: &mut InferenceTable, db: &dyn TyDefDb, text: InText<'_, '_>, operand: InferTyId) -> InferTyId {
     let mut cur = table.shallow_resolve(operand);
     if cur == InferTyId::NEVER {
         return InferTyId::NEVER;
@@ -106,11 +160,10 @@ pub fn unwrap_await_ty(table: &mut InferenceTable, db: &dyn TyDefDb, operand: In
                 return table.shallow_resolve(table.arena.slice(args)[0]);
             }
         }
-        if let Some(out) = db.project_assoc_ty(TyLangItem::IntoFutureOutput, cur, &[], &mut table.arena, &mut table.vars) {
-            return table.shallow_resolve(out);
-        }
-        if let Some(out) = db.project_assoc_ty(TyLangItem::FutureOutput, cur, &[], &mut table.arena, &mut table.vars) {
-            return table.shallow_resolve(out);
+        for item in [TyLangItem::IntoFutureOutput, TyLangItem::FutureOutput] {
+            if let Some(out) = project(table, db, text, item, cur, &[]) {
+                return table.shallow_resolve(out);
+            }
         }
         let next = match table.arena.kind(cur) {
             InferTyKind::Ref { inner, .. } => Some(table.shallow_resolve(inner)),
@@ -173,7 +226,8 @@ pub fn infer_index_op_with_local(
             }
             _ => {}
         }
-        if let Some(out) = db.project_assoc_ty(TyLangItem::IndexOutput, cur, &[idx_res], &mut table.arena, &mut table.vars) {
+        let text = local_ctx.map(|(defs, st, names, _)| (defs, st, names));
+        if let Some(out) = project(table, db, text, TyLangItem::IndexOutput, cur, &[idx_res]) {
             return table.shallow_resolve(out);
         }
         let next_opt = match local_ctx {
@@ -192,7 +246,7 @@ pub fn infer_index_op_with_local(
 }
 
 /// Extracts the element type yielded by `for pat in iter_expr` (`IntoIterator::Item` / builtin slices & ranges).
-pub fn unwrap_for_iter_elem(table: &mut InferenceTable, db: &dyn TyDefDb, iter_ty: InferTyId) -> InferTyId {
+pub fn unwrap_for_iter_elem(table: &mut InferenceTable, db: &dyn TyDefDb, text: InText<'_, '_>, iter_ty: InferTyId) -> InferTyId {
     let ty = table.shallow_resolve(iter_ty);
     match table.arena.kind(ty) {
         InferTyKind::Array { elem, .. } | InferTyKind::Slice(elem) => return table.shallow_resolve(elem),
@@ -215,9 +269,8 @@ pub fn unwrap_for_iter_elem(table: &mut InferenceTable, db: &dyn TyDefDb, iter_t
         }
         _ => {}
     }
-    db.project_assoc_ty(TyLangItem::IntoIteratorItem, ty, &[], &mut table.arena, &mut table.vars)
-        .or_else(|| db.project_assoc_ty(TyLangItem::IteratorItem, ty, &[], &mut table.arena, &mut table.vars))
-        .unwrap_or(InferTyId::UNKNOWN)
+    let mut item = |item| project(table, db, text, item, ty, &[]);
+    item(TyLangItem::IntoIteratorItem).or_else(|| item(TyLangItem::IteratorItem)).unwrap_or(InferTyId::UNKNOWN)
 }
 
 /// Constructs a `core::ops::Range*` ADT when the lang item is registered in `db`.

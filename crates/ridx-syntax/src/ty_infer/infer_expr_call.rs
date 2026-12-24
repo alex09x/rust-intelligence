@@ -233,7 +233,8 @@ impl<'a, 's> Runner<'a, 's> {
                         }
                         let mut c_ret = cs[cs.len() - 1];
                         if is_async_b {
-                            c_ret = unwrap_await_ty(&mut self.ctx.table, self.db, c_ret);
+                            let text = self.in_text();
+                            c_ret = unwrap_await_ty(&mut self.ctx.table, self.db, text, c_ret);
                         }
                         for (ci, &bi) in c_ins.as_slice().iter().zip(b_ins.as_slice().iter()) {
                             let _ = self.ctx.table.equate(*ci, bi);

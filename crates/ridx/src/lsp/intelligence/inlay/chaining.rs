@@ -49,6 +49,7 @@ pub fn chaining_hints(src: &SourceMap<'_>, types: &[TypeSpan<'_>], lines: (u32, 
         let offset = start + code.len();
         let mut h = Hint::new(src, offset, label, Some(1));
         h.padding_left = true;
+        h.typed = Some((t.start, t.end));
         out.push(h);
     }
     out

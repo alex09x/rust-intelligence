@@ -95,7 +95,7 @@ pub struct Cand {
 pub struct LiveDb {
     ws_stamp: Option<(u64, u64, usize)>,
     pub(super) engine: Option<LiveEngine>,
-    manual_overlays: HashMap<PathBuf, String>,
+    pub(super) manual_overlays: HashMap<PathBuf, String>,
     /// The last dot completion, under the file, offset, unit, maps of new items and text hash it was made for:
     /// a request repeated on unchanged text (a re-trigger, a retried cancelled request) is answered from it.
     dot_memo: Option<(DotKey, DotCompletion)>,
@@ -130,7 +130,7 @@ impl LiveDb {
         self.dot_memo = None;
     }
 
-    fn sync_engine(&mut self, ws: &WorkspaceIndex) -> &mut LiveEngine {
+    pub(super) fn sync_engine(&mut self, ws: &WorkspaceIndex) -> &mut LiveEngine {
         let stamp = (ws.instance_id(), ws.generation(), ws.crate_count());
         if self.ws_stamp != Some(stamp) {
             self.invalidate();

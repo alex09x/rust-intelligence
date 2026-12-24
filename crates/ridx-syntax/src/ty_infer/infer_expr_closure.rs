@@ -110,7 +110,7 @@ impl<'a, 's> Runner<'a, 's> {
             }
             (Some(ann), None) => ann,
             (None, Some((er, exp_async))) if is_async && !exp_async => {
-                let uw = unwrap_await_ty(&mut self.ctx.table, self.db, er);
+                let uw = unwrap_await_ty(&mut self.ctx.table, self.db, None, er);
                 if uw != InferTyId::UNKNOWN {
                     uw
                 } else {
