@@ -73,10 +73,9 @@ fn candidates_in_text(
         let parsed = engine.parsed.as_ref()?;
         let entry = engine.fn_cache.get(&fn_key)?;
         let raw_ty = entry.result.receiver_ty_at_dot(&parsed.tree(), dot_end).or_else(|| macro_recv_at_dot(&parsed.src, &entry.result, dot_end))?;
-        let is_known = raw_ty.is_some() && !matches!(entry.arena.kind(raw_ty), InferTyKind::Unknown);
-        is_known.then(|| clone_reader_ty(&entry.arena, raw_ty, &mut engine.infer_ctx.table.arena))?
+        raw_ty.is_some().then(|| clone_reader_ty(&entry.arena, raw_ty, &mut engine.infer_ctx.table.arena))?
     };
-    if !recv_ty.is_some() || matches!(engine.infer_ctx.table.arena.kind(recv_ty), InferTyKind::Unknown) {
+    if !is_known(&engine.infer_ctx.table.arena, recv_ty) {
         return None;
     }
 
@@ -101,6 +100,16 @@ fn candidates_in_text(
         out.extend(awaited.into_iter().map(|c| Cand { label: format!("await.{}", c.label), ..c }));
     }
     Some((out, facts))
+}
+
+/// Whether `ty` is a type. A reference to something unknown has the methods of all traits that are implemented for references.
+fn is_known(arena: &InferTyArena, ty: InferTyId) -> bool {
+    ty.is_some()
+        && match arena.kind(ty) {
+            InferTyKind::Unknown => false,
+            InferTyKind::Ref { inner, .. } => is_known(arena, inner),
+            _ => true,
+        }
 }
 
 #[allow(clippy::too_many_arguments)]

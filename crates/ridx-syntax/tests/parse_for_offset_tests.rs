@@ -61,6 +61,26 @@ fn test_arrows_and_nested_generics_in_headers_still_close() {
 }
 
 #[test]
+fn test_functions_in_the_function_around_the_target_are_parsed_too() {
+    let src = format!(
+        "{FILLER}fn outer() {{\n    fn before() {{ let first = 1; }}\n    let own = 2;\n    impl S {{ fn after(&self) {{ let last = 3; }} }}\n    mod inner {{ fn deep() {{ let deepest = 4; }} }}\n}}\n{FILLER}"
+    );
+    let (full, lets) = (parse(&src), ["let first", "let own", "let last", "let deepest"].map(|text| src.find(text).unwrap()));
+    for target in lets {
+        let (focused, span) = parse_for_offset(&src, target as u32 + 4);
+        let (from, to) = span.unwrap();
+        for at in lets.into_iter().filter(|&at| (from..to).contains(&(at as u32))) {
+            assert_eq!(let_chain(&focused, at), let_chain(&full, at), "{} from {}", &src[at..at + 9], &src[target..target + 9]);
+        }
+        assert!((from..to).contains(&(target as u32)));
+    }
+    // In front of the methods of an `impl` nothing else is parsed.
+    let at = src.find("impl S").unwrap() as u32 + 5;
+    let (_, span) = parse_for_offset(&src.replace("fn outer() {", "mod outer {"), at - 1);
+    assert_eq!(span, Some((at - 1, at - 1)));
+}
+
+#[test]
 fn test_const_argument_block_in_a_skipped_impl_before_the_target() {
     let src = format!("impl<T> Matrix<T, {{ 2 }}> {{ fn g(&self) {{ let y = 1; }} }}\n{FILLER}impl S {{\n    fn f(&self) {{ let x = self; }}\n}}\n");
     assert_focused_matches_full(&src, "let x");

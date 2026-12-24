@@ -211,9 +211,7 @@ impl CrateSnapshot {
             if inner.no_implicit_prelude && root_mid == ModuleId::ROOT {
                 finalize_in_scope_trait_tables(&mut self.clean_def_map, &self.mod_tree);
             }
-        } else if self.mod_tree.children(root_mid).iter().any(|e| self.mod_tree.modules[e.child.0 as usize].file == FileId::NONE)
-            && st.children(st.root()).any(|c| st.kind(c) == K::Module)
-        {
+        } else if self.has_unknown_modules(db, file, st, byte_offset) {
             bind_inline_submodules(&mut self.mod_tree, db, file, st, st.root(), root_mid);
             let mods = &self.mod_tree.modules;
             self.mod_tree.file_to_modules.sort_by_key(|&(f, mid)| (f.0, mods[mid.0 as usize].is_inline() as u8, mods[mid.0 as usize].decl_start));
@@ -237,7 +235,15 @@ impl CrateSnapshot {
 
     /// Whether [`Self::bind_indexed_file_at`] is needed before names of `file` are asked for at `byte_offset`.
     pub fn is_unbound_at(&self, db: &dyn ItemDb, file: FileId, st: &SyntaxTree<'_>, byte_offset: Option<u32>) -> bool {
-        self.mod_tree.modules_for_file(file).next().is_none() || !self.unbound_modules(db, file, st, byte_offset).is_empty()
+        self.mod_tree.modules_for_file(file).next().is_none() || self.has_unknown_modules(db, file, st, byte_offset) || !self.unbound_modules(db, file, st, byte_offset).is_empty()
+    }
+
+    /// Whether `file` has inline modules in `st` that the tree has without their file: around the byte asked about, or anywhere.
+    /// A tree parsed around another place ends behind the item there.
+    fn has_unknown_modules(&self, db: &dyn ItemDb, file: FileId, st: &SyntaxTree<'_>, byte_offset: Option<u32>) -> bool {
+        let is_unknown_at = |at: u32| self.mod_tree.module_around(db, st, file, at).is_some_and(|m| self.mod_tree.module(m).file != file);
+        let bodies = || st.descendants(st.root()).filter(|&n| st.kind(n) == K::Module).filter_map(|n| st.child(n, K::ItemList));
+        byte_offset.map_or_else(|| bodies().any(|body| is_unknown_at(st.range(body).start as u32 + 1)), is_unknown_at)
     }
 
     /// The modules of `file` without a scope: its own, and of the inline ones those around the byte asked about, or all that

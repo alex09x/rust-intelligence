@@ -16,6 +16,8 @@ use super::lsp_server::{place, Server};
 use super::*;
 use crate::indexer::driver::find_driver_binary;
 use crate::indexer::orchestrate::try_run_indexing;
+use crate::live::LiveDb;
+use ridx_format::WorkspaceIndex;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -128,6 +130,13 @@ pub fn of_an_enum(kind: Kind) {
 }
 "#;
 
+/// A file long enough to be read around the place of a question only.
+fn parts() -> String {
+    let filler: String = (0..40).map(|n| format!("pub fn filler_{n}() -> u32 {{\n    {n}\n}}\n")).collect();
+    let above = "pub struct Thing(u8);\nimpl Thing {\n    pub fn made() -> Thing {\n        Thing(1)\n    }\n}\npub fn above(thing: Thing) -> u8 {\n    fn within(thing: Thing) -> u8 {\n        let second = thing;\n        second.0\n    }\n    let first = thing;\n    within(first)\n}\n";
+    format!("{above}{filler}pub mod late {{\n    use super::Thing;\n    pub fn last() -> u8 {{\n        let third = Thing::made();\n        super::above(third)\n    }}\n}}\n")
+}
+
 /// The fields and inherent methods in a completion list.
 fn members(answer: &Value) -> Vec<&str> {
     let of_kind = answer["items"].as_array().unwrap().iter().filter(|item| matches!(item["kind"].as_u64(), Some(2 | 5)));
@@ -152,11 +161,11 @@ fn each_text_is_answered_as_it_reads() {
     let Some(driver) = find_driver_binary() else { return };
     let dir = new_test_dir("ridx_edited_text");
     let root = dir.0.canonicalize().unwrap().join("ws");
-    write(&root, "Cargo.toml", "[workspace]\nmembers = [\"app\", \"members\"]\nresolver = \"2\"\n");
-    for name in ["app", "members"] {
+    write(&root, "Cargo.toml", "[workspace]\nmembers = [\"app\", \"members\", \"parts\"]\nresolver = \"2\"\n");
+    for name in ["app", "members", "parts"] {
         write(&root, &format!("{name}/Cargo.toml"), &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"));
     }
-    for (file, text) in [("app/src/lib.rs", LIB), ("app/src/other.rs", OTHER), ("members/src/lib.rs", MEMBERS)] {
+    for (file, text) in [("app/src/lib.rs", LIB), ("app/src/other.rs", OTHER), ("members/src/lib.rs", MEMBERS), ("parts/src/lib.rs", &parts())] {
         write(&root, file, text);
     }
     try_run_indexing(index_opts(&root, &dir.0.join("cas"), &driver)).expect("index");
@@ -165,7 +174,9 @@ fn each_text_is_answered_as_it_reads() {
     edits_above_and_inside(server, &root.join("app/src/lib.rs"));
     a_dot_in_front_of_a_member(server, &root.join("app/src/lib.rs"));
     a_type_typed_in_another_file(server, &root);
+    a_file_that_no_module_has(server, &root.join("app/src/fresh.rs"));
     members_that_can_be_used(server, &root.join("members/src/lib.rs"));
+    places_of_a_saved_file(&root);
 }
 
 fn edits_above_and_inside(server: &mut Server, file: &Path) {
@@ -209,6 +220,21 @@ fn a_type_typed_in_another_file(server: &mut Server, root: &Path) {
     for (mark, expected) in [("let |f", "let f: Fresh"), ("let |o", "let o: u32")] {
         let hover = server.ask("hover", &file, &text, mark);
         assert!(hover["contents"]["value"].as_str().is_some_and(|value| value.contains(expected)), "{mark}: {hover}");
+    }
+}
+
+/// A new file, before its `mod` is written.
+fn a_file_that_no_module_has(server: &mut Server, file: &Path) {
+    let text = "struct Fresh {\n    fresh: u8,\n}\n\nimpl Fresh {\n    fn renew(&mut self) {\n        self.fresh = 1;\n    }\n}\n";
+    assert_eq!(members(&server.ask("completion", file, text, "self.|fresh")), ["fresh", "renew"]);
+}
+
+/// One engine asked about a saved file in turn. It reads the file around the place of the first question.
+fn places_of_a_saved_file(root: &Path) {
+    let (text, index, mut live) = (parts(), WorkspaceIndex::open(root).unwrap(), LiveDb::new());
+    for name in ["first", "second", "third"] {
+        let at = text.find(&format!("let {name}")).unwrap() as u32 + 4;
+        assert_eq!(live.type_at(&index, root.join("parts/src/lib.rs"), at, None).map(|ty| ty.display).as_deref(), Some("Thing"), "{name}");
     }
 }
 

@@ -16,7 +16,8 @@ use crate::syntax_kind::SyntaxKind as K;
 use crate::token::TokenKind as T;
 use crate::tree::{Event, SyntaxTree};
 
-/// Parses `src`, keeping full CST inside the function containing `target_offset` and flat `BlockExpr`s elsewhere.
+/// Parses `src`, keeping full CST inside the function containing `target_offset`, whose bytes are returned, and flat
+/// `BlockExpr`s elsewhere.
 pub fn parse_for_offset(src: &str, target_offset: u32) -> (SyntaxTree<'_>, Option<(u32, u32)>) {
     parse_opt(src, Some(target_offset))
 }
@@ -61,12 +62,12 @@ pub(crate) fn parse_opt(src: &str, target_offset: Option<u32>) -> (SyntaxTree<'_
 }
 
 pub(crate) fn try_skip_non_target_item(p: &mut Parser<'_>) -> bool {
-    let Some(target) = p.target_offset else { return false };
     let len = p.sig.len();
     if p.pos >= len {
         return false;
     }
     let item_start = p.tokens[p.sig[p.pos] as usize].start;
+    let Some(target) = p.target_beside(item_start) else { return false };
     let mut idx = p.pos;
     while idx + 2 < len && p.tokens[p.sig[idx] as usize].kind == T::Hash && p.tokens[p.sig[idx + 1] as usize].kind == T::LBracket {
         idx += 2;
@@ -204,7 +205,7 @@ pub(crate) fn try_skip_non_target_item(p: &mut Parser<'_>) -> bool {
 }
 
 pub(crate) fn try_skip_mod_item_list(p: &mut Parser<'_>, mod_start: u32) -> bool {
-    let Some(target) = p.target_offset else { return false };
+    let Some(target) = p.target_beside(mod_start) else { return false };
     if p.nth_at(1, T::Hash) && p.nth_at(2, T::Bang) {
         return false;
     }
@@ -276,7 +277,7 @@ pub(crate) fn fn_(p: &mut Parser<'_>) -> K {
 }
 
 pub(crate) fn try_skip_brace_node(p: &mut Parser<'_>, item_start: u32, kind: K) -> bool {
-    let Some(target) = p.target_offset else { return false };
+    let Some(target) = p.target_beside(item_start) else { return false };
     let mut depth = 0u32;
     let mut idx = p.pos;
     let len = p.sig.len();
@@ -298,7 +299,8 @@ pub(crate) fn try_skip_brace_node(p: &mut Parser<'_>, item_start: u32, kind: K) 
     let Some(close) = close_pos else { return false };
     let close_end = p.tokens[p.sig[close] as usize].end;
     if item_start <= target && target <= close_end {
-        if p.focused_span.is_none_or(|(s, e)| close_end.saturating_sub(item_start) < e.saturating_sub(s)) {
+        // Of an `impl` or a trait the other functions are skipped.
+        if kind == K::BlockExpr && p.focused_span.is_none_or(|(s, e)| close_end.saturating_sub(item_start) < e.saturating_sub(s)) {
             p.focused_span = Some((item_start, close_end));
         }
         return false;

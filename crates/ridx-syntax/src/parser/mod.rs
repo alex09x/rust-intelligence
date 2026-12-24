@@ -91,6 +91,12 @@ impl CompletedMarker {
 }
 
 impl<'a> Parser<'a> {
+    /// The byte the text is parsed around, for an item at `start`. None for one inside the function there, which is parsed
+    /// whole.
+    fn target_beside(&self, start: u32) -> Option<u32> {
+        self.target_offset.filter(|_| self.focused_span.is_none_or(|(from, to)| start < from || to <= start))
+    }
+
     #[inline]
     pub(crate) fn start(&mut self) -> Marker {
         let pos = self.events.len() as u32;
