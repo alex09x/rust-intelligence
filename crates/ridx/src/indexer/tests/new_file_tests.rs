@@ -11,6 +11,7 @@
 //! A file that was created after the last index has its types before the next one (issue #152).
 
 use super::failed_build_tests::write;
+use super::lsp_server::place;
 use super::open_project::Project;
 use super::*;
 use crate::lsp::protocol::path_to_uri;
@@ -127,6 +128,49 @@ fn ask_for_new_modules(mut project: Project) {
     for file in ["../tests/new.rs", "../examples/first.rs", "../benches/first/main.rs", "bin/first.rs"] {
         assert_eq!(project.types(file, &format!("use app::Of;\n{test}")), ["asked0: Of<u8>", "asked1: i8"], "{file}");
     }
+}
+
+#[test]
+fn a_new_module_is_found_by_the_line_that_is_compiled() {
+    let _lock = lock_indexer_test();
+    let Some(mut project) = package() else { return };
+    // Inside a module that is written in the text.
+    project.open("lib.rs", &format!("{ROOT}#[cfg(test)]\nmod checks {{\n    mod made;\n    pub struct Check(pub f64);\n}}\n"));
+    assert_eq!(project.types("checks/made.rs", &asks(&["super::Check(1.0).0", "crate::make()"])), ["asked0: f64", "asked1: Of<u8>"]);
+    // The library leaves it out, and the program does not.
+    project.open("lib.rs", &format!("#[cfg(any())]\nmod made;\n{ROOT}"));
+    let text = asks(&["crate::Mine('c').0"]);
+    assert_eq!(project.types("made.rs", &text), ["asked0: ?"]);
+    project.open("main.rs", &format!("mod made;\n{MAIN}"));
+    assert_eq!(project.types("made.rs", &text), ["asked0: char"]);
+}
+
+/// What hover shows for the variable `name` in `file`, which is not open.
+fn hover_on_disk(project: &mut Project, file: &str, name: &str) -> String {
+    let path = project.src.join(file);
+    let (line, character) = place(&fs::read_to_string(&path).unwrap(), &format!("let |{name} ="));
+    let at = json!({ "textDocument": { "uri": path_to_uri(path.to_str().unwrap()) }, "position": { "line": line, "character": character } });
+    let hover = project.server.send(json!({ "method": "textDocument/hover", "params": at }));
+    hover["result"]["contents"]["value"].as_str().unwrap_or_default().lines().find(|line| line.starts_with("let ")).unwrap_or_default().to_string()
+}
+
+#[test]
+fn a_new_file_is_what_it_is_on_disk() {
+    let _lock = lock_indexer_test();
+    let Some(mut project) = package() else { return };
+    let lib = format!("pub mod made;\n{ROOT}pub fn uses() {{\n    let own = made::Own(1).0;\n}}\n");
+    write_and_tell(&mut project, "made.rs", &asks(&["1u16"]));
+    assert_eq!(hover_on_disk(&mut project, "made.rs", "asked0"), "let asked0: u16");
+    // Nobody tells of the next text.
+    write(&project.src, "made.rs", &asks(&["1u32", "own.0"]));
+    assert_eq!((hover_on_disk(&mut project, "made.rs", "asked0"), hover_on_disk(&mut project, "made.rs", "asked1")), ("let asked0: u32".into(), "let asked1: i8".into()));
+    assert_eq!(project.types("lib.rs", &lib), ["own: i8"]);
+    fs::remove_file(project.src.join("made.rs")).unwrap();
+    let uri = path_to_uri(project.src.join("made.rs").to_str().unwrap());
+    project.server.notify(json!({ "method": "workspace/didChangeWatchedFiles", "params": { "changes": [{ "uri": uri, "type": 3 }] } }));
+    assert_eq!(project.types("lib.rs", &lib), ["own: ?"]);
+    write_and_tell(&mut project, "made.rs", "pub struct Own(pub u64);\n");
+    assert_eq!(project.types("lib.rs", &lib), ["own: u64"]);
 }
 
 #[test]

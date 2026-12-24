@@ -14,7 +14,6 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fs;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -34,6 +33,8 @@ use crate::overlay::OverlayManager;
 
 /// How many new modules in each other are followed.
 pub(super) const MAX_DEPTH: usize = 16;
+/// How many modules that are written in one text can be around the `mod` line of a file.
+const MAX_INLINE: usize = 4;
 /// The files of a folder that declare modules beside them, and the folders where each file can be the root of a crate.
 const PARENTS: [&str; 3] = ["mod.rs", "lib.rs", "main.rs"];
 const ROOTS: [&str; 4] = ["bin", "examples", "tests", "benches"];
@@ -50,6 +51,13 @@ fn place_of(file: &Path) -> Option<(&Path, &str)> {
 /// The `mod` line of a module: the text that has it, and the byte of the name there. Each `#[cfg]` can have one.
 type Line = (Arc<CachedParsed>, Vec<u32>);
 
+/// What declares a module: the file with the line, and the unit of it when the index has that file.
+struct Declared {
+    file: PathBuf,
+    unit: Option<usize>,
+    line: Line,
+}
+
 /// Where a file belongs that the index does not have.
 pub(super) struct NewFile {
     /// The unit that will compile it.
@@ -58,21 +66,28 @@ pub(super) struct NewFile {
     lines: Vec<Line>,
 }
 
-/// Where `text` has the name of `mod name;`.
-fn lines_of(text: &CachedParsed, name: &str) -> Option<Vec<u32>> {
-    let st = text.tree();
-    let lines = st.children(st.root()).filter(|&item| st.kind(item) == SyntaxKind::Module && st.child(item, SyntaxKind::ItemList).is_none());
-    let names = lines.filter_map(|item| st.child(item, SyntaxKind::Name)).filter(|&known| norm_ident(st.text(known)) == name);
-    Some(names.map(|known| st.range(known).start as u32).collect()).filter(|names: &Vec<u32>| !names.is_empty())
+/// Where `text` has the name of `mod name;`. The path to it starts with the modules around the line that are written in the text.
+fn lines_of(text: &CachedParsed, path: &[&str]) -> Option<Vec<u32>> {
+    let (st, (name, around)) = (text.tree(), path.split_last()?);
+    let name_of = |module, name: &str| st.child(module, SyntaxKind::Name).filter(|&known| norm_ident(st.text(known)) == name);
+    let modules_in = |list| st.children(list).filter(|&item| st.kind(item) == SyntaxKind::Module);
+    let mut lists = vec![st.root()];
+    for outer in around {
+        let modules = lists.iter().flat_map(|&list| modules_in(list)).filter(|&module| name_of(module, outer).is_some());
+        lists = modules.filter_map(|module| st.child(module, SyntaxKind::ItemList)).collect();
+    }
+    let lines = lists.iter().flat_map(|&list| modules_in(list)).filter(|&module| st.child(module, SyntaxKind::ItemList).is_none());
+    let names = lines.filter_map(|module| name_of(module, name)).map(|known| st.range(known).start as u32);
+    Some(names.collect()).filter(|names: &Vec<u32>| !names.is_empty())
 }
 
 /// Whether a macro is called with `mod name;` in `text`, as `cfg_if!` is.
 fn is_in_a_call(text: &CachedParsed, name: &str) -> bool {
     let st = text.tree();
-    let mut calls = st.children(st.root()).filter(|&item| st.kind(item) == SyntaxKind::MacroCall).map(|call| st.text(call));
+    let mut calls = st.children(st.root()).filter(|&item| st.kind(item) == SyntaxKind::MacroCall);
     calls.any(|call| {
-        let has_line = |place: Range<usize>| call[..place.start].trim_end().ends_with("mod") && call[place.end..].trim_start().starts_with(';');
-        raw_names::places(call, name).any(has_line)
+        let code: Vec<&str> = st.tokens_of(call).iter().filter(|token| !token.is_trivia()).map(|token| token.text(&text.src)).collect();
+        code.windows(3).any(|line| line[0] == "mod" && raw_names::of_token(line[1]) == name && line[2] == ";")
     })
 }
 
@@ -114,9 +129,22 @@ impl LiveEngine {
         }
         let (mut module, mut lines) = (file.to_path_buf(), Vec::new());
         let unit = loop {
-            let (folder, name) = place_of(&module)?;
-            let mut declaring = None;
-            for parent in Self::parents_in(folder).into_iter().filter(|parent| *parent != module) {
+            let Some(declared) = self.declared(ws, &module, open)?.filter(|_| lines.len() < MAX_DEPTH) else { break self.unit_by_folder(ws, file)? };
+            lines.push(declared.line);
+            match declared.unit {
+                Some(unit) => break unit,
+                None => module = declared.file,
+            }
+        };
+        Some(NewFile { unit: self.unit_with(ws, unit, &lines)?, lines })
+    }
+
+    /// The `mod` line that leads to the file `module`: none when no text has one, and `None` when all that have one leave it out.
+    fn declared(&mut self, ws: &WorkspaceIndex, module: &Path, open: Open<'_>) -> Option<Option<Declared>> {
+        let (mut folder, name) = place_of(module)?;
+        let (mut path, mut is_left_out) = (vec![name], false);
+        loop {
+            for parent in Self::parents_in(folder).into_iter().filter(|parent| parent != module) {
                 let Some(text) = self.text_now(&parent, open).filter(|text| text.contains(name)) else { continue };
                 let (is_indexed, id) = (self.is_in_index(ws, &parent), self.ensure_file_id(ws, &parent, &parent, open.0, open.1, None)?);
                 if !is_indexed {
@@ -124,30 +152,32 @@ impl LiveEngine {
                 }
                 let indexed = self.indexed(id, None);
                 let now = if *indexed.src == text { Arc::clone(&indexed) } else { self.changed(id, &text) };
-                let Some(at) = lines_of(&now, name) else {
-                    if is_indexed && is_in_a_call(&now, name) {
-                        return None;
-                    }
+                let Some(at) = lines_of(&now, &path) else {
+                    is_left_out |= is_indexed && path.len() == 1 && is_in_a_call(&now, name);
                     continue;
                 };
                 let listed = self.src.as_listed(&parent).into_owned();
                 let unit = if is_indexed { Some(find_best_unit(ws, &mut self.state, &listed, &parent, false)?) } else { None };
                 // The line was there and compiled, but the index does not have the file: something else has left it out.
-                let before = unit.and_then(|unit| Some((unit, lines_of(&indexed, name)?)));
+                let before = unit.and_then(|unit| Some((unit, lines_of(&indexed, &path)?)));
                 if before.is_some_and(|(unit, at)| self.unit_with(ws, unit, &[(Arc::clone(&indexed), at)]).is_some()) {
                     return None;
                 }
-                lines.push((now, at));
-                declaring = Some((parent, unit));
-                break;
+                let line = [(now, at)];
+                if unit.is_some_and(|unit| self.unit_with(ws, unit, &line).is_none()) {
+                    is_left_out = true;
+                    continue;
+                }
+                let [line] = line;
+                return Some(Some(Declared { file: parent, unit, line }));
             }
-            match declaring {
-                Some((_, Some(unit))) => break unit,
-                Some((parent, None)) if lines.len() < MAX_DEPTH => module = parent,
-                _ => break self.unit_by_folder(ws, file)?,
-            }
-        };
-        Some(NewFile { unit: self.unit_with(ws, unit, &lines)?, lines })
+            // The folder can be of a module that is written in the text around it.
+            let around = folder.parent().filter(|around| path.len() <= MAX_INLINE && !folder.join("Cargo.toml").is_file() && !around.join("Cargo.toml").is_file());
+            let Some((around, inline)) = around.zip(folder.file_name().and_then(|name| name.to_str())) else { break };
+            path.insert(0, inline);
+            folder = around;
+        }
+        (!is_left_out).then_some(None)
     }
 
     /// The first unit that compiles all of `lines`, of the crate that `best` is a unit of: `#[cfg(test)] mod name;` is one of its tests.
@@ -207,6 +237,15 @@ impl LiveEngine {
             self.changed.remove(&file);
             self.forget_fns(|key| key.file == file);
         }
+    }
+
+    /// Forgets the new file `file`, which is no more.
+    pub(super) fn forget_new_file(&mut self, file: FileId) {
+        self.src.by_abs.retain(|_, known| *known != file);
+        self.src.by_rel.retain(|_, known| *known != file);
+        self.new_files.remove(&file);
+        self.changed.remove(&file);
+        self.forget_fns(|key| key.file == file);
     }
 
     /// The open files that the index does not have and that are modules of unit `r_idx`, or will be, when they declare something.
@@ -284,16 +323,22 @@ mod tests {
             ("// mod made;\n", false, false),
             ("/* mod made; */", false, false),
             ("cfg_if! { if #[cfg(unix)] { mod made; } }", false, true),
+            ("cfg_if! { mod r#made /* so */ ; }", false, true),
+            ("ignore! { /* mod made; */ \"mod made;\" }", false, false),
             ("mod other { mod made; }", false, false),
             ("mod made { }", false, false),
             ("use mod_made; mod other;", false, false),
         ] {
-            assert_eq!((lines_of(&parsed(text), "made").is_some(), is_in_a_call(&parsed(text), "made")), (line, call), "{text}");
+            assert_eq!((lines_of(&parsed(text), &["made"]).is_some(), is_in_a_call(&parsed(text), "made")), (line, call), "{text}");
         }
         for (file, folder) in [("tests/api.rs", Some("tests")), ("examples/demo/main.rs", Some("examples")), ("tests/common/mod.rs", None), ("src/bin/tool.rs", Some("src/bin"))] {
             assert_eq!(folder_of_target(Path::new(file)), folder.map(Path::new), "{file}");
         }
-        assert_eq!((lines_of(&parsed("mod r#type;"), "type"), lines_of(&parsed("mod made;"), "mad")), (Some(vec![4]), None));
-        assert_eq!(lines_of(&parsed("#[cfg(a)] mod made; mod made;"), "made"), Some(vec![14, 24]));
+        assert_eq!((lines_of(&parsed("mod r#type;"), &["type"]), lines_of(&parsed("mod made;"), &["mad"])), (Some(vec![4]), None));
+        assert_eq!(lines_of(&parsed("#[cfg(a)] mod made; mod made;"), &["made"]), Some(vec![14, 24]));
+        let nested = parsed("mod a { mod b { mod made; } mod made; } mod b { mod made; }");
+        for (path, at) in [(&["a", "b", "made"][..], Some(20)), (&["a", "made"], Some(32)), (&["b", "made"], Some(52)), (&["made"], None), (&["b", "a", "made"], None)] {
+            assert_eq!(lines_of(&nested, path), at.map(|at| vec![at]), "{path:?}");
+        }
     }
 }

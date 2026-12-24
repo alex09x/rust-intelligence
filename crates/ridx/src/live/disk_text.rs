@@ -175,6 +175,9 @@ impl LiveDb {
         }
         if let Some(file) = known {
             engine.src.refresh(file);
+            if engine.new_files.contains(&file) && !canon.is_file() {
+                engine.forget_new_file(file);
+            }
         }
     }
 }
