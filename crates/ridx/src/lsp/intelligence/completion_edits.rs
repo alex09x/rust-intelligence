@@ -170,7 +170,8 @@ pub(super) struct Word {
     after_raw: bool,
     followed_by_call: bool,
     pub(super) is_before_bang: bool,
-    pub(super) is_before_bracket: bool,
+    /// The bracket that stands behind it.
+    pub(super) bracket: Option<char>,
 }
 
 pub(super) fn is_ident(c: char) -> bool {
@@ -183,8 +184,11 @@ fn word_at(site: &EditSite<'_>) -> Word {
     let (prefix, suffix, rest) = (&line[word.start..cursor], &line[cursor..word.end], line[word.end..].trim_start());
     let prefix_utf16: u32 = prefix.chars().map(|c| c.len_utf16() as u32).sum();
     let suffix_utf16: u32 = suffix.chars().map(|c| c.len_utf16() as u32).sum();
-    // Not that of `!=`.
-    let is_before_bang = line[word.end..].starts_with('!') && !rest.starts_with("!=");
+    let is_open = |c: &char| matches!(c, '(' | '[' | '{');
+    let starts_open = |text: &str| text.trim_start().chars().next().filter(is_open);
+    // Not that of `!=`, and behind a blank only that of a call.
+    let bang = rest.strip_prefix('!').filter(|behind| !behind.starts_with('='));
+    let is_before_bang = bang.is_some_and(|behind| line[word.end..].starts_with('!') || starts_open(behind).is_some());
     Word {
         start: word.start,
         start_utf16: site.col_utf16.saturating_sub(prefix_utf16),
@@ -193,7 +197,7 @@ fn word_at(site: &EditSite<'_>) -> Word {
         after_raw: prefix.starts_with("r#"),
         followed_by_call: rest.starts_with('(') || is_before_bang || rest.starts_with("::<"),
         is_before_bang,
-        is_before_bracket: rest.starts_with(['(', '[']),
+        bracket: starts_open(rest),
     }
 }
 

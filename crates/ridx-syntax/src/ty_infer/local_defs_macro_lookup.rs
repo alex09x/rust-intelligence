@@ -70,7 +70,8 @@ fn find_macro_rules<'a>(def_map: Option<&'a CrateDefMap>, item_db: Option<&'a dy
     if let Some(dm) = def_map {
         let idb: &dyn ItemDb = item_db.unwrap_or(&EmptyItemDb);
         let binding = if slen == 1 && !rooted {
-            dm.resolve_name_in_module(&dm.mod_tree, cur_mod, seg_buf[0]).macros.or_else(|| dm.scope(ModuleId::ROOT).get(seg_buf[0]).macros)
+            let at_root = || dm.scope(ModuleId::ROOT).get_within(seg_buf[0], &dm.mod_tree, ModuleId::ROOT).macros;
+            dm.resolve_name_in_module(&dm.mod_tree, cur_mod, seg_buf[0]).macros.or_else(at_root)
         } else {
             let (anchor, start) = if rooted {
                 (PathAnchor::ExternRoot, 0)

@@ -105,7 +105,8 @@ impl WorkspaceIndex {
                 let own_defs = (own != cand_str).then(|| reader.find_definitions_by_owner(&own));
 
                 for def in reader.find_definitions_by_owner(cand_str).into_iter().chain(own_defs.into_iter().flatten()) {
-                    let key = (i, def.path_offset(), def.span.start_line, def.span.start_col);
+                    // One call of a macro can make a trait and a macro of the same name.
+                    let key = (i, def.path_offset(), def.kind, def.span.start_line, def.span.start_col);
                     if seen.insert(key) {
                         results.push(self.make_resolved_definition(i, def));
                     }

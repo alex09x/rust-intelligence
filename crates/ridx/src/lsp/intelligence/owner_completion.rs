@@ -14,6 +14,7 @@ use super::super::protocol::lsp_completion_kind;
 use super::completion_spelling::starts_with;
 use super::scope_cache::{get_or_collect_file_referenced_traits, is_profile_completion_enabled};
 use ridx_format::{DefKind, ResolvedDefinition, WorkspaceIndex};
+use ridx_syntax::sema_fn::norm_ident;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -301,8 +302,10 @@ pub fn try_owner_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_
 
         let has_sysroot = ws.has_sysroot();
         let syntax_pos = super::syntax_pos::classify_colon_position(ctx.trimmed_before);
+        let is_offered = |name: &str, kind: DefKind| starts_with(name, ctx.prefix) && super::syntax_pos::is_def_allowed_in_position(kind, syntax_pos);
         let mut fields = Vec::new();
         let mut inherent = Vec::new();
+        let mut used = Vec::new();
         let mut prelude_traits = Vec::new();
         let mut in_scope_traits = Vec::new();
         let mut file_traits: Option<Arc<HashSet<String>>> = None;
@@ -311,17 +314,20 @@ pub fn try_owner_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_
             if !has_sysroot && is_sysroot_path(target_owner) {
                 continue;
             }
+            // The `use`s of a module are offered as what they bring in.
+            let brought_in = ws.items_used_in(ctx.file, target_owner);
+            let here = ws.crate_name_for_file(ctx.file);
+            used.extend(brought_in.iter().filter(|(name, def)| is_offered(name, def.kind)).map(|(name, def)| item::of_module(ws, here, name, def)));
+            let names: HashSet<&str> = brought_in.iter().map(|(name, _)| *name).collect();
             for def in ws.find_definitions_by_owner_for_file(ctx.file, target_owner) {
-                // An import is offered as what it brings in.
-                let def = if def.kind == DefKind::Use { ws.item_of_use(&def).unwrap_or(def) } else { def };
+                if (def.kind == DefKind::Use || def.is_reexport) && names.contains(norm_ident(def.name)) {
+                    continue;
+                }
                 // Type parameters, impls and unnamed imports (`{use#1}`) are nothing a path can name.
                 if matches!(def.kind, DefKind::TyParam | DefKind::Impl) || !def.name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
                     continue;
                 }
-                if !super::syntax_pos::is_def_allowed_in_position(def.kind, syntax_pos) {
-                    continue;
-                }
-                if !starts_with(def.name, ctx.prefix) || ws.is_macro_without_path(&def) {
+                if !is_offered(def.name, def.kind) || ws.is_macro_without_path(&def) {
                     continue;
                 }
 
@@ -347,7 +353,7 @@ pub fn try_owner_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_
             }
         }
 
-        collect_prioritized_items([fields, inherent, prelude_traits, in_scope_traits])
+        collect_prioritized_items([fields, inherent, used, prelude_traits, in_scope_traits])
     } else {
         None
     }

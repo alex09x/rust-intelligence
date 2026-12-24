@@ -18,7 +18,7 @@ use super::fn_params::decl_line_near;
 use crate::lsp::protocol::{lsp_completion_kind, MACRO_KIND};
 use ridx_format::{raw_names, DefKind};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
@@ -35,6 +35,8 @@ enum Sort {
     Call,
     Attribute,
     Derive,
+    /// No macro: a function that takes tokens.
+    Function,
 }
 
 /// How often a macro is called with `{}`, `[]` and `()`.
@@ -91,7 +93,8 @@ fn around(code: &str) -> Around {
     Around::Code
 }
 
-/// The completion kind of an item. Procedural macros are functions in the index: one of another crate that takes tokens is a macro.
+/// The completion kind of an item. Procedural macros are functions in the index: one of another crate that takes tokens can be a macro,
+/// as [`settle`] finds out.
 pub(super) fn kind_of(kind: DefKind, signature: Option<&str>, is_of_another_crate: bool) -> u32 {
     let is_macro = kind == DefKind::Fn && is_of_another_crate && signature.is_some_and(|signature| signature.starts_with("fn(proc_macro::TokenStream"));
     lsp_completion_kind(if is_macro { DefKind::Macro } else { kind })
@@ -110,7 +113,14 @@ pub(super) fn without_edits(mut response: Value) -> Value {
 pub(super) fn settle(items: &mut Vec<Value>, site: &EditSite<'_>, word: &Word) {
     let around = around(site.above);
     items.retain_mut(|item| {
-        if item["kind"] != MACRO_KIND {
+        let name = item["insertText"].as_str().or(item["label"].as_str()).unwrap_or_default().to_string();
+        let declared_as = item["data"][DECL_KEY]["name"].as_str().unwrap_or(&name).to_string();
+        let declared = (item["kind"] == MACRO_KIND).then(|| {
+            item["kind"] = json!(FUNCTION_KIND);
+            let known = item_decl(item).and_then(|(file, line)| declared_at(site, Path::new(&file), line, raw_names::of_token(&declared_as)));
+            known.unwrap_or(Declared { keyword: "macro", sort: Sort::Call, in_docs: [0; 3], in_file: [0; 3] })
+        });
+        let Some(declared) = declared.filter(|declared| declared.sort != Sort::Function) else {
             // A path can lead to an attribute, and the trait of a derive has its name.
             let can_stand = match around {
                 Around::Attribute => item["kind"] == MODULE_KIND || item["kind"] == KEYWORD_KIND,
@@ -118,12 +128,7 @@ pub(super) fn settle(items: &mut Vec<Value>, site: &EditSite<'_>, word: &Word) {
                 Around::Code | Around::Arguments => true,
             };
             return can_stand && !word.is_before_bang;
-        }
-        item["kind"] = json!(FUNCTION_KIND);
-        let name = item["insertText"].as_str().or(item["label"].as_str()).unwrap_or_default().to_string();
-        let declared_as = item["data"][DECL_KEY]["name"].as_str().unwrap_or(&name).to_string();
-        let declared = item_decl(item).and_then(|(file, line)| declared_at(site, Path::new(&file), line, raw_names::of_token(&declared_as)));
-        let declared = declared.unwrap_or(Declared { keyword: "macro", sort: Sort::Call, in_docs: [0; 3], in_file: [0; 3] });
+        };
         item["detail"] = json!(format!("{} {name}", declared.keyword));
         if item["labelDetails"]["description"].is_string() {
             item["labelDetails"]["description"] = item["detail"].clone();
@@ -134,7 +139,7 @@ pub(super) fn settle(items: &mut Vec<Value>, site: &EditSite<'_>, word: &Word) {
             _ if site.in_use_item => true,
             Sort::Attribute => around == Around::Attribute,
             Sort::Derive => around == Around::Derive,
-            Sort::Call => !matches!(around, Around::Attribute | Around::Derive),
+            Sort::Call | Sort::Function => !matches!(around, Around::Attribute | Around::Derive),
         };
         if can_stand && declared.sort == Sort::Call && !site.in_use_item && !word.is_before_bang {
             call_edit(item, site, word, &name, &declared);
@@ -143,6 +148,11 @@ pub(super) fn settle(items: &mut Vec<Value>, site: &EditSite<'_>, word: &Word) {
         }
         can_stand
     });
+    if around == Around::Derive {
+        // A trait stands there for a derive that is not known by itself.
+        let derives: HashSet<String> = items.iter().filter(|item| item["kind"] == FUNCTION_KIND).filter_map(|item| item["label"].as_str().map(str::to_string)).collect();
+        items.retain(|item| item["kind"] != INTERFACE_KIND || !item["label"].as_str().is_some_and(|label| derives.contains(label)));
+    }
 }
 
 fn call_edit(item: &mut Value, site: &EditSite<'_>, word: &Word, name: &str, declared: &Declared) {
@@ -152,7 +162,9 @@ fn call_edit(item: &mut Value, site: &EditSite<'_>, word: &Word, name: &str, dec
     let votes = [declared.in_docs, here(), declared.in_file].into_iter().find(is_any).unwrap_or_default();
     // Of two that are written as often, the later.
     let (_, (open, close)) = votes.into_iter().zip([(" {", "}"), ("[", "]"), ("(", ")")]).max_by_key(|&(count, _)| count).unwrap_or((0, ("(", ")")));
-    let has_brackets = client().snippets && !word.is_before_bracket;
+    // A block can follow what is typed (`if name¦ {`), for a macro that is not called with braces.
+    let is_bracketed = word.bracket.is_some_and(|bracket| bracket != '{' || open == " {");
+    let has_brackets = client().snippets && !is_bracketed;
     item["label"] = json!(if has_brackets { format!("{shown}!{open}…{close}") } else { format!("{shown}!") });
     item["filterText"] = json!(format!("{shown}!"));
     let text = if has_brackets { format!("{name}!{open}$0{close}") } else { format!("{name}!") };
@@ -178,7 +190,7 @@ fn declared_in(text: &str, line: u32, name: &str) -> Option<Declared> {
     let (declaration, above) = lines.split_last()?;
     let has_word = |word: &str| raw_names::keywords(declaration, word).next().is_some();
     let (keyword, sort) = match declaration.contains("$item:item") {
-        _ if has_word("fn") => ("proc_macro", sort_of_function(above)),
+        _ if has_word("fn") => ("proc_macro", sort_of_function(declaration, above)),
         _ if !has_word("macro") => ("macro_rules!", Sort::Call),
         // `pub macro Debug($item:item) { /* compiler built-in */ }`
         true if name.starts_with(char::is_uppercase) => ("macro", Sort::Derive),
@@ -189,16 +201,18 @@ fn declared_in(text: &str, line: u32, name: &str) -> Option<Declared> {
     Some(Declared { keyword, sort, in_docs: votes(&docs, name), in_file: votes(text, name) })
 }
 
-/// What the attributes in the lines `above` a function make of it.
-fn sort_of_function(above: &[&str]) -> Sort {
+/// What the attributes on its line and in the lines `above` it make of a function.
+fn sort_of_function(declaration: &str, above: &[&str]) -> Sort {
     let attached = above.iter().rev().map(|line| line.trim()).take_while(|line| line.starts_with("#[") || line.starts_with("//") || line.ends_with([']', ',', ')']));
-    let mut attributes = attached.filter_map(|line| Some(line.strip_prefix("#[")?.split(['(', ']']).next()?.trim()));
+    let lines = std::iter::once(declaration).chain(attached).filter(|line| !line.starts_with("//"));
+    let mut attributes = lines.flat_map(|line| line.split("#[").skip(1)).filter_map(|rest| Some(rest.split(['(', ']']).next()?.trim()));
     let sort = attributes.find_map(|attribute| match attribute {
+        "proc_macro" => Some(Sort::Call),
         "proc_macro_attribute" => Some(Sort::Attribute),
         "proc_macro_derive" => Some(Sort::Derive),
         _ => None,
     });
-    sort.unwrap_or(Sort::Call)
+    sort.unwrap_or(Sort::Function)
 }
 
 fn declared_at(site: &EditSite<'_>, file: &Path, line: u32, name: &str) -> Option<Declared> {

@@ -8,6 +8,7 @@ macro_rules! make_top {
 #[macro_use]
 mod macros;
 mod inside;
+mod handing;
 #[cfg(any())]
 mod left_out;
 mod deriving;
@@ -35,6 +36,27 @@ mod named {
         () => { 'n' };
     }
     pub(crate) use make_named;
+}
+macro_rules! twins {
+    ($name:ident) => {
+        pub struct $name;
+        macro_rules! $name { () => { 1u8 }; }
+    };
+}
+mod again {
+    twins! { OtherTwin }
+    macro_rules! other_first {
+        () => { 1u8 };
+    }
+    macro_rules! other_second {
+        () => { 1u8 };
+    }
+    macro_rules! other_third {
+        () => { 1u8 };
+    }
+    pub(crate) use {crate::make_out as other_out, other_first};
+    pub(crate) use other_second as other_name;
+    pub(crate) use std::{collections::BTreeMap as OtherMap, mem::swap as other_swap};
 }
 #[cfg(any())]
 macro_rules! make_never {

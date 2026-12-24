@@ -273,10 +273,14 @@ pub(super) fn seed_index_fallback_defs_for_mod<'a>(
             vis_mod: vmod,
             kind: d.kind,
             vis: d.vis,
-            origin: if d.is_by_place { BindingOrigin::Prelude } else { BindingOrigin::Explicit },
+            origin: BindingOrigin::Explicit,
             prim_ty: 0,
             ambiguous: false,
         };
+        if d.is_by_place {
+            scope.by_place.entry(IdentKey::new(d.name)).or_insert(b);
+            continue;
+        }
         let fb = PerNs::from_binding(b, d.kind.ns_mask(d.has_value_ctor));
         let slot = scope.entries.entry(IdentKey::new(d.name)).or_insert(PerNs::EMPTY);
         *slot = slot.or_else_ns(fb);

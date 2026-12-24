@@ -160,8 +160,8 @@ impl RibStack {
 }
 
 impl CrateSnapshot {
-    /// The names that the blocks around the byte `at` of `file` declare or import, with what each stands for: the innermost
-    /// block first. `mod_tree` and `map` are those of the unsaved items of the crate, if it has any.
+    /// The blocks around the byte `at` of `file`, the innermost first, each with the names it declares or imports and what they stand
+    /// for. `mod_tree` and `map` are those of the unsaved items of the crate, if it has any.
     pub fn names_of_blocks_around(
         &self,
         db: &dyn ItemDb,
@@ -170,16 +170,17 @@ impl CrateSnapshot {
         file: FileId,
         st: &SyntaxTree<'_>,
         at: u32,
-    ) -> Vec<Vec<(String, PerNs)>> {
+    ) -> Vec<(NodeId, Vec<(String, PerNs)>)> {
         let (mod_tree, mut ribs) = (mod_tree.unwrap_or(&self.mod_tree), RibStack::new());
         let module = mod_tree.module_around(db, st, file, at).unwrap_or(ModuleId::ROOT);
         let inner = st.covering(at as usize);
         let around = std::iter::once(inner).chain(st.ancestors(inner)).take_while(|&node| st.kind(node) != K::Module);
-        for block in around.filter(|&node| st.kind(node) == K::BlockExpr && st.range(node).start < at as usize) {
+        let blocks: Vec<NodeId> = around.filter(|&node| st.kind(node) == K::BlockExpr && st.range(node).start < at as usize).collect();
+        for &block in &blocks {
             ribs.push_block_rib(map, db, mod_tree, &mut self.ext_cache.borrow_mut(), file, module, st, block);
         }
         let names = |rib: &BlockItemRib| rib.entries.iter().map(|(name, &found)| (name.as_str().to_string(), found)).collect();
-        ribs.block_ribs.iter().map(names).collect()
+        blocks.into_iter().zip(ribs.block_ribs.iter().map(names)).collect()
     }
 }
 

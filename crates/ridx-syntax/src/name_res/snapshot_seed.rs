@@ -35,7 +35,7 @@ pub(super) fn global_invariants_hold(clean: &CollectedCrate, spliced: &Collected
                 || a.is_self != b.is_self
                 || a.is_underscore != b.is_underscore
                 || a.macro_use != b.macro_use
-                || !clean.uses.macros_taken(a).into_iter().flatten().eq(spliced.uses.macros_taken(b).into_iter().flatten())
+                || clean.uses.macros_taken(a).map(Iterator::collect::<Vec<_>>) != spliced.uses.macros_taken(b).map(Iterator::collect)
                 || clean.uses.extern_orig(a) != spliced.uses.extern_orig(b)
                 || clean.uses.extern_bind(a) != spliced.uses.extern_bind(b)
             {
@@ -113,14 +113,11 @@ pub(super) fn seed_textual_macros(collected: &CollectedCrate, only_mask: Option<
                 vis_mod: ModuleId(midx as u32),
                 kind: ItemKind::Macro,
                 vis: VisKind::Private,
-                origin: BindingOrigin::Prelude,
+                origin: BindingOrigin::Explicit,
                 prim_ty: 0,
                 ambiguous: false,
             };
-            let slot = &mut scopes[midx].entries.entry(IdentKey::new(mname)).or_insert(PerNs::EMPTY).macros;
-            if slot.is_none_or(|known| known.origin == BindingOrigin::Prelude) {
-                *slot = Some(mb);
-            }
+            scopes[midx].by_place.insert(IdentKey::new(mname), mb);
         }
     }
 }

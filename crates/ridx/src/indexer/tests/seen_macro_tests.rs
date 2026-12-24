@@ -23,12 +23,15 @@ const LIB: &str = include_str!("seen_macros/lib.txt");
 const MACROS: &str = "macro_rules! make_used { () => { 1u8 }; }\n#[macro_use]\nmod deeper {\n    macro_rules! make_deeper { () => { 1u8 }; }\n}\nmod closed {\n    macro_rules! make_closed { () => { 1u8 }; }\n}\n#[macro_export]\nmacro_rules! make_far_out { () => { 1u8 }; }\n";
 /// Files hand on their macros also so.
 const INSIDE: &str = "#![macro_use]\nmacro_rules! make_inside { () => { 1u8 }; }\n";
+/// Also those of a module in them.
+const HANDING: &str = "#![macro_use]\n#[macro_use]\nmod handed;\n";
+const HANDED: &str = "macro_rules! hand_over { () => { 1u8 }; }\n";
 /// A file that is not compiled.
 const LEFT_OUT: &str = "macro_rules! make_left { () => { 1u8 }; }\nfn left() {}\n";
 const USER: &str = "pub fn user() -> u8 {\n    1\n}\n";
 /// One that has the import already that is asked about.
 const DERIVING: &str = "use tokens::Made;\n#[derive(Made)]\nstruct Deriving;\n";
-const ONE: &str = "#[macro_export]\nmacro_rules! make_one { () => { 1u8 }; }\nmod far {\n    #[macro_export]\n    macro_rules! make_far { () => { 1u8 }; }\n}\npub mod kept {\n    macro_rules! make_hidden { () => { 1u8 }; }\n    pub enum Kind { A }\n}\n";
+const ONE: &str = "pub use std::mem::take as other_take;\n#[macro_export]\nmacro_rules! make_one { () => { 1u8 }; }\nmod far {\n    #[macro_export]\n    macro_rules! make_far { () => { 1u8 }; }\n}\npub mod kept {\n    macro_rules! make_hidden { () => { 1u8 }; }\n    pub enum Kind { A }\n}\n";
 const PROCEDURAL: &str = "use proc_macro::TokenStream;\n#[proc_macro]\npub fn make_call(input: TokenStream) -> TokenStream { input }\n#[proc_macro_attribute]\npub fn make_attribute(_: TokenStream, item: TokenStream) -> TokenStream { item }\n#[proc_macro_derive(Made)]\npub fn derive_made(_: TokenStream) -> TokenStream { TokenStream::new() }\n";
 
 struct Asked {
@@ -59,6 +62,8 @@ impl Asked {
             ("app/src/lib.rs", LIB),
             ("app/src/macros.rs", MACROS),
             ("app/src/inside.rs", INSIDE),
+            ("app/src/handing.rs", HANDING),
+            ("app/src/handing/handed.rs", HANDED),
             ("app/src/left_out.rs", LEFT_OUT),
             ("app/src/deriving.rs", DERIVING),
             ("app/src/user.rs", USER),
@@ -181,6 +186,19 @@ fn macros_seen_by_their_place(asked: &mut Asked) {
     let by_use = "make_call! tokens::make_call, make_named! crate::named::make_named, make_out! crate::make_out";
     assert_eq!(asked.offered(&[], "app/src/user.rs", TYPED), Offered { seen: FROM_USER.into(), by_use: by_use.into() });
     assert_eq!(asked.seen("app/src/user.rs", &format!("use crate::named::make_named;\n{TYPED}")), with(FROM_USER, "make_named!"));
+    assert_eq!(asked.seen("app/src/user.rs", &TYPED.replace("make", "hand")), "hand_over!");
+    // Of the macros of a module those have a path that it names in a `use`, by their own names.
+    let other = asked.offered(&[], "app/src/user.rs", &TYPED.replace("make", "other"));
+    assert_eq!(other, Offered { seen: String::new(), by_use: "other_first! crate::again::other_first".into() });
+    // Of two blocks the outer one has declared its macro, and the inner one does so below.
+    let inner = lib("    make_block!()\n", "    {\n        make_blo¦;\n        macro_rules! make_block {\n            () => { 6u8 };\n        }\n    }\n");
+    let declared = asked.ask(&[], "app/src/lib.rs", &inner, |server, uri, line, column| {
+        let items = server.completion(uri, line, column);
+        let lines = items.iter().filter(|item| item["label"].as_str().is_some_and(|label| label.starts_with("make_block")));
+        lines.map(|item| item["data"]["ridxDecl"]["line"].clone()).collect()
+    });
+    let outer = inner[..inner.find("macro_rules! make_block").unwrap()].matches('\n').count() + 1;
+    assert_eq!(declared, json!([outer]));
 }
 
 fn macros_seen_while_files_are_edited(asked: &mut Asked) {
@@ -219,11 +237,20 @@ fn macros_with_a_path(asked: &mut Asked) {
         ("super::", "make_far_out!, make_out!"),
         ("crate::macros::", ""),
         ("crate::named::", "make_named!"),
+        ("crate::again::", ""),
         ("one::", "make_far!, make_one!"),
         ("one::kept::", ""),
         ("tokens::", "make_call!"),
     ] {
         assert_eq!(asked.seen("app/src/user.rs", &format!("fn t() {{\n    {path}make¦\n}}\n")), expected, "{path}");
+    }
+    // What a `use` brings in has a path by it, also one of a group and one of the standard library. A struct that has it is not taken
+    // for the macro that is made with it.
+    for (path, expected) in
+        [("crate::again::other", "other_first!, other_name!, other_out!, other_swap"), ("crate::again::Other", "OtherMap, OtherTwin"), ("one::other", "other_take")]
+    {
+        assert_eq!(asked.seen("app/src/user.rs", &format!("fn t() {{\n    {path}¦\n}}\n")), expected, "{path}");
+        assert_eq!(asked.seen("app/src/user.rs", &format!("use {path}¦;\n")), expected.replace('!', ""), "{path} in a use");
     }
 }
 

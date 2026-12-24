@@ -204,14 +204,19 @@ impl<'a> Walk<'a> {
         self.leave(&text, items, module, &|_, _| false, depth + 1);
     }
 
-    /// The module `name` in `around`, and whether it can have macros of its own.
+    /// The module `name` in `around`, and whether there can be macros in it or in a module below it.
     fn module_in(&self, around: ModuleId, name: &str) -> Option<(ModuleId, bool)> {
         let (snapshot, new_tree, map) = self.engine.active_def_map(self.unit)?;
-        let module = new_tree.unwrap_or(&snapshot.mod_tree).find_child(around, name)?;
-        let definitions = self.ws.readers()[self.unit].definitions();
+        let tree = new_tree.unwrap_or(&snapshot.mod_tree);
+        let found = tree.find_child(around, name)?;
+        let (definitions, shard) = (self.ws.readers()[self.unit].definitions(), &self.engine.state.shards[self.unit]);
         let is_macro = |item: &u32| definitions.get(*item as usize).is_some_and(|item| DefKind::from(item.kind) == DefKind::Macro);
-        let in_index = self.engine.state.shards[self.unit].items_of_module(map.scope(module).index_def.index);
-        Some((module, !snapshot.is_indexed_only() || in_index.iter().any(is_macro)))
+        let (mut has_macros, mut modules) = (!snapshot.is_indexed_only(), vec![found]);
+        while let Some(module) = modules.pop().filter(|_| !has_macros) {
+            has_macros = shard.items_of_module(map.scope(module).index_def.index).iter().any(is_macro);
+            modules.extend(tree.children(module).iter().map(|edge| edge.child));
+        }
+        Some((found, has_macros))
     }
 
     fn add_rules(&mut self, text: &CachedParsed, item: NodeId) {

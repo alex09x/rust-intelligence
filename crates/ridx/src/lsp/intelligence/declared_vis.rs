@@ -10,13 +10,13 @@
 
 //! Who sees an item, by the text of its declaration.
 
-use ridx_format::{raw_names, DefKind, WorkspaceSymbol};
+use ridx_format::{DefKind, WorkspaceIndex, WorkspaceSymbol};
 use std::path::Path;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Vis {
     Pub,
-    /// `pub(crate)`, `pub(super)`, `pub(in …)`. A macro, by a `use` of its module: `pub(crate) use name;`.
+    /// `pub(crate)`, `pub(super)`, `pub(in …)`. A `macro_rules!`, by a `use` in its module: `pub(crate) use name;`.
     Crate,
     ExportedMacro,
     Private,
@@ -24,7 +24,7 @@ pub(super) enum Vis {
 
 /// How `s` is declared in `file`: the text before its name, attributes on its line or the lines above (`#[inline] pub fn`,
 /// `#[macro_export]`) and a `pub` alone on the line before (`pub\nfn`) taken into account.
-pub(super) fn visibility(s: &WorkspaceSymbol<'_>, file: &Path) -> Vis {
+pub(super) fn visibility(ws: &WorkspaceIndex, s: &WorkspaceSymbol<'_>, file: &Path) -> Vis {
     let Ok(text) = std::fs::read_to_string(file) else { return Vis::Private };
     let lines: Vec<&str> = text.lines().collect();
     let at = s.span.start_line().saturating_sub(1) as usize;
@@ -40,7 +40,7 @@ pub(super) fn visibility(s: &WorkspaceSymbol<'_>, file: &Path) -> Vis {
         let exported = before_macro.contains("#[macro_export") || attrs_above.iter().any(|l| l.starts_with("#[macro_export"));
         return match exported {
             true => Vis::ExportedMacro,
-            false if is_named_by_a_use(&text, s.name) => Vis::Crate,
+            false if ws.is_macro_shown_by_a_use(s) => Vis::Crate,
             false => Vis::Private,
         };
     }
@@ -51,13 +51,4 @@ pub(super) fn visibility(s: &WorkspaceSymbol<'_>, file: &Path) -> Vis {
     } else {
         Vis::Private
     }
-}
-
-/// Whether `text` has `pub(crate) use name;`, which gives a macro a path.
-fn is_named_by_a_use(text: &str, name: &str) -> bool {
-    raw_names::places(text, name).any(|place| {
-        let line = text[..place.start].rfind('\n').map_or(0, |end| end + 1);
-        let before = text[line..place.start].trim();
-        before.starts_with("pub(") && before.ends_with(" use") && text[place.end..].trim_start().starts_with(';')
-    })
 }

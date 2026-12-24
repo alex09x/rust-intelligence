@@ -44,21 +44,16 @@ fn declarations<'a>(masked: &'a str, m: &'a str) -> impl Iterator<Item = (usize,
     })
 }
 
-/// The body of the module `m` declared inline at the level of `text` (`mod m { … }`), between its braces.
-fn inline_module_body(text: &str, m: &str) -> Option<String> {
-    let masked = mask_comments_and_strings(text);
-    let (_, name_end) = declarations(&masked, m).find(|&(p, name_end)| at_module_level(&masked, p) && masked[name_end..].trim_start().starts_with('{'))?;
-    let open = name_end + masked[name_end..].find('{')?;
-    let mut depth = 0usize;
+/// The body of the module whose name ends at the byte `name_end` of `text`, between its braces, when it is declared inline
+/// (`mod m { … }`). `masked` is `text` with comments and strings blanked, at the same offsets.
+fn inline_module_body(text: &str, masked: &str, name_end: usize) -> Option<String> {
+    let open = masked.len() - masked[name_end..].trim_start().strip_prefix('{')?.len();
+    let mut depth = 1usize;
     for (i, c) in masked[open..].char_indices() {
         match c {
             '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(text[open + 1..open + i].to_string());
-                }
-            }
+            '}' if depth == 1 => return Some(text[open..open + i].to_string()),
+            '}' => depth -= 1,
             _ => {}
         }
     }
@@ -96,18 +91,20 @@ fn reexports_all_of(masked: &str, m: &str) -> bool {
     })
 }
 
-/// Whether `masked` declares module `m` at its own level: `pub mod m`, or, `in_crate`, also `pub(crate) mod m` and
-/// friends, and a private `mod m` when `private_ok` (a module of the crate root is seen by the whole crate).
-fn declares_mod(masked: &str, m: &str, in_crate: bool, private_ok: bool) -> bool {
-    declarations(masked, m).any(|(p, _)| {
-        if !at_module_level(masked, p) {
-            return false;
-        }
+/// Where the names end by which `masked` declares module `m` at its own level (each `#[cfg]` can have a declaration): those of
+/// `pub mod m`, or, `in_crate`, also of `pub(crate) mod m` and friends, and of a private `mod m` when `private_ok` (a module of the
+/// crate root is seen by the whole crate). Beside a public one the others do not count.
+fn seen_declarations(masked: &str, m: &str, in_crate: bool, private_ok: bool) -> Vec<usize> {
+    let vis_of = |p: usize| {
         let line_start = masked[..p].rfind('\n').map_or(0, |i| i + 1);
         let vis = masked[line_start..p].trim();
-        let vis = vis.rsplit(']').next().unwrap_or(vis).trim(); // after an attribute on the same line
-        vis == "pub" || in_crate && vis.starts_with("pub(") || private_ok && vis.is_empty()
-    })
+        vis.rsplit(']').next().unwrap_or(vis).trim() // after an attribute on the same line
+    };
+    let declared = declarations(masked, m).filter(|&(p, _)| at_module_level(masked, p)).map(|(p, name_end)| (vis_of(p), name_end));
+    let (public, others): (Vec<_>, Vec<_>) = declared.partition(|(vis, _)| *vis == "pub");
+    let is_seen = |(vis, _): &(&str, usize)| in_crate && vis.starts_with("pub(") || private_ok && vis.is_empty();
+    let seen = if public.is_empty() { others.into_iter().filter(is_seen).collect() } else { public };
+    seen.into_iter().map(|(_, name_end)| name_end).collect()
 }
 
 fn reachable_path(root_file: &Path, full: &str, in_crate: bool) -> Option<String> {
@@ -130,7 +127,8 @@ fn reachable_path(root_file: &Path, full: &str, in_crate: bool) -> Option<String
         if k > 0 && reexports(&masked, item) {
             return Some(format!("{}::{item}", segs[..=k].join("::")));
         }
-        if !declares_mod(&masked, m, in_crate, in_crate && k == 0) {
+        let declared = seen_declarations(&masked, m, in_crate, in_crate && k == 0);
+        if declared.is_empty() {
             // A private module whose items the module above re-exports (`mod access; pub use access::*;`, or by
             // name): the item is reached there.
             return (reexports_all_of(&masked, m) || reexports(&masked, item)).then(|| format!("{}::{item}", segs[..=k].join("::")));
@@ -138,7 +136,7 @@ fn reachable_path(root_file: &Path, full: &str, in_crate: bool) -> Option<String
         // The module's text: its body when declared inline (`pub mod shown { … }`), else its file, which has no `r#` in
         // its name: `mod r#type;` is in `type.rs`.
         let file_name = norm_ident(m);
-        if let Some(body) = inline_module_body(&text, m) {
+        if let Some(body) = declared.iter().find_map(|&name_end| inline_module_body(&text, &masked, name_end)) {
             text = body;
             dir = dir.join(file_name);
             file_dir = dir.clone();
@@ -215,6 +213,12 @@ mod tests {
             assert_eq!(public_path(&root, path).as_deref(), Some(path));
         }
         assert_eq!(public_path(&root, "app::r#fn::Hidden").as_deref(), Some("app::Hidden"));
+        // One declaration for each `#[cfg]`: the item is in the public one.
+        std::fs::write(&root, "#[cfg(not(feature = \"api\"))]\nmod gen {}\n#[cfg(feature = \"api\")]\npub mod gen;\n").unwrap();
+        std::fs::write(dir.path().join("gen.rs"), "pub mod deep { pub struct Made; }\n").unwrap();
+        for path_of in [public_path, super::crate_path] {
+            assert_eq!(path_of(&root, "app::gen::deep::Made").as_deref(), Some("app::gen::deep::Made"));
+        }
         assert_eq!(public_path(&root, "app::r#match::None"), None);
     }
 

@@ -12,9 +12,9 @@ use super::*;
 use crate::lsp::intelligence::completion_edits::mark_decl;
 use crate::lsp::intelligence::completion_edits::tests::{accept, run, with_snippets};
 
-/// A list's item for the macro `name` that `file` declares from its 1-based `line` on.
+/// A list's item for the macro `name` that `file` declares from its 1-based `line` on, with the signature that a procedural one has.
 fn item(name: &str, file: &Path, line: u32) -> Value {
-    let mut item = json!({ "label": name, "kind": MACRO_KIND, "detail": name });
+    let mut item = json!({ "label": name, "kind": MACRO_KIND, "detail": "fn(proc_macro::TokenStream)" });
     mark_decl(&mut item, file, line);
     item
 }
@@ -89,14 +89,17 @@ fn what_stands_behind_the_name_is_not_written_twice() {
     for (line, expected) in [
         ("    sh¦!(1);", "    shout!(1);"),
         ("    sh¦out!(1);", "    shout!(1);"),
+        ("    sh¦ !(1);", "    shout !(1);"),
         ("    sh¦(1);", "    shout!(1);"),
         ("    sh¦[1];", "    shout![1];"),
         ("    let is_it = sh¦ != 3;", "    let is_it = shout!($0) != 3;"),
+        ("    if sh¦ {}", "    if shout!($0) {}"),
         ("use crate::sh¦;", "use crate::shout;"),
         ("pub(crate) use sh¦;", "pub(crate) use shout;"),
     ] {
         assert_eq!(accepted(line, MACROS, &["shout"]), [expected], "{line}");
     }
+    assert_eq!(accepted("    lo¦ { a }", MACROS, &["locals"]), ["    locals! { a }"], "braces, as it is written with them");
     with_snippets(false);
     assert_eq!(accepted("    sh¦", MACROS, &["shout"]), ["    shout!"]);
     with_snippets(true);
@@ -146,11 +149,23 @@ fn a_macro_of_an_attribute_is_no_call() {
     let labels = |line: &str| -> Vec<String> { run(line, others.clone(), None).iter().map(|item| item["label"].as_str().unwrap().to_string()).collect() };
     assert_eq!(labels("#[|]"), ["tokio", "crate::"]);
     assert_eq!(labels("#[derive(|)]"), ["tokio", "Clone", "crate::"]);
+    let both = run("#[derive(P|)]", json!([item("Printed", &file, 16), { "label": "Printed", "kind": 8 }]), None);
+    assert_eq!(both.len(), 1, "a derive that is known, and its trait: {both:?}");
     assert_eq!(labels("    |"), ["tokio", "Clone", "made", "crate::"]);
 }
 
 #[test]
-fn a_function_of_another_crate_that_takes_tokens_is_a_macro() {
+fn a_function_that_takes_tokens_is_a_macro_by_its_attribute() {
+    with_snippets(true);
+    let declared = "#[proc_macro] pub fn made_short(input: TokenStream) -> TokenStream { input }\n#[inline] #[proc_macro_attribute] pub fn made_mark(_: TokenStream, item: TokenStream) -> TokenStream { item }\n\n/// Not `#[proc_macro]`.\npub fn made_from(tokens: TokenStream) -> Made { Made }\n";
+    let names = ["made_short", "made_mark", "made_from"];
+    assert_eq!(accepted("    ¦", declared, &names), ["    made_short!($0)", "    made_from(${1:tokens})$0"]);
+    assert_eq!(accepted("#[¦]", declared, &names), ["#[made_mark]"]);
+    assert_eq!(accepted("    ¦!()", declared, &names), ["    made_short!()"]);
+}
+
+#[test]
+fn a_function_of_another_crate_that_takes_tokens_can_be_a_macro() {
     let tokens = Some("fn(proc_macro::TokenStream) -> proc_macro::TokenStream");
     assert_eq!(kind_of(DefKind::Fn, tokens, true), MACRO_KIND);
     assert_eq!(kind_of(DefKind::Fn, tokens, false), 3, "a function in its own crate");

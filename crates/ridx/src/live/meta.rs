@@ -334,13 +334,15 @@ struct CompilerArgs {
 /// Reads the command line `args`, the compiler first.
 fn parse_compiler_args<'a>(args: impl Iterator<Item = &'a str>, source_root: Option<&Path>) -> CompilerArgs {
     let (mut args, mut found) = (args.skip(1), CompilerArgs::default());
+    // A crate with a file is `name=path`.
+    let named = |krate: &str| (!krate.contains('=')).then(|| krate.to_string());
     while let Some(arg) = args.next() {
         match arg {
             "--test" => found.is_test = true,
             "--edition" => found.edition = args.next().map(parse_edition),
             "--crate-type" => found.makes_macros |= args.next() == Some("proc-macro"),
-            // A crate with a file is `name=path`.
-            "--extern" => found.named_crates.extend(args.next().filter(|krate| !krate.contains('=')).map(str::to_string)),
+            "--extern" => found.named_crates.extend(args.next().and_then(named)),
+            _ if arg.starts_with("--extern=") => found.named_crates.extend(arg.strip_prefix("--extern=").and_then(named)),
             _ if arg.starts_with("--edition=") => found.edition = arg.strip_prefix("--edition=").map(parse_edition),
             _ if !arg.starts_with('-') && arg.ends_with(".rs") && found.root.is_none() => {
                 // Cargo runs the compiler in the workspace: the path has the folder of the package, `app/src/lib.rs`.
@@ -359,5 +361,17 @@ fn parse_edition(s: &str) -> Edition {
         "2018" => Edition::Edition2018,
         "2024" => Edition::Edition2024,
         _ => Edition::Edition2021,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_line_names_the_crates_without_a_file() {
+        let args = ["rustc", "--extern", "serde=/deps/libserde.rmeta", "--extern", "proc_macro", "--extern=test", "--extern=log=/deps/liblog.rmeta", "app/src/lib.rs"];
+        let found = parse_compiler_args(args.into_iter(), None);
+        assert_eq!((found.named_crates, found.root), (vec!["proc_macro".to_string(), "test".into()], Some("app/src/lib.rs".into())));
     }
 }

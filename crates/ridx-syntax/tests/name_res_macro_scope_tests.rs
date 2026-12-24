@@ -12,7 +12,8 @@
 //! exported or that a `use` names.
 
 use ridx_syntax::name_res::{
-    BindingOrigin, CrateDefMap, CrateId, CrateSnapshot, Edition, FileId, GlobalDefId, ItemKind, MemItemDb, MemSourceDb, ModuleTree, OverlaySourceDb, OwnedDef, PathAnchor, VisKind,
+    CrateDefMap, CrateId, CrateSnapshot, Edition, FileId, GlobalDefId, ItemKind, MemItemDb, MemSourceDb, ModuleId, ModuleTree, OverlaySourceDb, OwnedDef, PathAnchor, PerNs,
+    VisKind,
 };
 use ridx_syntax::parse;
 
@@ -54,10 +55,8 @@ fn sample() -> Sample {
 /// The macros that the module at `path` sees by their place, with the bodies' texts.
 fn seen(map: &CrateDefMap, tree: &ModuleTree, path: &str) -> Vec<String> {
     let scope = map.scope(tree.find_by_path(path).unwrap_or_else(|| panic!("no {path}")));
-    let macros = scope.entries.iter().filter_map(|(name, found)| Some((name.as_str(), found.macros?)));
-    let by_place = macros.filter(|(_, found)| found.origin == BindingOrigin::Prelude);
-    let mut names: Vec<String> =
-        by_place.map(|(name, found)| format!("{name}{}", map.local_macro_body(found.local).unwrap_or_default().replace("() => { 1 };", "").replace(' ', ""))).collect();
+    let body = |local| map.local_macro_body(local).unwrap_or_default().replace("() => { 1 };", "").replace(' ', "");
+    let mut names: Vec<String> = scope.by_place.iter().map(|(name, found)| format!("{}{}", name.as_str(), body(found.local))).collect();
     names.sort();
     names.iter().map(|name| name.replace("{}", "")).collect()
 }
@@ -165,6 +164,34 @@ use deep::named as other;
 }
 
 #[test]
+fn a_macro_seen_by_its_place_goes_before_one_with_a_path() {
+    let text = "mod deep {
+    macro_rules! named { () => { 1 }; }
+    pub(crate) use named;
+}
+use deep::named;
+macro_rules! named { () => { 2 }; }
+#[macro_export]
+macro_rules! exported { () => { 1 }; }
+macro_rules! exported { () => { 2 }; }
+mod below {}
+";
+    let mut sources = MemSourceDb::new();
+    let lib = sources.add_file("src/lib.rs", text);
+    let mut db = MemItemDb::new();
+    let krate = db.add_crate("app", Edition::Edition2021);
+    let tree = ModuleTree::build(&db, &sources, krate, lib);
+    let map = CrateDefMap::build(&db, &sources, &tree);
+    let body = |found: PerNs| found.macros.and_then(|found| map.local_macro_body(found.local)).unwrap_or_default().replace(' ', "");
+    for name in ["named", "exported"] {
+        for module in [ModuleId::ROOT, tree.find_by_path("below").unwrap()] {
+            assert_eq!(body(map.resolve_name_in_module(&tree, module, name)), "{()=>{2};}", "{name}");
+            assert_eq!(body(map.resolve_path(&db, &tree, module, PathAnchor::CrateRoot, &[name])), "{()=>{1};}", "crate::{name}");
+        }
+    }
+}
+
+#[test]
 fn macros_of_a_crate_are_seen_everywhere_by_its_macro_use() {
     let declared = |attribute: &str| format!("{attribute}\nextern crate tools;\nmod deep {{}}\n");
     let mut db = MemItemDb::new();
@@ -187,5 +214,17 @@ fn macros_of_a_crate_are_seen_everywhere_by_its_macro_use() {
         snapshot.clean_def_map.prelude.clear();
         snapshot.bind_macros_of_crates(&db, &parse(&declared(attribute)));
         assert_eq!(["first", "second"].map(|name| snapshot.clean_def_map.prelude.contains_key(name)), expected, "{attribute}");
+    }
+    // All of them and none of them are told apart when the attribute is edited.
+    for (old, new, is_seen) in [("#[macro_use]", "#[macro_use()]", false), ("#[macro_use()]", "#[macro_use]", true)] {
+        let mut sources = MemSourceDb::new();
+        let lib = sources.add_file("src/lib.rs", declared(old));
+        let snapshot = CrateSnapshot::build_clean(&db, &sources, krate, lib);
+        let text = declared(new);
+        let mut overlay = OverlaySourceDb::new(&sources, sources.len() as u32);
+        overlay.set_file_override(lib, text.as_str());
+        let parsed = parse(&text);
+        let (_, map) = snapshot.with_dirty_files(&db, &overlay, overlay.dirty_files(), |_| Some(&parsed));
+        assert_eq!(map.prelude.contains_key("first"), is_seen, "{old} to {new}");
     }
 }

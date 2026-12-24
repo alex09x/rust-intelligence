@@ -68,11 +68,11 @@ pub(super) fn populate_mod_items<'a>(
         }
         let (v, vmod) = indexed_vis_mod(mod_tree, mod_id, d.vis);
         let rb = idx_binding(d.id, vmod, d.kind, v);
-        let slot = b.scopes[midx].entries.entry(IdentKey::new(norm_ident(d.name))).or_insert(PerNs::EMPTY);
+        let (scope, name) = (&mut b.scopes[midx], IdentKey::new(norm_ident(d.name)));
         if d.is_by_place {
-            slot.macros.get_or_insert(rb.rebind(VisKind::Private, mod_id, BindingOrigin::Prelude));
+            scope.by_place.entry(name).or_insert(rb.rebind(VisKind::Private, mod_id, BindingOrigin::Explicit));
         } else {
-            slot.merge_explicit(PerNs::from_binding(rb, d.kind.ns_mask(d.has_value_ctor)));
+            scope.entries.entry(name).or_insert(PerNs::EMPTY).merge_explicit(PerNs::from_binding(rb, d.kind.ns_mask(d.has_value_ctor)));
         }
     }
     b.uses.clear();
@@ -168,7 +168,7 @@ pub(super) fn expand_indexed_globs(
                 let fv = PerNs {
                     types: v.types.filter(|&b| is_binding_visible(mod_tree, b, dst_id)),
                     values: v.values.filter(|&b| is_binding_visible(mod_tree, b, dst_id)),
-                    macros: v.by_path().macros.filter(|&b| is_binding_visible(mod_tree, b, dst_id)),
+                    macros: v.macros.filter(|&b| is_binding_visible(mod_tree, b, dst_id)),
                 }
                 .rebind(gvis, gvmod, BindingOrigin::Glob);
                 if !fv.is_empty() {

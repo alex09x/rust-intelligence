@@ -178,10 +178,6 @@ pub(super) fn register_single_file_spans(ws: &WorkspaceIndex, src: &CorpusSource
     for &didx in file_defs {
         let d = &defs[didx as usize];
         let dk = DefKind::from(d.kind);
-        // `#[macro_export]` puts a macro at the root of the crate, whatever file it is written in.
-        if dk == DefKind::Macro && !rdr.is_macro_by_place(didx) {
-            continue;
-        }
         if matches!(
             dk,
             DefKind::Mod

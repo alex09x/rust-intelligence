@@ -46,7 +46,8 @@ pub struct ScopeName {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NameAt {
     Code,
-    /// The first name of a path in a `use`: a macro can stand there, and else what the path can go on from.
+    /// The first name of a path in a `use`: a macro that is seen by its place can stand there, and else what the path can go on from.
+    /// What another `use` brings in cannot be named by a second one, but with a new name.
     StartOfUse,
     /// The name after the `::` that a path starts with, that of a crate.
     AfterColons,
@@ -92,18 +93,13 @@ pub(super) fn query_names_in_scope(
     let around = tree.compiled_module_around(&db, st, fid, at);
     let of_module = |module: ModuleId| dm.scope(module).entries.iter().map(|(name, &found)| (name.as_str().to_string(), found)).collect();
     // The paths of a `use` start at the root in edition 2015, and all that start with `::`.
-    let mut scopes = match place {
-        NameAt::StartOfUse | NameAt::AfterColons if dm.edition == Edition::Edition2015 => vec![of_module(ModuleId::ROOT)],
-        NameAt::AfterColons => vec![Vec::new()],
-        _ => {
-            let mut scopes = snap.names_of_blocks_around(&db, new_tree, dm, fid, st, at);
-            scopes.push(around.map_or_else(Vec::new, of_module));
-            scopes
-        }
+    let (blocks, module) = match place {
+        NameAt::StartOfUse | NameAt::AfterColons if dm.edition == Edition::Edition2015 => (Vec::new(), of_module(ModuleId::ROOT)),
+        NameAt::AfterColons => Default::default(),
+        _ => (snap.names_of_blocks_around(&db, new_tree, dm, fid, st, at), around.map_or_else(Vec::new, of_module)),
     };
-    let module = scopes.pop()?;
     let mut names = Names::default();
-    let add_scope = |names: &mut Names, mut scope: Vec<(String, PerNs)>, is_block: bool| {
+    let add_scope = |names: &mut Names, mut scope: Vec<(String, PerNs)>, block: Option<NodeId>| {
         scope.retain(|(name, _)| name != "_" && is_wanted(name));
         scope.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
         for (name, found) in scope {
@@ -113,7 +109,7 @@ pub(super) fn query_names_in_scope(
                 if place != NameAt::Code && !matches!(kind, DefKind::Mod | DefKind::Enum) {
                     continue;
                 }
-                if is_block && namespace == MACROS && is_declared_below(st, at as usize, &name) {
+                if namespace == MACROS && block.is_some_and(|block| is_declared_below(st, block, at as usize, &name)) {
                     continue;
                 }
                 // Of two items that globs bring in by one name neither can be named.
@@ -130,11 +126,11 @@ pub(super) fn query_names_in_scope(
             }
         }
     };
-    for block in scopes {
-        add_scope(&mut names, block, true);
+    for (block, scope) in blocks {
+        add_scope(&mut names, scope, Some(block));
     }
     names.add(by_place, MACROS);
-    add_scope(&mut names, module, false);
+    add_scope(&mut names, module, None);
     names.add(crates(&db, dm, tree, place, is_wanted), TYPES);
     if place != NameAt::AfterColons {
         names.add(macros_of_crates(&db, dm, is_wanted), MACROS);
@@ -191,11 +187,9 @@ fn crates(db: &RidxV5ItemDb<'_>, dm: &CrateDefMap, tree: &ModuleTree, place: Nam
     crates
 }
 
-/// Whether the blocks around the byte `at` declare a macro `name`, and only below that byte: it is not seen there.
-fn is_declared_below(st: &SyntaxTree<'_>, at: usize, name: &str) -> bool {
-    let inner = st.covering(at);
-    let blocks = std::iter::once(inner).chain(st.ancestors(inner)).filter(|&node| st.kind(node) == K::BlockExpr);
+/// Whether `block` declares a macro `name`, and only below the byte `at` in it: it is not seen there.
+fn is_declared_below(st: &SyntaxTree<'_>, block: NodeId, at: usize, name: &str) -> bool {
     let is_named = |&item: &NodeId| st.kind(item) == K::MacroRules && st.child(item, K::Name).is_some_and(|known| norm_ident(st.text(known)) == name);
-    let mut declared = blocks.flat_map(|block| st.children(block)).filter(is_named).map(|item| st.range(item).start).peekable();
+    let mut declared = st.children(block).filter(is_named).map(|item| st.range(item).start).peekable();
     declared.peek().is_some() && declared.all(|start| start >= at)
 }

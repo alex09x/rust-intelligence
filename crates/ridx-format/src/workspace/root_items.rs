@@ -11,11 +11,11 @@
 //! The root of a crate: which crate a path starts with, and what the path can go on with there. A crate and a module of
 //! one name (`config::config`) are two things here.
 
-use super::manifest::WorkspaceReference;
+use super::manifest::{WorkspaceReference, WorkspaceSymbol};
 use super::WorkspaceIndex;
 use crate::format::{DefEntry, DefKind, ItemVis, TyDefId, UseOwner};
 use crate::item_path;
-use crate::reader::ResolvedDefinition;
+use crate::reader::{IndexReader, ResolvedDefinition};
 use crate::ty_arena::UseView;
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -32,6 +32,12 @@ pub fn is_type_or_module(kind: DefKind) -> bool {
 /// Whether a definition of this kind is an item that a path can name in its module, not an import or a part of an item.
 fn is_item_of_module(kind: DefKind) -> bool {
     is_type_or_module(kind) || matches!(kind, DefKind::Fn | DefKind::Const | DefKind::Static | DefKind::Macro)
+}
+
+/// The number of the macro that `reader` has at `path`, declared from the 1-based `line` on.
+fn macro_at<B: AsRef<[u8]>>(reader: &IndexReader<B>, path: &str, line: u32) -> Option<u32> {
+    let is_it = |found: &DefEntry| DefKind::from(found.kind) == DefKind::Macro && !found.is_reexport() && found.span().start_line() == line;
+    reader.definitions_at_path(path).find(|(_, found)| is_it(found)).map(|(number, _)| number)
 }
 
 /// Where the name of an item is unique in its module. A type, a function and a macro can have one name.
@@ -173,11 +179,6 @@ impl WorkspaceIndex {
         })
     }
 
-    /// The item that `import`, a `use`, brings in, under the name it has there.
-    pub fn item_of_use<'a>(&'a self, import: &ResolvedDefinition<'a>) -> Option<ResolvedDefinition<'a>> {
-        Some(ResolvedDefinition { name: import.name, ..self.imported(import, 0)? })
-    }
-
     /// Definition `number` of reader `idx`; the root of its crate under the crate's name.
     pub fn definition_by_number(&self, idx: usize, number: u32) -> Option<ResolvedDefinition<'_>> {
         let def = self.make_resolved_definition(idx, self.readers.get(idx)?.definitions().get(number as usize)?);
@@ -215,7 +216,7 @@ impl WorkspaceIndex {
                 Some(def) => self.make_resolved_definition(idx, def),
                 None => {
                     let import = reader.use_by_name(module.map_or(UseOwner::CrateRoot, UseOwner::Def), name)?;
-                    self.use_target(idx, import.type_def.or(import.value_def).or(import.macro_def)?)?
+                    self.targets_of(idx, &import).next()?
                 }
             };
             let rest = segments.clone().collect::<Vec<_>>().join("::");
@@ -269,34 +270,61 @@ impl WorkspaceIndex {
         items
     }
 
-    /// Whether no path through the module that declares it leads to the macro `def`. A `macro_rules!` is seen by what stands below it,
-    /// and with `#[macro_export]` at the root of its crate; else a `use` in its module has to name it.
+    /// Whether its own name in the module that declares it leads nowhere for the macro `def`. A `macro_rules!` is seen by what stands
+    /// below it, and with `#[macro_export]` it has a path at the root of its crate. A `use` that names it is an item of its own.
     pub fn is_macro_without_path(&self, def: &ResolvedDefinition<'_>) -> bool {
         let Some(reader) = def.reader_idx.filter(|_| def.kind == DefKind::Macro && !def.is_reexport).and_then(|idx| self.readers.get(idx)) else { return false };
-        let is_it = |found: &DefEntry| DefKind::from(found.kind) == DefKind::Macro && !found.is_reexport() && found.span().start_line() == def.start_line;
-        let Some((number, _)) = reader.definitions_at_path(def.path).find(|(_, found)| is_it(found)) else { return false };
-        let is_rules = reader.macro_def_for_def(number).is_some_and(|made| made.is_macro_rules());
-        let module = item_path::to_root(def.path, reader.crate_name()).rsplit_once("::").map(|(module, _)| module);
-        let owner = match module {
-            None => Some(UseOwner::CrateRoot),
-            Some(module) => reader.definition_index_by_path(&reader.from_root(module)).map(UseOwner::Def),
+        let is_at_root = !item_path::to_root(def.path, reader.crate_name()).contains("::");
+        let made = macro_at(reader, def.path, def.start_line).and_then(|number| reader.macro_def_for_def(number));
+        made.is_some_and(|made| made.is_macro_rules() && !(made.is_exported() && is_at_root))
+    }
+
+    /// Whether the module that declares the macro `s` has a `use` of its name for more of the crate, as `pub(crate) use name;`.
+    pub fn is_macro_shown_by_a_use(&self, s: &WorkspaceSymbol<'_>) -> bool {
+        let name = s.name.strip_prefix("r#").unwrap_or(s.name);
+        let shown_by = |&idx: &usize| {
+            let reader = &self.readers[idx];
+            let number = macro_at(reader, s.path, s.span.start_line())?;
+            let owner = match item_path::to_root(s.path, reader.crate_name()).rsplit_once("::") {
+                None => UseOwner::CrateRoot,
+                Some((module, _)) => UseOwner::Def(reader.definition_index_by_path(&reader.from_root(module))?),
+            };
+            let brings_in = |import: &UseView<'_>| import.macro_def.and_then(|target| reader.ty_arena().def(target)?.local_def_idx);
+            reader.uses_for_owner(owner).find(|import| import.name == name && import.vis != ItemVis::Private && brings_in(import) == Some(number))
         };
-        let is_named = |import: UseView<'_>| import.macro_def.and_then(|target| reader.ty_arena().def(target)?.local_def_idx) == Some(number);
-        let has_path = (module.is_none() && !reader.is_macro_by_place(number)) || owner.is_some_and(|owner| reader.uses_for_owner(owner).any(is_named));
-        is_rules && !has_path
+        self.readers_for_crate_fast(s.crate_name).iter().find_map(shown_by).is_some()
     }
 
     /// The items that the `use`s of `owner` in the crate of reader `idx` name, under the names they have there.
     fn items_named_by_uses(&self, idx: usize, owner: UseOwner, is_seen: impl Fn(ItemVis) -> bool) -> Vec<(&str, ResolvedDefinition<'_>)> {
         let uses = self.readers[idx].uses_for_owner(owner).filter(|u| !u.is_glob() && !u.is_underscore() && is_seen(u.vis));
-        let targets = uses.flat_map(|u| [u.type_def, u.value_def, u.macro_def].into_iter().flatten().map(move |target| (u.name, target)));
-        targets.filter_map(|(name, target)| Some((name, self.use_target(idx, target)?))).collect()
+        uses.flat_map(|u| self.targets_of(idx, &u).map(move |def| (u.name, def))).collect()
+    }
+
+    /// The items that `import`, a `use` of the crate of reader `idx`, names: a type or module, a value, a macro.
+    fn targets_of<'a>(&'a self, idx: usize, import: &UseView<'a>) -> impl Iterator<Item = ResolvedDefinition<'a>> {
+        let targets = [(import.type_def, Namespace::Types), (import.value_def, Namespace::Values), (import.macro_def, Namespace::Macros)];
+        targets.into_iter().filter_map(move |(target, namespace)| self.use_target(idx, target?, namespace))
+    }
+
+    /// The items that the `use`s of the module at `path`, which starts with its crate, bring in under the names they have there: for
+    /// code in `file`, which sees only the `pub` ones of another crate.
+    pub fn items_used_in<'a>(&'a self, file: &str, path: &str) -> Vec<(&'a str, ResolvedDefinition<'a>)> {
+        let (krate, here) = (path.split("::").next().unwrap_or(path), self.crate_name_for_file(file));
+        let is_seen = |vis: ItemVis| vis == ItemVis::Public || here == Some(krate);
+        let is_module = |(_, def): &(u32, &DefEntry)| DefKind::from(def.kind) == DefKind::Mod && !def.is_reexport();
+        let mut items = Vec::new();
+        for idx in self.candidate_reader_indices_for_file(file).into_iter().filter(|&idx| self.readers[idx].crate_name() == krate) {
+            let module = self.readers[idx].definitions_at_path(&self.readers[idx].recorded(path)).find(is_module).map(|(number, _)| UseOwner::Def(number));
+            items.extend(module.into_iter().flat_map(|module| self.items_named_by_uses(idx, module, is_seen)));
+        }
+        items
     }
 
     /// What the glob `import` at the root of the crate of reader `idx` brings in: the items of a module or a crate that
     /// can be seen from there, or the variants of an enum.
     fn items_of_glob(&self, idx: usize, import: &UseView<'_>) -> Vec<(&str, ResolvedDefinition<'_>)> {
-        let Some(from) = import.type_def.and_then(|target| self.use_target(idx, target)) else { return Vec::new() };
+        let Some(from) = import.type_def.and_then(|target| self.use_target(idx, target, Namespace::Types)) else { return Vec::new() };
         let Some(other) = from.reader_idx else { return Vec::new() };
         if self.is_crate_root(&from) {
             // `use crate::*;` there brings in nothing new.
@@ -317,20 +345,29 @@ impl WorkspaceIndex {
         items
     }
 
-    /// The definition that `target`, named by a `use` of the crate of reader `idx`, stands for.
-    pub(super) fn use_target(&self, idx: usize, target: TyDefId) -> Option<ResolvedDefinition<'_>> {
+    /// The definition that `target`, named by a `use` of the crate of reader `idx`, stands for: that of `namespace` where a path leads to
+    /// more than one.
+    pub(super) fn use_target(&self, idx: usize, target: TyDefId, namespace: Namespace) -> Option<ResolvedDefinition<'_>> {
         let reader = &self.readers[idx];
         let target = reader.ty_arena().def(target)?;
         if let Some(local) = target.local_def_idx {
             return reader.definitions().get(local as usize).map(|def| self.make_resolved_definition(idx, def));
         }
         let unit = target.extern_unit?;
+        let at = |other: usize, path: &str| {
+            let of_namespace = self.readers[other].definitions_at_path(path).map(|(_, def)| def).find(|def| Namespace::of(DefKind::from(def.kind)) == namespace);
+            of_namespace.or_else(|| self.readers[other].find_definition_by_path(path)).map(|def| self.make_resolved_definition(other, def))
+        };
+        if matches!(unit, "core" | "alloc" | "std") {
+            // These go by their names, which they write in every path of theirs. The compiler names their roots in every crate.
+            return self.readers_for_crate_fast(unit).iter().filter(|_| target.path != unit).find_map(|&other| at(other, target.path));
+        }
         self.readers_for_unit_fast(unit).iter().find_map(|&other| {
             let dest = &self.readers[other];
             if target.path == dest.crate_name() {
                 return self.crate_root(other);
             }
-            dest.find_definition_by_path(&dest.recorded(target.path)).map(|def| self.make_resolved_definition(other, def))
+            at(other, &dest.recorded(target.path))
         })
     }
 }
