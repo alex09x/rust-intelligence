@@ -124,56 +124,6 @@ pub(crate) fn name_imported(doc: &str, name: &str) -> bool {
     super::use_tree::level_imports(doc, (0, doc.len()), name)
 }
 
-/// The names the module level at a cursor already sees imported (its own `use`s, and the file's through a `use super::*;`
-/// of an inline module), read once for a completion: read again for each of
-/// its thousands of candidates, they took about two thirds of a completion of `p` in a 3,000-line file (1.7 s).
-pub(super) struct ImportedAt {
-    names: std::collections::HashSet<String>,
-    /// The file imports everything of the module above it (`use super::*;` at its top), and the level typed at sees it.
-    globs_parent: bool,
-    /// That module (crate-relative, `""` for the crate root), once `with_parent_of` read it from the index.
-    parent: Option<String>,
-}
-
-impl ImportedAt {
-    pub(super) fn new(doc: &str, cursor: usize) -> Self {
-        let level = super::use_tree::level_at(doc, cursor);
-        let file = (0, doc.len());
-        let mut names = super::use_tree::level_names(doc, level);
-        let inner_globs = level.0 > 0 && super::use_tree::level_globs_super(doc, level);
-        if inner_globs {
-            names.extend(super::use_tree::level_names(doc, file));
-        }
-        // An inline module sees what the file imports only through its own `use super::*;`.
-        let globs_parent = (level.0 == 0 || inner_globs) && super::use_tree::level_globs_super(doc, file);
-        Self { names, globs_parent, parent: None }
-    }
-
-    /// Reads from the index the module above `file`, when the file imports everything of it.
-    pub(super) fn with_parent_of(mut self, ws: &WorkspaceIndex, file: &str) -> Self {
-        if self.globs_parent {
-            self.parent = ws.module_of_file(file).filter(|m| !m.is_empty()).map(|m| m.rsplit_once("::").map_or(String::new(), |(p, _)| p.to_string()));
-        }
-        self
-    }
-
-    pub(super) fn contains(&self, name: &str) -> bool {
-        self.names.contains(name)
-    }
-
-    /// Whether `s` is in scope as it is: the level imports its name, or the `use super::*;` of the file brings in the
-    /// module that defines it. `OrderKind` of `api::orders`, typed in `api/orders/stream.rs`, was not offered at all: no
-    /// `use` of it was found, from a crate root that takes `api` from elsewhere by `#[path]`.
-    pub(super) fn sees(&self, s: &WorkspaceSymbol<'_>, current_crate: Option<&str>) -> bool {
-        self.contains(s.name) || self.parent.as_deref().is_some_and(|m| current_crate == Some(s.crate_name) && module_of(s) == m)
-    }
-}
-
-/// The crate-relative module `s` is declared in (`""` at the crate root).
-fn module_of<'a>(s: &WorkspaceSymbol<'a>) -> &'a str {
-    item_path::to_root(s.path, s.crate_name).rsplit_once("::").map_or("", |(m, _)| m)
-}
-
 /// What `import_path` learned during one completion: the public path found per item, and whether a file lies in a
 /// binary only (asked once per file, not once per candidate).
 #[derive(Default)]
@@ -314,44 +264,5 @@ mod tests {
         assert!(!name_imported(doc, "f"), "a function of the file is no import");
         assert!(!name_imported("use a::Foo as Bar;\n", "Foo"), "an alias brings in the alias only");
         assert!(name_imported("#[cfg(test)]\nuse a::Foo;\n", "Foo"));
-        let tests = "use std::collections::HashSet;\nmod tests {\n    use super::*;\n    use crate::x::Flat;\n    fn t() {}\n}\n";
-        let at = tests.find("fn t").unwrap();
-        assert!(ImportedAt::new(tests, at).contains("Flat"));
-        assert!(ImportedAt::new(tests, at).contains("HashSet"), "the file's import, through `use super::*`");
-        assert!(!ImportedAt::new(tests, 0).contains("Flat"));
-    }
-
-    /// `OrderKind` of `api::orders`, typed in `api/orders/stream.rs` under `use super::*;`, was not offered at all.
-    #[test]
-    fn test_use_super_glob_brings_in_the_module_above() {
-        let sym = |crate_name: &'static str, path: &'static str| WorkspaceSymbol {
-            crate_name,
-            name: path.rsplit("::").next().unwrap(),
-            path,
-            kind: DefKind::Enum,
-            file: "/w/src/api/orders/mod.rs",
-            span: ridx_format::Span::new(0, 1, 1, 1, 1),
-            signature: None,
-            is_macro_expansion: false,
-            source_root: None,
-            unit_key: None,
-        };
-        let doc = "use super::http;\nuse super::*;\nfn f() {}\nmod tests {\n    fn t() {}\n}\nmod more {\n    use super::*;\n    fn u() {}\n}\n";
-        let at = |text: &str| {
-            let mut i = ImportedAt::new(doc, doc.find(text).unwrap());
-            if i.globs_parent {
-                i.parent = Some("api::orders".to_string());
-            }
-            i
-        };
-        let top = at("fn f");
-        assert!(top.sees(&sym("core", "api::orders::OrderKind"), Some("core")));
-        assert!(top.sees(&sym("core", "core::api::orders::OrderKind"), Some("core")), "a path with the crate's name");
-        assert!(!top.sees(&sym("core", "api::orders::inner::Deep"), Some("core")), "a module below it");
-        assert!(!top.sees(&sym("core", "api::Other"), Some("core")), "a module above it");
-        assert!(!top.sees(&sym("other", "api::orders::OrderKind"), Some("core")), "another crate");
-        assert!(!at("fn t").sees(&sym("core", "api::orders::OrderKind"), Some("core")), "an inline module without its own glob");
-        assert!(at("fn u").sees(&sym("core", "api::orders::OrderKind"), Some("core")), "one with `use super::*;`");
-        assert!(!ImportedAt::new("use super::http;\nfn f() {}\n", 20).globs_parent, "no glob");
     }
 }

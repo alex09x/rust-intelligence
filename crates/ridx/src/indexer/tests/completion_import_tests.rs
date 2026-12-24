@@ -257,3 +257,55 @@ fn test_completion_after_self_dot_offers_fields_and_methods() {
     let uri = server.open_with(&ws.join("app/src/fresh.rs"), app);
     expect(&mut server, &uri, "a file not indexed");
 }
+
+/// A name the file imports is completed as the item its `use` names, not as the first item of that name in the index:
+/// `build` of `one` came first, `use zero::build;` names `zero`'s; `Made` of `one::tools` is re-exported by `one::other`.
+#[test]
+fn test_imported_name_is_completed_as_the_item_its_use_names() {
+    let _lock = lock_indexer_test();
+    let Some(driver) = find_driver_binary() else { return };
+    let dir = new_test_dir("ridx_completion_imported_item");
+    let (ws, cas) = (dir.0.join("ws"), dir.0.join("cas"));
+    write(&ws, "Cargo.toml", "[workspace]\nmembers = [\"one\", \"zero\", \"two\"]\nresolver = \"2\"\n");
+    let crates = [
+        (
+            "one",
+            String::new(),
+            "pub mod tools {\n    pub struct Made;\n}\npub mod other {\n    pub use crate::tools::Made;\n}\n/// What the crate `one` has.\npub fn build(only: u8) -> tools::Made {\n    let _ = only;\n    tools::Made\n}\n",
+        ),
+        (
+            "zero",
+            String::new(),
+            "pub struct Made;\n/// Builds in `zero`.\npub fn build(first: u64, second: u64) -> Made {\n    let _ = (first, second);\n    Made\n}\n",
+        ),
+        ("two", "[dependencies]\none = { path = \"../one\" }\nzero = { path = \"../zero\" }\n".to_string(), "use zero::build;\nuse one::other::Made;\n"),
+    ];
+    for (name, dependencies, text) in &crates {
+        write(&ws, &format!("{name}/Cargo.toml"), &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n{dependencies}"));
+        write(&ws, &format!("{name}/src/lib.rs"), text);
+    }
+    try_run_indexing(index_opts(&ws, &cas, &driver)).expect("index");
+    let mut server = Server::start(&ws);
+    let two = ws.join("two/src/lib.rs");
+    let two_text = crates[2].2;
+    let mut typed_in = |typed: &str| {
+        let text = format!("{two_text}fn typed() {{ {typed}");
+        let uri = server.open_with(&two, &text);
+        server.completion(&uri, text.lines().count() as u32 - 1, text.lines().last().unwrap().len() as u32)
+    };
+
+    let is_declared_in = |item: &Value, file: &str| std::path::Path::new(item["data"]["ridxDecl"]["file"].as_str().unwrap_or_default()).ends_with(file);
+
+    let items = typed_in("let _ = bui");
+    let builds: Vec<&Value> = items.iter().filter(|i| i["label"] == "build").collect();
+    assert_eq!(builds.len(), 1, "one `build`, the one `use zero::build` names: {items:?}");
+    assert!(is_declared_in(builds[0], "zero/src/lib.rs"), "the declaration of `zero::build`: {}", builds[0]);
+    assert!(builds[0]["detail"].as_str().unwrap_or_default().contains("u64"), "the signature of `zero::build`: {}", builds[0]);
+    assert!(builds[0].get("additionalTextEdits").is_none(), "imported already: no second `use`: {}", builds[0]);
+
+    let items = typed_in("let _: Mad");
+    let mades: Vec<&Value> = items.iter().filter(|i| i["label"] == "Made").collect();
+    assert_eq!(mades.len(), 1, "one `Made`, the one `use one::other::Made` names: {items:?}");
+    assert!(is_declared_in(mades[0], "one/src/lib.rs"), "the declaration of `one::tools::Made`: {}", mades[0]);
+    assert!(mades[0].get("additionalTextEdits").is_none(), "imported already: no second `use`: {}", mades[0]);
+}

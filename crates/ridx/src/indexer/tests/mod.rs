@@ -105,6 +105,7 @@ pub mod builder_tests;
 pub mod cargo_tests;
 pub mod check_coverage_tests;
 pub mod completion_import_tests;
+pub mod completion_scope_tests;
 pub mod configuration_tests;
 pub mod crate_and_module_tests;
 pub mod crate_root_tests;
