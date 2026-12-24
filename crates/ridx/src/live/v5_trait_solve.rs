@@ -288,7 +288,7 @@ impl<'w> RidxV5ItemDb<'w> {
                     oa.push(x);
                 }
                 if cp == trait_gid {
-                    return trait_args.iter().zip(oa.as_slice()).all(|(&ta, &o)| unify::equate(arena, vars, ta, o).is_ok());
+                    return trait_args.iter().zip(oa.as_slice()).all(|(&ta, &o)| o == InferTyId::LEFT_OUT || unify::equate(arena, vars, ta, o).is_ok());
                 }
                 if self.trait_supertraits.get(&cp).is_some_and(|s| s.iter().any(|&x| self.canonical_def(x) == trait_gid)) {
                     if !trait_args.is_empty() {

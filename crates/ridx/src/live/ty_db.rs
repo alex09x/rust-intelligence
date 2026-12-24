@@ -111,12 +111,17 @@ impl TyDefDb for RidxV5ItemDb<'_> {
         in_text.unwrap_or_else(|| self.v5_trait_supertraits(of, out));
     }
 
-    fn trait_shape(&self, of: GlobalDefId, names: &mut Vec<String>) -> u16 {
+    fn trait_shape(&self, of: GlobalDefId, names: &mut Vec<String>, above: &mut Vec<GlobalDefId>) -> u16 {
         if let Some((text, declared)) = self.text_declaring(of, true) {
             let own = declared.defs().assoc_types(of, text.parsed.tree()).unwrap_or_default();
             names.extend(own.into_iter().map(str::to_string));
+            self.ask(text, |text| {
+                text.trait_supertraits(of, above);
+                Some(())
+            });
             return declared.defs().trait_params(of).unwrap_or(0);
         }
+        self.v5_trait_supertraits(of, above);
         let of = self.canonical_def(of);
         names.extend(self.ty_tables.trait_type_names.get(&of).into_iter().flatten().map(|name| name.as_str(self.ws).to_string()));
         self.ty_tables.trait_non_lt_gc.get(&of).copied().unwrap_or(0)

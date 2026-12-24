@@ -343,7 +343,7 @@ fn lower_existential_bounds(
     let mut args = InlineTyBuf::new();
     lower_generic_args(db, r_idx, va, b.args, remap, arena, &mut args, depth);
     let named: Vec<(&str, InferTyId)> = b.assocs.map(|assoc| (assoc.name.trim_start_matches("r#"), lower_v5_ty_rec(db, r_idx, va, assoc.ty, remap, arena, depth))).collect();
-    add_named(principal, &mut args, &named, db, None);
+    add_named(principal, &mut args, &named, db);
     if is_dyn {
         arena.mk_dyn(principal, args.as_slice())
     } else {

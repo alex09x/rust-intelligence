@@ -167,6 +167,9 @@ impl<A: TyReader> TyFmt<'_, A> {
             };
         }
         let (of_trait, values) = args.split_at(args.len().min(trait_params(self.db, self.local_defs, of).into()));
+        // The first parameter of a trait is `Self`, which the bound does not say.
+        let params = [&[InferTyId::LEFT_OUT], of_trait].concat();
+        let of_trait = self.without_defaults(of, of_trait, &params);
         let names = if values.is_empty() { Vec::new() } else { self.types_of_bound(of) };
         let mut named: Vec<_> = values.iter().enumerate().map(|(at, value)| (names.get(at).map(String::as_str), value)).collect();
         if is_dyn {

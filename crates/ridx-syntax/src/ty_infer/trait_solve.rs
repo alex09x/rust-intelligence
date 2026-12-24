@@ -364,7 +364,7 @@ pub(super) fn solve_obligation_senv(
             for &x in table.arena.slice(args) {
                 oa.push(x);
             }
-            return targs.as_slice().iter().zip(oa.as_slice()).all(|(&ta, &o)| table.equate(ta, o).is_ok());
+            return targs.as_slice().iter().zip(oa.as_slice()).all(|(&ta, &o)| o == InferTyId::LEFT_OUT || table.equate(ta, o).is_ok());
         }
         if trait_has_super(senv, table, principal, trait_def) {
             return true;

@@ -354,7 +354,7 @@ impl LocalCstDefs {
             let mut known = InlineTyBuf::new();
             [self_ty].iter().chain(tr_args.as_slice()).for_each(|&ty| known.push(ty));
             let next = tr_args.as_slice().len() as u16;
-            let default = db.generic_param_default_ty(tr_def, next, &mut table.arena).or_else(|| self.default_in_trait(tr_def, next, st, file_res, db, table));
+            let default = db.generic_param_default_ty(tr_def, next, &mut table.arena).or_else(|| self.default_in_trait(tr_def, next, st, file_res, db, table, 0));
             let Some(default) = default else { return Some((tr_def, tr_args, self_ty)) };
             tr_args.push(instantiate_in_arena(&mut table.arena, default, known.as_slice()));
         }

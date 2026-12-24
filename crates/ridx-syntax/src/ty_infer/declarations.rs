@@ -117,7 +117,7 @@ impl TextItems<'_> {
     pub fn generic_param_default_ty(&self, def: GlobalDefId, param: u16, arena: &mut InferTyArena) -> Option<InferTyId> {
         in_arena(arena, |table| {
             let of_type = self.defs.generic_param_default_ty(def, param, self.tree, self.names, self.db, table, 0);
-            of_type.or_else(|| self.defs.default_in_trait(def, param, self.tree, self.names, self.db, table))
+            of_type.or_else(|| self.defs.default_in_trait(def, param, self.tree, self.names, self.db, table, 0))
         })
     }
 

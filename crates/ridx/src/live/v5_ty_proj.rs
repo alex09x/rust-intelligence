@@ -42,16 +42,18 @@ impl<'a> Iterator for ChainedWherePreds<'a> {
 }
 
 impl<'w> RidxV5ItemDb<'w> {
-    /// The bounds of an item and of the `impl` or the trait around it. Not those that it had before it was edited.
+    /// The bounds of an item and of the `impl` or the trait around it. None for one that was edited, itself or with what is around it.
     pub fn iter_owner_where_preds(&self, r_idx: usize, didx: u32) -> ChainedWherePreds<'_> {
         let reader = &self.ws.readers()[r_idx];
+        if self.is_stale(GlobalDefId::new(CrateId(r_idx as u32), didx)) {
+            return ChainedWherePreds { first: None, second: None };
+        }
         let first = if let Some(impl_idx) = self.shards[r_idx].lookup_assoc_impl(didx) {
             Some(reader.where_preds_for_impl(impl_idx))
         } else {
             self.shards[r_idx].trait_parent_of_assoc.get(&didx).map(|&tdidx| reader.where_preds_for_def(tdidx))
         };
-        let is_now = !self.is_stale(GlobalDefId::new(CrateId(r_idx as u32), didx));
-        ChainedWherePreds { first, second: is_now.then(|| reader.where_preds_for_def(didx)) }
+        ChainedWherePreds { first, second: Some(reader.where_preds_for_def(didx)) }
     }
 
     pub fn raw_to_dense_param_idx(&self, r_idx: usize, didx: u32, target_raw: u32) -> Option<u16> {

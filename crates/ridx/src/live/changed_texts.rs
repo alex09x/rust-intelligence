@@ -73,7 +73,7 @@ impl RidxV5ItemDb<'_> {
         RidxV5ItemDb { ws: self.ws, src, state, reading: Some(text), within: self.within, hops: self.hops + 1 }
     }
 
-    fn ask<R>(&self, text: &ChangedText, ask: impl FnOnce(TextItems<'_>) -> Option<R>) -> Option<R> {
+    pub(super) fn ask<R>(&self, text: &ChangedText, ask: impl FnOnce(TextItems<'_>) -> Option<R>) -> Option<R> {
         ask(self.declared(text)?.with(text.parsed.tree(), &self.from(&text.parsed)))
     }
 

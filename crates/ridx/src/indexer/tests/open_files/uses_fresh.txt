@@ -142,6 +142,15 @@ pub fn more_of_it(mut numbers: Vec<u8>) {
     let half = fresh::half();
     let of_half = half.two();
     let third = fresh::third();
+    use crate::fresh::Given;
+    let given = fresh::given();
+    let parts = given.given();
+    let half_given = fresh::half_given();
+    let added = fresh::added();
+}
+pub fn by_index<K: Copy, V: std::ops::IndexMut<K, Output = Plain>>(values: &mut V, at: K) {
+    let value = &mut values[at];
+    let field = values[at].at;
 }
 pub async fn calls() {
     let called = fresh::call(async |by| 1i16).await;

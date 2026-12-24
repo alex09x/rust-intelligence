@@ -123,7 +123,7 @@ pub(crate) fn is_trait(db: &RidxV5ItemDb<'_>, dm: &CrateDefMap, raw_def: GlobalD
 
 /// How many types and constants the trait `def` is generic over, its `Self` not among them.
 pub(crate) fn trait_params(db: &RidxV5ItemDb<'_>, local_defs: Option<&LocalCstDefs>, def: GlobalDefId) -> u16 {
-    local_defs.and_then(|defs| defs.trait_params(def)).unwrap_or_else(|| db.trait_shape(def, &mut Vec::new()))
+    local_defs.and_then(|defs| defs.trait_params(def)).unwrap_or_else(|| db.trait_shape(def, &mut Vec::new(), &mut Vec::new()))
 }
 
 pub(crate) use super::query_defs::collect_ty_def_locs;

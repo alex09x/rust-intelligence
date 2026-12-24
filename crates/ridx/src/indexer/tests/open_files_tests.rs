@@ -183,9 +183,12 @@ fn far() -> Far {
     assert_eq!(project.types("mine.rs", named), ["of_type: char", "of_trait: u16", "of_other: f32", "of_far: u8"]);
 
     // Text that is being typed: traits above each other, and an `impl` that needs itself.
-    project.open("edited.rs", "pub trait One: Two {\n    fn one(&self) -> u8;\n}\npub trait Two: One {\n    fn two(&self) -> u16;\n}\nimpl<T: One> Two for T {}\n");
+    project.open("edited.rs", "pub trait One: Two {\n    fn one(&self) -> u8;\n}\npub trait Two: One {\n    fn two(&self) -> u16;\n}\nimpl<T: One> Two for T {}\npub trait Turn<T = dyn Turn> {\n    fn turn(&self) -> Box<T>;\n}\npub trait Near<T = dyn crate::kept::Far> {}\n");
+    project.open("kept.rs", "pub trait Far<T = dyn crate::edited::Near> {\n    fn far(&self) -> Box<T>;\n}\n");
     let round = "use crate::edited::{One, Two};\npub fn round<T: One>(of: T) {\n    let one = of.one();\n    let two = of.two();\n    let none = of.three();\n    let path = T::four(&of);\n    let known = One::five(&of);\n}\n";
     assert_eq!(project.types("mine.rs", round)[..2], ["one: u8", "two: u16"]);
+    let turns = "use crate::{edited::Turn, kept::Far};\npub fn turns(turn: Box<dyn Turn>, far: impl Far) {\n    let next = turn.turn();\n    let again = next.turn();\n    let there = far.far();\n}\n";
+    assert_eq!(project.types("mine.rs", turns).len(), 3);
     assert_eq!(project.members("mine.rs", round, "of.|one()"), ["one(as One)", "two(as Two)", "into(as Into)", "try_into(as TryInto)"]);
 }
 

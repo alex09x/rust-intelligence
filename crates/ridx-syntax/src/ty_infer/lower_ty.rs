@@ -12,7 +12,6 @@
 //! [`InferTyId`], supporting primitives, generic parameters, `Self`, ADTs, type aliases,
 //! `Fn(A, B) -> R` parenthesized sugar, `impl Trait` / `dyn Trait`, and `<T as Trait>::Assoc`.
 
-use super::bounds::add_named;
 use super::db::TyDefDb;
 use super::local_defs::{effective_local_def_id, LocalCstDefs};
 use super::mem_ty_db::instantiate_in_arena;
@@ -265,22 +264,7 @@ impl<'a, 's> LowerTyEnv<'a, 's> {
             ResTarget::Def { def, local, kind } => {
                 let eff_def = effective_local_def_id(def, local);
                 if as_opaque || as_dyn || kind == ItemKind::Trait {
-                    let mut full = InlineTyBuf::new();
-                    for &a in explicit_args {
-                        full.push(a);
-                    }
-                    let (dst, dfr) = self.defs_ctx();
-                    if use_defaults {
-                        let idx = explicit_args.len() as u16;
-                        if let Some(dty) = self
-                            .db
-                            .generic_param_default_ty(eff_def, idx, &mut table.arena)
-                            .or_else(|| self.local_defs.generic_param_default_ty(eff_def, idx, dst, dfr, self.db, table, depth + 1))
-                        {
-                            full.push(instantiate_in_arena(&mut table.arena, dty, full.as_slice()));
-                        }
-                    }
-                    add_named(eff_def, &mut full, named, self.db, Some((self.local_defs, dst, dfr)));
+                    let full = self.args_of_bound(table, eff_def, explicit_args, named, use_defaults.then_some(depth));
                     return if as_opaque { table.arena.mk_opaque(eff_def, full.as_slice()) } else { table.arena.mk_dyn(eff_def, full.as_slice()) };
                 }
                 match kind {

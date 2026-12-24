@@ -290,6 +290,25 @@ pub fn swapped() -> impl Pair<Two = i8, One = char> {
 pub fn half() -> impl Pair<Two = i8> {
     1u8
 }
+pub trait Given<A = u8, B = i16> {
+    type Out;
+    fn given(&self) -> (A, B, Self::Out);
+}
+impl Given for u8 {
+    type Out = char;
+    fn given(&self) -> (u8, i16, char) {
+        panic!()
+    }
+}
+pub fn given() -> impl Given<Out = char> {
+    1u8
+}
+pub fn half_given() -> impl Given<u8, i16, Out = char> {
+    1u8
+}
+pub fn added() -> impl Add<Output = u8> {
+    1u8
+}
 pub trait First {
     type Item;
 }
