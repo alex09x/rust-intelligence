@@ -184,8 +184,8 @@ fn test_units_compiled_for_a_variant_that_is_gone_are_compiled_again() {
     };
     let units = units(&[found.concat(), script("either"), script("mid"), index.line("built", 1, false)]);
     let members = ["low", "mid", "app", "kept", "built", "new"].map(|name| (name.to_string(), Path::new("/w").join(name))).into();
-    let lost = |needs_all: bool| {
-        let mut lost = units.lost_in(&index.variant(), &members, needs_all);
+    let lost = |all: bool, dependencies: bool| {
+        let mut lost = units.lost_in(&index.variant(), &members, all, dependencies);
         lost.sort();
         lost
     };
@@ -194,9 +194,10 @@ fn test_units_compiled_for_a_variant_that_is_gone_are_compiled_again() {
         hashes.sort();
         hashes
     };
-    assert_eq!(lost(false), hashes(&[("mid", 1), ("app", 1), ("kept", 1)]));
+    assert_eq!(lost(false, true), hashes(&[("mid", 1), ("app", 1), ("kept", 1)]));
     // Nothing says what changed, and of these the index has no record. The build script of a dependency never has one.
-    assert_eq!(lost(true), hashes(&[("mid", 1), ("app", 1), ("kept", 1), ("either", 1), ("new", 1), ("mid", 7)]));
+    assert_eq!(lost(true, true), hashes(&[("mid", 1), ("app", 1), ("kept", 1), ("either", 1), ("new", 1), ("mid", 7)]));
+    assert_eq!(lost(true, false), hashes(&[("mid", 1), ("app", 1), ("kept", 1), ("new", 1), ("mid", 7)]));
 }
 
 /// `cargo metadata` can fail where the check does not. Then all is compiled for a variant that has nothing, or has it from

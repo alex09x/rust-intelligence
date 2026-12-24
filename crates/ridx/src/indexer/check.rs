@@ -48,7 +48,7 @@ impl Check<'_> {
     pub(super) fn run(&self, args: &[String], dir: &Path, members: &BTreeMap<String, PathBuf>) -> Result<Ended, String> {
         let ended = self.whole(args)?;
         let Some(units) = &ended.units else { return Ok(ended) };
-        let lost = units.lost_in(dir, members, self.needs_all);
+        let lost = units.lost_in(dir, members, self.needs_all, std::env::var_os("RIDX_NO_DEPS").is_none());
         if lost.is_empty() {
             return Ok(ended);
         }

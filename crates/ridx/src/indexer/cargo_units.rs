@@ -80,9 +80,9 @@ impl Units {
     }
 
     /// The units that Cargo found compiled and that the driver has to see again for the index in `dir`: those of the packages
-    /// in `members` that it has only from another configuration (the variant that had them went), or if it `needs_all`,
-    /// each that it has no record of. Of a build script there is one only in the workspace.
-    pub(super) fn lost_in(&self, dir: &Path, members: &BTreeMap<String, PathBuf>, needs_all: bool) -> Vec<String> {
+    /// in `members` that it has only from another configuration (the variant that had them went), or if it needs `all`, each that it
+    /// has no record of, those of `dependencies` only when it has these. Of a build script there is one only in the workspace.
+    pub(super) fn lost_in(&self, dir: &Path, members: &BTreeMap<String, PathBuf>, all: bool, dependencies: bool) -> Vec<String> {
         let (mut here, mut elsewhere) = (HashSet::new(), HashSet::new());
         for (deps, is_index) in [(dir.join(".deps"), true), (dir.join(STALE_DIR).join(".deps"), false)] {
             for (_, record, _) in sidecars(&deps, SystemTime::UNIX_EPOCH) {
@@ -93,10 +93,9 @@ impl Units {
                 }
             }
         }
-        let with_dependencies = needs_all && std::env::var_os("RIDX_NO_DEPS").is_none();
         let is_needed = |record: &Value| match is_of(record, members) {
-            true => needs_all || unit_of(record).is_some_and(|unit| elsewhere.contains(&unit)),
-            false => with_dependencies && record["target_kind"] != "custom-build",
+            true => all || unit_of(record).is_some_and(|unit| elsewhere.contains(&unit)),
+            false => all && dependencies && record["target_kind"] != "custom-build",
         };
         let is_lost = |hash: &str, record: &Value| !here.contains(hash) && is_needed(record);
         self.found_compiled().filter(|(hash, record)| is_lost(hash, record)).map(|(hash, _)| hash.to_string()).collect()
