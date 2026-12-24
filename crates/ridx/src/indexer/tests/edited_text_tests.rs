@@ -17,6 +17,7 @@ use super::*;
 use crate::indexer::driver::find_driver_binary;
 use crate::indexer::orchestrate::try_run_indexing;
 use crate::live::LiveDb;
+use crate::lsp::protocol::{path_to_uri, uri_to_path};
 use ridx_format::WorkspaceIndex;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -237,10 +238,13 @@ fn a_file_that_no_module_has(server: &mut Server, file: &Path) {
 
 /// One engine asked about a saved file in turn. It reads the file around the place of the first question.
 fn places_of_a_saved_file(root: &Path) {
-    let (text, index, mut live) = (parts(), WorkspaceIndex::open(root).unwrap(), LiveDb::new());
+    // As the server has them from an editor. On Windows the path of a folder that was looked up takes no `/`.
+    let sent = |path: &Path| uri_to_path(&path_to_uri(path.to_str().unwrap()));
+    let (text, file) = (parts(), sent(&root.join("parts/src/lib.rs")));
+    let (index, mut live) = (WorkspaceIndex::open(sent(root)).unwrap(), LiveDb::new());
     for name in ["first", "second", "third"] {
         let at = text.find(&format!("let {name}")).unwrap() as u32 + 4;
-        assert_eq!(live.type_at(&index, root.join("parts/src/lib.rs"), at, None).map(|ty| ty.display).as_deref(), Some("Thing"), "{name}");
+        assert_eq!(live.type_at(&index, &file, at, None).map(|ty| ty.display).as_deref(), Some("Thing"), "{name}");
     }
 }
 
