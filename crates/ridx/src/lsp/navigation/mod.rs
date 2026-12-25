@@ -13,6 +13,7 @@
 mod cursor_literal;
 pub mod declaration;
 pub(crate) mod declared;
+pub(crate) mod doc_link;
 pub(in crate::lsp) mod generic_params;
 mod highlight_ext;
 mod impl_line;
@@ -53,8 +54,24 @@ use ridx_format::{DefKind, WorkspaceIndex};
 use serde_json::{json, Value};
 
 pub fn handle_definition(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Value {
+    let asked = place_asked(msg, overlay_mgr, conv);
+    if let Some((ws, linked)) = workspace.and_then(|ws| Some((ws, doc_link::at(ws, overlay_mgr, conv, (&asked.0, asked.1, asked.2))?))) {
+        return linked.and_then(|linked| linked.location(ws, overlay_mgr, conv)).unwrap_or(Value::Null);
+    }
     let found = definition_at(msg, workspace, overlay_mgr, conv);
     symbol_place::with_shorthand_field(found, msg, workspace, overlay_mgr, conv)
+}
+
+/// The file that a request is about, and the 1-based line and character column.
+fn place_asked(msg: &Value, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> (String, u32, u32) {
+    let file = uri_to_path(msg["params"]["textDocument"]["uri"].as_str().unwrap_or(""));
+    let number = |key: &str| msg["params"]["position"][key].as_u64().unwrap_or(0) as u32;
+    let line = number("line") + 1;
+    let col = match overlay_mgr.get(&file) {
+        Some(open) => open.utf16_col_to_char_col(line, number("character")),
+        None => conv.utf16_col_to_char_col(&file, line, number("character")),
+    };
+    (file, line, col)
 }
 
 fn definition_at(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Value {

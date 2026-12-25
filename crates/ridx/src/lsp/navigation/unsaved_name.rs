@@ -67,6 +67,7 @@ impl<'a> UnsavedName<'a> {
         if let Some(v) = self.place.as_ref().and_then(|p| place::of_live(ws, p, overlays, conv)) {
             return Some(v);
         }
-        place::of_definition(ws, self.def.as_ref()?, overlays, conv)
+        let def = self.def.as_ref()?;
+        place::of_definition(ws, def, overlays, conv).or_else(|| place::on_edited_line(ws, def, overlays, conv))
     }
 }

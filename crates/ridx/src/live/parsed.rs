@@ -72,6 +72,24 @@ impl CachedParsed {
         }
     }
 
+    /// The text with `more` written at the byte `at`. Whatever that is, all others of its items stay what they are.
+    pub fn with_more(&self, at: usize, more: &str) -> Option<Self> {
+        let (before, after) = self.src.split_at_checked(at)?;
+        let src = Arc::new([before, more, after].concat());
+        let (at, len) = (at as u32, more.len() as u32);
+        Some(Self {
+            file: self.file,
+            text_hash: fnv1a_str(&src),
+            lines: LineIndex::new(&src),
+            tree: OwnedTree::new(Arc::clone(&src), parse),
+            src,
+            focus: None,
+            places: self.places.with_more(at, len),
+            has_indexed_items: self.has_indexed_items,
+            kept: self.kept.as_ref().map(|kept| kept.with_more(at, len)),
+        })
+    }
+
     /// With what it has kept of `indexed`, the text that was indexed.
     pub fn beside(mut self, indexed: &Self) -> Self {
         if !self.has_indexed_items {

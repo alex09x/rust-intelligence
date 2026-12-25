@@ -35,7 +35,7 @@ pub(crate) struct Kept {
 }
 
 /// An item that was edited since.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Edited {
     /// The bytes that it had in the indexed text.
     bytes: Range<u32>,
@@ -117,6 +117,11 @@ impl Kept {
         let (range, named) = (was.tree.range(was.node), item.tokens.names().collect::<HashSet<_>>());
         let lost = was.tokens.names().filter(|name| !named.contains(name)).map(str::to_string).collect();
         self.edited.push(Edited { bytes: range.start as u32..range.end as u32, lost, is_call: was.tree.kind(was.node) == K::MacroCall });
+    }
+
+    /// The same for the text with `len` bytes more at the byte `at`.
+    pub fn with_more(&self, at: u32, len: u32) -> Self {
+        Self { places: self.places.with_more(at, len), there: self.there.clone(), edited: self.edited.clone() }
     }
 
     /// Where the bytes `start..end`, a token or a part of one, are in the indexed text. `None` in an item that is new.

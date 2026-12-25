@@ -135,9 +135,19 @@ pub(crate) fn primitive_doc(name: &str) -> Option<PrimitiveDoc> {
     doc
 }
 
+/// Whether the standard library documents a primitive type under this name, as the link of a doc comment names it.
+pub(super) fn is_name(name: &str) -> bool {
+    PRIMITIVES.contains(&name) || matches!(name, "array" | "fn" | "never" | "pointer" | "reference" | "slice" | "tuple" | "unit")
+}
+
 /// The location of the primitive named at `col` of `line`, or `None`.
 pub(crate) fn definition(line: &str, col: u32) -> Option<Value> {
-    let d = primitive_doc(primitive_at(line, col)?)?;
+    location_of(primitive_at(line, col)?)
+}
+
+/// The location of the primitive type `name`.
+pub(super) fn location_of(name: &str) -> Option<Value> {
+    let d = primitive_doc(name)?;
     Some(json!({
         "uri": path_to_uri(&d.file.to_string_lossy()),
         "range": { "start": { "line": d.line, "character": d.start }, "end": { "line": d.line, "character": d.end } }
@@ -146,13 +156,17 @@ pub(crate) fn definition(line: &str, col: u32) -> Option<Value> {
 
 /// The hover of the primitive named at `col` of `line`, rust-analyzer's: its name, then its documentation.
 pub(crate) fn hover(line: &str, col: u32) -> Option<Value> {
-    let name = primitive_at(line, col)?;
+    primitive_at(line, col).map(hover_of)
+}
+
+/// The same for the primitive type `name`.
+pub(crate) fn hover_of(name: &str) -> Value {
     let docs = primitive_doc(name).map(|d| d.docs).filter(|d| !d.is_empty());
     let value = match docs {
         Some(d) => format!("```rust\n{name}\n```\n\n---\n\n{d}"),
         None => format!("```rust\n{name}\n```"),
     };
-    Some(json!({ "contents": { "kind": "markdown", "value": value } }))
+    json!({ "contents": { "kind": "markdown", "value": value } })
 }
 
 #[cfg(test)]

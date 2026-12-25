@@ -14,6 +14,7 @@ use super::super::error::LspResult;
 use super::super::protocol::{uri_to_path, PositionConverter};
 use super::types_now::{changed_type, is_crate_edited};
 use crate::lsp::editing::ident::is_keyword_of_file;
+use crate::lsp::navigation::doc_link;
 use crate::overlay::{DocumentOverlay, OverlayManager};
 use ridx_format::{raw_names, DefKind, WorkspaceIndex};
 use serde_json::{json, Value};
@@ -29,6 +30,10 @@ pub fn handle_hover(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr
     } else {
         conv.utf16_col_to_char_col(&file, line_1based, utf16_col_0based)
     };
+
+    if let Some((ws, linked)) = workspace.and_then(|ws| Some((ws, doc_link::at(ws, overlay_mgr, conv, (&file, line_1based, col_1based))?))) {
+        return Ok(linked.and_then(|linked| super::hover_unindexed::linked_hover(ws, &file, linked, overlay_mgr, conv)).unwrap_or(Value::Null));
+    }
 
     let line_text = overlay_opt.and_then(|o| o.text.lines().nth(line_0based as usize)).or_else(|| conv.get_line(&file, line_1based)).unwrap_or_default().to_string();
 

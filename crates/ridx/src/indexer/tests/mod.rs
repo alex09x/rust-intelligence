@@ -114,6 +114,7 @@ pub mod crate_and_module_tests;
 pub mod crate_root_tests;
 pub mod desugared_ref_tests;
 pub mod direct_tests;
+pub mod doc_link_tests;
 pub mod driver_tests;
 pub mod edge_tests;
 mod edited_declaration_tests;

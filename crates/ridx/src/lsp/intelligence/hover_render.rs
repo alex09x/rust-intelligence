@@ -230,10 +230,7 @@ fn resolve_link(d: &ResolvedDefinition<'_>, ws: &WorkspaceIndex, src: &str, targ
     let full = full_path(d, ws);
     let (cname, _) = crate_of(d, ws);
     let krate = full.split("::").next().unwrap_or(cname).to_string();
-    let module = match d.kind {
-        DefKind::Mod => full.clone(),
-        _ => full.rsplit_once("::").map_or(krate.clone(), |(m, _)| m.to_string()),
-    };
+    let module = if d.kind == DefKind::Mod { full.clone() } else { full.rsplit_once("::").map_or(krate.clone(), |(m, _)| m.to_string()) };
     let mut candidates = Vec::new();
     if let Some(rest) = path.strip_prefix("crate::") {
         candidates.push(format!("{krate}::{rest}"));
@@ -245,7 +242,8 @@ fn resolve_link(d: &ResolvedDefinition<'_>, ws: &WorkspaceIndex, src: &str, targ
         if let Some(primitive) = primitive_of_impl(d.path) {
             return primitive_item_url(&format!("{primitive}::{rest}"));
         }
-        candidates.push(format!("{module}::{rest}"));
+        let is_type = matches!(d.kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::TyAlias);
+        candidates.push(format!("{}::{rest}", if is_type { &full } else { &module }));
     } else {
         let mut scope = module.as_str();
         loop {
