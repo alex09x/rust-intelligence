@@ -285,8 +285,8 @@ impl Source {
                 }
                 let import = ancestors().any(|n| tree.kind(n) == K::Use);
                 let (line, col) = self.doc.byte_to_char_line_col(start);
-                let before = text[..start].trim_end();
-                if before.ends_with('.') || text[end..].starts_with('!') {
+                let before = self.doc.code_before(start);
+                if (before.ends_with('.') && !before.ends_with("..")) || text[end..].starts_with('!') {
                     continue;
                 }
                 if import {

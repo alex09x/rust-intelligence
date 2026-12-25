@@ -11,6 +11,7 @@
 //! Trivia handling for the overlay parser: opaque spans (comments and string/char literals)
 //! and the start of a `fn` item including its leading attributes and doc comments.
 
+use super::super::mapping::code_before;
 use super::OverlayParser;
 
 impl<'a> OverlayParser<'a> {
@@ -57,6 +58,12 @@ impl<'a> OverlayParser<'a> {
         if !is_lifetime && end > start {
             self.opaque.push((start, end));
         }
+    }
+
+    /// Whether the name at byte `at` is behind the dot of a member, and not of a range or a comment.
+    pub(super) fn is_behind_dot(&self, at: usize) -> bool {
+        let code = code_before(self.text, &self.opaque, at);
+        code.ends_with('.') && !code.ends_with("..")
     }
 
     fn line_slice_no_eol(&self, line_idx: usize) -> &'a str {

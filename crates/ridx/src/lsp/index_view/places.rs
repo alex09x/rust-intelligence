@@ -73,7 +73,7 @@ impl Moved {
     }
 
     fn near(&self, line: u32) -> u32 {
-        near(line, |line| self.line_now(line))
+        self.lines.near_live(line + 1) - 1
     }
 
     /// Where a span of the indexed text is now. A name on a line that was changed is looked up in it.
@@ -85,8 +85,9 @@ impl Moved {
             return Some(((self.near(start.0), start.1), (self.near(end.0), end.1)));
         }
         let line = self.near(start.0);
-        // A line that was there before is not what this one became.
-        let now = self.now.lines().nth(line as usize).filter(|_| self.line_before(line).is_none())?;
+        // A line that was there before, or was another one, is not what this one became.
+        let is_it = self.line_before(line).is_none() && self.lines.near_baseline(line + 1) == start.0 + 1;
+        let now = self.now.lines().nth(line as usize).filter(|_| is_it)?;
         let (from, to) = same_text(self.indexed.lines().nth(start.0 as usize)?, (start.1, end.1), now)?;
         Some(((line, from), (line, to)))
     }
@@ -104,17 +105,12 @@ impl Moved {
         if let Some(line) = self.line_before(start.0) {
             return Some(((line, name.0), (line, name.1)));
         }
-        let line = near(start.0, |line| self.line_before(line));
-        let before = self.indexed.lines().nth(line as usize).filter(|_| self.line_now(line).is_none())?;
+        let line = self.lines.near_baseline(start.0 + 1) - 1;
+        let is_it = self.line_now(line).is_none() && self.near(line) == start.0;
+        let before = self.indexed.lines().nth(line as usize).filter(|_| is_it)?;
         let (from, to) = same_text(now, name, before)?;
         Some(((line, from), (line, to)))
     }
-}
-
-/// The line that `other` tells for `line`, or for the nearest one above it that it tells one for, as far below that.
-fn near(line: u32, other: impl Fn(u32) -> Option<u32>) -> u32 {
-    let known = (0..=line).rev().find_map(|above| Some((above, other(above)?)));
-    known.map_or(line, |(above, other)| other + (line - above))
 }
 
 fn name_at(line: &str, start: u32) -> Option<(u32, u32)> {

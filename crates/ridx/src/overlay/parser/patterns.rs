@@ -13,6 +13,7 @@
 //! branch or arm only: a name it shadows (`let v = …; |v| v + 1`) no longer resolves to the outer binding, and linked
 //! editing of one no longer rewrites the other.
 
+use super::super::mapping::strip_trailing_whitespace_and_comments;
 use super::{is_rust_ident_continue, is_rust_ident_start, skip_string_or_char_literal, OverlayParser, OverlaySymbol, Scope};
 use ridx_format::raw_names::of_token;
 use ridx_format::DefKind;
@@ -175,7 +176,7 @@ fn pattern_bindings(text: &str, start: usize, end: usize) -> Vec<(usize, usize)>
         let mut next = pos;
         skip_trivia(text, &mut next);
         let after = &text[next..end.max(next)];
-        let prefix = text[start..s].trim_end();
+        let prefix = strip_trailing_whitespace_and_comments(&text[start..s]);
         // A path, a tuple-struct or struct pattern, a macro, or a field name (`Point { x: px }` binds `px`).
         let not_a_name = after.starts_with(['(', '{', '!', ':']) || prefix.ends_with("::") || prefix.ends_with('.');
         if !not_a_name && !word.starts_with(char::is_uppercase) && !NOT_BINDINGS.contains(&word) {

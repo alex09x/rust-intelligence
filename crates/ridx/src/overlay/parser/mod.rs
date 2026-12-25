@@ -308,7 +308,7 @@ impl<'a> OverlayParser<'a> {
                             }
                         }
                         "for" => self.parse_for(pos),
-                        "match" if !self.text[..start].trim_end().ends_with('.') => self.parse_match(pos),
+                        "match" if !self.is_behind_dot(start) => self.parse_match(pos),
                         _ => {}
                     }
                     continue;

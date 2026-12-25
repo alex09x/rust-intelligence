@@ -10,12 +10,14 @@
 
 //! What a name stands for in text that is new since the index was made, and where such text uses it.
 
+use super::givers::place_in;
 use super::places::{byte_of, byte_of_col, character_of, Place};
 use super::Files;
 use crate::live::{LiveLocation, NameTarget};
 use crate::lsp::navigation::{live_db_for, type_definition_parse};
 use crate::lsp::position_converter::{Moved, PositionConverter};
 use crate::lsp::protocol::{path_to_uri, uri_to_path};
+use crate::overlay::mapping::strip_trailing_whitespace_and_comments;
 use crate::overlay::OverlayManager;
 use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
 use ridx_syntax::{use_leaves, NodeId, SyntaxKind as K, SyntaxTree, TokenKind};
@@ -91,6 +93,28 @@ impl<'a> Texts<'a> {
         self.known_target(target?)
     }
 
+    /// What the name at byte `at` of `text`, the file `file`, declares: a definition of the index, or the place itself.
+    pub fn declared(&self, file: &str, text: &str, at: usize) -> Option<Result<ResolvedDefinition<'a>, LiveLocation>> {
+        let target = live_db_for(self.ws).lock().unwrap_or_else(|e| e.into_inner()).declared_target(self.ws, file, at as u32, Some(self.now));
+        let by_line = || {
+            let moved = self.files.get(file)?;
+            let start = place_in(text, raw_names::token_at(text, at)?.start);
+            let (def, before) = self.before(file, moved, start)?;
+            (file_of(&def) == file && (def.start_line, def.start_col) == before).then_some(Ok(def))
+        };
+        let name = raw_names::of_token(&text[raw_names::token_at(text, at)?]);
+        let has_name = |found: &Result<ResolvedDefinition<'_>, _>| found.as_ref().map_or(true, |def| def.name.rsplit("::").next() == Some(name));
+        target.and_then(|target| self.known_target(target)).filter(has_name).or_else(by_line)
+    }
+
+    /// What the index has where the name at `start` of the text of now was, and the line and column of that, from 1.
+    fn before(&self, file: &str, moved: &Moved, start: Place) -> Option<(ResolvedDefinition<'a>, (u32, u32))> {
+        let (start, _) = moved.name_before(start)?;
+        let line = moved.indexed.lines().nth(start.0 as usize)?;
+        let place = (start.0 + 1, line[..byte_of(line, start.1)].chars().count() as u32 + 1);
+        Some((self.ws.find_definition_at(file, place.0, place.1)?, place))
+    }
+
     pub fn known_target(&self, target: NameTarget) -> Option<Result<ResolvedDefinition<'a>, LiveLocation>> {
         let def = target.indexed.and_then(|(reader, number)| self.ws.definition_by_number(reader, number));
         def.map(Ok).or_else(|| self.known(target.place?))
@@ -109,18 +133,16 @@ impl<'a> Texts<'a> {
         }
         let before = self.files.get(&file).and_then(|moved| {
             let line = moved.now.lines().nth(place.line as usize - 1)?;
-            let (start, _) = moved.name_before((place.line - 1, character_of(line, byte_of_col(line, place.col))))?;
-            let line = moved.indexed.lines().nth(start.0 as usize)?;
-            self.ws.find_definition_at(&file, start.0 + 1, line[..byte_of(line, start.1)].chars().count() as u32 + 1)
+            Some(self.before(&file, moved, (place.line - 1, character_of(line, byte_of_col(line, place.col))))?.0)
         });
         let place = LiveLocation { file: file.into(), ..place };
         Some(before.ok_or(place))
     }
 }
 
-/// Whether the name at byte `at` is that of a field or a method behind a dot.
+/// Whether the name at byte `at` is that of a field or a method behind a dot, and not behind a comment that ends with one.
 fn is_member(text: &str, at: usize) -> bool {
-    text[..at].trim_end().strip_suffix('.').is_some_and(|before| !before.ends_with('.'))
+    strip_trailing_whitespace_and_comments(&text[..at]).strip_suffix('.').is_some_and(|before| !before.ends_with('.'))
 }
 
 /// How it is told what a name in new text is.
@@ -134,6 +156,8 @@ enum Look {
     Member(usize),
     /// By the item, named there, whose field or type it is.
     PartOf(Option<usize>),
+    /// The name of a declaration.
+    Declared(usize),
 }
 
 /// Whether what is of `kind` can be named outside of the item that declares it.
@@ -197,7 +221,7 @@ impl Uses<'_> {
         let tree = ridx_syntax::parse(&moved.now);
         let is_name = |at: usize| ridx_syntax::token_at(&tree.tokens, at as u32).is_some_and(|token| tree.tokens[token].start as usize == at);
         found.retain(|&(_, at)| is_name(at));
-        let looks: Vec<((Place, Place), Look)> = found.into_iter().map(|(span, at)| (span, self.look(file, moved, &tree, at, span))).collect();
+        let looks: Vec<((Place, Place), Look)> = found.into_iter().map(|(span, at)| (span, self.look(moved, &tree, at))).collect();
         let name = |look: &Look| match *look {
             Look::Name(at) | Look::Pattern(at) | Look::PartOf(Some(at)) => Some(at),
             _ => None,
@@ -209,15 +233,19 @@ impl Uses<'_> {
             match look {
                 Look::Known(same) => same,
                 Look::Name(_) => target.map_or(Same::Unknown, |target| self.is_target(target, conv)),
-                Look::Pattern(_) => target.map_or_else(|| self.declares(file, moved, span), |target| self.is_target(target, conv)),
+                Look::Pattern(at) => match target {
+                    Some(target) => self.is_target(target, conv),
+                    None => self.declares(file, moved, (span, at), conv),
+                },
                 Look::Member(at) => self.texts.member(file, at).map_or(Same::Unknown, |target| self.is_target(target, conv)),
                 Look::PartOf(_) => target.map_or(Same::Unknown, |owner| self.is_part_of(owner)),
+                Look::Declared(at) => self.declares(file, moved, (span, at), conv),
             }
         };
         looks.into_iter().map(|(span, look)| (span, told(span, look))).collect()
     }
 
-    fn look(&self, file: &str, moved: &Moved, tree: &SyntaxTree<'_>, at: usize, span: (Place, Place)) -> Look {
+    fn look(&self, moved: &Moved, tree: &SyntaxTree<'_>, at: usize) -> Look {
         let node = tree.covering(at);
         let above: Vec<K> = std::iter::once(node).chain(tree.ancestors(node)).map(|n| tree.kind(n)).take(5).collect();
         let is_in = |kind: K| above.contains(&kind);
@@ -245,7 +273,7 @@ impl Uses<'_> {
             [K::PathSegment, K::Path, K::PathExpr, K::RecordExprField, ..] if self.is_kind(&[DefKind::Field]) && is_alone() => field(),
             _ if is_member(&moved.now, at) => Look::Member(at),
             // The fields of a struct and the variants of an enum are not parsed.
-            [K::Name, ..] | [K::TokenTree, K::Struct | K::Enum | K::Union, ..] => Look::Known(self.declares(file, moved, span)),
+            [K::Name, ..] | [K::TokenTree, K::Struct | K::Enum | K::Union, ..] => Look::Declared(at),
             _ if is_in(K::Attr) && !self.is_kind(&[DefKind::Macro, DefKind::Mod]) => Look::Known(Same::No),
             // Behind `as` it is the item in front.
             _ => {
@@ -279,14 +307,17 @@ impl Uses<'_> {
         matches!(self.target, Target::Indexed(target, _) if kinds.contains(&target.kind))
     }
 
-    /// Whether the name declared at `span` of `file` is the one of the target: there, or on the line that its line became.
-    fn declares(&self, file: &str, moved: &Moved, span: (Place, Place)) -> Same {
+    /// Whether the name declared at `span` of `file`, at the byte `at`, is the one of the target: there, or on the line that its line became.
+    fn declares(&self, file: &str, moved: &Moved, (span, at): ((Place, Place), usize), conv: &mut PositionConverter) -> Same {
         let is_it = match self.target {
             Target::New(new, _) => {
                 let col = |line: &str| line[..byte_of(line, span.0 .1)].chars().count() as u32 + 1;
                 new.file.to_str() == Some(file) && new.line == span.0 .0 + 1 && moved.now.lines().nth(span.0 .0 as usize).is_some_and(|line| col(line) == new.col)
             }
-            Target::Indexed(_, places) => places.iter().any(|(of, start)| of == file && moved.line_now(start.0).is_none() && moved.name_now(*start) == Some(span)),
+            Target::Indexed(_, places) => {
+                places.iter().any(|(of, start)| of == file && moved.line_now(start.0).is_none() && moved.name_now(*start) == Some(span))
+                    || self.texts.declared(file, &moved.now, at).is_some_and(|item| self.is_target(item, conv) == Same::Yes)
+            }
         };
         if is_it {
             Same::Declared

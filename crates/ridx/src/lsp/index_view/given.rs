@@ -38,10 +38,10 @@ pub(super) fn item_before(text: &str, at: Place) -> Option<Place> {
     Some(place_in(&text.text, import.leaf.path.last()?.start))
 }
 
-/// What the name at `at` of `text`, the text of now, stands for. Behind `as` it is the item in front.
+/// What the name at `at` of `text`, the text of now, stands for, or declares. Behind `as` it is the item in front.
 pub(super) fn item_now<'a>(asked: &Asked, (at, text): (Place, &str), texts: &Texts<'a>) -> Option<Item<'a>> {
-    let at = item_before(text, at).unwrap_or(at);
-    texts.target_at(&asked.file, text, byte_at(text, at))
+    let byte = byte_at(text, item_before(text, at).unwrap_or(at));
+    texts.target_at(&asked.file, text, byte).or_else(|| texts.declared(&asked.file, text, byte))
 }
 
 pub(super) fn target_of(item: Item<'_>) -> Target<'_> {

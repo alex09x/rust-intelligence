@@ -15,8 +15,25 @@ use crate::overlay::DocumentOverlay;
 fn test_strip_whitespace_and_comments() {
     assert_eq!(strip_trailing_whitespace_and_comments("code; // comment\n  "), "code;");
     assert_eq!(strip_trailing_whitespace_and_comments("code; /* block */ "), "code;");
+    assert_eq!(strip_trailing_whitespace_and_comments("get(\"https://a.b\"). // Then.\n  "), "get(\"https://a.b\").");
+    assert_eq!(strip_trailing_whitespace_and_comments("a; /* https://a.b */"), "a;");
+    assert_eq!(strip_trailing_whitespace_and_comments("r#\"one\n// two\"#. // Then.\n"), "r#\"one\n// two\"#.");
+    assert_eq!(strip_trailing_whitespace_and_comments("let x = \"one\ntwo\"; // Then.\n"), "let x = \"one\ntwo\";");
     assert_eq!(strip_leading_whitespace_and_comments("  // comment\ncode;"), "code;");
     assert_eq!(strip_leading_whitespace_and_comments(" /* block */ code;"), "code;");
+}
+
+#[test]
+fn test_the_code_before_a_place() {
+    let text = "get(\"https://a.b\"). // It says \"now\".\n    // More.\n    /* Then. */ send(); 'a'. // Last.";
+    let ov = DocumentOverlay::new("file:///t.rs", "/t.rs", 1, text.to_string());
+    let before = |mark: &str| ov.code_before(text.find(mark).unwrap());
+    assert_eq!(before("send"), "get(\"https://a.b\").");
+    assert_eq!(ov.code_before(text.len()), text[..text.len() - " // Last.".len()].to_string());
+    assert_eq!(before("says"), "get(\"https://a.b\").");
+    // In another comment or a string it is the text of that.
+    assert_eq!(before("Then"), text[..text.find(" Then").unwrap()].to_string());
+    assert_eq!(before("//a.b"), "get(\"https:");
 }
 
 #[test]
