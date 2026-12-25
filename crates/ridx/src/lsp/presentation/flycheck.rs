@@ -45,6 +45,7 @@ pub struct CachedDiagnostic {
     pub baseline: Option<String>,
 }
 
+#[derive(Default)]
 pub struct FlycheckState {
     running_child: Arc<Mutex<Option<(u64, Child)>>>,
     generation: Arc<AtomicU64>,
@@ -57,6 +58,8 @@ pub struct FlycheckState {
     checked_sources: Arc<Mutex<HashMap<PathBuf, u64>>>,
     /// One entry per root, including the check in progress at the front.
     queue: Arc<Mutex<std::collections::VecDeque<queue::Check>>>,
+    /// Whether no check is run at all ([`FlycheckState::set_client`]).
+    is_off: std::sync::atomic::AtomicBool,
     /// The latest requested generation per root, including results awaiting delivery.
     root_generation: Arc<Mutex<HashMap<PathBuf, u64>>>,
     /// The compiler's diagnostics on the text of the session indexes answering, which stand in for the check's.
@@ -65,24 +68,6 @@ pub struct FlycheckState {
 
 #[path = "flycheck_queue.rs"]
 mod queue;
-
-impl Default for FlycheckState {
-    fn default() -> Self {
-        Self {
-            running_child: Arc::new(Mutex::new(None)),
-            generation: Arc::new(AtomicU64::new(0)),
-            published_uris: Arc::default(),
-            latest_diagnostics: Arc::default(),
-            active_diagnostic_uris: Arc::default(),
-            worker_handle: Arc::new(Mutex::new(None)),
-            notifier: Arc::new(Mutex::new(None)),
-            checked_sources: Arc::default(),
-            queue: Arc::default(),
-            root_generation: Arc::default(),
-            session: Default::default(),
-        }
-    }
-}
 
 impl FlycheckState {
     pub fn new() -> Self {

@@ -140,6 +140,12 @@ Both are available. The values of `source` and the rustc `code` values are stabl
 diagnostics unless the client declares pull diagnostics (`textDocument/diagnostic`); then it answers pulls
 only.
 
+The check at startup and after a save is a `cargo check` of the workspace in `target/ridx-flycheck/`, beside the build
+for the index. `initializationOptions: {"checkOnSave": false}` turns it off, as it does for rust-analyzer, and so
+does `RIDX_CHECK_ON_SAVE=0` in the environment of the server. The errors of files as saved are not pushed then. A pull with
+`minVersion` (§7) still has the document compiled and gives what the compiler says of it. The option is declared as
+`capabilities.experimental.ridx.initializationOptions.checkOnSave: 1`. **next release**
+
 ## 6. Code actions
 
 The aim is that every code action produces code that compiles: the refactoring assists are written and tested

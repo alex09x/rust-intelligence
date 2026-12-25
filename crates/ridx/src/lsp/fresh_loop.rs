@@ -288,7 +288,8 @@ pub fn experimental_capabilities() -> Value {
         "requestOptions": { "minVersion": 1, "liveDefinition": 1 },
         // `{"buildScripts": false}`: no build script or procedural macro runs (prod-code, m=20739).
         // `{"lowMemory": true}`: one compiler at a time.
-        "initializationOptions": { "buildScripts": 1, "lowMemory": 1 }
+        // `{"checkOnSave": false}`: no `cargo check` for diagnostics (issue #119).
+        "initializationOptions": { "buildScripts": 1, "checkOnSave": 1, "lowMemory": 1 }
     } })
 }
 

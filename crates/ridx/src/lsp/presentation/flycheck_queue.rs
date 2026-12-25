@@ -29,6 +29,16 @@ pub(super) struct Check {
 }
 
 impl FlycheckState {
+    /// Runs no `cargo check` for a client whose `initialize` params say `initializationOptions: {"checkOnSave": false}`, as rust-analyzer does,
+    /// also not the one at the start. In a large workspace that check compiles everything a second time (issue #119). `RIDX_CHECK_ON_SAVE=0`
+    /// says the same. The compiler's diagnostics of an edited file come with the index of its text, and are none of these.
+    pub fn set_client(&self, params: &serde_json::Value) {
+        let asked = &params["initializationOptions"]["checkOnSave"];
+        if *asked == false || asked["enable"] == false || std::env::var("RIDX_CHECK_ON_SAVE").is_ok_and(|on| on == "0") {
+            self.is_off.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// The server took `diag` of generation `gen`: a clear (no diagnostics) of a root's URI ends what that root has to
     /// clear there, unless a newer check of the root started since (it may have published the URI again: review of
     /// 3650f8e3). Checked under the lock a worker registers a check with, so none starts in between.
@@ -72,7 +82,7 @@ impl FlycheckState {
 
     fn enqueue(&self, roots: Vec<PathBuf>, due: Instant) {
         // `cargo check` runs build scripts and procedural macros: none with `buildScripts: false`.
-        if roots.is_empty() || crate::indexer::no_build::enabled() {
+        if roots.is_empty() || crate::indexer::no_build::enabled() || self.is_off.load(Ordering::Relaxed) {
             return;
         }
         let mut pending = self.queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -172,6 +182,28 @@ mod tests {
         assert!(!state.is_current(gen_a, &json!({})), "a result without a root follows the global generation");
         state.root_generation.lock().unwrap().insert(a.to_path_buf(), state.current_generation());
         assert!(!state.is_current(gen_a, &result_a), "a newer check of A makes it stale");
+    }
+
+    /// A client can have none of them, also not the one at the start (issue #119).
+    #[test]
+    fn test_a_client_turns_the_checks_off() {
+        for (options, is_off) in [
+            (json!({ "checkOnSave": false }), true),
+            (json!({ "checkOnSave": { "enable": false } }), true),
+            (json!({ "checkOnSave": true }), false),
+            (json!({ "checkOnSave": { "enable": true } }), false),
+            (json!({ "lowMemory": false }), false),
+            (json!(null), false),
+        ] {
+            let state = FlycheckState::new();
+            state.set_client(&json!({ "initializationOptions": options }));
+            assert_eq!(state.is_off.load(Ordering::Relaxed), is_off, "{options}");
+            if is_off {
+                state.trigger_check(Path::new("/w/a"));
+                state.saved_checks(vec!["/w/a".into()]);
+                assert!(!state.has_pending_checks() && state.current_generation() == 0, "{options}");
+            }
+        }
     }
 
     /// Review of 503071cb: a clear dropped as stale lost the URI, and no later check cleared it again.

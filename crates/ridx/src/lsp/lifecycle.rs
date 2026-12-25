@@ -150,16 +150,10 @@ impl LifecycleManager {
         crate::lsp::presentation::compiler_merge::set_client(&msg["params"]);
         crate::indexer::no_build::from_initialize(&msg["params"]);
         crate::indexer::low_memory::from_initialize(&msg["params"]);
+        self.flycheck.set_client(&msg["params"]);
 
-        let mut folder_paths = Vec::new();
-        if let Some(folders) = msg["params"]["workspaceFolders"].as_array() {
-            for folder in folders {
-                if let Some(uri) = folder["uri"].as_str() {
-                    let path = super::protocol::uri_to_path(uri);
-                    folder_paths.push(PathBuf::from(path));
-                }
-            }
-        }
+        let folders = msg["params"]["workspaceFolders"].as_array().into_iter().flatten();
+        let mut folder_paths: Vec<PathBuf> = folders.filter_map(|folder| Some(super::protocol::uri_to_path(folder["uri"].as_str()?).into())).collect();
 
         if folder_paths.is_empty() {
             if let Some(root_uri) = msg["params"]["rootUri"].as_str() {
