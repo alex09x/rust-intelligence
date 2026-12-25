@@ -15,7 +15,7 @@ use super::hover_render::render_hover;
 use crate::lsp::navigation::declared::declared_at;
 use crate::lsp::navigation::unsaved_name::UnsavedName;
 use crate::lsp::protocol::PositionConverter;
-use crate::overlay::OverlayManager;
+use crate::overlay::{DocumentOverlay, OverlayManager};
 use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
 use ridx_syntax::parse;
 use serde_json::{json, Value};
@@ -62,7 +62,9 @@ pub(super) fn with_item<R>(
 /// What is declared at the 1-based line and column `at` of the open file `file`, and its path as the index would write it:
 /// `app::shapes::Shape::Square`, `<app::shapes::Shape as core::clone::Clone>::clone`.
 fn path_of(ws: &WorkspaceIndex, overlays: &OverlayManager, conv: &mut PositionConverter, file: &str, at: (u32, u32)) -> Option<(DefKind, String)> {
-    let document = overlays.get(file)?;
+    // The source of a library is seldom open.
+    let closed = if overlays.get(file).is_none() { Some(DocumentOverlay::parse_detached(conv.text_of(file)?)) } else { None };
+    let document = overlays.get(file).or(closed.as_ref())?;
     let tree = parse(&document.text);
     let found = declared_at(&tree, document.line_char_col_to_byte(at.0, at.1))?;
     let mut named = |name: Range<usize>| {

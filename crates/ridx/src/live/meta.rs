@@ -242,6 +242,11 @@ pub(crate) fn load_reader_meta_at(ws: &WorkspaceIndex, idx: usize, has_core_sysr
     // The sources of the standard library are in the toolchain, and its shards do not say where.
     let is_sysroot = is_library && source_root.is_none();
     let mut root_rs_abs: Option<PathBuf> = None;
+    if let Some(folder) = is_sysroot.then(|| super::libraries::folder_in_toolchain(&crate_name)).flatten() {
+        root_rs_abs = Some(folder.join("src/lib.rs"));
+        source_root = Some(folder);
+        edition = Edition::Edition2024;
+    }
     let mut extern_units: BTreeMap<String, String> = BTreeMap::new();
     if ws.meta_path_at(idx).is_none() {
         add_units(&mut extern_units, ws.extern_units_at(idx).into_iter().flatten().map(|(name, unit)| (name.as_str(), unit.as_str())).collect());

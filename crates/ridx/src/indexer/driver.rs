@@ -30,12 +30,7 @@ pub fn driver_file_name() -> String {
 /// `path` canonicalized, without the `\\?\` prefix Windows gives a canonical path with a drive letter: Cargo runs the
 /// wrapper by that path, and tools reading it back expect the ordinary form.
 pub fn canonical(path: &Path) -> Option<PathBuf> {
-    let canon = path.canonicalize().ok()?;
-    let text = canon.to_string_lossy();
-    match text.strip_prefix(r"\\?\") {
-        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => Some(PathBuf::from(rest)),
-        _ => Some(canon),
-    }
+    Some(ridx_format::without_verbatim_prefix(&path.canonicalize().ok()?).to_path_buf())
 }
 
 pub fn find_driver_binary_with(driver_env: Option<&str>, exe: Option<&Path>, cwd: Option<&Path>, path_env: Option<&str>) -> Option<PathBuf> {

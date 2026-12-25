@@ -236,7 +236,9 @@ impl MultiRootWorkspace {
             }
         }
 
-        best_match.map(|(_, ws)| ws).or_else(|| self.roots.first().map(|(_, ws)| ws))
+        // The source of a library is in none of them. One may not have that library.
+        let with_library = || self.all_workspaces().find(|ws| file_path.to_str().is_some_and(|file| super::closed_files::has_source(ws, file)));
+        best_match.map(|(_, ws)| ws).or_else(with_library).or_else(|| self.roots.first().map(|(_, ws)| ws))
     }
 
     pub fn first_workspace(&self) -> Option<&WorkspaceIndex> {

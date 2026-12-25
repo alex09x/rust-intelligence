@@ -19,9 +19,10 @@ use super::typed::{Same, Target, Texts, Told, Uses};
 use super::uses_now::{edits_of, now};
 use super::{about, byte_at, byte_of_place, edited, in_index, kept, of_index, Asked, Files, Handler, IndexView, World};
 use crate::live::LiveLocation;
+use crate::lsp::closed_files::is_of_library;
 use crate::lsp::error::{LspError, LspResult};
-use crate::lsp::navigation::handle_references;
 use crate::lsp::navigation::variable::places_in_text;
+use crate::lsp::navigation::{handle_references, live_db_for};
 use crate::lsp::position_converter::Moved;
 use crate::lsp::protocol::{path_to_uri, uri_to_path};
 use crate::overlay::OverlayManager;
@@ -136,6 +137,10 @@ impl IndexView {
         let (asked, mut files) = (Asked::of(msg), edited(world.mr, world.ov));
         let method = msg["method"].as_str().unwrap_or_default();
         let (Some(at), Some(ws)) = (asked.at, world.mr.find_workspace_for_path(Path::new(&asked.file))) else { return handler(msg, world.mr, world.ov, world.conv) };
+        let is_of_library = is_of_library(ws, &asked.file);
+        if is_of_library && method == "textDocument/rename" {
+            return Err(of_library(&asked, at, &mut world));
+        }
         if let Some(open) = world.ov.get(&asked.file) {
             // All uses of a local variable are in the text, and so are those of a type parameter, but for the ones in macros.
             let (line, col) = (at.0 + 1, open.utf16_col_to_char_col(at.0 + 1, at.1));
@@ -156,6 +161,9 @@ impl IndexView {
         let text = text_of(&asked, &mut world);
         let Some(place) = raw_names::token_at(&text, byte_at(&text, at)) else { return handler(msg, world.mr, world.ov, world.conv) };
         let name = raw_names::of_token(&text[place.clone()]);
+        if is_of_library && method == "textDocument/documentHighlight" {
+            return in_library(msg, (&asked, at, &text), (ws, &files), world, handler);
+        }
         if method != "textDocument/documentHighlight" {
             let sources = self.sources.of(ws);
             if let Some(unknown) = add_changed(&mut files, (ws, &sources), name, &mut world).filter(|_| method == "textDocument/rename") {
@@ -236,6 +244,10 @@ impl IndexView {
     /// Whether the name asked about can be renamed, and which part of the text it is.
     pub(in crate::lsp) fn prepare_rename(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
         let (asked, files) = (Asked::of(msg), edited(world.mr, world.ov));
+        let is_of_library = world.mr.find_workspace_for_path(Path::new(&asked.file)).is_some_and(|ws| is_of_library(ws, &asked.file));
+        if let Some(at) = asked.at.filter(|_| is_of_library) {
+            return Err(of_library(&asked, at, &mut world));
+        }
         let known = handler(msg, world.mr, world.ov, world.conv);
         if let Some(declared) = named_in_macro(msg, &asked, &files, &mut world).filter(|_| known.is_err()) {
             return Ok(declared);
@@ -262,6 +274,32 @@ impl IndexView {
         let character = |byte: usize| super::places::character_of(line, byte);
         Ok(json!({ "range": range((at.0, character(name.start)), (at.0, character(name.end))), "placeholder": raw_names::of_token(&line[name]) }))
     }
+}
+
+/// Why the name at `at` is not renamed: it is in the source of a library, in the cache of Cargo or the toolchain. It is not the user's to
+/// edit, and the index does not know where else the library uses an item.
+fn of_library(asked: &Asked, at: Place, world: &mut World<'_>) -> LspError {
+    let text = text_of(asked, world);
+    let name = raw_names::token_at(&text, byte_at(&text, at)).map_or("", |name| raw_names::of_token(&text[name]));
+    LspError::request_failed(format!("Cannot rename external symbol '{name}'"))
+}
+
+/// The highlights in the source of a library: what its text names there.
+fn in_library(msg: &Value, (asked, at, text): (&Asked, Place, &str), (ws, files): (&WorkspaceIndex, &Files), world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
+    let known = handler(msg, world.mr, world.ov, world.conv)?;
+    let (texts, byte) = (Texts { ws, now: world.ov, files }, byte_at(text, at));
+    let Some(name) = raw_names::token_at(text, byte).map(|name| raw_names::of_token(&text[name])) else { return Ok(known) };
+    let declared = live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).declaration_at(ws, &asked.file, byte as u32, Some(world.ov));
+    let target = match declared.and_then(|declared| texts.known_target(declared)).or_else(|| texts.target_at(&asked.file, text, byte)) {
+        Some(Ok(def)) => Target::Indexed(def, HashSet::new(), None),
+        Some(Err(place)) => Target::New(place, true),
+        None => return Ok(known),
+    };
+    let all = Moved::new(String::new(), text.to_string());
+    let names = Uses { texts, name, target: &target }.told(&asked.file, &all, |_, _| true, world.conv);
+    let mut found = Found::new(msg, known);
+    found.add((&asked.file, &asked.uri, &all), DefKind::Local, name, names)?;
+    Ok(found.value)
 }
 
 /// The answer to `prepareRename` at the name of a variable, a parameter or a lifetime in the body of a macro.

@@ -99,7 +99,16 @@ fn definition_at(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &
     // `let mut x` starts at `mut`, and a `for` pattern lies in the loop's desugaring.
     let clean = overlay_opt.is_none_or(|o| !o.is_dirty());
     let indexed = || clean && workspace.is_some_and(|ws| ws.find_definition_at(&file, line_1based, col_1based).is_some());
-    if let Some(def) = overlay_mgr.find_definition_at(&file, line_1based, col_1based).filter(|d| d.kind == DefKind::Local || !indexed()) {
+    let in_text = overlay_mgr.find_definition_at(&file, line_1based, col_1based);
+    let (is_variable, is_item) = (in_text.as_ref().is_some_and(|def| def.kind == DefKind::Local), in_text.as_ref().is_some_and(|def| def.kind != DefKind::Local));
+    // The index has the items of a library, and not what the names in its code are. In new text an item of the same name can be another one.
+    let is_of_library = || workspace.is_some_and(|ws| crate::lsp::closed_files::is_of_library(ws, &file));
+    if (is_item && !clean) || (!is_variable && is_of_library()) {
+        if let Some(found) = overlay_definition::lookup(workspace, overlay_mgr, conv, &file, line_1based, col_1based) {
+            return found;
+        }
+    }
+    if let Some(def) = in_text.filter(|d| d.kind == DefKind::Local || !indexed()) {
         let uri = path_to_uri(&def.file);
         let ov = overlay_opt.unwrap();
         let start_char = ov.char_col_to_utf16_col(def.start_line, def.start_col);

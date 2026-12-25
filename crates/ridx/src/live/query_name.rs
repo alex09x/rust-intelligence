@@ -21,6 +21,7 @@ use ridx_syntax::name_res::{
 use ridx_syntax::sema_fn::norm_ident;
 use ridx_syntax::{NodeId, SyntaxKind, SyntaxTree};
 
+use crate::lsp::navigation::declared::is_declared_at;
 use crate::overlay::OverlayManager;
 
 use super::meta::LineIndex;
@@ -86,7 +87,23 @@ impl LiveDb {
     /// What the name at `byte_offset` of `file` declares: an item, a variant, a member of an `impl` or a trait. A field only while nothing
     /// of its struct was edited.
     pub fn declared_target(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, byte_offset: u32, overlays: Option<&OverlayManager>) -> Option<NameTarget> {
-        let (r_idx, fid, canon) = self.activate(ws, file.as_ref(), byte_offset, overlays)?;
+        let asked = self.activate(ws, file.as_ref(), byte_offset, overlays)?;
+        self.declared_in(ws, &asked, byte_offset)
+    }
+
+    /// The same, and the place of the name itself when it declares what has no number: a field, a variant or a parameter in text that the
+    /// index does not have.
+    pub fn declaration_at(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, byte_offset: u32, overlays: Option<&OverlayManager>) -> Option<NameTarget> {
+        let asked = self.activate(ws, file.as_ref(), byte_offset, overlays)?;
+        self.declared_in(ws, &asked, byte_offset).or_else(|| {
+            let parsed = self.engine.as_ref()?.parsed.as_ref()?;
+            let name = ridx_format::raw_names::token_at(&parsed.src, byte_offset as usize).filter(|name| is_declared_at(parsed.tree(), name.start))?;
+            Some(NameTarget { indexed: None, place: Some(place(&asked.2, &parsed.src, &parsed.lines, (name.start as u32, name.end as u32), true)) })
+        })
+    }
+
+    fn declared_in(&self, ws: &WorkspaceIndex, (r_idx, fid, canon): &(usize, FileId, PathBuf), byte_offset: u32) -> Option<NameTarget> {
+        let (r_idx, fid) = (*r_idx, *fid);
         let engine = self.engine.as_ref()?;
         let parsed = engine.parsed.clone()?;
         let name = ridx_format::raw_names::token_at(&parsed.src, byte_offset as usize)?;
@@ -98,7 +115,7 @@ impl LiveDb {
         let member = || dm.member_at(Some(&db), fid, start, end).map(|member| (member.def, LocalItemId::NONE));
         let indexed = || Some((db.def_at_byte_span(CrateId(r_idx as u32), fid, start, end), LocalItemId::NONE)).filter(|(def, _)| def.is_some());
         let (def, local) = item.or_else(member).or_else(indexed)?;
-        declared(&db, dm, &canon, &parsed, parsed.tree(), def, local)
+        declared(&db, dm, canon, &parsed, parsed.tree(), def, local)
     }
 
     /// Where the text of now has the name that the indexed text of `file` has at `line` and `col`, from 1. In an item that was not edited its

@@ -317,13 +317,10 @@ impl WorkspaceIndex {
             return Some(cname.to_string());
         }
 
-        let sub = if let Some(pos) = norm.find("/src/") {
-            &norm[pos + 5..]
-        } else if let Some(stripped) = norm.strip_prefix("src/") {
-            stripped
-        } else {
-            &norm
-        };
+        // The folder of the package can be below a `src` itself: `me/src/shapes/src/round.rs`.
+        let root = self.source_root_at(idx).map(|root| format!("{}/src/", root.to_string_lossy().replace('\\', "/")));
+        let in_package = root.and_then(|root| norm.strip_prefix(&root)).or_else(|| norm.rfind("/src/").map(|pos| &norm[pos + 5..]));
+        let sub = in_package.or_else(|| norm.strip_prefix("src/")).unwrap_or(&norm);
 
         let sub_p = Path::new(sub);
         let mut segs = vec![cname];

@@ -1,0 +1,176 @@
+/*
+ * rust-intelligence — Ultra-fast, zero-memory code intelligence for Rust
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/rust-intelligence
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
+//! Questions about the sources of a library, that of a dependency and the standard library (issue #177). The index has the items of these, and
+//! nothing of where their own code uses them.
+
+use super::lsp_server::place;
+use super::open_project::Project;
+use super::*;
+use crate::lsp::navigation::type_definition_parse::sysroot_rust_src;
+use crate::lsp::protocol::{path_to_uri, uri_to_path};
+use serde_json::{json, Value};
+use std::path::Path;
+
+const LIB: &str = "mod round;\n#[cfg(feature = \"extra\")]\nmod extra;\npub use round::Round;\n\npub struct Square {\n    side: u32,\n}\n\nimpl Square {\n    pub fn new(side: u32) -> Self {\n        Square { side }\n    }\n\n    pub fn area(&self) -> u32 {\n        self.side * self.side + round::corner(self.half())\n    }\n\n    fn half(&self) -> u32 {\n        self.side / 2\n    }\n}\n";
+const ROUND: &str = "use crate::Square;\n\npub struct Round(pub u32);\n\n/// What is cut off.\npub(crate) fn corner(half: u32) -> u32 {\n    half + Round(half).0\n}\n\npub fn of(square: &Square) -> Option<u32> {\n    Some(corner(square.area()))\n}\n";
+/// Not compiled: the feature is off.
+const EXTRA: &str = "use crate::round::corner;\nuse crate::Square;\n\npub fn more(square: &Square) -> u32 {\n    corner(square.area())\n}\n";
+
+/// The folder of the library, one of those where Cargo keeps what it has loaded.
+const SHAPES: &str = "../../.cargo/registry/src/index/shapes";
+
+/// The package `app`, which uses `shapes`.
+fn project() -> Option<Project> {
+    let app = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nshapes = { path = \"../.cargo/registry/src/index/shapes\" }\n\n[workspace]\n";
+    let shapes = "[package]\nname = \"shapes\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\nextra = []\n";
+    let [manifest, lib, round, extra] = ["Cargo.toml", "src/lib.rs", "src/round.rs", "src/extra.rs"].map(|file| format!("{SHAPES}/{file}"));
+    Project::new(&[
+        (&manifest, shapes),
+        (&lib, LIB),
+        (&round, ROUND),
+        (&extra, EXTRA),
+        ("../Cargo.toml", app),
+        ("lib.rs", "pub fn area() -> u32 {\n    shapes::Square::new(2).area()\n}\n"),
+    ])
+}
+
+/// What `textDocument/{method}` says of the name at `|` in `mark`, a part of the text of `file`.
+fn asked(project: &mut Project, method: &str, file: &Path, mark: &str) -> Value {
+    let (line, character) = place(&std::fs::read_to_string(file).unwrap().replace("\r\n", "\n"), mark);
+    let params = json!({ "textDocument": { "uri": path_to_uri(file.to_str().unwrap()) }, "position": { "line": line, "character": character }, "newName": "renamed" });
+    let answer = project.server.send(json!({ "method": format!("textDocument/{method}"), "params": params }));
+    if answer["error"].is_object() {
+        answer["error"]["message"].clone()
+    } else {
+        answer["result"].clone()
+    }
+}
+
+/// The file and the line that the definition is on.
+fn definition(project: &mut Project, file: &Path, mark: &str) -> String {
+    let found = asked(project, "definition", file, mark);
+    let found = found.as_array().and_then(|all| all.first()).cloned().unwrap_or(found);
+    let Some(path) = found["uri"].as_str().map(uri_to_path) else { return format!("{mark}: none") };
+    let line = std::fs::read_to_string(&path).unwrap().lines().nth(found["range"]["start"]["line"].as_u64().unwrap() as usize).unwrap().trim().to_string();
+    format!("{}: {line}", Path::new(&path).file_name().unwrap().to_str().unwrap())
+}
+
+/// The code that hover shows, and the lines that are highlighted, from 1.
+fn hover_and_highlights(project: &mut Project, file: &Path, mark: &str) -> (Vec<String>, Vec<u64>) {
+    let hover = asked(project, "hover", file, mark);
+    let code = hover["contents"]["value"].as_str().unwrap_or_default().split("\n---\n").next().unwrap();
+    let code = code.lines().filter(|line| !line.is_empty() && !line.starts_with("```")).map(|line| line.trim().to_string()).collect();
+    let highlights = asked(project, "documentHighlight", file, mark);
+    let mut lines: Vec<u64> = highlights.as_array().into_iter().flatten().map(|found| found["range"]["start"]["line"].as_u64().unwrap() + 1).collect();
+    lines.sort();
+    (code, lines)
+}
+
+#[test]
+fn names_in_the_sources_of_a_dependency_are_known() {
+    let _lock = lock_indexer_test();
+    let Some(mut project) = project() else { return };
+    let src = project.src.join(SHAPES).join("src").canonicalize().unwrap();
+    let src = Path::new(src.to_str().unwrap().trim_start_matches(r"\\?\")).to_path_buf();
+    let [lib, round, extra] = ["lib.rs", "round.rs", "extra.rs"].map(|file| src.join(file));
+    let (side, corner) = ("lib.rs: side: u32,", "round.rs: pub(crate) fn corner(half: u32) -> u32 {");
+    for state in ["closed", "open"] {
+        if state == "open" {
+            [&lib, &round, &extra].into_iter().for_each(|file| drop(project.server.open(file)));
+        }
+        for (file, mark, found) in [
+            (&lib, "self.|side * self", side),
+            (&lib, "Square { |side }", side),
+            (&lib, "round::|corner(self", corner),
+            (&lib, "self.|half()", "lib.rs: fn half(&self) -> u32 {"),
+            (&round, "Some(|corner(", corner),
+            (&round, "(square.|area()", "lib.rs: pub fn area(&self) -> u32 {"),
+            (&round, "-> |Option<u32>", "option.rs: pub enum Option<T> {"),
+            (&extra, "    |corner(square", corner),
+            (&extra, "square.|area()", "lib.rs: pub fn area(&self) -> u32 {"),
+            // Where a name is declared it stands for that.
+            (&lib, "    |side: u32,", side),
+            (&lib, "fn |half", "lib.rs: fn half(&self) -> u32 {"),
+            (&round, "struct |Round", "round.rs: pub struct Round(pub u32);"),
+            (&extra, "fn |more", "extra.rs: pub fn more(square: &Square) -> u32 {"),
+        ] {
+            assert_eq!(definition(&mut project, file, mark), found, "{state} {mark}");
+        }
+        let (hover, lines) = hover_and_highlights(&mut project, &lib, "self.|side * self");
+        // `Square { side }` in line 12 counts as the variable.
+        assert_eq!((hover, lines), (vec!["shapes::Square".to_string(), "side: u32".to_string()], vec![7, 16, 16, 20]), "{state}");
+        let (hover, lines) = hover_and_highlights(&mut project, &round, "Some(|corner(");
+        assert_eq!((hover, lines), (vec!["shapes::round".to_string(), "pub(crate) fn corner(half: u32) -> u32".to_string()], vec![6, 11]), "{state}");
+        let (hover, lines) = hover_and_highlights(&mut project, &extra, "square.|area()");
+        assert!(hover.iter().any(|line| line == "pub fn area(&self) -> u32") && lines == [5], "{state} {hover:?} {lines:?}");
+
+        // Not the user's to edit.
+        for (file, mark, name) in [(&lib, "fn |half", "half"), (&round, "corner(|half: u32", "half"), (&round, "Some(|corner(", "corner"), (&extra, "fn |more", "more")] {
+            for request in ["prepareRename", "rename"] {
+                assert_eq!(asked(&mut project, request, file, mark), format!("Cannot rename external symbol '{name}'"), "{state}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_library_is_asked_about_in_the_workspace_that_uses_it() {
+    let _lock = lock_indexer_test();
+    let (Some(mut first), Some(second)) = (Project::new(&[("lib.rs", "pub fn first() {}\n")]), project()) else { return };
+    let app = json!({ "uri": path_to_uri(second.src.parent().unwrap().to_str().unwrap()), "name": "app" });
+    first.server.notify(json!({ "method": "workspace/didChangeWorkspaceFolders", "params": { "event": { "added": [app], "removed": [] } } }));
+    let src = second.src.join(SHAPES).join("src");
+    for (file, mark) in [("round.rs", "Some(|corner("), ("extra.rs", "    |corner(square")] {
+        assert_eq!(definition(&mut first, &src.join(file), mark), "round.rs: pub(crate) fn corner(half: u32) -> u32 {", "{file}");
+    }
+}
+
+#[test]
+fn names_in_the_sources_of_the_standard_library_are_known() {
+    let _lock = lock_indexer_test();
+    let (Some(mut project), Some(library)) = (Project::new(&[("lib.rs", "pub fn first() {}\n")]), sysroot_rust_src()) else { return };
+    let files = ["core/src/bool.rs", "alloc/src/vec/mod.rs", "alloc/src/raw_vec/mod.rs", "core/src/option.rs", "core/src/mem/type_info.rs", "alloc/src/slice.rs"];
+    let [bool, vec, raw_vec, option, type_info, slice] = files.map(|file| library.join("library").join(file));
+    for state in ["closed", "open"] {
+        if state == "open" {
+            [&bool, &vec, &raw_vec, &option, &type_info, &slice].into_iter().for_each(|file| drop(project.server.open(file)));
+        }
+        for (file, mark, found) in [
+            // `core` has its own prelude.
+            (&bool, "-> |Option<T>", "option.rs: pub enum Option<T> {"),
+            // Private items, which the index of the library leaves out.
+            (&vec, "self.|buf.shrink_to_fit(self.len)", "mod.rs: buf: RawVec<T, A>,"),
+            (&vec, "self.buf.shrink_to_fit(self.|len)", "mod.rs: len: usize,"),
+            (&vec, "buf: |RawVec<T, A>,", "mod.rs: pub(crate) struct RawVec<T, A: Allocator = Global> {"),
+            (&raw_vec, "inner: |RawVecInner<A>,", "mod.rs: struct RawVecInner<A: Allocator = Global> {"),
+            // Where a name is declared it stands for that, whether the index has it or not, and whatever else has that name.
+            (&raw_vec, "|inner: RawVecInner<A>,", "mod.rs: inner: RawVecInner<A>,"),
+            (&raw_vec, "RawVec<T, |A: Allocator", "mod.rs: pub(crate) struct RawVec<T, A: Allocator = Global> {"),
+            (&option, "    |None,", "option.rs: None,"),
+            (&type_info, "    |DynTrait(DynTrait),", "type_info.rs: DynTrait(DynTrait),"),
+            (&slice, "macro_rules! |sort_by_key", "slice.rs: macro_rules! sort_by_key {"),
+        ] {
+            assert_eq!(definition(&mut project, file, mark), found, "{state} {mark}");
+        }
+        let (hover, lines) = hover_and_highlights(&mut project, &vec, "self.buf.shrink_to_fit(self.|len)");
+        assert_eq!(hover, ["alloc::vec::Vec", "len: usize"], "{state}");
+        assert!(lines.len() > 30, "{state} {lines:?}");
+        assert_eq!(hover_and_highlights(&mut project, &vec, "    |len: usize,"), (hover, lines), "{state}");
+        let (hover, lines) = hover_and_highlights(&mut project, &option, "    |None,");
+        assert!(hover == ["core::option::Option", "None"] && lines.len() > 30, "{state} {hover:?} {lines:?}");
+        let (hover, _) = hover_and_highlights(&mut project, &slice, "macro_rules! |sort_by_key");
+        assert_eq!(hover, ["macro_rules! sort_by_key"], "{state}");
+        // Not the user's to edit.
+        for mark in ["self.buf.shrink_to_fit(self.|len)", "let |len = self.len"] {
+            assert!(asked(&mut project, "rename", &vec, mark).as_str().is_some_and(|error| error.starts_with("Cannot rename external symbol")), "{state} {mark}");
+        }
+    }
+}

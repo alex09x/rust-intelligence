@@ -15,8 +15,11 @@
 use super::is_new_file;
 use super::position_converter::OnDisk;
 use super::protocol::{uri_to_path, PositionConverter};
+use super::reindex::is_cached_source;
 use super::MultiRootWorkspace;
+use crate::live::closest_folder;
 use crate::overlay::{DocumentOverlay, OverlayManager};
+use ridx_format::{canonicalize_cached, WorkspaceIndex};
 use serde_json::Value;
 use std::path::Path;
 
@@ -50,6 +53,25 @@ const QUESTIONS: &[&str] = &[
 
 /// Those about the uses of a name.
 const ABOUT_USES: &[&str] = &["textDocument/documentHighlight", "textDocument/prepareRename", "textDocument/references", "textDocument/rename"];
+
+/// Whether `file` is a source of a library: the index has the items of that, and nothing of where its code uses them.
+pub(super) fn is_of_library(ws: &WorkspaceIndex, file: &str) -> bool {
+    let units = ws.resolved_reader_file_ids(file);
+    if !units.is_empty() {
+        return units.iter().all(|&(unit, _)| ws.is_reader_external(unit));
+    }
+    is_cached_source(Path::new(file)) || crate_around(ws, file).is_some_and(|unit| ws.is_reader_external(unit))
+}
+
+/// The crate that `file` is in by its folder: one that it leaves out is in no list of files.
+fn crate_around(ws: &WorkspaceIndex, file: &str) -> Option<usize> {
+    closest_folder((0..ws.crate_count()).map(|unit| ws.source_root_at(unit)), &canonicalize_cached(Path::new(file)))
+}
+
+/// Whether `file` is a source of one of the crates of `ws`.
+pub(super) fn has_source(ws: &WorkspaceIndex, file: &str) -> bool {
+    !ws.resolved_reader_file_ids(file).is_empty() || crate_around(ws, file).is_some()
+}
 
 /// Opens the document `uri` with `text`.
 pub(super) fn open_document(uri: &str, text: &str, version: i32, mr: &MultiRootWorkspace, ov: &mut OverlayManager) {
@@ -96,7 +118,7 @@ impl ClosedFiles {
         let moved = match conv.on_disk(ws, &file) {
             OnDisk::Moved(moved) => Some(moved),
             OnDisk::Unknown => None,
-            OnDisk::Indexed if is_new || (is_recorded && ABOUT_USES.contains(&method)) => None,
+            OnDisk::Indexed if is_new || is_of_library(ws, &file) || (is_recorded && ABOUT_USES.contains(&method)) => None,
             OnDisk::Indexed => return,
         };
         let Some(text) = moved.as_ref().map(|moved| moved.now.clone()).or_else(|| std::fs::read_to_string(&file).ok()) else { return };

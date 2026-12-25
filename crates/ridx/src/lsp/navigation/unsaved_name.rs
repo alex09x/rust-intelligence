@@ -13,6 +13,7 @@
 
 use super::{byte_offset_from_conv_or_overlay, live_db_for, place};
 use crate::live::LiveLocation;
+use crate::lsp::closed_files::is_of_library;
 use crate::lsp::protocol::PositionConverter;
 use crate::overlay::{DocumentOverlay, OverlayManager};
 use ridx_format::raw_names::token_at;
@@ -31,7 +32,8 @@ impl<'a> UnsavedName<'a> {
     /// The name at the 1-based `line` and character column `col` of `file`. `None` while every open buffer is what the
     /// index compiled.
     pub(crate) fn at(ws: &'a WorkspaceIndex, overlays: &OverlayManager, conv: &mut PositionConverter, file: &str, line: u32, col: u32) -> Option<Self> {
-        if !overlays.open_file_paths().iter().any(|f| overlays.get(f).is_some_and(|o| o.is_dirty())) {
+        // Of a library the index has the items, and not what the names in its code are.
+        if !overlays.open_file_paths().iter().any(|f| overlays.get(f).is_some_and(|o| o.is_dirty())) && !is_of_library(ws, file) {
             return None;
         }
         let offset = byte_offset_from_conv_or_overlay(file, line, col, overlays, conv)?;
@@ -48,7 +50,14 @@ impl<'a> UnsavedName<'a> {
             None => None,
         };
         let offset = if text.is_some() { name?.start as u32 } else { offset };
-        let target = live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).name_targets_in(ws, file, text.as_deref(), (&[offset], false), Some(overlays))?.pop()??;
+        let live = live_db_for(ws);
+        let mut live = live.lock().unwrap_or_else(|e| e.into_inner());
+        // Where a name is declared it stands for that, whatever has the same name in the modules around it.
+        let declared = if text.is_none() { live.declaration_at(ws, file, offset, Some(overlays)) } else { None };
+        let target = match declared {
+            Some(declared) => declared,
+            None => live.name_targets_in(ws, file, text.as_deref(), (&[offset], false), Some(overlays))?.pop()??,
+        };
         let def = target.indexed.and_then(|(reader, number)| ws.definition_by_number(reader, number));
         // `vec![Config { size: 1 }]`: what is no use there can be the name of a field.
         let is_field = || def.as_ref().is_some_and(|def| def.kind == DefKind::Field);

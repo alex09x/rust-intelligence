@@ -12,6 +12,7 @@
 
 use super::edited_questions_tests::{Edited, BROKEN, LIB, SHAPES};
 use super::lock_indexer_test;
+use super::open_project::Project;
 use ridx_format::raw_names;
 use serde_json::json;
 
@@ -89,6 +90,26 @@ fn the_callers_of_an_edited_function_and_one_that_was_moved() {
             let renamed = e.renamed(file, mark, "most");
             assert_eq!([&renamed[&lib], &renamed[&shapes]], [&with_name(&now, "limit", "most"), &with_name(SHAPES, "limit", "most")], "{mark}");
         }
+    }
+}
+
+/// A field, a variant, a macro and a type parameter that no index has stand for themselves where they are declared, and not for an item that
+/// has the same name.
+#[test]
+fn names_where_new_text_declares_them() {
+    let _lock = lock_indexer_test();
+    let Some(mut project) = Project::new(&[("lib.rs", "pub fn size() {}\n")]) else { return };
+    let text = "pub fn size() {}\npub struct Round;\npub struct Area<T: Clone> {\n    pub size: T,\n}\npub enum Shape {\n    Round(Round),\n}\npub fn area() {\n    macro_rules! area {\n        () => {};\n    }\n    area!();\n}\n";
+    for (mark, line, shown) in [
+        ("pub |size: T", "pub size: T,", ["app::Area", "pub size: T"]),
+        ("    |Round(Round)", "Round(Round),", ["app::Shape", "Round(Round)"]),
+        ("Area<|T", "pub struct Area<T: Clone> {", ["", "pub struct Area<T: Clone>"]),
+        ("macro_rules! |area", "macro_rules! area {", ["", "macro_rules! area"]),
+        ("    |area!()", "macro_rules! area {", ["", "macro_rules! area"]),
+    ] {
+        assert_eq!(project.definition("lib.rs", text, mark, &[("lib.rs", text)]), Some(format!("lib.rs: {line}")), "{mark}");
+        let shown: Vec<&str> = shown.into_iter().filter(|line| !line.is_empty()).collect();
+        assert_eq!(project.hover_at("lib.rs", text, mark).0, shown, "{mark}");
     }
 }
 

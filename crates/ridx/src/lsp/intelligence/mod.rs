@@ -39,6 +39,7 @@ pub mod hover_enrich;
 pub(crate) mod hover_generics;
 pub(crate) mod hover_render;
 mod hover_unindexed;
+mod hover_word;
 mod imported_at;
 pub mod inlay;
 mod live_completion;

@@ -12,10 +12,11 @@
 
 use super::super::error::LspResult;
 use super::super::protocol::{uri_to_path, PositionConverter};
+use super::hover_word::{in_comment, is_keyword, is_literal_at, word_at};
 use super::types_now::{changed_type, is_crate_edited};
 use crate::lsp::editing::ident::is_keyword_of_file;
 use crate::lsp::navigation::doc_link;
-use crate::overlay::{DocumentOverlay, OverlayManager};
+use crate::overlay::OverlayManager;
 use ridx_format::{raw_names, DefKind, WorkspaceIndex};
 use serde_json::{json, Value};
 
@@ -42,6 +43,13 @@ pub fn handle_hover(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr
     let word = overlay_opt.and_then(|o| o.get_ident_at(line_1based, col_1based)).or_else(|| word_at(&line_text, col_1based).map(str::to_string));
     if word.is_some_and(|word| is_keyword(&word) && is_keyword_of_file(&word, &file)) && !in_comment(overlay_opt, &line_text, line_1based, col_1based) {
         return Ok(Value::Null);
+    }
+
+    // The index has the items of a library, and not what the names in its code are.
+    if let Some(ws) = workspace.filter(|ws| crate::lsp::closed_files::is_of_library(ws, &file)) {
+        if let Some(found) = super::hover_unindexed::hover_unindexed(ws, &file, &line_text, overlay_opt, true, line_1based, col_1based, overlay_mgr, conv) {
+            return Ok(found);
+        }
     }
 
     // 1. The index's hover: at the cursor in a clean buffer; in an edited one, at the line the index compiled for a line
@@ -98,8 +106,12 @@ pub fn handle_hover(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr
         }
     }
 
-    // 2. Check overlay definition and inferred signature (for dirty buffers or when index has no info)
-    if let Some(def) = overlay_mgr.find_definition_at(&file, line_1based, col_1based) {
+    // 2. A variable, by the open text and the type inferred for it.
+    let (variable, item) = match overlay_mgr.find_definition_at(&file, line_1based, col_1based) {
+        Some(def) if def.kind == DefKind::Local => (Some(def), None),
+        item => (None, item),
+    };
+    if let Some(def) = variable {
         return Ok(super::hover_unindexed::declaration_hover(workspace, overlay_mgr, conv, &file, &def));
     }
 
@@ -112,95 +124,13 @@ pub fn handle_hover(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr
         }
     }
 
-    // 4. A primitive type (`usize`): its docs in `core`, as in rust-analyzer.
+    // 4. An item of the open text that has the name.
+    if let Some(def) = item {
+        return Ok(super::hover_unindexed::declaration_hover(workspace, overlay_mgr, conv, &file, &def));
+    }
+
+    // 5. A primitive type (`usize`): its docs in `core`, as in rust-analyzer.
     Ok(crate::lsp::navigation::primitive::hover(&line_text, col_1based).unwrap_or(Value::Null))
-}
-
-/// Whether the place on the line `line_text` is in a comment. Of what stands there only the links of a doc comment are
-/// asked about (see `off_token`), and such a link names an item without its `r#`: `` [`crate::type::make`] ``.
-pub(super) fn in_comment(overlay: Option<&DocumentOverlay>, line_text: &str, line: u32, col: u32) -> bool {
-    match overlay {
-        Some(o) => {
-            let at = o.line_char_col_to_byte(line, col);
-            o.opaque.iter().any(|&(start, end)| (start..end).contains(&at) && o.text[start..].starts_with('/'))
-        }
-        None => line_text.trim_start().starts_with("//"),
-    }
-}
-
-/// Keywords whose hover is no name of the program (`self`, `Self`, `crate`, `super` name something and are not here).
-fn is_keyword(word: &str) -> bool {
-    const KEYWORDS: &[&str] = &[
-        "as", "async", "await", "break", "const", "continue", "dyn", "else", "enum", "extern", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut",
-        "pub", "ref", "return", "static", "struct", "trait", "type", "unsafe", "use", "where", "while",
-    ];
-    KEYWORDS.contains(&word)
-}
-
-/// The identifier at the 1-based character column `col` of `line`, a raw one with its `r#`: `r#type` is a name, not the
-/// keyword.
-fn word_at(line: &str, col: u32) -> Option<&str> {
-    let last = line.char_indices().next_back()?.0;
-    let at = line.char_indices().nth(col.saturating_sub(1) as usize).map_or(last, |(at, _)| at);
-    raw_names::token_at(line, at).filter(|name| at < name.end).map(|name| &line[name])
-}
-
-/// Whether the 1-based character column `col` of `line` is on a literal: a number, or inside a string or char literal.
-fn is_literal_at(line: &str, col: u32) -> bool {
-    let chars: Vec<char> = line.chars().collect();
-    let at = (col.saturating_sub(1) as usize).min(chars.len());
-    let mut in_str = false;
-    let mut k = 0;
-    while k < at {
-        match chars[k] {
-            '\\' if in_str => k += 1,
-            '"' => in_str = !in_str,
-            '/' if !in_str && chars.get(k + 1) == Some(&'/') => return false,
-            _ => {}
-        }
-        k += 1;
-    }
-    if in_str {
-        // `{name}` inside a format string names a binding, as rust-analyzer resolves it.
-        let open_brace = chars[..at].iter().rposition(|&c| c == '{' || c == '}' || c == '"').is_some_and(|i| chars[i] == '{');
-        return !open_brace;
-    }
-    if chars.get(at) == Some(&'"') {
-        return true;
-    }
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    let mut s = at;
-    while s > 0 && is_word(chars[s - 1]) {
-        s -= 1;
-    }
-    chars.get(s).is_some_and(|c| c.is_ascii_digit()) && chars.get(at).is_some_and(|&c| is_word(c))
-}
-
-#[cfg(test)]
-mod literal_tests {
-    #[test]
-    fn test_keywords_and_raw_identifiers_under_the_cursor() {
-        let line = "    let r#type = r#match + mut_count;";
-        assert_eq!(super::word_at(line, 6), Some("let"));
-        assert!(super::is_keyword("let"));
-        // A raw identifier keeps its `r#`, from every place in it.
-        assert_eq!([9, 10, 11, 12, 14].map(|col| super::word_at(line, col)), [Some("r#type"); 5]);
-        assert_eq!([super::word_at(line, 15), super::word_at(line, 19), super::word_at(line, 22)], [None, Some("r#match"), Some("r#match")]);
-        assert!(!super::is_keyword("r#type") && !super::is_keyword(super::word_at(line, 30).unwrap()), "`mut_count` is no `mut`");
-    }
-
-    #[test]
-    fn test_literals_under_the_cursor() {
-        let line = r#"    println!("{} {x}", s.len(), double(2), 0x1F, "a\"b");"#;
-        let col = |needle: &str, k: usize| line.find(needle).unwrap() as u32 + 1 + k as u32;
-        assert!(super::is_literal_at(line, col("2)", 0)), "a number");
-        assert!(super::is_literal_at(line, col("0x1F", 2)), "a hex number");
-        assert!(super::is_literal_at(line, col("{} ", 0)), "inside a format string");
-        assert!(!super::is_literal_at(line, col("{x}", 1)), "an inline format argument names a binding");
-        assert!(super::is_literal_at(line, col(r#"a\"b"#, 3)), "past an escaped quote");
-        assert!(!super::is_literal_at(line, col("double", 2)));
-        assert!(!super::is_literal_at(line, col("len", 1)));
-    }
 }
 
 #[cfg(test)]

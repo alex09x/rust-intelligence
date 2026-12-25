@@ -13,17 +13,17 @@
 //! what its own text declares. So the crate has two maps in turn, for one request can ask about both.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ridx_format::{canonicalize_cached, WorkspaceIndex};
-use ridx_syntax::name_res::{CrateId, FileId};
+use ridx_syntax::name_res::{CrateId, FileId, ModuleId};
 
 use super::changed_texts::ChangedText;
 use super::new_files::{place_of, Open, MAX_DEPTH};
 use super::parsed::CachedParsed;
 use super::query_cfg::leaves_itself_out;
-use super::query_state::{CachedDirtyCrate, LiveEngine};
+use super::query_state::{CachedDirtyCrate, LiveEngine, Strays};
 use super::v5_db::RidxV5ItemDb;
 
 /// The map of a unit that the last question did not take, with the texts that it was made from.
@@ -72,6 +72,28 @@ impl LiveEngine {
             folder = module.parent().map(Path::to_path_buf);
         }
         around
+    }
+
+    /// Adds to `changed` the files of a crate of the standard library that have private items for the ones asked about: those of the modules
+    /// that these name, those of their own folder, and the root. No index has these items. The whole of `core` would take seconds.
+    pub(super) fn add_named_in_std(&mut self, r_idx: usize, changed: &mut Vec<Arc<CachedParsed>>, strays: &Strays) {
+        if !self.state.metas[r_idx].is_sysroot {
+            return;
+        }
+        let Some(tree) = self.snapshots.get(&r_idx).map(|snapshot| &snapshot.mod_tree) else { return };
+        let asked: Vec<&Arc<CachedParsed>> = changed.iter().filter(|text| strays.asked.contains(&text.file)).collect();
+        let folder_of = |text: &&Arc<CachedParsed>| self.src.path_of(text.file).parent().map(Path::to_path_buf);
+        let folders: Vec<PathBuf> = asked.iter().filter_map(folder_of).filter(|folder| !folder.ends_with("src")).collect();
+        let is_named = |name: &str| !name.is_empty() && asked.iter().any(|text| text.src.contains(&format!("{name}::")));
+        let is_near = |file: &Path| folders.iter().any(|folder| file.starts_with(folder));
+        let is_wanted = |at: usize, file: FileId| at == 0 || is_named(tree.name(ModuleId(at as u32))) || is_near(&self.src.path_of(file));
+        let in_files = tree.modules.iter().enumerate().filter(|(_, module)| module.file.is_some());
+        let mut files: Vec<FileId> = in_files.filter(|(at, module)| is_wanted(*at, module.file)).map(|(_, module)| module.file).collect();
+        files.sort_unstable();
+        files.dedup();
+        files.retain(|file| !changed.iter().any(|text| text.file == *file));
+        changed.extend(files.into_iter().filter_map(|file| self.new_text_on_disk(file)).collect::<Vec<_>>());
+        changed.sort_by_key(|text| text.file);
     }
 
     /// Takes the map of unit `r_idx` that has the items of `changed`, when that is the one set aside, and sets the last one aside. Without a file
