@@ -9,6 +9,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - What nothing uses any more is deleted, once a day after a run: the indexes and build directories of a workspace after 7 days without a run that used them, the files of the shared cache after 30 days. All of it stayed for good so far. A workspace has an index for each `Cargo.lock`, set of features and compiler it had, about 150 MB each in the one of ridx, and the shared cache kept every version of every dependency, 12.7 GB on one Mac. `RIDX_CLEAN=0` keeps everything (#110).
 - `ridx/status` names the targets that the loaded index has no data for (`notIndexed`), each with the reason: it does not compile, a crate it needs does not, a build script failed, or it needs a crate for another platform. `ridx_manifest.json` has the same list. References in such targets are missing from an answer, and a client could not tell (#156).
 - `ridx scip` names the targets that are not in the file because they have no index.
+- `ridx/status` names the files that the loaded index is older than (`outdatedFiles`, `outdatedFileCount`). After a syntax error a crate keeps the index of the text before, and nothing said that an answer is of that text (#119).
 - `initializationOptions: {"checkOnSave": false}` or `RIDX_CHECK_ON_SAVE=0` turns off the `cargo check` that the server runs at its start and after a save. In a large workspace it compiles everything a second time (#119).
 - `RIDX_CARGO` names the Cargo that ridx runs in place of the `cargo` in `PATH` (#119).
 

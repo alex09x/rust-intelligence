@@ -22,6 +22,8 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
+use ridx_format::WorkspaceIndex;
+
 use super::reindex_log::{failure_reason, index_command, REINDEX_LOG};
 use super::reindex_runs::Runs;
 
@@ -58,7 +60,9 @@ struct RootState {
     registration: u64,
     /// The index the last run published, opened by that run: opening a workspace of 1,090 crates reads every shard for
     /// 0.85 s, and on the server loop the requests typed meanwhile waited for it.
-    opened: Option<ridx_format::WorkspaceIndex>,
+    opened: Option<WorkspaceIndex>,
+    /// The files with another text than the index has of them, as the last run found them; `None` while none compared them.
+    outdated: Option<Vec<PathBuf>>,
 }
 
 static REGISTRATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -123,7 +127,7 @@ impl Reindexer {
 
     /// As `end_run` leaves `root` after a run that published `index` and opened it.
     #[cfg(test)]
-    pub(crate) fn mark_ended_with(&self, root: &Path, index: ridx_format::WorkspaceIndex) {
+    pub(crate) fn mark_ended_with(&self, root: &Path, index: WorkspaceIndex) {
         let mut roots = self.roots.lock().unwrap_or_else(|e| e.into_inner());
         let st = roots.entry(root.to_path_buf()).or_default();
         st.running_since = None;
@@ -131,7 +135,7 @@ impl Reindexer {
     }
 
     /// The indexes the runs of `finished` opened, to load in place of opening them on the server loop.
-    pub fn take_opened(&self, finished: &[PathBuf]) -> Vec<(PathBuf, ridx_format::WorkspaceIndex)> {
+    pub fn take_opened(&self, finished: &[PathBuf]) -> Vec<(PathBuf, WorkspaceIndex)> {
         let mut roots = self.roots.lock().unwrap_or_else(|e| e.into_inner());
         finished.iter().filter_map(|r| roots.get_mut(r).and_then(|st| st.opened.take()).map(|ws| (r.clone(), ws))).collect()
     }
@@ -261,14 +265,20 @@ impl Reindexer {
             let (index, error) = if unchanged {
                 (None, None)
             } else if ok {
-                match ridx_format::WorkspaceIndex::open(&root) {
-                    Ok(ws) => (Some(ws), None),
+                match WorkspaceIndex::open(&root) {
+                    Ok(ws) => {
+                        let outdated = outdated::outdated_files(&ws, &root);
+                        (Some((ws, outdated)), None)
+                    }
                     Err(e) => (None, Some(format!("could not load the index of {}: {e}", root.display()))),
                 }
             } else {
                 (None, Some(failure_reason(&log)))
             };
             if !Self::end_run(&roots, &finished, &ended, &root, registration, error, index, unchanged) {
+                if unchanged {
+                    Self::compare(&roots, &root, registration);
+                }
                 let deleted = crate::indexer::unused::clean(&root.join("target/ridx"), &ridx_format::resolve_cache_dir());
                 deleted.told().iter().for_each(|told| crate::lsp::logger::log_info(told));
                 break;
@@ -276,8 +286,8 @@ impl Reindexer {
         });
     }
 
-    /// Ends the run of `root` under `registration`, failed with `error` or not, with the index it published opened;
-    /// whether another one starts now. `unchanged`: it published nothing.
+    /// Ends the run of `root` under `registration`, failed with `error` or not, with the index it published, opened, and the
+    /// files that this one is older than; whether another one starts now. `unchanged`: it published nothing.
     #[allow(clippy::too_many_arguments)]
     fn end_run(
         roots: &Mutex<HashMap<PathBuf, RootState>>,
@@ -286,7 +296,7 @@ impl Reindexer {
         root: &Path,
         registration: u64,
         error: Option<String>,
-        index: Option<ridx_format::WorkspaceIndex>,
+        index: Option<(WorkspaceIndex, Vec<PathBuf>)>,
         unchanged: bool,
     ) -> bool {
         let lock = root.join("Cargo.lock");
@@ -299,7 +309,7 @@ impl Reindexer {
             st.cover_generated_lock(&lock, published);
         }
         if !st.ends_unchanged(error.as_deref(), unchanged) && error.is_none() {
-            st.opened = index;
+            (st.opened, st.outdated) = index.unzip();
             finished.lock().unwrap_or_else(|e| e.into_inner()).push((root.to_path_buf(), st.run));
         }
         st.last_error = error;
@@ -317,6 +327,8 @@ impl Reindexer {
 
 #[path = "file_events.rs"]
 mod events;
+#[path = "reindex_outdated.rs"]
+mod outdated;
 #[path = "reindex_schedule.rs"]
 mod schedule;
 #[path = "reindex_start.rs"]
