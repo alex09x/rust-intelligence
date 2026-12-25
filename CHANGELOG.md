@@ -101,6 +101,9 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - Find References has the uses of an item under a name from a `use … as`, and those of an ordinary name that is written with `r#`. A rename changes the second kind too. `r#made()` stayed as it was after a rename of `made`, and the code did not compile (#116).
 - A run of `ridx index` that is stopped (Ctrl-C, a process that is killed) is completed by the next one. Crates that were still to be compiled dropped out of the index and did not come back, and the next run said that all was up to date. After a stop between two crates on the fast path, those above the edited one kept what they had from before. `ridx scip --no-index` warns when the last run was stopped (#135).
 - After an update of ridx that keeps the format of the index, a dependency that was compiled again was in the index twice.
+- A rename changes the uses in unit tests, integration tests and other code of targets that have no index, as when a crate they need does not compile. The old name stayed there. Where the text does not tell whether a name is the same one, it stays, and a message names the place and the target (#162).
+- `ridx/safeDelete` refuses an item whose name stands in code of a target without an index, with the reason `notIndexed`, the places and the targets. The item was deleted when a `#[test]` function beside it was all that used it, and in other cases the reason was `staleIndex` (#162).
+- Completion works in unit tests of a crate whose tests have no index.
 
 The index writes names differently than before, so the first run after the update builds it anew.
 

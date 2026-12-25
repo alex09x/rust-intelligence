@@ -113,6 +113,7 @@ mod safe_delete_fresh;
 mod safe_delete_scan;
 pub(crate) mod spelling;
 pub(crate) mod ssr;
+pub(in crate::lsp) mod test_code;
 
 #[cfg(test)]
 pub(crate) mod tests;

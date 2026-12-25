@@ -254,7 +254,7 @@ pub(super) fn is_keyword(token: &str) -> bool {
 }
 
 /// The text that the file asked about has now.
-fn text_of(asked: &Asked, world: &mut World<'_>) -> String {
+pub(super) fn text_of(asked: &Asked, world: &mut World<'_>) -> String {
     world.ov.get(&asked.file).map(|open| open.text.clone()).or_else(|| world.conv.text_of(&asked.file)).unwrap_or_default()
 }
 

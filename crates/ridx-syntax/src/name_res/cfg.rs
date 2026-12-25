@@ -24,19 +24,41 @@ use crate::token::{Token, TokenKind as T};
 /// - Trailing tokens after a valid predicate evaluate strictly (`false` if unexpected garbage follows).
 #[inline]
 pub fn eval_cfg_tokens(src: &str, tokens: &[Token], db: &dyn ItemDb, krate: CrateId) -> bool {
-    let mut cur = SigCursor::new(src, tokens);
-    if cur.peek().is_none() {
-        return true;
+    let holds = |test: Option<bool>| {
+        let mut cur = SigCursor::new(src, tokens);
+        if cur.peek().is_none() {
+            return true;
+        }
+        let val = eval_pred(&mut cur, &Flags { db, krate, test }, 0);
+        // Allow optional trailing comma at top-level `#[cfg(unix,)]`.
+        cur.eat(T::Comma);
+        val && cur.peek().is_none()
+    };
+    if db.lacks_tests(krate) {
+        // The code of the tests, and what stands for it in the crate without them.
+        holds(Some(false)) || holds(Some(true))
+    } else {
+        holds(None)
     }
-    let val = eval_pred(&mut cur, db, krate, 0);
-    // Allow optional trailing comma at top-level `#[cfg(unix,)]`.
-    cur.eat(T::Comma);
-    val && cur.peek().is_none()
+}
+
+/// What the names in a predicate are told by.
+struct Flags<'d> {
+    db: &'d dyn ItemDb,
+    krate: CrateId,
+    /// What `test` is, when that is not for the crate to tell.
+    test: Option<bool>,
+}
+
+impl Flags<'_> {
+    fn is_set(&self, name: &str) -> bool {
+        self.test.filter(|_| name == "test").unwrap_or_else(|| self.db.cfg_flag(self.krate, name))
+    }
 }
 
 const MAX_CFG_DEPTH: u32 = 32;
 
-fn eval_pred(cur: &mut SigCursor<'_>, db: &dyn ItemDb, krate: CrateId, depth: u32) -> bool {
+fn eval_pred(cur: &mut SigCursor<'_>, flags: &Flags<'_>, depth: u32) -> bool {
     if depth >= MAX_CFG_DEPTH {
         return false;
     }
@@ -52,13 +74,13 @@ fn eval_pred(cur: &mut SigCursor<'_>, db: &dyn ItemDb, krate: CrateId, depth: u3
                 Some(T::LParen) => {
                     cur.next(); // consume `(`
                     match name {
-                        "all" => eval_list(cur, db, krate, depth + 1, true),
-                        "any" => eval_list(cur, db, krate, depth + 1, false),
+                        "all" => eval_list(cur, flags, depth + 1, true),
+                        "any" => eval_list(cur, flags, depth + 1, false),
                         "not" => {
                             if cur.eat(T::RParen) {
                                 return false;
                             }
-                            let inner = eval_pred(cur, db, krate, depth + 1);
+                            let inner = eval_pred(cur, flags, depth + 1);
                             cur.eat(T::Comma);
                             skip_to_rparen(cur);
                             !inner
@@ -77,9 +99,9 @@ fn eval_pred(cur: &mut SigCursor<'_>, db: &dyn ItemDb, krate: CrateId, depth: u3
                     let Some(val) = decode_str_literal(cur.src, val_tok) else {
                         return false;
                     };
-                    db.cfg_key_value(krate, name, &val)
+                    flags.db.cfg_key_value(flags.krate, name, &val)
                 }
-                _ => db.cfg_flag(krate, name),
+                _ => flags.is_set(name),
             }
         }
         kind if kind.is_keyword() => {
@@ -91,16 +113,16 @@ fn eval_pred(cur: &mut SigCursor<'_>, db: &dyn ItemDb, krate: CrateId, depth: u3
                 let Some(val) = decode_str_literal(cur.src, val_tok) else {
                     return false;
                 };
-                db.cfg_key_value(krate, name, &val)
+                flags.db.cfg_key_value(flags.krate, name, &val)
             } else {
-                db.cfg_flag(krate, name)
+                flags.is_set(name)
             }
         }
         _ => false,
     }
 }
 
-fn eval_list(cur: &mut SigCursor<'_>, db: &dyn ItemDb, krate: CrateId, depth: u32, is_all: bool) -> bool {
+fn eval_list(cur: &mut SigCursor<'_>, flags: &Flags<'_>, depth: u32, is_all: bool) -> bool {
     let mut acc = is_all;
     loop {
         if cur.peek().is_none() {
@@ -109,7 +131,7 @@ fn eval_list(cur: &mut SigCursor<'_>, db: &dyn ItemDb, krate: CrateId, depth: u3
         if cur.eat(T::RParen) {
             return acc;
         }
-        let item = eval_pred(cur, db, krate, depth);
+        let item = eval_pred(cur, flags, depth);
         if is_all {
             acc &= item;
         } else {

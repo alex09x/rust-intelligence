@@ -18,6 +18,7 @@
 //! `mod m;` are refused with their reason.
 
 use super::action_parse::{byte_to_utf16_pos, line_starts_of, utf16_pos_to_byte};
+use super::safe_delete_fresh::Coverage;
 use crate::lsp::protocol::{uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
 use ridx_format::WorkspaceIndex;
@@ -131,6 +132,18 @@ pub(super) fn module_words(canonical: &std::path::Path, doc: &str, at: usize) ->
     words
 }
 
+/// The names or strings at the bytes `places` of `text`, the file `file`, as locations.
+fn names_at(file: &std::path::Path, text: &str, places: &[usize]) -> Vec<Value> {
+    let (uri, starts) = (crate::lsp::protocol::path_to_uri(&file.to_string_lossy()), line_starts_of(text));
+    let tokens = ridx_syntax::lex(text);
+    let end = |start: usize| tokens.iter().find(|token| token.start as usize == start).map_or(start, |token| token.end as usize);
+    let position = |byte: usize| {
+        let (line, character) = byte_to_utf16_pos(text, &starts, byte);
+        json!({ "line": line, "character": character })
+    };
+    places.iter().map(|&start| json!({ "uri": uri, "range": { "start": position(start), "end": position(end(start)) } })).collect()
+}
+
 /// The answer to `ridx/safeDelete`.
 pub fn handle_safe_delete(msg: &Value, ws: Option<&WorkspaceIndex>, ov: &OverlayManager, conv: &mut PositionConverter) -> Value {
     let refuse = |reason: &str, uses: Vec<Value>| json!({ "refused": true, "reason": reason, "remainingUses": uses });
@@ -169,8 +182,14 @@ pub fn handle_safe_delete(msg: &Value, ws: Option<&WorkspaceIndex>, ov: &Overlay
     // The words a path to the item may hold: its names and the modules its file's path spells (`b` of `src/b.rs`).
     let module_words = module_words(&canonical, &doc, plan.span.start);
     let context: Vec<&str> = names.iter().copied().chain(module_words.iter().map(String::as_str)).filter(|w| !w.is_empty() && *w != "mod" && *w != "lib" && *w != "main").collect();
-    if !super::safe_delete_fresh::uses_covered(ws, ov, &names, &context, (&canonical, plan.span.clone())) {
-        return refuse("staleIndex", Vec::new());
+    match super::safe_delete_fresh::uses_covered(ws, ov, &names, &context, (&canonical, plan.span.clone())) {
+        Coverage::Whole => {}
+        Coverage::Stale => return refuse("staleIndex", Vec::new()),
+        Coverage::WithoutIndex(files, targets) => {
+            let mut refusal = refuse("notIndexed", files.iter().flat_map(|(file, text, places)| names_at(file, text, places)).collect());
+            refusal["targets"] = json!(targets);
+            return refusal;
+        }
     }
     let mut uses = Vec::new();
     let mut seen = std::collections::HashSet::new();

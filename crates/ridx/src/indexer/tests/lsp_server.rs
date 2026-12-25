@@ -22,9 +22,9 @@ use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-fn response(out: &[u8]) -> Value {
+fn messages(out: &[u8]) -> Vec<Value> {
     let s = String::from_utf8_lossy(out);
-    s.split("Content-Length: ").filter_map(|part| part.find("\r\n\r\n").and_then(|i| serde_json::from_str::<Value>(part[i + 4..].trim()).ok())).last().unwrap_or(Value::Null)
+    s.split("Content-Length: ").filter_map(|part| part.find("\r\n\r\n").and_then(|i| serde_json::from_str::<Value>(part[i + 4..].trim()).ok())).collect()
 }
 
 /// The 0-based line and character of `|` in `mark`, a part of the ASCII text `text`.
@@ -39,11 +39,20 @@ pub(super) struct Server {
     lc: LifecycleManager,
     can: Arc<Mutex<HashSet<Value>>>,
     next_id: u64,
+    /// The messages that the client was to show.
+    pub(super) shown: Vec<String>,
 }
 
 impl Server {
     pub(super) fn start(ws: &Path) -> Self {
-        let mut s = Server { mr: MultiRootWorkspace::new(), ov: OverlayManager::new(), lc: LifecycleManager::new(), can: Arc::new(Mutex::new(HashSet::new())), next_id: 0 };
+        let mut s = Server {
+            mr: MultiRootWorkspace::new(),
+            ov: OverlayManager::new(),
+            lc: LifecycleManager::new(),
+            can: Arc::new(Mutex::new(HashSet::new())),
+            next_id: 0,
+            shown: Vec::new(),
+        };
         let root = path_to_uri(ws.to_str().unwrap());
         s.send(json!({ "method": "initialize", "params": { "capabilities": {}, "rootUri": root, "workspaceFolders": [{ "uri": root, "name": "ws" }] } }));
         s.notify(json!({ "method": "initialized", "params": {} }));
@@ -61,7 +70,9 @@ impl Server {
         msg["jsonrpc"] = json!("2.0");
         let mut out = Vec::new();
         dispatch_lsp_message(LspMessage::Client(msg), &mut out, &mut self.lc, &mut self.mr, &mut self.ov, &self.can, None).unwrap();
-        response(&out)
+        let (shown, others): (Vec<Value>, Vec<Value>) = messages(&out).into_iter().partition(|message| message["method"] == "window/showMessage");
+        self.shown.extend(shown.iter().filter_map(|message| Some(message["params"]["message"].as_str()?.to_string())));
+        others.into_iter().last().unwrap_or(Value::Null)
     }
 
     /// Opens `file` with its text on disk, as an editor does; its URI.

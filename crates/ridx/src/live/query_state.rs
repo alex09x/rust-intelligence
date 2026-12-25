@@ -250,8 +250,9 @@ impl LiveEngine {
         self.ensure_unit_shards(ws, r_idx);
         self.ensure_snapshot(ws, r_idx, fid);
         let mut changed = self.files_with_other_items(ws, r_idx, manual, overlays);
-        // One that is asked about without being open.
-        let asked = self.parsed.as_ref().filter(|text| self.new_files.contains(&text.file) && !text.has_indexed_items);
+        // One that is asked about without being open, or one with tests that the index does not have.
+        let has_unread_tests = |text: &CachedParsed| self.state.metas[r_idx].lacks_tests && text.src.contains("test");
+        let asked = self.parsed.as_ref().filter(|text| (self.new_files.contains(&text.file) && !text.has_indexed_items) || has_unread_tests(text));
         if let Some(at) = asked.and_then(|text| changed.binary_search_by_key(&text.file, |known| known.file).err()) {
             changed.splice(at..at, asked.cloned());
         }

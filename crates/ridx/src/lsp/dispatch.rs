@@ -367,6 +367,9 @@ pub fn dispatch_lsp_message<W: Write>(
         }
     }
 
+    for message in lifecycle.index_view.take_messages() {
+        send_response(writer, &json!({ "jsonrpc": "2.0", "method": "window/showMessage", "params": { "type": 2, "message": message } }))?;
+    }
     lifecycle.closed_files.close(ov);
     Ok(true)
 }
