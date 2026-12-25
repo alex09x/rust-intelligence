@@ -16,6 +16,8 @@ use std::ops::Range;
 
 /// A file's possible uses of the names.
 pub(super) struct Scan {
+    /// Where it names one: the bytes.
+    pub mentions: Vec<usize>,
     /// An identifier naming one (raw or not), any identifier beyond ASCII (it may be one in another normal form), or a
     /// string holding one as a word (a format capture `"{N}"`, a count `"{:>N$}"`, an escaped `"\u{7b}N}"`: reviews of
     /// c5dee55b and 53031a6e).
@@ -95,7 +97,16 @@ pub(super) fn scan(text: &str, names: &[&str], context: &[&str], indexed: bool, 
         let s = string_value(lit).unwrap_or_else(|| lit.to_string());
         s.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| names.contains(&w)) || lit.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| names.contains(&w))
     };
-    let mut s = Scan { names_one: false, gated_mention: false, calls: Vec::new(), defines: Vec::new(), aliases: Vec::new(), includes: Vec::new(), unresolved_include: false };
+    let mut s = Scan {
+        mentions: Vec::new(),
+        names_one: false,
+        gated_mention: false,
+        calls: Vec::new(),
+        defines: Vec::new(),
+        aliases: Vec::new(),
+        includes: Vec::new(),
+        unresolved_include: false,
+    };
     let mut mentions = Vec::new();
     let mut call_at = Vec::new();
     for i in 0..toks.len() {
@@ -200,6 +211,7 @@ pub(super) fn scan(text: &str, names: &[&str], context: &[&str], indexed: bool, 
             s.defines.iter_mut().filter(|m| Some(m.0.as_str()) == name).for_each(|m| m.2 = true);
         }
     }
+    s.mentions = mentions;
     s
 }
 

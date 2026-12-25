@@ -45,6 +45,7 @@ pub mod sysroot;
 pub mod target_kind;
 pub mod unit_match;
 mod warmup;
+mod without_index;
 
 #[cfg(test)]
 mod cache_resolver_tests;
@@ -93,6 +94,7 @@ pub use rename_refusal::RenameRefusal;
 pub use std_names::StdNames;
 pub use target_kind::{classify_target, classify_target_with_manifest, TargetKind};
 pub use unit_match::UnitMatchIndex;
+pub use without_index::WithoutIndex;
 
 use crate::reader::IndexReader;
 use memmap2::Mmap;

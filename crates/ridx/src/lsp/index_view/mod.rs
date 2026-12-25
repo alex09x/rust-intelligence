@@ -21,6 +21,7 @@ mod requests;
 mod typed;
 mod uses;
 mod uses_now;
+mod without_index;
 
 use super::error::LspResult;
 use super::position_converter::{Moved, OnDisk, PositionConverter};
@@ -103,6 +104,8 @@ pub struct IndexView {
     /// What was open under the names that they have now.
     aside: Vec<(String, Option<DocumentOverlay>)>,
     sources: closed::Sources,
+    /// What the client is to show the user, after the answer.
+    messages: Vec<String>,
 }
 
 impl IndexView {
@@ -114,6 +117,10 @@ impl IndexView {
         document.version = version;
         ov.insert_overlay(file, document);
         self.aside.push((file.to_string(), now));
+    }
+
+    pub(super) fn take_messages(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.messages)
     }
 
     /// Puts the open documents back.

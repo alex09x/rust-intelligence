@@ -14,7 +14,7 @@
 
 use std::borrow::Cow;
 
-use super::cfg::{decode_str_literal, eval_cfg_tokens};
+use super::cfg::{decode_str_literal, Flags};
 use super::db::{CrateId, ItemDb, VisKind};
 use crate::sema_fn::norm_ident;
 use crate::syntax_kind::SyntaxKind as K;
@@ -26,6 +26,8 @@ use crate::tree::{NodeId, SyntaxTree};
 pub struct EffectiveAttrs<'s> {
     /// `false` when at least one active `cfg(...)` predicate evaluated to `false`.
     pub enabled: bool,
+    /// Of a crate whose tests have no index: whether one did without the tests, and with them. It is `enabled` until both did.
+    is_off: [bool; 2],
     /// First effective `#[path = "..."]` string value, if any.
     pub explicit_path: Option<Cow<'s, str>>,
     /// `#[macro_use]` or `#[macro_use(name1, name2)]` was active.
@@ -51,6 +53,7 @@ impl Default for EffectiveAttrs<'_> {
     fn default() -> Self {
         Self {
             enabled: true,
+            is_off: [false; 2],
             explicit_path: None,
             macro_use: false,
             macro_use_filter: None,
@@ -67,7 +70,9 @@ impl Default for EffectiveAttrs<'_> {
 /// Evaluates a single `#[...]` bracket-inner token slice (used for `#[cfg]` inside `{ ... }` `use` trees).
 #[inline]
 pub fn eval_attr_bracket_tokens<'s>(src: &'s str, bracket_inner: &[Token], db: &dyn ItemDb, krate: CrateId, out: &mut EffectiveAttrs<'s>) {
-    eval_meta_item(src, bracket_inner, db, krate, out, 0);
+    for flags in Flags::of(db, krate) {
+        eval_meta_item(src, bracket_inner, &flags, out, 0);
+    }
 }
 
 /// Evaluates all outer `#[...]` attributes attached as direct `Attr` children of `item_node`.
@@ -100,7 +105,7 @@ fn eval_attrs_on_container<'s>(tree: &SyntaxTree<'s>, container: NodeId, want_in
             continue;
         }
         if let Some(inner_slice) = bracket_inner_tokens(toks) {
-            eval_meta_item(tree.src, inner_slice, db, krate, out, 0);
+            eval_attr_bracket_tokens(tree.src, inner_slice, db, krate, out);
             if !out.enabled {
                 // Short-circuit once disabled by `cfg(...)`.
                 return;
@@ -111,8 +116,8 @@ fn eval_attrs_on_container<'s>(tree: &SyntaxTree<'s>, container: NodeId, want_in
 
 const MAX_CFG_ATTR_DEPTH: u32 = 16;
 
-fn eval_meta_item<'s>(src: &'s str, tokens: &[Token], db: &dyn ItemDb, krate: CrateId, out: &mut EffectiveAttrs<'s>, depth: u32) {
-    if depth >= MAX_CFG_ATTR_DEPTH || !out.enabled {
+fn eval_meta_item<'s>(src: &'s str, tokens: &[Token], flags: &Flags<'_>, out: &mut EffectiveAttrs<'s>, depth: u32) {
+    if depth >= MAX_CFG_ATTR_DEPTH || !out.enabled || flags.test.is_some_and(|test| out.is_off[usize::from(test)]) {
         return;
     }
     // Extract leading attribute path (`cfg`, `core::prelude::v1::cfg`, `cfg_attr`, `path`, ...).
@@ -123,8 +128,11 @@ fn eval_meta_item<'s>(src: &'s str, tokens: &[Token], db: &dyn ItemDb, krate: Cr
     match attr_name {
         "cfg" => {
             if let Some(paren_inner) = paren_inner_tokens(rest) {
-                if !eval_cfg_tokens(src, paren_inner, db, krate) {
-                    out.enabled = false;
+                if !flags.hold(src, paren_inner) {
+                    if let Some(test) = flags.test {
+                        out.is_off[usize::from(test)] = true;
+                    }
+                    out.enabled = flags.test.is_some() && out.is_off != [true; 2];
                 }
             }
         }
@@ -135,7 +143,7 @@ fn eval_meta_item<'s>(src: &'s str, tokens: &[Token], db: &dyn ItemDb, krate: Cr
             let Some((pred_slice, after_comma)) = split_top_level_comma(paren_inner) else {
                 return;
             };
-            if eval_cfg_tokens(src, pred_slice, db, krate) {
+            if flags.hold(src, pred_slice) {
                 let mut rem = after_comma;
                 while !rem.is_empty() {
                     let (meta_slice, next_rem) = match split_top_level_comma(rem) {
@@ -143,7 +151,7 @@ fn eval_meta_item<'s>(src: &'s str, tokens: &[Token], db: &dyn ItemDb, krate: Cr
                         None => (rem, &[][..]),
                     };
                     if has_non_trivia(meta_slice) {
-                        eval_meta_item(src, meta_slice, db, krate, out, depth + 1);
+                        eval_meta_item(src, meta_slice, flags, out, depth + 1);
                         if !out.enabled {
                             return;
                         }

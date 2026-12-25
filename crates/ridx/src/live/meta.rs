@@ -203,6 +203,8 @@ pub struct ReaderMeta {
     pub is_sysroot: bool,
     pub target_kind: String,
     pub is_test_harness: bool,
+    /// Whether the index has the crate, and not the crate compiled with its tests (`WorkspaceIndex::not_indexed`).
+    pub lacks_tests: bool,
     pub source_root: Option<PathBuf>,
     pub root_rs_abs: Option<PathBuf>,
     pub extern_units: BTreeMap<String, String>,
@@ -280,7 +282,12 @@ pub(crate) fn load_reader_meta_at(ws: &WorkspaceIndex, idx: usize, has_core_sysr
             }
         }
     }
-    ReaderMeta { crate_name, edition, is_dependency, is_sysroot, target_kind, is_test_harness, source_root, root_rs_abs, extern_units, named_crates, env }
+    let is_it = |of: &ridx_format::NotIndexed| {
+        let is_target = of.target.replace('-', "_") == crate_name && (of.kind == "bin") == (target_kind == "bin");
+        of.tests && is_target && env.get("CARGO_PKG_NAME") == Some(&of.package)
+    };
+    let lacks_tests = !is_dependency && !is_test_harness && ws.not_indexed().unwrap_or_default().iter().any(is_it);
+    ReaderMeta { crate_name, edition, is_dependency, is_sysroot, target_kind, is_test_harness, lacks_tests, source_root, root_rs_abs, extern_units, named_crates, env }
 }
 
 #[inline]

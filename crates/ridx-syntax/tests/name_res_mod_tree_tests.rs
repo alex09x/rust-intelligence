@@ -10,7 +10,7 @@
 
 //! Unit and regression tests for Phase 2.1 (`ridx_syntax::name_res::mod_tree`).
 
-use ridx_syntax::name_res::{CrateId, Edition, MemItemDb, MemSourceDb, ModDiag, ModuleId, ModuleTree, OverlaySourceDb, SourceDb, VisKind};
+use ridx_syntax::name_res::{eval_outer_attrs, CrateId, Edition, ItemDb, MemItemDb, MemSourceDb, ModDiag, ModuleId, ModuleTree, OverlaySourceDb, SourceDb, VisKind};
 use ridx_syntax::parse;
 
 fn make_db(features: &[&str], flags: &[&str]) -> MemItemDb {
@@ -147,6 +147,42 @@ fn evaluates_cfg_cfg_attr_inner_cfg_and_prelude_flags() {
     assert!(tree.find_by_path("crate::inner_disabled_file").is_none());
     assert!(tree.find_by_path("crate::inner_disabled_inline").is_none());
     assert!(tree.module(tree.find_by_path("crate::bare_inline").unwrap()).has_no_implicit_prelude());
+}
+
+/// A crate on Unix whose tests no unit has.
+struct WithoutTests;
+
+impl ItemDb for WithoutTests {
+    fn cfg_flag(&self, _: CrateId, key: &str) -> bool {
+        key == "unix"
+    }
+
+    fn cfg_key_value(&self, _: CrateId, _: &str, _: &str) -> bool {
+        false
+    }
+
+    fn lacks_tests(&self, _: CrateId) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_crate_that_stands_for_its_tests_has_the_code_of_both() {
+    for (attributes, is_enabled) in [
+        ("#[cfg(test)]", true),
+        ("#[cfg(not(test))]", true),
+        ("#[cfg(test)] #[cfg(not(test))]", false),
+        ("#[cfg(all(test, windows))]", false),
+        ("#[cfg_attr(not(test), cfg(any()))]", true),
+        ("#[cfg_attr(test, cfg(any()))]", true),
+        ("#[cfg_attr(test, cfg(any()))] #[cfg_attr(not(test), cfg(any()))]", false),
+        ("#[cfg_attr(unix, cfg(any()))]", false),
+    ] {
+        let text = format!("{attributes}\nfn helper() {{}}\n");
+        let tree = parse(&text);
+        let item = tree.children(tree.root()).next().unwrap();
+        assert_eq!(eval_outer_attrs(&tree, item, &WithoutTests, CrateId(0)).enabled, is_enabled, "{attributes}");
+    }
 }
 
 #[test]

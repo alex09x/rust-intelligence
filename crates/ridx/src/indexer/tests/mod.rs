@@ -165,3 +165,4 @@ pub mod unit_key_tests;
 pub mod unsaved_text_tests;
 pub mod variant_lock_tests;
 pub mod variant_tests;
+pub mod without_index_tests;

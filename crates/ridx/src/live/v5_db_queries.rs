@@ -67,6 +67,11 @@ impl<'w> ItemDb for RidxV5ItemDb<'w> {
     }
 
     #[inline]
+    fn lacks_tests(&self, krate: CrateId) -> bool {
+        self.metas.get(krate.0 as usize).is_some_and(|meta| meta.lacks_tests)
+    }
+
+    #[inline]
     fn cfg_key_value(&self, krate: CrateId, key: &str, value: &str) -> bool {
         let Some(r) = self.ws.readers().get(krate.0 as usize) else {
             return false;

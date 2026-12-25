@@ -160,6 +160,11 @@ pub trait ItemDb {
     /// Returns `true` when bare `#[cfg(key)]` is active for `krate` (e.g. `unix`, `test`).
     fn cfg_flag(&self, krate: CrateId, key: &str) -> bool;
 
+    /// Whether no unit has the code that `krate` compiles for its tests: the crate stands for them too.
+    fn lacks_tests(&self, _krate: CrateId) -> bool {
+        false
+    }
+
     /// Returns `true` when `#[cfg(key = "value")]` is active for `krate` (e.g. `feature = "rt"`).
     fn cfg_key_value(&self, krate: CrateId, key: &str, value: &str) -> bool;
 
