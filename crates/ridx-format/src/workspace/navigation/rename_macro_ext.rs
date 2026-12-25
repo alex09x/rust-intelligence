@@ -8,27 +8,22 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! Macro-based trait reference expansion and `#[cfg]` / `Type::assoc` prefix expansion for `textDocument/rename`.
+//! The items of a trait in the code that a workspace's procedural macros write, and `#[cfg]` / `Type::assoc` prefix expansion for
+//! `textDocument/rename`.
 
 use super::decl_lookup::{collect_enum_variant_idents_from_source, pm_declares_derive_for_trait};
 use super::*;
 use crate::raw_names::{columns, places};
 use crate::workspace::cursor_path::is_in_string_or_comment;
-use crate::workspace::rename_parse::{extract_macro_rules_blocks, has_self_receiver};
 use crate::workspace::TargetKind;
 use std::collections::HashSet;
 
-fn has_word(s: &str, w: &str) -> bool {
-    places(s, w).next().is_some()
-}
-
 impl WorkspaceIndex {
-    pub(super) fn expand_trait_macro_rules_refs<'a>(
+    pub(super) fn expand_trait_proc_macro_refs<'a>(
         &'a self,
         def: &ResolvedDefinition<'a>,
         item_name: &'a str,
         local_trait: &str,
-        macro_files: &[(usize, u32, u32)],
         seen_locs: &mut HashSet<(String, u32, u32)>,
         out_refs: &mut Vec<WorkspaceReference<'a>>,
     ) {
@@ -56,7 +51,6 @@ impl WorkspaceIndex {
 
         let cache = self.rename_cache();
         let trait_short = local_trait.rsplit("::").next().unwrap_or(local_trait);
-        let def_has_self = def.signature.is_some_and(has_self_receiver);
 
         let is_non_lib =
             def.reader_idx.and_then(|ri| self.target_kind_at(ri)).is_some_and(|tk| matches!(tk, TargetKind::Bin | TargetKind::Example | TargetKind::Test | TargetKind::Bench));
@@ -88,120 +82,6 @@ impl WorkspaceIndex {
                         if pm_matched {
                             let (from, to) = columns(ln, &place);
                             push_ref(pm_ri, pm_fid, crate::format::Span::new(pm_fid, ln_1, from, ln_1, to), false, seen_locs, out_refs);
-                        }
-                    }
-                }
-            }
-        }
-
-        let def_file_has_macro = self.read_source_file(def.file).is_some_and(|c| c.contains("macro_rules!") && c.contains(item_name));
-        let def_cname = def.reader_idx.map(|ri| self.readers[ri].crate_name()).unwrap_or("");
-        let crate_macro_has_item = !trait_short.is_empty()
-            && cache.macro_blocks_by_crate.get(def_cname).is_some_and(|blks| blks.iter().any(|(_, b)| b.idents.contains(trait_short) && b.idents.contains(item_name)));
-
-        if macro_files.is_empty() && !def_file_has_macro && !crate_macro_has_item && !out_refs.iter().any(|r| r.is_macro_expansion && r.span.start_line() > 0) {
-            return;
-        }
-
-        let def_is_lib_unit = def.reader_idx.and_then(|ri| self.target_kinds.get(ri).and_then(|tk| *tk)).is_none_or(|tk| tk == TargetKind::Lib);
-        let mut candidate_files: Vec<(usize, u32)> = macro_files.iter().map(|&(i, f, _)| (i, f)).collect();
-        for (i, reader) in self.readers.iter().enumerate().filter(|&(i, _)| !self.is_reader_external(i)) {
-            candidate_files.extend(std::iter::once(def.file).chain(out_refs.iter().map(|r| r.file)).filter_map(|f| self.reader_find_file_id(i, f).map(|fid| (i, fid))));
-            if def_is_lib_unit {
-                if let Some(blks) = cache.macro_blocks_by_crate.get(reader.crate_name()) {
-                    candidate_files.extend(blks.iter().filter(|&&(ri, ref b)| ri == i && b.idents.contains(item_name)).map(|&(ri, ref b)| (ri, b.file_id)));
-                }
-            }
-        }
-        candidate_files.sort_unstable();
-        candidate_files.dedup();
-
-        let mod_prefix = local_trait.rsplit_once("::").map(|(m, _)| m).unwrap_or("");
-        let initial_files: HashSet<&str> = out_refs.iter().map(|r| r.file).collect();
-        for (r_idx, fid) in candidate_files {
-            let file = self.readers[r_idx].get_file(fid);
-            let file_had_initial_refs = initial_files.contains(file);
-            let Some(content) = self.read_source_file(file).filter(|c| c.contains("macro_rules!") && c.contains(item_name)) else { continue };
-            let file_mentions_trait = has_word(&content, trait_short);
-            let blocks = extract_macro_rules_blocks(fid, file, &content);
-            let mut any_macro_mentioned_trait = false;
-
-            for blk in &blocks {
-                let macro_lines: Vec<&str> = blk.body.lines().collect();
-                let macro_has_impl = blk.has_impl_kw;
-                let macro_mentions_trait = !trait_short.is_empty() && blk.idents.contains(trait_short);
-                let macro_defines_assoc_ty = def.kind == DefKind::AssocTy && blk.body.contains(&format!("type {item_name}"));
-                let macro_defines_fn = def.kind == DefKind::AssocFn && macro_lines.iter().any(|l| l.contains("fn ") && has_word(l, item_name));
-                any_macro_mentioned_trait |= macro_mentions_trait;
-                let declares_other_mod_trait = !mod_prefix.is_empty()
-                    && macro_lines.iter().any(|l| l.contains(&format!("trait {trait_short}")) || (!macro_mentions_trait && l.contains("trait $")))
-                    && !file.contains(&format!("/{mod_prefix}/"))
-                    && !file.ends_with(&format!("/{mod_prefix}.rs"));
-                if declares_other_mod_trait || (def.kind == DefKind::AssocTy && !macro_mentions_trait && (macro_has_impl || !any_macro_mentioned_trait)) {
-                    continue;
-                }
-                for (off, &line) in macro_lines.iter().enumerate() {
-                    let (code, ln_1) = (line.split("//").next().unwrap_or(line), blk.start_line_1based + off as u32);
-                    for place in places(code, item_name) {
-                        let (before, after) = (code[..place.start].trim_end(), code[place.end..].trim_start());
-                        let matched = match def.kind {
-                            DefKind::AssocTy => {
-                                (before.ends_with("type") && (after.starts_with('=') || after.starts_with(':')))
-                                    || (before.ends_with(">::") && before.contains(" as ") && !trait_short.is_empty() && has_word(before, trait_short))
-                                    || (!before.ends_with(">::")
-                                        && before.strip_suffix("::").is_some_and(|p| {
-                                            p.rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '$').next().is_some_and(|t| {
-                                                (t.starts_with('$') && (macro_mentions_trait || file_mentions_trait))
-                                                    || (t == "Self"
-                                                        && (macro_defines_assoc_ty || (Some(r_idx) == def.reader_idx && content.contains(&format!("type {item_name}")))))
-                                            })
-                                        }))
-                            }
-                            DefKind::AssocFn => {
-                                ((!macro_has_impl || macro_lines.iter().any(|l| l.contains("impl") && has_word(l, trait_short)))
-                                    && before.ends_with("fn")
-                                    && (after.starts_with('(') || after.starts_with('<')))
-                                    || (def_has_self
-                                        && before.ends_with('.')
-                                        && (!before.ends_with("self.") || (!macro_has_impl && macro_defines_fn))
-                                        && after.starts_with('(')
-                                        && !trait_short.is_empty()
-                                        && (macro_mentions_trait
-                                            || (!macro_has_impl && macro_defines_fn)
-                                            || ((!file_had_initial_refs || Some(r_idx) != def.reader_idx) && file_mentions_trait)))
-                                    || ((!trait_short.is_empty() && before.ends_with(&format!("{trait_short}::"))
-                                        || (macro_mentions_trait && before.ends_with(">::"))
-                                        || (!trait_short.is_empty()
-                                            && (macro_mentions_trait || ((!file_had_initial_refs || before.ends_with(":)+")) && file_mentions_trait))
-                                            && ((before.ends_with("::") && before.contains('$')) || before.ends_with(":)+"))))
-                                        && (after.starts_with('(') || after.starts_with("::<")))
-                                    || (before.ends_with('{') && after.starts_with('<'))
-                            }
-                            _ => false,
-                        };
-                        if matched {
-                            let (from, to) = columns(line, &place);
-                            push_ref(r_idx, fid, crate::format::Span::new(fid, ln_1, from, ln_1, to), false, seen_locs, out_refs);
-                            if before.ends_with(":)+") {
-                                let r = &self.readers[r_idx];
-                                for d in r.definitions().iter().filter(|d| DefKind::from(d.kind) == def.kind && r.get_str(d.name_offset()) == item_name) {
-                                    let dp = r.get_str(d.path_offset());
-                                    if !dp.starts_with('<')
-                                        && !dp
-                                            .rsplit_once("::")
-                                            .is_some_and(|(ow, _)| r.definitions().iter().any(|td| DefKind::from(td.kind) == DefKind::Trait && r.get_str(td.path_offset()) == ow))
-                                    {
-                                        continue;
-                                    }
-                                    push_ref(r_idx, d.span().file_id(), d.span(), d.is_macro_expansion(), seen_locs, out_refs);
-                                    if let Some((sib_p, _)) = dp.rsplit_once("::") {
-                                        let sib_short = sib_p.rsplit("::").next().unwrap_or(sib_p);
-                                        if sib_short != trait_short && !sib_p.starts_with('<') {
-                                            self.expand_trait_qualified_refs(def, item_name, &[r.complete(sib_p).into_owned()], seen_locs, out_refs);
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -286,10 +166,12 @@ impl WorkspaceIndex {
                         }
                         let Some(content) = self.read_source_file(file) else { continue };
                         let Some(line) = content.lines().nth(sp.start_line().saturating_sub(1) as usize) else { continue };
+                        let known_in = [(i, sp.file_id())];
                         // The reference starts at the name before `::`, or right behind it.
                         let qualifiers = places(line, def.name).filter(|place| line[place.end..].starts_with("::")).map(|place| columns(line, &place));
                         let qualifier = qualifiers.filter(|&(from, to)| from == sp.start_col() || to + 2 == sp.start_col()).min_by_key(|&(from, _)| from != sp.start_col());
-                        if let Some((from, to)) = qualifier {
+                        // `T::Made::new()` names a type of a trait there.
+                        if let Some((from, to)) = qualifier.filter(|&(from, _)| !self.is_of_another(&known_in, (sp.start_line(), from), def.name, &global_path)) {
                             if seen_locs.insert((file.to_string(), sp.start_line(), from)) {
                                 let span = crate::format::Span::new(sp.file_id(), sp.start_line(), from, sp.start_line(), to);
                                 out_refs.push(make_ref(reader.crate_name(), file, span, def.kind, false, source_root, unit_key));
@@ -311,8 +193,7 @@ impl WorkspaceIndex {
                 let has_local_type_alias = file != def.file && content.contains(&format!("type {} =", def.name));
                 let has_cfg = !has_local_type_alias && (content.contains("#[cfg(") || content.contains("cfg_")) && (content.contains("use ") || file == def.file);
                 let multi_def_same_file = file == def.file && content.matches(&format!("struct {}", def.name)).count() > 1;
-                let (qual_macro_pat, bound_macro_pat, turbo_macro_pat, owner_colon_pat) =
-                    (format!("::{}<", def.name), format!(": {}>", def.name), format!("::<{}>", def.name), format!("{}::", def.name));
+                let owner_colon_pat = format!("{}::", def.name);
                 let file_defines_other_enum = file != def.file
                     && self.readers_for_crate_fast(cname).iter().any(|&ri| {
                         let r = &self.readers[ri];
@@ -328,9 +209,7 @@ impl WorkspaceIndex {
                     && !file_defines_other_enum
                     && content.matches(&format!("enum {}", def.name)).count() <= 2
                     && content.contains(&owner_colon_pat);
-                let has_macro_qual = content.contains("macro_rules!")
-                    && (content.contains(&qual_macro_pat) || (file == def.file && (content.contains(&bound_macro_pat) || content.contains(&turbo_macro_pat))));
-                if !has_cfg && !has_macro_qual && !has_owner_colon {
+                if !has_cfg && !has_owner_colon {
                     continue;
                 }
                 let lines: Vec<&str> = content.lines().collect();
@@ -340,17 +219,15 @@ impl WorkspaceIndex {
                         && ((l_idx.saturating_sub(6)..=l_idx).any(|k| lines[k].contains("#[cfg(") || lines[k].contains("cfg_"))
                             || (multi_def_same_file && (ln.contains("impl ") || ln.contains("-> ") || ln.contains(&format!("{} {{", def.name)))));
                     let near_cfg = strict_near_cfg || (has_owner_colon && ln.contains(&owner_colon_pat));
-                    let on_macro_qual = (has_macro_qual
-                        && (ln.contains(&qual_macro_pat) || (file == def.file && (ln.contains(&bound_macro_pat) || ln.contains(&turbo_macro_pat)))))
-                        || (has_owner_colon && ln.contains(&format!("super::{owner_colon_pat}")));
-                    if !near_cfg && !on_macro_qual {
+                    let is_behind_super = has_owner_colon && ln.contains(&format!("super::{owner_colon_pat}"));
+                    if !near_cfg && !is_behind_super {
                         continue;
                     }
                     for place in places(ln, def.name).filter(|place| !is_in_string_or_comment(&lines, l_idx, place.start)) {
                         let (before, after) = (ln[..place.start].trim_end(), ln[place.end..].trim_start());
                         if before.ends_with('.')
-                            || (before.ends_with("::") && !on_macro_qual)
-                            || (!strict_near_cfg && !on_macro_qual && !after.starts_with("::"))
+                            || (before.ends_with("::") && !is_behind_super)
+                            || (!strict_near_cfg && !is_behind_super && !after.starts_with("::"))
                             || after.starts_with('!')
                             || (after.starts_with(':') && !after.starts_with("::"))
                             || ["struct", "enum", "trait", "type", "fn", "let", "mod", "for"].iter().any(|kw| before.ends_with(kw))

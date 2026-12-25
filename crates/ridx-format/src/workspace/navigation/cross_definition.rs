@@ -70,6 +70,11 @@ impl WorkspaceIndex {
                     let mapped_path = format!("{}::{sub}", r.crate_name());
                     cand_def = at(&mapped_path);
                 }
+                // `<one::Limit as one::Wide>::width`, which its crate has without the name of the crate. By its place it is any item that the
+                // call of a macro made.
+                if cand_def.is_none() && target_path.contains('<') {
+                    cand_def = at(&r.recorded(target_path));
+                }
                 if cand_def.is_none() && res.file != "external" && !res.file.is_empty() {
                     let file_id_opt = (0..r.header().files_count).find(|&fid| {
                         let f_name = r.get_file(fid);

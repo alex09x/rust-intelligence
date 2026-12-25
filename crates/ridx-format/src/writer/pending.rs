@@ -11,6 +11,7 @@
 //! Keep compact records while collecting. In v5, definitions and owners get
 //! offsets first, then references and finally types, regardless of visit order.
 use super::IndexWriter;
+use crate::format::FILE_OF_OTHER_CRATE;
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -19,6 +20,7 @@ pub(super) struct Ids {
     strings: HashMap<String, u32>,
     // A retry or a later write only translates newly appended records.
     resolved: usize,
+    names_resolved: usize,
 }
 
 impl Ids {
@@ -69,16 +71,17 @@ impl IndexWriter {
     }
 
     pub(super) fn resolve_pending_ids(&mut self) {
-        let first = self.ref_ids.resolved;
-        if first < self.references.len() {
+        let (first, first_name) = (self.ref_ids.resolved, self.ref_ids.names_resolved);
+        if first < self.references.len() || first_name < self.names_in_macros.len() {
             let offsets = std::mem::take(&mut self.ref_ids).resolve(self);
-            for r in &mut self.references[first..] {
-                r.span.file_id = offsets[r.span.file_id as usize];
+            for r in self.references[first..].iter_mut().chain(&mut self.names_in_macros[first_name..]) {
+                let of_other = r.span.file_id & FILE_OF_OTHER_CRATE;
+                r.span.file_id = offsets[(r.span.file_id & !FILE_OF_OTHER_CRATE) as usize] | of_other;
                 r.target_path_offset = offsets[r.target_path_offset as usize];
                 r.target_file_offset = offsets[r.target_file_offset as usize];
                 r.target_unit_offset = offsets[r.target_unit_offset as usize];
             }
-            self.ref_ids.resolved = self.references.len();
+            (self.ref_ids.resolved, self.ref_ids.names_resolved) = (self.references.len(), self.names_in_macros.len());
         }
         let first = self.type_ids.resolved;
         if first < self.types.len() {

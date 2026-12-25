@@ -20,6 +20,7 @@ use crate::lsp::protocol::{path_to_uri, uri_to_path};
 use crate::overlay::macro_args::MacroArgs;
 use crate::overlay::mapping::strip_trailing_whitespace_and_comments;
 use crate::overlay::OverlayManager;
+use ridx_format::workspace::navigation::Items;
 use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
 use ridx_syntax::{use_leaves, NodeId, SyntaxKind as K, SyntaxTree, TokenKind};
 use std::collections::HashSet;
@@ -27,8 +28,9 @@ use std::path::Path;
 
 /// What the name asked about stands for.
 pub(super) enum Target<'a> {
-    /// An item of the index, with the places of the indexed texts that declare or use it.
-    Indexed(ResolvedDefinition<'a>, HashSet<(String, Place)>),
+    /// An item of the index, with the places of the indexed texts that declare or use it, and what else is meant when it is: a macro can make
+    /// an item where no text has it.
+    Indexed(ResolvedDefinition<'a>, HashSet<(String, Place)>, Option<Items<'a>>),
     /// Something that new text declares, there: an item, or a variable or parameter.
     New(LiveLocation, bool),
 }
@@ -159,7 +161,7 @@ fn is_member(text: &str, at: usize) -> bool {
 }
 
 /// How it is told what a name in new text is.
-enum Look {
+pub(super) enum Look {
     Known(Same),
     /// By what it stands for.
     Name(usize),
@@ -197,7 +199,7 @@ impl Uses<'_> {
     pub fn can_be_in(&self, file: &str) -> bool {
         let ws = self.texts.ws;
         let (of, crates) = match self.target {
-            Target::Indexed(def, _) => (file_of(def), is_item(def.kind).then(|| def.reader_idx.into_iter().collect())),
+            Target::Indexed(def, ..) => (file_of(def), is_item(def.kind).then(|| def.reader_idx.into_iter().collect())),
             Target::New(place, is_item) => {
                 let of = place.file.to_string_lossy().into_owned();
                 let crates: Vec<usize> = ws.reader_indices_for_file(&of);
@@ -246,6 +248,7 @@ impl Uses<'_> {
             Some(argument) if argument.literal.is_some() => Look::Captured(at),
             _ => self.look(moved, &tree, at),
         };
+        let look = |at: usize| self.look_in_macro((file, moved), (&tree, &macros), at).unwrap_or_else(|| look(at));
         let looks: Vec<((Place, Place), Look)> = found.into_iter().map(|(span, at)| (span, look(at))).collect();
         let name = |look: &Look| match *look {
             Look::Name(at) | Look::Pattern(at) | Look::PartOf(Some(at)) => Some(at),
@@ -319,7 +322,9 @@ impl Uses<'_> {
 
     pub fn is_target(&self, found: Result<ResolvedDefinition<'_>, LiveLocation>, conv: &mut PositionConverter) -> Same {
         match (found, self.target) {
-            (Ok(def), Target::Indexed(target, places)) => Same::from(self.is_item(&def, target) || places.contains(&place_of(&def, conv))),
+            (Ok(def), Target::Indexed(target, places, items)) => {
+                Same::from(self.is_item(&def, target) || places.contains(&place_of(&def, conv)) || items.as_ref().is_some_and(|items| items.has_definition(self.texts.ws, &def)))
+            }
             (Err(place), Target::New(new, _)) => Same::from(place == *new),
             _ => Same::No,
         }
@@ -335,8 +340,8 @@ impl Uses<'_> {
         kind(def) == kind(target) && self.texts.ws.full_path(def) == self.texts.ws.full_path(target)
     }
 
-    fn is_kind(&self, kinds: &[DefKind]) -> bool {
-        matches!(self.target, Target::Indexed(target, _) if kinds.contains(&target.kind))
+    pub fn is_kind(&self, kinds: &[DefKind]) -> bool {
+        matches!(self.target, Target::Indexed(target, ..) if kinds.contains(&target.kind))
     }
 
     /// Whether the name declared at `span` of `file`, at the byte `at`, is the one of the target: there, or on the line that its line became.
@@ -346,7 +351,7 @@ impl Uses<'_> {
                 let col = |line: &str| line[..byte_of(line, span.0 .1)].chars().count() as u32 + 1;
                 new.file.to_str() == Some(file) && new.line == span.0 .0 + 1 && moved.now.lines().nth(span.0 .0 as usize).is_some_and(|line| col(line) == new.col)
             }
-            Target::Indexed(_, places) => {
+            Target::Indexed(_, places, _) => {
                 places.iter().any(|(of, start)| of == file && moved.line_now(start.0).is_none() && moved.name_now(*start) == Some(span))
                     || self.texts.declared(file, &moved.now, at).is_some_and(|item| self.is_target(item, conv) == Same::Yes)
             }
@@ -360,8 +365,10 @@ impl Uses<'_> {
 
     /// Whether the target is a part of `owner`: a field of a struct, a type of a trait.
     fn is_part_of(&self, owner: Result<ResolvedDefinition<'_>, LiveLocation>) -> Same {
-        let (Target::Indexed(target, _), Ok(owner)) = (self.target, owner) else { return Same::No };
-        Same::from(self.texts.ws.full_path(target).rsplit_once("::").is_some_and(|(of, _)| of == self.texts.ws.full_path(&owner)))
+        let (Target::Indexed(target, ..), Ok(owner)) = (self.target, owner) else { return Same::No };
+        // In a function of `List<T>` a struct has the path `List<T>::made::Of`, and its field `List::<T>::made::Of::size`.
+        let path = |def: &ResolvedDefinition<'_>| self.texts.ws.full_path(def).replace("::<", "<");
+        Same::from(path(target).rsplit_once("::").is_some_and(|(of, _)| of == path(&owner)))
     }
 }
 

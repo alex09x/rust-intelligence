@@ -37,6 +37,8 @@ pub(super) struct FileResolver<'a, 's> {
     pub target_range: Option<(u32, u32)>,
     /// Leaves out the bodies of functions, values and calls of macros.
     pub only_declarations: bool,
+    /// In the body of a macro: the variables declared there.
+    pub in_macro_rules: Option<std::collections::HashSet<String>>,
 }
 
 impl<'a, 's> FileResolver<'a, 's> {
@@ -52,7 +54,7 @@ impl<'a, 's> FileResolver<'a, 's> {
         ribs: RibStack,
     ) -> Self {
         let cur_mod = mod_tree.modules_for_file(file).next().unwrap_or(ModuleId::ROOT);
-        Self { map, db, mod_tree, ext_cache, file, cur_mod, st, out, ribs, target_range: None, only_declarations: false }
+        Self { map, db, mod_tree, ext_cache, file, cur_mod, st, out, ribs, target_range: None, only_declarations: false, in_macro_rules: None }
     }
 
     #[inline]
@@ -163,6 +165,7 @@ impl<'a, 's> FileResolver<'a, 's> {
                 }
             }
             K::MacroCall if !self.only_declarations => self.walk_macro_call_node(item, false),
+            K::MacroRules if !self.only_declarations => self.walk_macro_rules_node(item),
             _ => {}
         }
         if let Some(s) = saved {

@@ -68,6 +68,11 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - The variable of an `if let` that has an `else` is found and renamed at its uses also from where it is declared. Only the declaration was changed (#149).
 - A variable that is declared between the braces of a macro call (`attempt! { let made = 1; }`) is found and renamed behind the call too, where the macro makes no block of its own.
 - `_` cannot be renamed (#149).
+- Renaming an item changes its name in the bodies of `macro_rules!` too, in every file of the workspace, and leaves a name there that stands for something else. The index records what each name in a body stands for in the calls of the macro. So far such a name was compared by its spelling, or stayed as it was (#148).
+- Find References lists the uses of an item in the bodies of macros. Highlights, Go to Definition and hover work there, and what a body declares can be renamed: a function, a type, a field, a variable (#148).
+- A rename is refused when a name in the body of a macro stands for the item in one call and for another item in the next one, and when a macro of a dependency has the name in its body. The message names the file and the line (#148).
+- Find References on an associated type lists `T::Item` in the bodies of functions. It had those in signatures only.
+- Where a macro takes a name as `$name:tt` and declares an item with it, Go to Definition leads to the name in the call. It led to `$name` in the body of the macro when the macro uses it more than once.
 - Renaming a variable changes it in `0..count` and in `..base`. The old name stayed there, and the code did not compile. Below a string that goes on in the next line after a `\`, variables had no references and could not be renamed.
 - In an open file that no crate compiles, such as a module behind a feature that is off, highlights, references and rename work as they do while it is closed.
 - Go to Implementation leads to the type of an indented `impl` with a header over several lines. It led to the start of the line, with an empty range.

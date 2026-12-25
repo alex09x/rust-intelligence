@@ -212,6 +212,8 @@ pub(super) fn validate_sections(buf_len: usize, header: &Header) -> io::Result<(
 
     // 5. References table
     check_section(buf_len, header.refs_offset, header.refs_count, std::mem::size_of::<RefEntry>(), 4, "References table")?;
+    let names_offset = header.refs_offset + u64::from(header.refs_count) * std::mem::size_of::<RefEntry>() as u64;
+    check_section(buf_len, names_offset, header.names_in_macros_count, std::mem::size_of::<RefEntry>(), 4, "Names in macros table")?;
 
     // 6. References target hash index
     check_section(buf_len, header.refs_by_target_offset, header.refs_by_target_count, std::mem::size_of::<HashIndexEntry>(), 8, "References target hash index")?;

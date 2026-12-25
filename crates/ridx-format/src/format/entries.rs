@@ -14,6 +14,13 @@ use super::{Span, FLAG_MACRO_EXPANSION};
 const FLAG_NAMED: u8 = 1 << 1;
 /// It is another name, which a `use … as` gives to the target.
 const FLAG_RENAMED: u8 = 1 << 2;
+/// The place is in the body of a macro (see `IndexReader::names_in_macros`).
+const FLAG_IN_MACRO: u8 = 1 << 3;
+/// There the body declares the target.
+const FLAG_DECLARED: u8 = 1 << 4;
+
+/// The file of a span is another crate's: with this bit the number is the place of the path in the string pool, and not one of the file table.
+pub(crate) const FILE_OF_OTHER_CRATE: u32 = 1 << 31;
 
 /// What the text at the place of a reference is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -49,7 +56,7 @@ pub struct RefEntry {
     pub kind: u8,
     /// Usage flags: 1 = write/mutable, 0 = read/call
     pub is_write: u8,
-    /// Flags (bit 0: is_macro_expansion, bits 1 and 2: what the text at the span is, see [`Written`])
+    /// Flags (bit 0: is_macro_expansion, bits 1 and 2: what the text at the span is, see [`Written`], bits 3 and 4: in the body of a macro)
     pub flags: u8,
     pub _pad: u8,
 }
@@ -140,6 +147,22 @@ impl RefEntry {
             Written::OtherName => false,
             Written::Unknown => crate::raw_names::is_width_of(self.span().end_col().saturating_sub(self.span().start_col()) as usize, name),
         }
+    }
+
+    /// Whether the place is in the body of a macro: what the name there stands for in the code that a call makes.
+    #[inline]
+    pub fn is_in_macro(&self) -> bool {
+        self.flags & FLAG_IN_MACRO != 0
+    }
+
+    /// Whether the body of a macro declares the target there.
+    #[inline]
+    pub fn is_declared_in_macro(&self) -> bool {
+        self.flags & FLAG_DECLARED != 0
+    }
+
+    pub(crate) fn set_in_macro(&mut self, is_declared: bool) {
+        self.flags |= FLAG_IN_MACRO | if is_declared { FLAG_DECLARED } else { 0 };
     }
 
     pub(crate) fn set_written(&mut self, written: Written) {

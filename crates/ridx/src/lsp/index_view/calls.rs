@@ -110,7 +110,7 @@ fn incoming(msg: &Value, (asked, at): (&Asked, Place), files: &Files, sources: &
     let before = question.and_then(|question| place(&question["params"]["item"]["selectionRange"]["start"]));
     let def = before.and_then(|at| ws.find_definition_at(&asked.file, at.0 + 1, conv.utf16_col_to_char_col(&asked.file, at.0 + 1, at.1)));
     let target = match (def, files.get(&asked.file)) {
-        (Some(def), _) => Target::Indexed(def, HashSet::new()),
+        (Some(def), _) => Target::Indexed(def, HashSet::new(), None),
         (None, Some(moved)) => Target::New(declared_at(&asked.file, &moved.now, byte_at(&moved.now, at)), true),
         _ => return,
     };

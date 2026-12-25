@@ -100,15 +100,18 @@ impl Moved {
 
     /// Where the name was in the indexed text that starts at `start` now.
     pub fn name_before(&self, start: Place) -> Option<(Place, Place)> {
-        let now = self.now.lines().nth(start.0 as usize)?;
-        let name = name_at(now, start.1)?;
-        if let Some(line) = self.line_before(start.0) {
-            return Some(((line, name.0), (line, name.1)));
+        self.before(start.0, name_at(self.now.lines().nth(start.0 as usize)?, start.1)?)
+    }
+
+    /// Where the text between the columns `span` of a line of now was in the indexed text.
+    pub fn before(&self, line_now: u32, span: (u32, u32)) -> Option<(Place, Place)> {
+        if let Some(line) = self.line_before(line_now) {
+            return Some(((line, span.0), (line, span.1)));
         }
-        let line = self.lines.near_baseline(start.0 + 1) - 1;
-        let is_it = self.line_now(line).is_none() && self.near(line) == start.0;
+        let line = self.lines.near_baseline(line_now + 1) - 1;
+        let is_it = self.line_now(line).is_none() && self.near(line) == line_now;
         let before = self.indexed.lines().nth(line as usize).filter(|_| is_it)?;
-        let (from, to) = same_text(now, name, before)?;
+        let (from, to) = same_text(self.now.lines().nth(line_now as usize)?, span, before)?;
         Some(((line, from), (line, to)))
     }
 }

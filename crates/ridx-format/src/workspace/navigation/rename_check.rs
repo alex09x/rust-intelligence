@@ -13,7 +13,7 @@
 use super::qualified_path::{extract_impl_trait, extract_root_crate};
 use super::trait_impl_refs::strip_generics;
 use super::*;
-use crate::workspace::rename_parse::{extract_macro_rules_blocks, has_self_receiver, ParsedMacroBlock};
+use crate::workspace::rename_parse::has_self_receiver;
 use crate::workspace::RenameRefusal;
 use std::path::Path;
 
@@ -138,12 +138,6 @@ impl WorkspaceIndex {
         let cache = self.rename_cache();
         let def_crate = def.reader_idx.and_then(|ri| self.readers.get(ri)).map(|r| r.crate_name()).unwrap_or_else(|| extract_root_crate(def.path));
 
-        if def.kind == DefKind::AssocFn && def.signature.is_some_and(has_self_receiver) {
-            if let Some(macro_name) = self.check_macro_body_multi_target_coupled(def, target_name, def_crate, &cache) {
-                return Err(RenameRefusal::MacroBodyMultiTargetCoupled { name: target_name.to_string(), macro_name });
-            }
-        }
-
         let check_m2 = !matches!(def.kind, DefKind::Local | DefKind::TyParam | DefKind::LifetimeParam | DefKind::ConstParam | DefKind::Mod | DefKind::Field)
             && cache.dual_bound_short_names.contains(target_name);
         let pm_coupled_crate = (def.kind == DefKind::AssocFn && !def.path.starts_with('<'))
@@ -182,51 +176,6 @@ impl WorkspaceIndex {
         let same_crate = self.readers_for_crate_fast(def_crate);
         let mut readers = same_crate.iter().chain(def.reader_idx.as_slice()).filter_map(|&ri| self.readers.get(ri));
         readers.any(|r| super::decl_lookup::reader_has_def_kind_at_path(r, &r.recorded(&global_parent), DefKind::Struct))
-    }
-
-    fn check_macro_body_multi_target_coupled(
-        &self,
-        def: &ResolvedDefinition<'_>,
-        target_name: &str,
-        def_crate: &str,
-        cache: &crate::workspace::rename_cache::RenameWorkspaceCache,
-    ) -> Option<String> {
-        // The module of the owner, as source text has it after `crate::`.
-        let owner = def.path.rsplit_once("::").map(|(parent, _)| strip_generics(parent).trim());
-        let def_local_mod = owner.and_then(|o| o.rsplit_once("::")).map_or("", |(module, _)| item_path::to_root(module, def_crate));
-        let file_multi = cache.file_self_method_owners.get(&(def.file.to_string(), target_name.to_string())).copied().unwrap_or(0) >= 2;
-        let mod_multi = !def_local_mod.is_empty() && cache.mod_self_method_owners.get(&(def_local_mod.to_string(), target_name.to_string())).copied().unwrap_or(0) >= 2;
-        if !file_multi && !mod_multi {
-            return None;
-        }
-
-        let check_block = |blk: &ParsedMacroBlock| -> bool {
-            if blk.has_impl_kw || !blk.dot_calls.iter().any(|dc| dc.method == target_name) {
-                return false;
-            }
-            if file_multi && blk.file_path == def.file {
-                return true;
-            }
-            mod_multi && blk.glob_modules.iter().any(|gm| gm == def_local_mod || def_local_mod.ends_with(&format!("::{gm}")))
-        };
-
-        if let Some(blocks) = cache.macro_blocks_by_crate.get(def_crate) {
-            for (_, blk) in blocks {
-                if check_block(blk) {
-                    return Some(blk.macro_name.clone());
-                }
-            }
-        }
-        if def.reader_idx.is_none() {
-            if let Some(content) = self.read_source_file(def.file).filter(|c| c.contains("macro_rules!")) {
-                for blk in extract_macro_rules_blocks(0, def.file, &content) {
-                    if check_block(&blk) {
-                        return Some(blk.macro_name);
-                    }
-                }
-            }
-        }
-        None
     }
 
     fn scan_macro_expansion_ref_hazards(&self, def: &ResolvedDefinition<'_>, target_name: &str, def_crate: &str, check_m2: bool, check_pm_attr: bool) -> (bool, bool) {
@@ -292,7 +241,8 @@ impl WorkspaceIndex {
     /// Lightweight validation for `textDocument/prepareRename` without expanding full workspace edits.
     pub fn check_prepare_rename_at<'a>(&'a self, file: &str, line: u32, col: u32) -> Option<Result<ResolvedDefinition<'a>, RenameRefusal>> {
         let def = self.find_definition_at(file, line, col)?;
-        Some(self.check_rename_refusal_for_def(&def, None).map(|()| def))
+        let checked = self.check_rename_refusal_for_def(&def, None).and_then(|()| self.add_renamed_in_macros(&def, &mut Vec::new()));
+        Some(checked.map(|_| def))
     }
 
     /// Returns `(def_crate, owner_short, is_trait_owner, has_self, is_externally_visible)` for semantic resolution in unindexed Cargo targets.
@@ -356,6 +306,10 @@ impl WorkspaceIndex {
         }
         self.expand_trait_impl_for_rename(&def, &mut refs);
         self.expand_rename_type_and_sibling_refs(&def, &mut refs);
+        let is_declared_in_macro = match self.add_renamed_in_macros(&def, &mut refs) {
+            Ok(is_declared) => is_declared,
+            Err(refusal) => return Some(Err(refusal)),
+        };
         Some(Ok(LocationReferences {
             target_symbol: def.name,
             target_kind: def.kind,
@@ -368,6 +322,7 @@ impl WorkspaceIndex {
             target_source_root: def.source_root,
             target_unit_key: def.unit_key,
             target_reader_idx: def.reader_idx,
+            is_declared_in_macro,
             references: refs,
         }))
     }

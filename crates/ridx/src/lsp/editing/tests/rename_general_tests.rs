@@ -11,7 +11,7 @@
 use crate::lsp::editing::{handle_prepare_rename, handle_rename};
 use crate::lsp::protocol::{path_to_uri, PositionConverter};
 use crate::overlay::OverlayManager;
-use ridx_format::{DefKind, IndexWriter, RawDefinition, RawReference, WorkspaceIndex};
+use ridx_format::{DefKind, IndexWriter, PlaceInMacro, RawDefinition, RawReference, WorkspaceIndex, Written};
 use serde_json::json;
 use std::fs;
 use std::path::PathBuf;
@@ -65,8 +65,9 @@ fn raw_mac_ref(file: &str, sl: u32, sc: u32, el: u32, ec: u32, def_id: u32, path
     }
 }
 
+/// The method that the body of a macro calls is the one of the type or the one of the trait: that is up to the call.
 #[test]
-fn test_general_rule_m1_custom_autoref_macro_without_ampersands() {
+fn test_a_name_in_the_body_of_a_macro_that_stands_for_two_methods() {
     let dir = fresh_temp_dir("m1");
     fs::create_dir_all(dir.join("src")).unwrap();
     let lib_rs = dir.join("src/lib.rs");
@@ -79,6 +80,8 @@ fn test_general_rule_m1_custom_autoref_macro_without_ampersands() {
         "    ($val:expr) => { $val.convert() };\n",
         "}\n",
         "pub fn run(d: Direct) -> i32 { choose_converter!(d) }\n",
+        "impl Converter for u8 { fn convert(&self) -> i32 { 1 } }\n",
+        "pub fn other() -> i32 { choose_converter!(1u8) }\n",
     );
     fs::write(&lib_rs, code).unwrap();
 
@@ -89,7 +92,13 @@ fn test_general_rule_m1_custom_autoref_macro_without_ampersands() {
     w.add_definition(raw_def(3, DefKind::Struct, 0, "Direct", "pkg::Direct", None, lib_str, 2, 12, 2, 18));
     w.add_definition(raw_def(4, DefKind::AssocFn, 0, "convert", "pkg::Direct::convert", Some("pub fn convert(&self) -> i32"), lib_str, 3, 22, 3, 29));
     w.add_definition(raw_def(5, DefKind::Macro, 0, "choose_converter", "pkg::choose_converter", None, lib_str, 4, 14, 6, 2));
+    w.add_definition(raw_def(6, DefKind::AssocFn, 0, "convert", "<u8 as pkg::Converter>::convert", Some("fn convert(&self) -> i32"), lib_str, 8, 28, 8, 35));
     w.add_reference(raw_mac_ref(lib_str, 7, 32, 7, 52, 4, "pkg::Direct::convert", "pkg_lib", 3, 22, DefKind::AssocFn));
+    w.add_reference(raw_mac_ref(lib_str, 9, 25, 9, 48, 6, "<u8 as pkg::Converter>::convert", "pkg_lib", 8, 28, DefKind::AssocFn));
+    let in_body = PlaceInMacro { is_of_other_crate: false, is_declaration: false };
+    for (id, path, line, col) in [(4, "pkg::Direct::convert", 3, 22), (6, "<u8 as pkg::Converter>::convert", 8, 28)] {
+        w.add_name_in_macro(raw_mac_ref(lib_str, 5, 27, 5, 34, id, path, "pkg_lib", line, col, DefKind::AssocFn), Written::Name, in_body);
+    }
 
     let ridx_path = dir.join("pkg.ridx");
     w.write_to(&mut fs::File::create(&ridx_path).unwrap()).unwrap();
@@ -99,11 +108,13 @@ fn test_general_rule_m1_custom_autoref_macro_without_ampersands() {
     let uri = path_to_uri(lib_str);
     let ov = OverlayManager::new();
     let mut conv = PositionConverter::new();
-    let prep = json!({ "params": { "textDocument": { "uri": &uri }, "position": { "line": 2, "character": 22 } } });
-    let ren = json!({ "params": { "textDocument": { "uri": &uri }, "position": { "line": 2, "character": 22 }, "newName": "transform" } });
-
-    assert!(handle_prepare_rename(&prep, Some(&ws), &ov, &mut conv).unwrap_err().message.contains("choose_converter"));
-    assert!(handle_rename(&ren, Some(&ws), &ov, &mut conv).unwrap_err().message.contains("choose_converter"));
+    for (line, character) in [(2, 22), (4, 27), (7, 28)] {
+        let prep = json!({ "params": { "textDocument": { "uri": &uri }, "position": { "line": line, "character": character } } });
+        let ren = json!({ "params": { "textDocument": { "uri": &uri }, "position": { "line": line, "character": character }, "newName": "transform" } });
+        for message in [handle_prepare_rename(&prep, Some(&ws), &ov, &mut conv).unwrap_err().message, handle_rename(&ren, Some(&ws), &ov, &mut conv).unwrap_err().message] {
+            assert!(message.starts_with("Cannot rename 'convert': the name in the body of a macro, line 5 of "), "{line}: {message}");
+        }
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }

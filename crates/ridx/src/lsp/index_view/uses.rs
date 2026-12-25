@@ -12,10 +12,12 @@
 
 use super::closed::add_changed;
 use super::given::{given, rename_new, Given};
+use super::in_macros::{about_declared, place_to_ask, with_names_in_macros};
+use super::macro_bodies::{in_body, InBody};
 use super::places::{byte_of, range, span, Place, Walk};
 use super::typed::{Same, Target, Texts, Told, Uses};
 use super::uses_now::{edits_of, now};
-use super::{byte_at, byte_of_place, edited, in_index, kept, Asked, Files, Handler, IndexView, World};
+use super::{about, byte_at, byte_of_place, edited, in_index, kept, of_index, Asked, Files, Handler, IndexView, World};
 use crate::live::LiveLocation;
 use crate::lsp::error::{LspError, LspResult};
 use crate::lsp::navigation::handle_references;
@@ -54,7 +56,7 @@ pub(super) fn starts(value: &Value, uri: &str, all: &mut HashSet<(String, Place)
 pub(super) struct Found<'a> {
     pub value: Value,
     method: &'a str,
-    new_name: &'a str,
+    pub new_name: &'a str,
     has_declaration: bool,
 }
 
@@ -85,7 +87,9 @@ impl<'a> Found<'a> {
                 }
                 Same::Unknown if self.is_rename() => {
                     let line = start.0 + 1;
-                    return Err(LspError::request_failed(format!("Cannot tell whether `{name}` in line {line} of {file} is the one to rename: the text is not indexed yet")));
+                    // A line that was indexed is one in the body of a macro.
+                    let why = if moved.line_before(start.0).is_some() { "no compiled code calls that part of the macro" } else { "the text is not indexed yet" };
+                    return Err(LspError::request_failed(format!("Cannot tell whether `{name}` in line {line} of {file} is the one to rename: {why}")));
                 }
                 _ => {}
             }
@@ -133,11 +137,21 @@ impl IndexView {
         let method = msg["method"].as_str().unwrap_or_default();
         let (Some(at), Some(ws)) = (asked.at, world.mr.find_workspace_for_path(Path::new(&asked.file))) else { return handler(msg, world.mr, world.ov, world.conv) };
         if let Some(open) = world.ov.get(&asked.file) {
-            // All uses of a local variable are in the text, and so are those of a type parameter.
+            // All uses of a local variable are in the text, and so are those of a type parameter, but for the ones in macros.
             let (line, col) = (at.0 + 1, open.utf16_col_to_char_col(at.0 + 1, at.1));
-            if !places_in_text(Some(ws), open, line, col).all.is_empty() {
-                return handler(msg, world.mr, world.ov, world.conv);
+            let places = places_in_text(Some(ws), open, line, col);
+            if !places.all.is_empty() {
+                let text = open.text.clone();
+                let declared = places.declared.map(|(line, col)| (line - 1, open.char_col_to_utf16_col(line, col)));
+                let known = handler(msg, world.mr, world.ov, world.conv)?;
+                return match declared {
+                    Some(declared) => with_names_in_macros(msg, (&asked, &text, declared), known, &files, &mut world, ws),
+                    None => Ok(known),
+                };
             }
+        }
+        if let Some(declared) = about_declared(msg, &asked, &files, &world, ws) {
+            return self.uses(&declared, world, handler);
         }
         let text = text_of(&asked, &mut world);
         let Some(place) = raw_names::token_at(&text, byte_at(&text, at)) else { return handler(msg, world.mr, world.ov, world.conv) };
@@ -148,8 +162,13 @@ impl IndexView {
                 return Err(LspError::request_failed(format!("Cannot rename `{name}`: {unknown} has another text than the one that was indexed, which is not known")));
             }
         }
+        let in_macro = in_body(ws, (&asked.file, files.get(&asked.file).map(|moved| &**moved)), &text, place.start);
         let given = if method == "textDocument/rename" { given(msg, &asked, &files, &world)? } else { None };
         let question = match (files.get(&asked.file), given) {
+            _ if in_macro.is_some() => match in_macro {
+                Some(InBody::Known(place)) => Some(about(msg, &asked.uri, place)),
+                _ => named_there(msg, (&asked, &text, place.start), &files, &world, ws),
+            },
             // What a file uses that is not changed may be new too.
             (None, _) if files.is_empty() || is_known_at(ws, &asked.file, &text, place.start) => Some(msg.clone()),
             (None, _) => None,
@@ -171,13 +190,14 @@ impl IndexView {
         } else {
             self.ask(&question, files, &mut world, handler)
         };
-        if answer.files.is_empty() {
+        let is_kept = answer.files.is_empty();
+        if is_kept && (answer.value.is_err() || self.in_macros.files(ws, name, world.conv).is_empty()) {
             return answer.value;
         }
         if is_unindexed && is_nothing(&answer.value) {
             return self.uses_of_new(msg, &asked, (at, &text), answer.files, world, handler);
         }
-        now(msg, (&asked, at, &text), &question, ws, answer, &world)
+        now(msg, (&asked, at, &text), &question, ws, answer, &world, &mut self.in_macros)
     }
 
     /// The uses of an item that new text declares. The index has none.
@@ -217,6 +237,9 @@ impl IndexView {
     pub(in crate::lsp) fn prepare_rename(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
         let (asked, files) = (Asked::of(msg), edited(world.mr, world.ov));
         let known = handler(msg, world.mr, world.ov, world.conv);
+        if let Some(declared) = named_in_macro(msg, &asked, &files, &mut world).filter(|_| known.is_err()) {
+            return Ok(declared);
+        }
         let Some(at) = asked.at.filter(|_| known.is_err() && !files.is_empty()) else { return known };
         let text = text_of(&asked, &mut world);
         let (line, byte) = (text.lines().nth(at.0 as usize).unwrap_or_default(), byte_at(&text, at));
@@ -239,6 +262,24 @@ impl IndexView {
         let character = |byte: usize| super::places::character_of(line, byte);
         Ok(json!({ "range": range((at.0, character(name.start)), (at.0, character(name.end))), "placeholder": raw_names::of_token(&line[name]) }))
     }
+}
+
+/// The answer to `prepareRename` at the name of a variable, a parameter or a lifetime in the body of a macro.
+fn named_in_macro(msg: &Value, asked: &Asked, files: &Files, world: &mut World<'_>) -> Option<Value> {
+    let ws = world.mr.find_workspace_for_path(Path::new(&asked.file))?;
+    about_declared(msg, asked, files, world, ws)?;
+    let (text, at) = (text_of(asked, world), asked.at?);
+    let name = super::in_macros::token_at(&text, byte_at(&text, at))?;
+    let line = byte_at(&text, (at.0, 0));
+    let character = |byte: usize| super::places::character_of(&text[line..], byte - line);
+    Some(json!({ "range": range((at.0, character(name.start)), (at.0, character(name.end))), "placeholder": raw_names::of_token(&text[name]) }))
+}
+
+/// The question `msg` about the item that the name at byte `at` of `text` stands for by the text.
+fn named_there(msg: &Value, (asked, text, at): (&Asked, &str, usize), files: &Files, world: &World<'_>, ws: &WorkspaceIndex) -> Option<Value> {
+    let item = Texts { ws, now: world.ov, files }.target_at(&asked.file, text, at)?.ok()?;
+    let (file, place) = place_to_ask(ws, &item, &mut of_index(files));
+    Some(about(msg, &uri_of(&file, world.ov), place))
 }
 
 /// Whether a handler found nothing at the place asked about.

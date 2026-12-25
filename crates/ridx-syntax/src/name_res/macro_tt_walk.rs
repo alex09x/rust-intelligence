@@ -14,6 +14,7 @@
 
 use super::body_walk::FileResolver;
 use super::db::ItemKind;
+use super::macro_rules_walk::behind_path;
 use super::path_ctx_resolve::RawSeg;
 use super::path_res::{PathCtx, ResTarget};
 use super::tok_slice_scan::{colon2_after, find_matching_angle, find_matching_delim, is_colon2, next_sig, rfind_sig};
@@ -52,19 +53,18 @@ impl<'a, 's> FileResolver<'a, 's> {
         self.walk_macro_tt_slice(&toks[open_i + 1..close_i], open_t.kind == T::LBrace, in_expr_or_body);
     }
 
-    fn walk_macro_tt_slice(&mut self, toks: &[Token], in_braces: bool, in_body: bool) {
+    pub(super) fn walk_macro_tt_slice(&mut self, toks: &[Token], in_braces: bool, in_body: bool) {
         let mut idx = 0usize;
         let mut prev_sig: Option<T> = None;
         while let Some((ti, tok)) = next_sig(toks, idx) {
             match tok.kind {
                 T::Dollar => {
-                    idx = ti + 1;
-                    if let Some((ni, nt)) = next_sig(toks, idx) {
-                        if matches!(nt.kind, T::Ident | T::RawIdent | T::Crate) {
-                            idx = ni + 1;
-                        }
-                    }
-                    prev_sig = Some(T::Dollar);
+                    (idx, prev_sig) = match next_sig(toks, ti + 1) {
+                        // `$crate::made`: from the root of the crate that has the macro.
+                        Some((ni, nt)) if nt.kind == T::Crate => (self.scan_macro_path(toks, ni, false, in_body), Some(T::Ident)),
+                        Some((ni, nt)) if matches!(nt.kind, T::Ident | T::RawIdent) => (behind_path(toks, ni + 1), Some(T::Dollar)),
+                        _ => (ti + 1, Some(T::Dollar)),
+                    };
                 }
                 T::LParen | T::LBracket | T::LBrace => {
                     if let Some(close_d) = find_matching_delim(toks, ti) {
@@ -86,7 +86,7 @@ impl<'a, 's> FileResolver<'a, 's> {
                     prev_sig = Some(T::Ident);
                 }
                 T::Ident | T::RawIdent | T::SelfType | T::SelfKw | T::Super | T::Crate => {
-                    if prev_sig == Some(T::Dot) {
+                    if prev_sig == Some(T::Dot) || self.is_declared_in_macro(prev_sig, norm_ident(tok.text(self.st.src))) {
                         idx = ti + 1;
                         prev_sig = Some(tok.kind);
                         continue;

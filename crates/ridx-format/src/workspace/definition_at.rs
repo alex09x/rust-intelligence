@@ -176,7 +176,7 @@ impl WorkspaceIndex {
             return (Some(resolved), wide_resolved, fallback_mod);
         }
         let wide_resolved = fallback_wide_ref.map(|(wi, wres)| self.finalize_reader_resolution(wi, wres));
-        (None, wide_resolved, fallback_mod)
+        (self.definition_in_macro_at(file, line, col), wide_resolved, fallback_mod)
     }
 
     /// Finds a definition at a cursor location, seamlessly resolving cross-crate references.

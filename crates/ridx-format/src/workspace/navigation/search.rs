@@ -204,6 +204,7 @@ impl WorkspaceIndex {
             target_source_root: def.source_root,
             target_unit_key: def.unit_key,
             target_reader_idx: def.reader_idx,
+            is_declared_in_macro: false,
             references: refs,
         })
     }
@@ -232,6 +233,7 @@ impl WorkspaceIndex {
         let (def, mut refs) = self.resolve_direct_references_at(file, line, col)?;
         self.expand_trait_impl_references(&def, &mut refs);
         self.expand_trait_item_impl_uses(&def, &mut refs);
+        self.add_names_in_macros(&def, &mut refs);
         if def.kind == DefKind::Mod {
             // A module path a macro wrote (a derive's `bevy_ecs::resource::Resource`) names no module in the source.
             refs.retain(|r| !r.is_macro_expansion);
@@ -265,6 +267,7 @@ impl WorkspaceIndex {
             target_source_root: def.source_root,
             target_unit_key: def.unit_key,
             target_reader_idx: def.reader_idx,
+            is_declared_in_macro: false,
             references: refs,
         })
     }
@@ -274,6 +277,7 @@ impl WorkspaceIndex {
         let (def, mut refs) = self.resolve_direct_references_at(file, line, col)?;
         self.expand_trait_impl_for_rename(&def, &mut refs);
         self.expand_rename_type_and_sibling_refs(&def, &mut refs);
+        let is_declared_in_macro = self.add_renamed_in_macros(&def, &mut refs).ok()?;
         Some(LocationReferences {
             target_symbol: def.name,
             target_kind: def.kind,
@@ -286,6 +290,7 @@ impl WorkspaceIndex {
             target_source_root: def.source_root,
             target_unit_key: def.unit_key,
             target_reader_idx: def.reader_idx,
+            is_declared_in_macro,
             references: refs,
         })
     }

@@ -77,7 +77,8 @@ pub struct Header {
     /// Offset of the references table (array of RefEntry sorted by span)
     pub refs_offset: u64,
     pub refs_count: u32,
-    pub _pad3: u32,
+    /// The names in the bodies of macros (array of RefEntry sorted by target hash), right behind the references.
+    pub names_in_macros_count: u32,
 
     /// Offset of the references-by-target hash index (array of HashIndexEntry sorted by target hash)
     pub refs_by_target_offset: u64,
@@ -202,7 +203,7 @@ impl Header {
             _pad2: 0,
             refs_offset: self.refs_offset.to_le(),
             refs_count: self.refs_count.to_le(),
-            _pad3: 0,
+            names_in_macros_count: self.names_in_macros_count.to_le(),
             refs_by_target_offset: self.refs_by_target_offset.to_le(),
             refs_by_target_count: self.refs_by_target_count.to_le(),
             _pad4: 0,
@@ -286,7 +287,7 @@ impl Header {
             _pad2: 0,
             refs_offset: u64::from_le(self.refs_offset),
             refs_count: u32::from_le(self.refs_count),
-            _pad3: 0,
+            names_in_macros_count: u32::from_le(self.names_in_macros_count),
             refs_by_target_offset: u64::from_le(self.refs_by_target_offset),
             refs_by_target_count: u32::from_le(self.refs_by_target_count),
             _pad4: 0,

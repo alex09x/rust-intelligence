@@ -124,6 +124,8 @@ pub(super) fn build_workspace_crate_index(tcx: TyCtxt<'_>, mut ctx: CrateIndexBu
         krate_to_unit,
         seen_refs: std::collections::HashSet::new(),
         typed_names: std::collections::HashSet::new(),
+        in_macros: Default::default(),
+        around: rustc_span::DUMMY_SP,
         in_derived_impl: false,
     };
     visitor.writer.set_unit_key(unit_key);

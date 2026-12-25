@@ -23,6 +23,7 @@ mod impls;
 mod import_groups;
 mod lang_items;
 mod macro_defs;
+mod names_in_macros;
 mod names_like_the_crate;
 mod notes;
 mod self_variant_paths;

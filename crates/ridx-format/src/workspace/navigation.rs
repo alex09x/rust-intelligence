@@ -17,6 +17,7 @@ pub(crate) mod decl_lookup;
 mod exact_symbols;
 mod impl_lookup;
 pub(crate) mod impl_parse;
+mod in_macros;
 mod owner_types;
 mod path_text;
 pub(crate) mod qualified_path;
@@ -39,6 +40,7 @@ mod workspace_symbol_match;
 mod workspace_symbol_use;
 
 pub use blast_radius::{BlastRadiusIndex, DirectBlastRadius};
+pub use in_macros::Items;
 pub use path_text::{path_segments, path_without_generics, qualified_self_type};
 
 use super::manifest::{LocationReferences, WorkspaceHover, WorkspaceReference, WorkspaceSymbol};

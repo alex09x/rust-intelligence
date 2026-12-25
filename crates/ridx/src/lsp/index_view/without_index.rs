@@ -57,7 +57,7 @@ impl IndexView {
         }
 
         let (kind, is_given) = (item.kind, !raw_names::is_token_of(&name, own_name(&item)));
-        let target = Target::Indexed(item, HashSet::new());
+        let target = Target::Indexed(item, HashSet::new(), None);
         let uses = Uses { texts, name: &name, target: &target };
         let mut conv = of_index(&files);
         let givers = is_given.then(|| Givers::of(texts, &target, &name, &mut conv));

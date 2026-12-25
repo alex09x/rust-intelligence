@@ -12,9 +12,10 @@ use super::*;
 use ridx_format::Written;
 
 impl<'tcx> HirVisitor<'tcx> {
-    fn first_reference(&mut self, file: &str, line: u32, col: u32, target: &str) -> bool {
+    /// `is_macro`: the target is one. What it makes can be another item of the same path, recorded where it is called.
+    fn first_reference(&mut self, file: &str, line: u32, col: u32, target: &str, is_macro: bool) -> bool {
         let (file_id, path_id) = self.writer.reference_key(file, target);
-        self.seen_refs.insert((file_id, line, col, path_id))
+        self.seen_refs.insert((file_id, line, col, path_id, is_macro))
     }
 
     pub(crate) fn current_param_env(&self) -> Option<rustc_middle::ty::ParamEnv<'tcx>> {
@@ -36,6 +37,13 @@ impl<'tcx> HirVisitor<'tcx> {
     }
 
     fn add_ref_at(&mut self, span: Span, res: Res, is_named_there: bool) {
+        let name = match res {
+            Res::Def(_, did) => self.tcx.opt_item_name(did),
+            Res::Local(id) => Some(self.tcx.hir_name(id)),
+            _ => return,
+        };
+        let span = name.and_then(|name| crate::given_names::given(self.tcx, self.around, span, name)).unwrap_or(span);
+        self.note_in_macro(span, res, is_named_there);
         let Some((file, s_line, s_col, e_line, e_col, is_macro)) = resolve_span_coords(self.tcx, span, self.package_root.as_deref()) else {
             return;
         };
@@ -44,10 +52,10 @@ impl<'tcx> HirVisitor<'tcx> {
         match res {
             Res::Def(kind, def_id) => {
                 let target_path = item_path(self.tcx, def_id);
-                if !self.first_reference(&file, s_line, s_col, &target_path) {
+                if !self.first_reference(&file, s_line, s_col, &target_path, matches!(kind, hir::def::DefKind::Macro(_))) {
                     return;
                 }
-                let target_span = self.tcx.def_ident_span(def_id).unwrap_or_else(|| self.tcx.def_span(def_id));
+                let target_span = crate::given_names::declared_at(self.tcx, def_id);
                 let target_coords = resolve_span_coords(self.tcx, target_span, self.package_root.as_deref());
                 let (target_file, target_line, target_col) = match target_coords {
                     Some((f, l, c, _, _, _)) => (Some(f), l, c),
@@ -80,7 +88,7 @@ impl<'tcx> HirVisitor<'tcx> {
             Res::Local(hir_id) => {
                 let written = self.written(span, self.tcx.hir_name(hir_id), false);
                 let name = self.tcx.hir_name(hir_id).to_string();
-                if !self.first_reference(&file, s_line, s_col, &name) {
+                if !self.first_reference(&file, s_line, s_col, &name, false) {
                     return;
                 }
                 let target_coords = resolve_span_coords(self.tcx, self.tcx.hir_span(hir_id), self.package_root.as_deref());
@@ -163,6 +171,9 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
     // A derive's impl (`impl Debug for Kind`) may carry spans of the source tokens (`Debug` in `#[derive(Debug)]`)
     // without an expansion context: its references are the macro's, not uses written there.
     fn visit_item(&mut self, item: &'tcx hir::Item<'tcx>) {
+        if item.span.from_expansion() {
+            self.around = item.span;
+        }
         let derived = matches!(item.kind, hir::ItemKind::Impl(..)) && self.tcx.is_automatically_derived(item.owner_id.to_def_id());
         let prev = std::mem::replace(&mut self.in_derived_impl, derived);
         intravisit::walk_item(self, item);
@@ -261,19 +272,30 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
         intravisit::walk_path(self, path);
     }
 
+    fn visit_lifetime(&mut self, lifetime: &'tcx hir::Lifetime) {
+        if let hir::LifetimeKind::Param(parameter) = lifetime.kind {
+            self.note_in_macro(lifetime.ident.span, Res::Def(hir::def::DefKind::LifetimeParam, parameter.to_def_id()), false);
+        }
+    }
+
     fn visit_ty(&mut self, ty: &'tcx hir::Ty<'tcx, hir::AmbigArg>) {
+        if ty.span.from_expansion() {
+            self.around = ty.span;
+        }
         if let hir::TyKind::Path(hir::QPath::TypeRelative(qself, segment)) = ty.kind {
-            // Inside a body typeck resolves the path; in a signature the trait is found from `Self` or the parameter.
-            let res = match self.typeck {
-                Some(typeck) => typeck.qpath_res(&hir::QPath::TypeRelative(qself, segment), ty.hir_id),
-                None => crate::assoc_res::type_relative_assoc_res(self.tcx, qself, segment.ident.name),
-            };
+            // Inside a body typeck resolves the path, but for one that others start with (`T::Item::new()`). There and in a signature the
+            // trait is found from `Self` or the parameter.
+            let known = self.typeck.map_or(Res::Err, |typeck| typeck.qpath_res(&hir::QPath::TypeRelative(qself, segment), ty.hir_id));
+            let res = if known == Res::Err { crate::assoc_res::type_relative_assoc_res(self.tcx, qself, segment.ident.name) } else { known };
             self.add_ref_from_res(segment.ident.span, res);
         }
         intravisit::walk_ty(self, ty);
     }
 
     fn visit_expr(&mut self, expr: &'tcx hir::Expr<'tcx>) {
+        if expr.span.from_expansion() {
+            self.around = expr.span;
+        }
         if let Some(typeck) = self.typeck {
             match expr.kind {
                 hir::ExprKind::Call(callee, _) => self.note_closure_call(callee),
@@ -332,52 +354,17 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
     }
 
     fn visit_pat(&mut self, pat: &'tcx hir::Pat<'tcx>) {
-        if !pat.span.from_expansion() {
-            if let Some(typeck) = self.typeck {
-                match pat.kind {
-                    hir::PatKind::Binding(..) if !rustc_middle::ty::TypeVisitableExt::references_error(&typeck.pat_ty(pat)) => {
-                        if let Some((file, s_line, s_col, e_line, e_col, _)) = resolve_span_coords(self.tcx, pat.span, self.package_root.as_deref()) {
-                            let ty = typeck.pat_ty(pat);
-                            let owner_path = resolve_owner_from_ty(self.tcx, ty, self.current_param_env());
-                            let type_name = text(self.tcx, ty);
-                            if type_name.contains("{closure") {
-                                self.note_anonymous_type(pat.span, ty);
-                            }
-                            self.writer.add_type_with_owner(RawType { file, start_line: s_line, start_col: s_col, end_line: e_line, end_col: e_col, type_name }, owner_path);
-                            self.note_binding_layout(pat, ty);
-                        }
-                    }
-                    // `Self::SetTrue =>`, `Self::Command(_) =>`: a type-relative path resolved by typeck (a
-                    // resolved path is a ref through `visit_path`).
-                    hir::PatKind::Expr(hir::PatExpr { kind: hir::PatExprKind::Path(qpath @ hir::QPath::TypeRelative(_, segment)), hir_id, .. }) => {
-                        self.add_ref_from_res(segment.ident.span, typeck.qpath_res(qpath, *hir_id));
-                    }
-                    hir::PatKind::TupleStruct(ref qpath @ hir::QPath::TypeRelative(_, segment), ..) => {
-                        self.add_ref_from_res(segment.ident.span, typeck.qpath_res(qpath, pat.hir_id));
-                    }
-                    hir::PatKind::Struct(ref qpath, fields, _) => {
-                        if let hir::QPath::TypeRelative(_, segment) = qpath {
-                            self.add_ref_from_res(segment.ident.span, typeck.qpath_res(qpath, pat.hir_id));
-                        }
-                        if let Some(variant) = typeck.pat_ty(pat).ty_adt_def().and_then(|adt| literal_variant(adt, typeck.qpath_res(qpath, pat.hir_id))) {
-                            for f in fields {
-                                if let Some(def) = variant.fields.iter().find(|it| it.name == f.ident.name) {
-                                    self.add_ref_from_res(f.ident.span, Res::Def(self.tcx.def_kind(def.did), def.did));
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
+        if pat.span.from_expansion() {
+            self.around = pat.span;
         }
+        self.note_pattern(pat);
         intravisit::walk_pat(self, pat);
     }
 }
 
 /// The variant a struct literal or struct pattern names: the struct's only variant, or the enum variant its path
 /// resolves to (`Kind::Cornered { corners }`, `Self::Cornered { .. }`). `None` when the path names no variant.
-fn literal_variant<'tcx>(adt: rustc_middle::ty::AdtDef<'tcx>, res: Res) -> Option<&'tcx rustc_middle::ty::VariantDef> {
+pub(crate) fn literal_variant<'tcx>(adt: rustc_middle::ty::AdtDef<'tcx>, res: Res) -> Option<&'tcx rustc_middle::ty::VariantDef> {
     if !adt.is_enum() {
         return Some(adt.non_enum_variant());
     }

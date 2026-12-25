@@ -8,39 +8,14 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! Syntax and token scanners for `macro_rules!` bodies, `proc-macro` crates, and unindexed Cargo targets.
+//! Syntax and token scanners for `proc-macro` crates and unindexed Cargo targets.
 
 use crate::format::DefKind;
-use crate::raw_names::{columns, of_token, plain, token_at, tokens};
+use crate::raw_names::{of_token, plain, token_at, tokens};
 use crate::workspace::cursor_path::is_ident_byte;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-
-/// A non-`self.` dot method call site (`.foo(` or `.foo::<`) inside a `macro_rules!` definition.
-#[derive(Debug, Clone)]
-pub struct MacroDotCall {
-    /// The method's name in the index.
-    pub method: String,
-    pub line_1based: u32,
-    /// Where the name starts and ends as it is written.
-    pub columns_1based: (u32, u32),
-    pub is_turbofish: bool,
-}
-
-/// Pre-parsed summary of a single `macro_rules! name { ... }` block.
-#[derive(Debug, Clone)]
-pub struct ParsedMacroBlock {
-    pub macro_name: String,
-    pub file_id: u32,
-    pub file_path: String,
-    pub start_line_1based: u32,
-    pub body: String,
-    pub has_impl_kw: bool,
-    pub glob_modules: Vec<String>,
-    pub idents: HashSet<String>,
-    pub dot_calls: Vec<MacroDotCall>,
-}
 
 /// Pre-loaded source file of a workspace `proc-macro` target.
 #[derive(Debug, Clone)]
@@ -134,96 +109,6 @@ fn collect_code_idents_and_strings(content: &str, out_idents: &mut HashSet<Strin
             }
         }
     }
-}
-
-pub fn extract_macro_rules_blocks(file_id: u32, file_path: &str, content: &str) -> Vec<ParsedMacroBlock> {
-    if !content.contains("macro_rules!") {
-        return Vec::new();
-    }
-    let lines: Vec<&str> = content.lines().collect();
-    let (mut blocks, mut idx) = (Vec::new(), 0usize);
-    while idx < lines.len() {
-        let code = strip_line_comment(lines[idx]);
-        let Some(pos) = code.find("macro_rules!").filter(|&p| p == 0 || !is_ident_byte(code.as_bytes()[p - 1])) else {
-            idx += 1;
-            continue;
-        };
-        let after = code[pos + "macro_rules!".len()..].trim_start();
-        let macro_name = token_at(after, 0).map_or("macro_rules", |token| of_token(&after[token])).to_string();
-
-        let (mut depth, mut entered, mut end_idx) = (0i32, false, idx);
-        while end_idx < lines.len() {
-            let l_bytes = strip_line_comment(lines[end_idx]).as_bytes();
-            let mut k = 0;
-            while k < l_bytes.len() {
-                if l_bytes[k] == b'"' {
-                    k += 1;
-                    while k < l_bytes.len() && l_bytes[k] != b'"' {
-                        k += if l_bytes[k] == b'\\' { 2 } else { 1 };
-                    }
-                } else if matches!(l_bytes[k], b'{' | b'(' | b'[') {
-                    depth += 1;
-                    entered = true;
-                } else if matches!(l_bytes[k], b'}' | b')' | b']') {
-                    depth -= 1;
-                }
-                k += 1;
-            }
-            if entered && depth <= 0 {
-                break;
-            }
-            end_idx += 1;
-        }
-        let end_idx = end_idx.min(lines.len().saturating_sub(1));
-        let (mut idents, mut glob_modules, mut dot_calls) = (HashSet::new(), Vec::new(), Vec::new());
-        for (off, &raw_ln) in lines[idx..=end_idx].iter().enumerate() {
-            let (ln_1, c_ln) = ((idx + off + 1) as u32, strip_line_comment(raw_ln));
-            collect_code_idents_and_strings(c_ln, &mut idents, None);
-            if let Some(u_pos) = c_ln.find("use ").filter(|&p| p == 0 || !is_ident_byte(c_ln.as_bytes()[p - 1])) {
-                if let Some(mod_path) = c_ln[u_pos + 4..].split(';').next().unwrap_or("").trim().strip_suffix("::*") {
-                    let clean = mod_path.trim().trim_start_matches("$crate::").trim_start_matches("crate::").trim_start_matches("super::");
-                    if !clean.is_empty() {
-                        glob_modules.push(clean.to_string());
-                    }
-                }
-            }
-            let (b, mut k) = (c_ln.as_bytes(), 0usize);
-            while k < b.len() {
-                if b[k] == b'.' && (k == 0 || b[k - 1] != b'.') && b.get(k + 1).is_some_and(|ch| ch.is_ascii_alphabetic() || *ch == b'_') {
-                    let before_dot = c_ln[..k].trim_end();
-                    let is_self_dot = before_dot.ends_with("self") && (before_dot.len() == 4 || !is_ident_byte(before_dot.as_bytes()[before_dot.len() - 5]));
-                    let Some(name) = token_at(c_ln, k + 1) else { break };
-                    k = name.end;
-                    let after_m = c_ln[k..].trim_start();
-                    if !is_self_dot && (after_m.starts_with('(') || after_m.starts_with("::<")) {
-                        dot_calls.push(MacroDotCall {
-                            method: of_token(&c_ln[name.clone()]).to_string(),
-                            line_1based: ln_1,
-                            columns_1based: columns(raw_ln, &name),
-                            is_turbofish: after_m.starts_with("::<"),
-                        });
-                    }
-                } else {
-                    k += 1;
-                }
-            }
-        }
-        let has_impl_kw = idents.contains("impl");
-        let body = lines[idx..=end_idx].join("\n");
-        blocks.push(ParsedMacroBlock {
-            macro_name,
-            file_id,
-            file_path: file_path.to_string(),
-            start_line_1based: (idx + 1) as u32,
-            body,
-            has_impl_kw,
-            glob_modules,
-            idents,
-            dot_calls,
-        });
-        idx = end_idx + 1;
-    }
-    blocks
 }
 
 fn collect_rs_files_under(dir: &Path, out: &mut Vec<PathBuf>) {

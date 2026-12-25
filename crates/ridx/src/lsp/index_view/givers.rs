@@ -71,7 +71,7 @@ impl<'a> Givers<'a> {
                 }
             }
         }
-        if let Target::Indexed(item, _) = target {
+        if let Target::Indexed(item, ..) = target {
             all.extend(in_index(texts.ws, item, name, conv).into_iter().filter(|giver| !texts.files.contains_key(&giver.file)));
         }
         Self { texts, name, all }
@@ -150,7 +150,7 @@ fn modules_of(ws: &WorkspaceIndex, parsed: &Parsed<'_>, file: &str, byte: usize)
 pub(super) fn other_names(texts: Texts<'_>, target: &Target<'_>, is_about: impl Fn(&str) -> bool, conv: &mut PositionConverter) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     let mut uses: BTreeMap<&str, Vec<Place>> = BTreeMap::new();
-    if let Target::Indexed(_, places) = target {
+    if let Target::Indexed(_, places, _) = target {
         places.iter().for_each(|(file, place)| uses.entry(file).or_default().push(*place));
     }
     for (file, places) in uses {

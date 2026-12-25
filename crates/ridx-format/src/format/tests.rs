@@ -217,7 +217,7 @@ fn test_repr_c_sizes_alignments_and_field_offsets() {
         string_pool_offset: 16, string_pool_len: 24, files_offset: 32, files_count: 40,
         unit_key_offset: 44, defs_offset: 48, defs_count: 56, generation_offset: 60,
         defs_by_hash_offset: 64, defs_by_hash_count: 72, _pad2: 76,
-        refs_offset: 80, refs_count: 88, _pad3: 92,
+        refs_offset: 80, refs_count: 88, names_in_macros_count: 92,
         refs_by_target_offset: 96, refs_by_target_count: 104, _pad4: 108,
         types_offset: 112, types_count: 120, _pad5: 124,
         defs_by_owner_offset: 128, defs_by_owner_count: 136, _pad6: 140,

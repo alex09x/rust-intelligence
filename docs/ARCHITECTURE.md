@@ -27,6 +27,8 @@ through the real compiler; after analysis the driver gets the `TyCtxt` and extra
 - **references**: every resolved path, method call, field access, macro call and attribute, with the
   `DefId` it resolves to. Method calls and fields come from rustc's `TypeckResults`, so `x.len()` points at
   the impl that rustc selected, through auto-deref and trait resolution, not at a guess by name;
+- **names in the bodies of `macro_rules!`** of the workspace: for each place in a body, what the name there
+  stands for in the calls of the macro, or that it declares an item. A name can stand for several items;
 - **types** of definitions, fields, generic parameters, `where` predicates, impl headers and associated
   type bindings, lowered from `rustc_middle::ty::Ty` into a structural, hash-consed type arena;
 - **macros** (`macro_rules!` bodies), `use` items, active `cfg`s, lang items, and short **notes** — texts

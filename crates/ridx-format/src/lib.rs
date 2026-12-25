@@ -42,7 +42,7 @@ pub use ty_arena::{
     RawUse, RawWherePred, TyArenaView, TyBoundIter, TyBoundView, TyDefView, TyInterner, TyKindView, TyListIter, U32ListIter, UseIter, UseView, WherePredIter, WherePredView,
 };
 pub use workspace::*;
-pub use writer::{IndexWriter, RawDefinition, RawMacroDef, RawNote, RawReference, RawType};
+pub use writer::{IndexWriter, PlaceInMacro, RawDefinition, RawMacroDef, RawNote, RawReference, RawType};
 
 /// `=1` in the driver's environment: no build script or procedural macro is executed while indexing (prod-code,
 /// m=20739).
