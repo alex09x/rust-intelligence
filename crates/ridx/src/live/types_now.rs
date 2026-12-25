@@ -85,7 +85,10 @@ impl LiveDb {
     pub fn types_now(&mut self, ws: &WorkspaceIndex, file: &Path, codes: &[OldCode], overlays: Option<&OverlayManager>) -> Vec<TypeNow> {
         let mut found = vec![TypeNow::AsIndexed; codes.len()];
         let edited = self.types_in_edited_code(ws, file, codes, overlays).unwrap_or_default();
-        if edited.is_empty() {
+        let is_known = |ty: &LiveTy| !ty.display.contains("{unknown}");
+        // The index has no type in a file that is left out.
+        if edited.is_empty() || self.engine.as_ref().is_some_and(|engine| engine.asked_left_out().is_some()) {
+            edited.into_iter().filter_map(|(at, _, now)| Some((at, now.filter(is_known)?))).for_each(|(at, now)| found[at] = TypeNow::Changed(now));
             return found;
         }
         // The same questions about the indexed texts.
@@ -97,7 +100,6 @@ impl LiveDb {
                 let code = &codes[at].indexed;
                 let items = engine.activate_unit_and_def_map_at(ws, unit, fid, &canon, &HashMap::new(), None, Some(code.start));
                 let before = items.and_then(|items| engine.type_of(ws, unit, (fid, &canon), items, code));
-                let is_known = |ty: &LiveTy| !ty.display.contains("{unknown}");
                 found[at] = match (before.filter(is_known), now.filter(is_known)) {
                     (Some(before), Some(now)) if !is_same(&before.full_display, &now.full_display) => TypeNow::Changed(now),
                     (Some(_), None) => TypeNow::Unknown,

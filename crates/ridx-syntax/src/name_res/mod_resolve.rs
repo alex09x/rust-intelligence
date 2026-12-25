@@ -88,11 +88,7 @@ impl<'a, 't> Builder<'a, 't> {
             Some(borrowed) => borrowed,
             None => owned_child.insert(parse(child_src)),
         };
-        let mut inner = EffectiveAttrs::default();
-        eval_inner_attrs(child_st, child_st.root(), self.db, self.krate, &mut inner);
-        if !inner.enabled {
-            return;
-        }
+        let Some(inner) = self.attrs_of_file(target_file, child_st) else { return };
         let mut flags = extra_flags | (p_mod.flags & MOD_FLAG_NO_IMPLICIT_PRELUDE);
         if outer.no_implicit_prelude || inner.no_implicit_prelude {
             flags |= MOD_FLAG_NO_IMPLICIT_PRELUDE;

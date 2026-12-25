@@ -12,7 +12,6 @@
 
 use std::collections::HashMap;
 
-use super::attr::{eval_inner_attrs, EffectiveAttrs};
 use super::db::{CrateId, FileId, ItemDb, ModuleId, SourceDb, VisKind};
 use super::mbe_expand::MAX_MBE_DEPTH;
 use super::mod_macro_scope::{LazyMacro, MacroEnv};
@@ -107,8 +106,8 @@ impl<'a, 't> Builder<'a, 't> {
             None => owned.insert(parse(src)),
         };
 
-        let mut inner = EffectiveAttrs::default();
-        eval_inner_attrs(st, st.root(), self.db, self.krate, &mut inner);
+        let own = self.attrs_of_file(root_file, st);
+        let (is_enabled, inner) = (own.is_some(), own.unwrap_or_default());
         self.tree.no_std = inner.no_std;
         self.tree.no_core = inner.no_core;
         let (cp_s, cp_e) = self.push_str("crate");
@@ -135,7 +134,7 @@ impl<'a, 't> Builder<'a, 't> {
         });
         self.mod_has_unexpanded_macro.push(false);
         self.tree.file_to_modules.push((root_file, ModuleId::ROOT));
-        if !inner.enabled {
+        if !is_enabled {
             self.tree.diagnostics.push(ModDiag::DisabledCrateRoot { file: root_file });
             return;
         }

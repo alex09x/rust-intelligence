@@ -22,6 +22,7 @@ use ridx_syntax::ty_infer::{BodyInferCtx, LocalCstDefs};
 use crate::overlay::OverlayManager;
 
 use super::changed_texts::{ChangedText, CrateNow};
+use super::left_out::Aside;
 use super::meta::CorpusSourceDb;
 use super::new_files::{NewFile, MAX_DEPTH};
 pub(crate) use super::parsed::CachedParsed;
@@ -38,6 +39,16 @@ pub(super) struct CachedDirtyCrate {
     pub(super) def_map: CrateDefMap,
     /// The files on disk that the index does not have and that its modules are in.
     pub(super) reached: Vec<FileId>,
+    /// The file that is a module of it alone: one that is left out, and that it was made for a question about.
+    pub(super) left_out: Option<FileId>,
+}
+
+/// Files that are modules of a crate also when no `mod` leads to them.
+#[derive(Clone)]
+struct Strays {
+    all: Vec<FileId>,
+    /// The one that is asked about, and those of the modules around it.
+    asked: Vec<FileId>,
 }
 
 pub(crate) struct LiveEngine {
@@ -53,11 +64,13 @@ pub(crate) struct LiveEngine {
     file_to_unit: HashMap<PathBuf, (Option<usize>, bool)>,
     /// The files that were asked about in a unit that does not compile them.
     outside: HashSet<(usize, FileId)>,
-    /// The files that the index does not have yet.
+    /// The files that the index does not have yet, and those of them that are left out.
     pub(super) new_files: HashSet<FileId>,
+    pub(super) left_out: HashSet<FileId>,
     pub(super) snapshots: HashMap<usize, CrateSnapshot>,
     pub(crate) shared_ext_cache: ExtScopeCache,
     pub(super) dirty_crates: HashMap<usize, CachedDirtyCrate>,
+    pub(super) aside: HashMap<usize, Aside>,
     /// Goes up with each map of new items that is made, and each time the places in one move.
     pub(super) maps: u64,
     pub(super) pending_method_shards: Vec<usize>,
@@ -97,9 +110,11 @@ impl LiveEngine {
             file_to_unit: HashMap::new(),
             outside: HashSet::new(),
             new_files: HashSet::new(),
+            left_out: HashSet::new(),
             snapshots: HashMap::new(),
             shared_ext_cache: ExtScopeCache::new(),
             dirty_crates: HashMap::new(),
+            aside: HashMap::new(),
             maps: 0,
             pending_method_shards: Vec::new(),
             inherent_names_by_head: HashMap::new(),
@@ -155,11 +170,16 @@ impl LiveEngine {
             if self.src.canon_root == self.src.ws_root && self.state.units_by_file.contains_key(&abs) { abs.clone() } else { abs.canonicalize().unwrap_or_else(|_| abs.clone()) };
         // Which unit a new file belongs to can change with each text.
         let place = canonicalize_cached(&abs);
-        if let Some(NewFile { unit, .. }) = self.place_of_new_file(ws, &place, (manual, overlays)) {
+        if let Some(NewFile { unit, is_left_out, .. }) = self.place_of_new_file(ws, &place, (manual, overlays)) {
             let fid = self.ensure_file_id(ws, &place, &place, manual, overlays, clean_hint)?;
+            _ = if is_left_out { self.left_out.insert(fid) } else { self.left_out.remove(&fid) };
             self.src.refresh(fid);
             self.mark_new(fid);
             return Some((unit, fid, place));
+        }
+        // One that left itself out, by a line that is gone.
+        if let Some(fid) = self.src.by_abs.get(&place).copied().filter(|fid| self.left_out.remove(fid)) {
+            self.forget_new_file(fid);
         }
         let allow_unindexed = allow_ancestor_clean || (!no_overlays && lookup_live_text(&abs, &canon, manual, overlays).is_some());
         let r_idx = if let Some(&(known, _)) = self.file_to_unit.get(&canon).filter(|(unit, was_allowed)| unit.is_some() || *was_allowed || !allow_unindexed) {
@@ -170,7 +190,10 @@ impl LiveEngine {
             found?
         };
         let fid = self.ensure_file_id(ws, &abs, &canon, manual, overlays, clean_hint)?;
-        self.path_cache.insert(raw_path.to_path_buf(), (r_idx, fid, canon.clone()));
+        // What a file is that the index has nothing in hangs on its text.
+        if self.state.metas[r_idx].is_dependency || !canon.starts_with(&self.src.canon_root) || self.unit_without_items(ws, &canon).is_none() {
+            self.path_cache.insert(raw_path.to_path_buf(), (r_idx, fid, canon.clone()));
+        }
         Some((r_idx, fid, canon))
     }
 
@@ -258,10 +281,19 @@ impl LiveEngine {
         // One that is asked about without being open, or one with tests that the index does not have.
         let has_unread_tests = |text: &CachedParsed| self.state.metas[r_idx].lacks_tests && text.src.contains("test");
         let asked = self.parsed.as_ref().filter(|text| (self.new_files.contains(&text.file) && !text.has_indexed_items) || has_unread_tests(text));
-        if let Some(at) = asked.and_then(|text| changed.binary_search_by_key(&text.file, |known| known.file).err()) {
-            changed.splice(at..at, asked.cloned());
+        let mut asked_files = Vec::new();
+        if let Some(asked) = asked.cloned() {
+            let is_new = self.new_files.contains(&asked.file);
+            let around = if is_new { self.unindexed_around(ws, &canonicalize_cached(canon), (manual, overlays)) } else { Vec::new() };
+            for text in around.into_iter().chain([asked]) {
+                asked_files.push(text.file);
+                if let Err(at) = changed.binary_search_by_key(&text.file, |known| known.file) {
+                    changed.insert(at, text);
+                }
+            }
         }
-        let strays: Vec<FileId> = changed.iter().map(|text| text.file).filter(|file| self.new_files.contains(file)).collect();
+        let strays = Strays { all: changed.iter().map(|text| text.file).filter(|file| self.new_files.contains(file)).collect(), asked: asked_files };
+        self.change_maps(r_idx, &changed);
         if changed.is_empty() {
             if self.dirty_crates.remove(&r_idx).is_some() {
                 self.state.changed_texts.retain(|(krate, _), _| krate.0 as usize != r_idx);
@@ -280,9 +312,8 @@ impl LiveEngine {
         self.dirty_crates.get(&r_idx).map(|krate| krate.number)
     }
 
-    /// Makes the map of unit `r_idx` with the items of `changed`, and of the new files that they lead to. Those of `strays` are modules
-    /// also when none does.
-    fn make_map(&mut self, ws: &WorkspaceIndex, r_idx: usize, fid: FileId, mut changed: Vec<Arc<CachedParsed>>, strays: Vec<FileId>) -> Option<()> {
+    /// Makes the map of unit `r_idx` with the items of `changed`, and of the new files that they lead to.
+    fn make_map(&mut self, ws: &WorkspaceIndex, r_idx: usize, fid: FileId, mut changed: Vec<Arc<CachedParsed>>, strays: Strays) -> Option<()> {
         if self.snapshots.get(&r_idx).is_some_and(CrateSnapshot::is_indexed_only) {
             RidxV5ItemDb::view_mut(ws, &mut self.src, &mut self.state).ensure_crate_sources(r_idx, &mut self.loaded_dirs, &mut self.src_loaded);
             let root_fid = self.resolve_root_fid(r_idx, fid);
@@ -301,7 +332,7 @@ impl LiveEngine {
         Some(())
     }
 
-    fn map_with(&mut self, ws: &WorkspaceIndex, r_idx: usize, changed: &[Arc<CachedParsed>], strays: &[FileId]) -> Option<CachedDirtyCrate> {
+    fn map_with(&mut self, ws: &WorkspaceIndex, r_idx: usize, changed: &[Arc<CachedParsed>], strays: &Strays) -> Option<CachedDirtyCrate> {
         self.state.changed_texts.retain(|(krate, _), _| krate.0 as usize != r_idx);
         let mut texts = OverlaySourceDb::new(&self.src, self.src.files.len() as u32);
         for text in changed {
@@ -309,8 +340,8 @@ impl LiveEngine {
             self.state.changed_texts.insert((CrateId(r_idx as u32), text.file), ChangedText::new(Arc::clone(text)));
         }
         let files: Vec<FileId> = changed.iter().map(|text| text.file).collect();
-        texts.set_strays(strays.to_vec());
-        self.state.names_itself = self.has_target(strays).then_some(r_idx);
+        texts.set_strays(strays.all.clone(), strays.asked.clone());
+        self.state.names_itself = self.has_target(r_idx, &strays.all).then_some(r_idx);
         let tree_of = |file| changed.iter().find(|text| text.file == file).map(|text| text.tree());
         let db = RidxV5ItemDb::view(ws, &self.src, &self.state);
         let snap = self.snapshots.get_mut(&r_idx)?;
@@ -318,9 +349,9 @@ impl LiveEngine {
         let (new_mod_tree, def_map) = snap.with_dirty_files(&db, &texts, &files, tree_of);
         self.maps += 1;
         let is_reached =
-            |file: &FileId| !strays.contains(file) && self.new_files.contains(file) && new_mod_tree.as_ref().is_some_and(|tree| tree.modules_for_file(*file).next().is_some());
+            |file: &FileId| !strays.all.contains(file) && self.new_files.contains(file) && new_mod_tree.as_ref().is_some_and(|tree| tree.modules_for_file(*file).next().is_some());
         let reached = files.into_iter().filter(is_reached).collect();
-        Some(CachedDirtyCrate { number: self.maps, new_mod_tree, def_map, reached })
+        Some(CachedDirtyCrate { number: self.maps, new_mod_tree, def_map, reached, left_out: self.asked_left_out() })
     }
 
     /// Gives the modules of the file `fid` their scopes when the snapshot of unit `r_idx` is made from the index alone.

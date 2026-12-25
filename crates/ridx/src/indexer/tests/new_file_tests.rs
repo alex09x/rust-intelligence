@@ -209,6 +209,92 @@ fn a_file_that_is_left_out_is_no_new_module() {
     assert_eq!(project.types("left_out.rs", LEFT_OUT), ["zero: u8", "of: Of<u8>"]);
 }
 
+/// A folder that is left out. The crate has another `Same` in its root.
+const SAME: &str = "pub struct Same(pub u8);\nimpl Same {\n    pub fn of_root() {}\n}\n#[cfg(any())]\nmod left;\nmod by_itself;\n";
+/// A module in one that leaves itself out.
+const BELOW: &str = "pub fn asks() {\n}\n";
+const BY_ITSELF: &str = "#![cfg(any())]\npub struct Same;\nimpl Same {\n    pub fn of_file() {}\n}\npub fn asks() {\n}\n";
+const LEFT: &str = "pub mod deep;
+pub struct Same {
+    pub own: u16,
+}
+impl Same {
+    pub fn new() -> Same {
+        Same { own: 1 }
+    }
+}
+pub fn asks(same: Same) {
+    Same::new();
+}
+";
+const DEEP: &str = "pub struct Deep {\n    pub below: i64,\n}\npub fn asks() {\n    super::Same::new();\n}\n";
+
+/// The labels of what is offered where `typed` is put in at the end of the last function of `text`.
+fn offered(project: &mut Project, file: &str, text: &str, typed: &str) -> Vec<String> {
+    let text = format!("{}    {typed};\n}}\n", text.strip_suffix("}\n").unwrap());
+    let (uri, (line, character)) = (project.open(file, &text), place(&text, &format!("{typed}|;\n}}\n")));
+    project.server.completion(&uri, line, character).iter().map(|item| item["label"].as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn a_file_that_is_left_out_is_a_module_of_its_own_for_the_questions_about_it() {
+    let _lock = lock_indexer_test();
+    let Some(mut project) =
+        Project::new(&[("lib.rs", SAME), ("left.rs", LEFT), ("left/deep.rs", DEEP), ("by_itself.rs", BY_ITSELF), ("by_itself/below.rs", BELOW), ("../tests/root.rs", BY_ITSELF)])
+    else {
+        return;
+    };
+    // Also with a changed text.
+    for (left, deep) in [(LEFT.to_string(), DEEP.to_string()), (format!("struct More;\n{LEFT}"), format!("struct More;\n{DEEP}"))] {
+        for (file, text, same) in [("left.rs", &left, "|Same::new();"), ("left/deep.rs", &deep, "super::|Same::new();")] {
+            let declared = project.definition(file, text, same, &[("left.rs", &left)]);
+            assert_eq!(declared.as_deref(), Some("left.rs: pub struct Same {"), "{file}");
+            let declared = project.definition(file, text, "Same::|new();", &[("left.rs", &left)]);
+            assert_eq!(declared.as_deref(), Some("left.rs: pub fn new() -> Same {"), "{file}");
+        }
+        for (file, text, typed, first) in [
+            ("left.rs", &left, "Same::", "new"),
+            ("left.rs", &left, "crate::Same::", "of_root"),
+            ("left.rs", &left, "crate::left::deep::Deep::", "into(as Into)"),
+            ("left.rs", &left, "same.", "own"),
+            ("left.rs", &left, "Same::new().", "own"),
+            ("left.rs", &left, "crate::Same(1).", "0"),
+            ("left/deep.rs", &deep, "super::Same::", "new"),
+            ("left/deep.rs", &deep, "super::Same::new().", "own"),
+            ("left/deep.rs", &deep, "crate::Same::", "of_root"),
+            ("by_itself.rs", &BY_ITSELF.to_string(), "Same::", "of_file"),
+            ("by_itself.rs", &BY_ITSELF.to_string(), "super::Same::", "of_root"),
+            ("by_itself/below.rs", &BELOW.to_string(), "super::Same::", "of_file"),
+            ("by_itself/below.rs", &BELOW.to_string(), "crate::Same::", "of_root"),
+        ] {
+            assert_eq!(offered(&mut project, file, text, typed)[0], first, "{typed} in {file}");
+        }
+        let of_module = offered(&mut project, "left.rs", &left, "crate::left::");
+        assert!(["asks", "deep", "Same"].iter().all(|name| of_module.iter().any(|label| label == name)), "{of_module:?}");
+    }
+    // The crate does not have it, nor a new one of that kind.
+    let fresh = BY_ITSELF.replace("of_file", "of_fresh");
+    let uses = format!("mod fresh;\n{SAME}fn asks() {{\n    let left = left::Same::new();\n}}\n");
+    for _ in 0..2 {
+        assert_eq!(offered(&mut project, "fresh.rs", &fresh, "Same::")[0], "of_fresh");
+        assert_eq!(project.types("lib.rs", &uses), ["left: ?"]);
+        let of_crate = offered(&mut project, "lib.rs", &uses, "crate::");
+        assert!(!of_crate.iter().any(|label| ["left", "by_itself", "fresh"].contains(&label.as_str())), "{of_crate:?}");
+    }
+    // Without the line that leaves it out it is a module like the others. So is the root of a crate.
+    let kept = BY_ITSELF.replace("#![cfg(any())]\n", "");
+    for text in [&kept, BY_ITSELF, &kept] {
+        for (file, typed) in [("by_itself.rs", "Same::"), ("../tests/root.rs", "Same::"), ("../tests/root.rs", "crate::Same::")] {
+            assert_eq!(offered(&mut project, file, text, typed)[0], "of_file", "{typed} in {file}");
+        }
+    }
+    project.open("by_itself.rs", &kept);
+    assert_eq!(
+        offered(&mut project, "lib.rs", SAME.replace("#[cfg(any())]\nmod left;\nmod by_itself;\n", "mod by_itself;\nfn asks() {\n}\n").as_str(), "by_itself::Same::")[0],
+        "of_file"
+    );
+}
+
 /// The library and the program of a package can have one name, and so do the units with the tests of each.
 #[cfg(unix)]
 #[test]

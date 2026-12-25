@@ -49,6 +49,7 @@ impl LiveEngine {
         self.shared_macro_defs = LocalCstDefs::new();
         // The names in what an edited text declares were looked up without them.
         self.state.changed_texts.values_mut().for_each(|text| *text = ChangedText::new(Arc::clone(&text.parsed)));
+        self.aside.clear();
         self.forget_fns(|_| true);
         true
     }

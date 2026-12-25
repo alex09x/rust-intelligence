@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
-use ridx_format::{item_path, join_resolving_overlap, DefKind};
+use ridx_format::{canonicalize_cached, item_path, join_resolving_overlap, DefKind};
 use ridx_syntax::name_res::{CrateDefMap, CrateId, GlobalDefId, ItemKind as IK};
 use ridx_syntax::ty_infer::{LocalCstDefs, TyDefDb};
 use ridx_syntax::{NodeId, SyntaxKind as K};
@@ -303,7 +303,7 @@ pub(crate) fn lookup_live_text(abs: &Path, canon: &Path, manual: &HashMap<PathBu
         .into_iter()
         .filter(|ps| {
             let p = Path::new(ps);
-            p == abs || p == canon || p.canonicalize().is_ok_and(|c| c == canon)
+            p == abs || p == canon || canonicalize_cached(p) == canon
         })
         .find_map(|ps| ov.get(&ps).map(|d| d.text.clone()))
 }

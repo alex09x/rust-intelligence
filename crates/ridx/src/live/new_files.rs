@@ -9,7 +9,8 @@
  */
 
 //! Files that the index does not have yet: modules that are being written. The `mod` line of one is in a text that is newer than the
-//! index, or it is not written so far. To the index such a file is empty, and all of its text is new.
+//! index, or it is not written so far. To the index such a file is empty, and all of its text is new. So it is with a file that is left out,
+//! for the questions about itself (see [`super::left_out`]).
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -43,7 +44,7 @@ const ROOTS: [&str; 4] = ["bin", "examples", "tests", "benches"];
 pub(super) type Open<'a> = (&'a HashMap<PathBuf, String>, Option<&'a OverlayManager>);
 
 /// The folder of the module that `file` is, and its name: `src` and `made` for `src/made.rs` and for `src/made/mod.rs`.
-fn place_of(file: &Path) -> Option<(&Path, &str)> {
+pub(super) fn place_of(file: &Path) -> Option<(&Path, &str)> {
     let place = if file.file_name()? == "mod.rs" { file.parent()? } else { file };
     Some((place.parent()?, place.file_stem()?.to_str()?))
 }
@@ -64,6 +65,9 @@ pub(super) struct NewFile {
     pub unit: usize,
     /// The lines that lead to it from a file that the index has, and none while it has no line.
     lines: Vec<Line>,
+    /// Whether all of its lines are left out, as in code for another platform, or it leaves itself out. The other files of the crate do not
+    /// have it then.
+    pub is_left_out: bool,
 }
 
 /// Where `text` has the name of `mod name;`. The path to it starts with the modules around the line that are written in the text.
@@ -100,12 +104,12 @@ fn folder_of_target(file: &Path) -> Option<&Path> {
 
 impl LiveEngine {
     /// Whether a unit of the index has `file`, a path without links. Of one that declares nothing it has the hash alone.
-    fn is_in_index(&self, ws: &WorkspaceIndex, file: &Path) -> bool {
+    pub(super) fn is_in_index(&self, ws: &WorkspaceIndex, file: &Path) -> bool {
         self.state.units_of(&self.src, file).is_some() || ws.source_hash_for_file(&file.to_string_lossy()).is_some()
     }
 
     /// The text of `file` as it is now, open or on disk.
-    fn text_now(&self, file: &Path, (manual, overlays): Open<'_>) -> Option<String> {
+    pub(super) fn text_now(&self, file: &Path, (manual, overlays): Open<'_>) -> Option<String> {
         lookup_live_text(file, file, manual, overlays).or_else(|| fs::read_to_string(file).ok())
     }
 
@@ -121,11 +125,20 @@ impl LiveEngine {
     }
 
     /// Where `file` belongs, a path without links that the index does not have: by its `mod` line in the texts as they are now, or by
-    /// its folder while it has none. None of a file that is left out, as one for another platform.
+    /// its folder while it has none that is compiled.
     pub(super) fn place_of_new_file(&mut self, ws: &WorkspaceIndex, file: &Path, open: Open<'_>) -> Option<NewFile> {
         let is_source = file.extension().is_some_and(|extension| extension == "rs") && file.starts_with(&self.src.canon_root);
-        if !is_source || !self.state.units_complete || self.is_in_index(ws, file) {
+        if !is_source || !self.state.units_complete {
             return None;
+        }
+        if self.is_in_index(ws, file) {
+            // Without the line that left it out all of its text is new.
+            let unit = self.unit_without_items(ws, file)?;
+            let is_left_out = self.leaves_itself_out(ws, file, open, unit);
+            let has_left_itself_out = is_left_out || self.leaves_itself_out(ws, file, (&HashMap::new(), None), unit);
+            if !is_left_out || self.state.units_of(&self.src, file).is_some() {
+                return has_left_itself_out.then_some(NewFile { unit, lines: Vec::new(), is_left_out });
+            }
         }
         // One that was deleted, with nobody telling.
         if !file.is_file() && lookup_live_text(file, file, open.0, open.1).is_none() {
@@ -133,14 +146,18 @@ impl LiveEngine {
         }
         let (mut module, mut lines) = (file.to_path_buf(), Vec::new());
         let unit = loop {
-            let Some(declared) = self.declared(ws, &module, open)?.filter(|_| lines.len() < MAX_DEPTH) else { break self.unit_by_folder(ws, file)? };
+            let Some(declared) = self.declared(ws, &module, open) else { break None };
+            let Some(declared) = declared.filter(|_| lines.len() < MAX_DEPTH) else { break Some(self.unit_by_folder(ws, file)?) };
             lines.push(declared.line);
             match declared.unit {
-                Some(unit) => break unit,
+                Some(unit) => break Some(unit),
                 None => module = declared.file,
             }
         };
-        Some(NewFile { unit: self.unit_with(ws, unit, &lines)?, lines })
+        match unit.and_then(|unit| self.unit_with(ws, unit, &lines)) {
+            Some(unit) => Some(NewFile { unit, lines, is_left_out: self.leaves_itself_out(ws, file, open, unit) }),
+            None => Some(NewFile { unit: self.unit_by_folder(ws, file)?, lines: Vec::new(), is_left_out: true }),
+        }
     }
 
     /// The `mod` line that leads to the file `module`: none when no text has one, and `None` when all that have one leave it out.
@@ -197,7 +214,7 @@ impl LiveEngine {
 
     /// The unit whose root is in the closest folder around `file`, the library first. For the root of a crate of its own, as a new test is,
     /// one that can name what it can: another of its kind, or the tests of the library.
-    fn unit_by_folder(&mut self, ws: &WorkspaceIndex, file: &Path) -> Option<usize> {
+    pub(super) fn unit_by_folder(&mut self, ws: &WorkspaceIndex, file: &Path) -> Option<usize> {
         let (mut best, targets) = (None, folder_of_target(file));
         for unit in 0..self.state.metas.len() {
             let package = self.state.metas[unit].source_root.as_deref().map(canonicalize_cached).filter(|package| file.starts_with(package));
@@ -229,9 +246,10 @@ impl LiveEngine {
         root(one).is_some() && root(one) == root(other)
     }
 
-    /// Whether one of the new files `files` is the root of a crate by its folder, which can name the library.
-    pub(super) fn has_target(&self, files: &[FileId]) -> bool {
-        files.iter().any(|&file| folder_of_target(&self.src.path_of(file)).is_some())
+    /// Whether one of the new files `files` is the root of a crate by its folder, which can name the library that is unit `r_idx`.
+    pub(super) fn has_target(&self, r_idx: usize, files: &[FileId]) -> bool {
+        let is_target = |path: PathBuf| folder_of_target(&path).is_some() && self.state.metas[r_idx].root_rs_abs.as_ref() != Some(&path);
+        files.iter().any(|&file| is_target(self.src.path_of(file)))
     }
 
     /// Takes `file` for one that the index does not have.
@@ -259,7 +277,8 @@ impl LiveEngine {
         let mut texts = Vec::new();
         for path in paths.collect::<Vec<_>>() {
             let canon = canonicalize_cached(&path);
-            let Some(place) = self.place_of_new_file(ws, &canon, open) else { continue };
+            // Where a line leads to a file that leaves itself out, its text tells that there is no module.
+            let Some(place) = self.place_of_new_file(ws, &canon, open).filter(|place| !place.is_left_out || !place.lines.is_empty()) else { continue };
             if place.unit != r_idx && !(self.is_same_crate(ws, place.unit, r_idx) && self.compiles(ws, r_idx, &place.lines)) {
                 continue;
             }
@@ -305,7 +324,7 @@ impl LiveDb {
     pub fn is_new_file(&mut self, ws: &WorkspaceIndex, file: &str, overlays: Option<&OverlayManager>) -> bool {
         self.sync_engine(ws);
         let canon = canonicalize_cached(Path::new(file));
-        self.engine.as_mut().is_some_and(|engine| engine.place_of_new_file(ws, &canon, (&self.manual_overlays, overlays)).is_some())
+        self.engine.as_mut().and_then(|engine| engine.place_of_new_file(ws, &canon, (&self.manual_overlays, overlays))).is_some_and(|place| !place.is_left_out)
     }
 }
 
