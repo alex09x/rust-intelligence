@@ -126,7 +126,9 @@ fn message(name: &str, ws: &WorkspaceIndex, left: &[(String, u32)], missing: &[&
         let named = all.into_iter().take(NAMED).collect::<Vec<_>>().join(", ");
         named + &if more > 0 { format!(" and {more} more") } else { String::new() }
     };
-    let below = |file: &str| ws.workspace_root().and_then(|root| Path::new(file).strip_prefix(root).ok()).map_or_else(|| file.to_string(), |file| file.display().to_string());
+    let below = |file: &str| {
+        ws.workspace_root().and_then(|root| Path::new(file).strip_prefix(root).ok()).map_or_else(|| file.to_string(), |file| file.display().to_string().replace('\\', "/"))
+    };
     let places = list(left.iter().map(|(file, line)| format!("{}:{line}", below(file))).collect());
     let targets = missing.iter().map(|of| format!("{}`{}` of {}", if of.tests { "the unit tests of " } else { "" }, of.target, of.package)).collect();
     let needs: BTreeSet<String> = missing.iter().filter(|of| of.reason == WhyNotIndexed::Dependency).flat_map(|of| &of.needs).map(|name| format!("`{name}`")).collect();

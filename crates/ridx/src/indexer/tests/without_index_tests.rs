@@ -99,7 +99,8 @@ impl Workspace {
     }
 
     fn below(&self, uri: &str) -> String {
-        Path::new(&uri_to_path(uri)).strip_prefix(&self.root).unwrap().display().to_string().replace('\\', "/")
+        let file = ridx_format::canonicalize_best_effort(Path::new(&uri_to_path(uri)));
+        file.strip_prefix(ridx_format::canonicalize_best_effort(&self.root)).unwrap().display().to_string().replace('\\', "/")
     }
 }
 
