@@ -374,8 +374,8 @@ these set or replaced by ridx:
   `RUSTC_WORKSPACE_WRAPPER` empty (the other way round when `RIDX_NO_DEPS` is set: only workspace crates go
   through the driver), `LD_LIBRARY_PATH` and `DYLD_FALLBACK_LIBRARY_PATH` (replaced by the toolchain's library
   directory, when it is found), and `RUSTUP_TOOLCHAIN` = the driver's toolchain unless the caller set one.
-  With Mitts also `RIDX_KEEP_DIR`, `RIDX_KEEP_RUN` and `RIDX_GIVEN_ENV`, a list of hashes of the variables Mitts was
-  started with;
+  With Mitts also `RIDX_KEEP_DIR`, `RIDX_KEEP_RUN`, `RIDX_KEEP_BUILD` and `RIDX_GIVEN_ENV`, a list of hashes of the
+  variables Mitts was started with;
 - a crate compiled directly after a save (no Cargo): the variables Cargo set for it in the last build, plus
   `RIDX_OUT_DIR`, `RIDX_CACHE_DIR`, `RIDX_WORKSPACE_ROOT`, `RIDX_TARGET_KINDS_FILE` (when the variant has
   one), `RIDX_CARGO_LOCK_HASH`, `RIDX_UNIT_ENV` (the names of those variables), `RUSTC_BOOTSTRAP=1` and the
