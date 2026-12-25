@@ -10,6 +10,7 @@
 
 //! Lexical scope tree and error-tolerant pure-Rust AST parser for document overlay.
 
+mod extent;
 pub mod items;
 mod patterns;
 pub(crate) mod trivia;

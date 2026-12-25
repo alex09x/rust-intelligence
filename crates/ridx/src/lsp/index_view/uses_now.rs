@@ -12,11 +12,11 @@
 
 use super::given::{given_now, item_before, only_by, target_of, Item};
 use super::givers::{other_names, Givers};
-use super::places::{byte_of, position, Place, Walk};
+use super::places::{position, range, Place, Walk};
 use super::typed::{can_be_hidden, Same, Target, Texts, Uses};
 use super::uses::{is_keyword, starts, uri_of, Found};
 use super::{byte_at, Answer, Asked, World};
-use crate::lsp::editing::rename_special::{field_edit_new_text, local_edit_new_text};
+use crate::lsp::editing::alias_again::range_of;
 use crate::lsp::error::LspResult;
 use crate::lsp::navigation::live_db_for;
 use crate::lsp::position_converter::{Moved, PositionConverter};
@@ -100,19 +100,14 @@ pub(super) fn now(msg: &Value, (asked, at, text): (&Asked, Place, &str), questio
     Ok(found.value)
 }
 
-/// What a rename writes at a use: with the name of the field in front where the braces of a struct had only one name for both.
-pub(super) fn new_text(kind: DefKind, moved: &Moved, start: Place, end: Place, new_name: &str) -> String {
+/// The edits that a rename makes of a use: with the name of the field in front where the braces of a struct had only one name for both.
+pub(super) fn edits_of(kind: DefKind, moved: &Moved, (start, end): (Place, Place), new_name: &str) -> Vec<(Value, String)> {
     if !matches!(kind, DefKind::Field | DefKind::Local) {
-        return new_name.to_string();
+        return vec![(range(start, end), new_name.to_string())];
     }
-    let lines: Vec<&str> = moved.now.lines().collect();
-    let line = lines.get(start.0 as usize).copied().unwrap_or_default();
-    let col = |character: u32| line[..byte_of(line, character)].chars().count() as u32 + 1;
-    let name = &line[byte_of(line, start.1)..byte_of(line, end.1)];
-    if kind == DefKind::Local {
-        return local_edit_new_text(&lines, start.0 + 1, col(start.1), col(end.1), name, new_name);
-    }
-    field_edit_new_text(&lines, start.0 + 1, col(start.1), col(end.1), false, name, new_name)
+    let name = byte_at(&moved.now, start)..byte_at(&moved.now, end);
+    let edits = moved.shorthands().edits(name.clone(), &moved.now[name], kind, new_name);
+    edits.into_iter().map(|(bytes, new_text)| (range_of(&moved.now, &bytes), new_text)).collect()
 }
 
 /// Takes out of `found` the places of `file` whose name stands for something else since: new text imports or declares another item of that

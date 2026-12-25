@@ -118,3 +118,46 @@ fn test_the_arms_of_a_match_behind_a_dot() {
         assert_eq!(linked_word(&code, "v", 0), occurrences(&code, "v", &[0, 1]), "{code}");
     }
 }
+
+/// What a header binds is seen in its body, whatever blocks its expression has and whatever comes behind the body.
+#[test]
+fn test_the_body_of_a_header() {
+    for header in [
+        "if let Some(v) = o",
+        "if let Some(v) = &mut o",
+        "if let Some(v) = o.first()?",
+        "if let Some(v) = o[0]",
+        "if let Some(v) = f(|x| { x })",
+        "if let Some(v) = if c { a } else if d { b } else { e }",
+        "if let Some(v) = match c { true => a, _ => { b } }",
+        "if let Some(v) = match c { true => a, _ => b }.first()",
+        "if let Some(v) = unsafe { a }",
+        "if let Some(v) = { a }",
+        "if let Some(v) = &{ a }",
+        "if let Some(v) = f::<{ 1 }>()",
+        "if let Some(v) = None::<Vec<u8>>",
+        "if let Some(v) = <Vec<u8> as Of<u8>>::NONE",
+        "if let Some(v) = o && 1 >= { 1 }",
+        "if let Some(v) = o && a > { 1 }",
+        "if let Some(v) = o && a < b && 2 < { 1 }",
+        "if let Some(v) = if if c { true } else { false } { a } else { b }",
+        "if let Some(v) = m! { a }",
+        "if let Some(v) = r#match",
+        "if let Some(v) = o /* { */ // {\n       ",
+        "if let Some(v) = o && c",
+        "while let Some(v) = o.next()",
+        "for v in 0..",
+        "for v in 0..=9",
+        "for v in o.iter()",
+        "for v in loop { break a }",
+        "match o { a => a, _ => b }; if let Some(v) = o",
+    ] {
+        for behind in ["", " else { 0 };", " else if c { 0 } else { v2 };", "\n    { 1 }", "\n    .max(1);", "\n    && c;"] {
+            let code = format!("fn f() {{\n    {header} {{\n        v + 1\n    }}{behind}\n    (v)\n}}\n");
+            assert_eq!(linked_word(&code, "v", 0), occurrences(&code, "v", &[0, 1]), "{code}");
+        }
+    }
+    let code = "fn f() {\n    let a = match { v } { Some(v) => v, _ => 0 } + match if c { v } else { w } { v => v };\n}\n";
+    assert_eq!(linked_word(code, "v", 1), occurrences(code, "v", &[1, 2]));
+    assert_eq!(linked_word(code, "v", 4), occurrences(code, "v", &[4, 5]));
+}

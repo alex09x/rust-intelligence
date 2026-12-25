@@ -237,7 +237,9 @@ impl Uses<'_> {
         let is_name = |at: usize| ridx_syntax::token_at(&tree.tokens, at as u32).is_some_and(|token| tree.tokens[token].start as usize == at);
         let in_macro = |at: usize| macros.at(&raw_names::token_at(&moved.now, at)?);
         found.retain(|&(_, at)| is_name(at) || in_macro(at).is_some_and(|argument| argument.literal.is_some()));
+        let field_of = |at: usize| moved.shorthands().struct_in_macro(at).filter(|_| self.is_kind(&[DefKind::Field]));
         let look = |at: usize| match in_macro(at) {
+            _ if field_of(at).is_some() => Look::PartOf(field_of(at)),
             Some(argument) if argument.literal.is_some() && !argument.is_use => Look::Known(Same::No),
             // `static NAME: u8` can be there for a macro, too.
             Some(argument) if !argument.can_be_use(&moved.now) => Look::Declared(at),

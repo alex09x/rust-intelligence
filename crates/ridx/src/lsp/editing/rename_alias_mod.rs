@@ -8,66 +8,17 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! Generic parameter expansion, module file rename, and LSP `WorkspaceEdit` serialization.
+//! Module file rename, and LSP `WorkspaceEdit` serialization.
 
 use super::ident::ident_places;
-use crate::lsp::protocol::{path_to_uri, uri_to_path, PositionConverter};
+use crate::lsp::protocol::{path_to_uri, uri_to_path};
 use crate::overlay::OverlayManager;
-use ridx_format::raw_names::{columns, of_token};
+use ridx_format::raw_names::of_token;
 use ridx_format::rename_cache::RenameWorkspaceCache;
 use ridx_format::rename_parse::ParsedUnindexedTarget;
-use ridx_format::{DefKind, LocationReferences};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
-
-pub fn expand_generic_param_edits(
-    loc_refs: &LocationReferences<'_>,
-    new_name: &str,
-    overlay_mgr: &OverlayManager,
-    conv: &mut PositionConverter,
-    changes_map: &mut HashMap<String, Vec<Value>>,
-) {
-    if !matches!(loc_refs.target_kind, DefKind::TyParam | DefKind::ConstParam) {
-        return;
-    }
-    let decl_path = loc_refs.target_resolved_path();
-    let Some(file_str) = decl_path.to_str() else { return };
-    let ov = overlay_mgr.get(file_str);
-    let owned_text;
-    let text = if let Some(o) = ov {
-        o.text.as_str()
-    } else if let Some(t) = conv.text_of(file_str) {
-        owned_text = t;
-        owned_text.as_str()
-    } else {
-        return;
-    };
-    let lines: Vec<&str> = text.lines().collect();
-    let target_name = loc_refs.target_symbol.rsplit("::").next().unwrap_or(loc_refs.target_symbol);
-    let (s_idx, e_idx) = super::rename_special::find_enclosing_item_range(&lines, loc_refs.target_line.saturating_sub(1) as usize, Some(target_name));
-    let doc_uri = path_to_uri(file_str);
-    for (idx, &ln_str) in lines.iter().enumerate().take(e_idx + 1).skip(s_idx) {
-        let ln_1 = (idx + 1) as u32;
-        for place in ident_places(ln_str, target_name) {
-            let before = ln_str[..place.start].trim_end();
-            if before.ends_with('.') || (before.ends_with("::") && !before.ends_with("Self::")) {
-                continue;
-            }
-            let (from, to) = columns(ln_str, &place);
-            let sc = ov.map(|o| o.char_col_to_utf16_col(ln_1, from)).unwrap_or_else(|| conv.char_col_to_utf16_col(file_str, ln_1, from));
-            let ec = ov.map(|o| o.char_col_to_utf16_col(ln_1, to)).unwrap_or_else(|| conv.char_col_to_utf16_col(file_str, ln_1, to));
-            let edit = json!({
-                "range": { "start": { "line": ln_1 - 1, "character": sc }, "end": { "line": ln_1 - 1, "character": ec } },
-                "newText": new_name
-            });
-            let edits = changes_map.entry(doc_uri.clone()).or_default();
-            if !edits.iter().any(|e| e["range"] == edit["range"]) {
-                edits.push(edit);
-            }
-        }
-    }
-}
 
 /// The files a rename of the module declared by `mod target_name;` on line `decl_line_1based` of `decl_file` moves, as
 /// (old, new) URIs in the order to apply them: its file `target_name.rs` and, beside it, the directory `target_name/`

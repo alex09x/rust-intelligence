@@ -14,6 +14,7 @@
 //! editing of one no longer rewrites the other.
 
 use super::super::mapping::strip_trailing_whitespace_and_comments;
+use super::extent::{arm_end, block_end, body_brace, expr_end, find_code, header_body_brace, skip_trivia, word_at};
 use super::{is_rust_ident_continue, is_rust_ident_start, skip_string_or_char_literal, OverlayParser, OverlaySymbol, Scope};
 use ridx_format::raw_names::of_token;
 use ridx_format::DefKind;
@@ -21,130 +22,6 @@ use std::cmp::Reverse;
 
 /// Words of a pattern that bind nothing.
 const NOT_BINDINGS: &[&str] = &["mut", "ref", "box", "_", "true", "false", "in", "if", "let", "self", "Self", "crate", "super"];
-
-/// Skips whitespace and comments from `pos`.
-pub(super) fn skip_trivia(text: &str, pos: &mut usize) {
-    let b = text.as_bytes();
-    loop {
-        while *pos < b.len() && b[*pos].is_ascii_whitespace() {
-            *pos += 1;
-        }
-        if text[*pos..].starts_with("//") {
-            *pos = text[*pos..].find('\n').map_or(b.len(), |i| *pos + i);
-        } else if text[*pos..].starts_with("/*") {
-            *pos = text[*pos + 2..].find("*/").map_or(b.len(), |i| *pos + 4 + i);
-        } else {
-            return;
-        }
-    }
-}
-
-/// Walks the code of `text` from `from` (comments and literals skipped) and returns the first position `at(pos, depth)`
-/// accepts, `depth` being the bracket depth there; `None` once a closing bracket leaves depth 0 or the text ends.
-fn find_code(text: &str, from: usize, mut at: impl FnMut(usize, usize) -> bool) -> Option<usize> {
-    let b = text.as_bytes();
-    let (mut pos, mut depth) = (from, 0usize);
-    while pos < b.len() {
-        let before = pos;
-        skip_trivia(text, &mut pos);
-        if pos != before {
-            continue;
-        }
-        if skip_string_or_char_literal(text, &mut pos) {
-            continue;
-        }
-        if at(pos, depth) {
-            return Some(pos);
-        }
-        match b[pos] {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' if depth == 0 => return None,
-            b')' | b']' | b'}' => depth -= 1,
-            _ => {}
-        }
-        pos += text[pos..].chars().next().map_or(1, char::len_utf8);
-    }
-    None
-}
-
-/// The byte after the `}` closing the block opened at `open`.
-fn block_end(text: &str, open: usize) -> usize {
-    let b = text.as_bytes();
-    find_code(text, open + 1, |p, d| d == 0 && b[p] == b'}').map_or(text.len(), |p| p + 1)
-}
-
-/// Where the expression starting at `from` ends: its `,` or `;`, or the bracket closing around it.
-fn expr_end(text: &str, from: usize) -> usize {
-    let b = text.as_bytes();
-    find_code(text, from, |p, d| d == 0 && matches!(b[p], b',' | b';' | b')' | b']' | b'}')).unwrap_or(text.len())
-}
-
-/// The first `{` at depth 0 from `from`, unless a `;` comes first.
-fn body_brace(text: &str, from: usize) -> Option<usize> {
-    let b = text.as_bytes();
-    find_code(text, from, |p, d| d == 0 && matches!(b[p], b'{' | b';')).filter(|&p| b[p] == b'{')
-}
-
-/// The `{` opening the body after a header expression from `from` (`for x in EXPR {`, `if let P = EXPR {`, `match
-/// EXPR {`): a block that is part of the expression (`unsafe { xs }`, `match y { … }`, `{ compute() }`) is followed by
-/// the body's `{`, or, when `suffixed`, by a `.method()` or `?` of the expression too.
-fn header_body_brace(text: &str, from: usize, suffixed: bool) -> Option<usize> {
-    let mut at = from;
-    for _ in 0..64 {
-        let brace = body_brace(text, at)?;
-        let end = block_end(text, brace);
-        let mut next = end;
-        skip_trivia(text, &mut next);
-        // The expression goes on past the block: another block, an `else` (`if c { a } else { b }`), a let chain's
-        // `&&`, or a binary operator.
-        let continues = text[next..].starts_with('{') || word_at(text, next, "else") || continues_expression(&text[next..]) || suffixed && text[next..].starts_with(['.', '?']);
-        if !continues {
-            return Some(brace);
-        }
-        at = end;
-    }
-    None
-}
-
-/// Where a match arm whose expression starts at `body` ends: after the `}` closing a block-like expression (`{ … }`,
-/// `if … { } else { }`, `match … { }`, loops, `unsafe { }`), which needs no comma; else at its `,` or the match's `}`.
-fn arm_end(text: &str, body: usize) -> usize {
-    let b = text.as_bytes();
-    let rest = &text[body..];
-    let block_like = rest.starts_with('{') || ["if", "match", "loop", "for", "while", "unsafe", "async"].iter().any(|w| word_at(text, body, w)) || rest.starts_with('\'');
-    if !block_like {
-        return expr_end(text, body);
-    }
-    let mut closed_block = false;
-    let hit = find_code(text, body, |p, d| {
-        if d == 0 && matches!(b[p], b',' | b'}') {
-            return true; // `,` ends the arm; a `}` at depth 0 is the match's own
-        }
-        if b[p] != b'}' || d != 1 {
-            return false;
-        }
-        let mut next = p + 1;
-        skip_trivia(text, &mut next);
-        closed_block = !(word_at(text, next, "else") || text[next..].starts_with(['.', '?']) || continues_expression(&text[next..]));
-        closed_block
-    });
-    match hit {
-        Some(p) if closed_block => p + 1,
-        Some(p) => p,
-        None => text.len(),
-    }
-}
-
-/// Whether `rest` (after a block) goes on with a binary operator, so the block is an operand: `&&`, `||`, a
-/// comparison, arithmetic, `as`. A `-`, `&`, `*` or `|` alone may start the next statement or pattern instead.
-fn continues_expression(rest: &str) -> bool {
-    ["&&", "||", "==", "!=", "<=", ">=", "<", ">", "+", "/", "%", "^", "as "].iter().any(|op| rest.starts_with(op)) && !rest.starts_with("=>")
-}
-
-/// Whether `word` stands as a whole word at `p`.
-fn word_at(text: &str, p: usize, word: &str) -> bool {
-    text[p..].starts_with(word) && !text[..p].chars().next_back().is_some_and(is_rust_ident_continue) && !text[p + word.len()..].chars().next().is_some_and(is_rust_ident_continue)
-}
 
 /// The byte ranges of the names `text[start..end]` binds as a pattern: `x`, `mut x`, `(a, b)`, `Some(v)`, `Point { x, y: py }`.
 fn pattern_bindings(text: &str, start: usize, end: usize) -> Vec<(usize, usize)> {
@@ -313,7 +190,7 @@ impl<'a> OverlayParser<'a> {
         let Some(in_at) = find_code(text, p, |q, d| d == 0 && (matches!(b[q], b'{' | b';') || word_at(text, q, "in"))).filter(|&q| b[q] == b'i') else {
             return; // `impl Trait for Type`
         };
-        let Some(brace) = header_body_brace(text, in_at + 2, true) else { return };
+        let Some(brace) = header_body_brace(text, in_at + 2) else { return };
         let names = pattern_bindings(text, p, in_at);
         self.add_pattern_scope(in_at, block_end(text, brace), brace, names);
     }
@@ -324,7 +201,7 @@ impl<'a> OverlayParser<'a> {
         let b = text.as_bytes();
         let is_eq = |q: usize| b[q] == b'=' && !matches!(b.get(q + 1), Some(b'=' | b'>')) && !matches!(b[q - 1], b'=' | b'!' | b'<' | b'>');
         let Some(eq) = find_code(text, pos, |q, d| d == 0 && (matches!(b[q], b'{' | b';') || is_eq(q))).filter(|&q| b[q] == b'=') else { return };
-        let Some(brace) = header_body_brace(text, eq + 1, true) else { return };
+        let Some(brace) = header_body_brace(text, eq + 1) else { return };
         let names = pattern_bindings(text, pos, eq);
         // In a let chain (`if let Some(v) = opt && v > 0 {`) the names are seen from the `&&` on.
         let chained = find_code(text, eq + 1, |q, d| q >= brace || d == 0 && text[q..].starts_with("&&")).filter(|&q| q < brace);
@@ -335,7 +212,7 @@ impl<'a> OverlayParser<'a> {
     pub(super) fn parse_match(&mut self, pos: usize) {
         let text = self.text;
         let b = text.as_bytes();
-        let Some(open) = header_body_brace(text, pos, false) else { return };
+        let Some(open) = header_body_brace(text, pos) else { return };
         let mut cur = open + 1;
         for _ in 0..10_000 {
             skip_trivia(text, &mut cur);

@@ -13,7 +13,7 @@
 use super::detached_rename::{try_prepare_detached_rename, DetachedPrepareOutcome};
 use super::ident::*;
 use crate::lsp::error::{LspError, LspResult};
-use crate::lsp::navigation::variable::variable_places;
+use crate::lsp::navigation::variable::places_in_text;
 use crate::lsp::protocol::{uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
 use ridx_format::raw_names::is_token_of;
@@ -108,9 +108,9 @@ pub fn handle_prepare_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
         conv.utf16_col_to_char_col(&file, line_1based, utf16_col_0based)
     };
 
-    if cur_line.is_none_or(|l| l.contains('\'')) {
-        if let Some(lt_res) = super::rename_special::try_prepare_rename_lifetime(&file, line_1based, col_1based, overlay_mgr, pre, conv) {
-            return lt_res;
+    if let Some((text, at)) = super::rename_special::quoted_place(full_text, line_1based, col_1based) {
+        if let Some(prepared) = super::rename_lifetime::prepare(text, at) {
+            return prepared;
         }
     }
     super::rename_special::check_cursor_not_keyword(&file, line_1based, col_1based, overlay_mgr, pre, "Cannot prepare rename: no identifier found at this position")?;
@@ -125,7 +125,7 @@ pub fn handle_prepare_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
     }
 
     if let Some(overlay) = overlay_opt {
-        let refs = variable_places(workspace, overlay, line_1based, col_1based);
+        let refs = places_in_text(workspace, overlay, line_1based, col_1based).all;
         if let Some((sl, sc, el, ec)) = refs.iter().find(|(sl, sc, el, ec)| line_1based >= *sl && line_1based <= *el && col_1based >= *sc && col_1based <= *ec) {
             let start_char = overlay.char_col_to_utf16_col(*sl, *sc);
             let end_char = overlay.char_col_to_utf16_col(*el, *ec);
