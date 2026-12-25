@@ -51,7 +51,7 @@ pub(super) fn hover_unindexed(
         UnsavedName::at(ws, overlay_mgr, conv, file, line, start)
     };
     let by_spelling = || {
-        let in_comment = super::hover::in_comment(overlay, line_text, line, col);
+        let in_comment = super::hover_word::in_comment(overlay, line_text, line, col);
         let def = path_def(ws, file, before, token, edited, in_comment).filter(|d| !after.starts_with("::") || ridx_format::is_type_or_module(d.kind))?;
         Some(UnsavedName { def: Some(def), place: None })
     };
@@ -101,7 +101,9 @@ fn new_declaration_hover(ws: &WorkspaceIndex, overlay_mgr: &OverlayManager, conv
     if let Some(item) = super::open_item::hover(ws, overlay_mgr, conv, file, line, col) {
         return Some(item);
     }
-    if let Some(def) = overlay_mgr.find_definition_at(file, line, col) {
+    // Not an item elsewhere that has the same name.
+    let is_there = |def: &OverlayDefinition| def.kind == DefKind::Local || (def.start_line, def.start_col) == (line, col);
+    if let Some(def) = overlay_mgr.find_definition_at(file, line, col).filter(is_there) {
         return Some(declaration_hover(Some(ws), overlay_mgr, conv, file, &def));
     }
     let text = overlay_mgr.get(file)?.text.lines().nth(line.checked_sub(1)? as usize)?;

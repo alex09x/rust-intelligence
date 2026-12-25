@@ -45,10 +45,10 @@ pub(super) struct CachedDirtyCrate {
 
 /// Files that are modules of a crate also when no `mod` leads to them.
 #[derive(Clone)]
-struct Strays {
+pub(super) struct Strays {
     all: Vec<FileId>,
     /// The one that is asked about, and those of the modules around it.
-    asked: Vec<FileId>,
+    pub(super) asked: Vec<FileId>,
 }
 
 pub(crate) struct LiveEngine {
@@ -315,12 +315,13 @@ impl LiveEngine {
     /// Makes the map of unit `r_idx` with the items of `changed`, and of the new files that they lead to.
     fn make_map(&mut self, ws: &WorkspaceIndex, r_idx: usize, fid: FileId, mut changed: Vec<Arc<CachedParsed>>, strays: Strays) -> Option<()> {
         if self.snapshots.get(&r_idx).is_some_and(CrateSnapshot::is_indexed_only) {
-            RidxV5ItemDb::view_mut(ws, &mut self.src, &mut self.state).ensure_crate_sources(r_idx, &mut self.loaded_dirs, &mut self.src_loaded);
+            RidxV5ItemDb::view_mut(ws, &mut self.src, &mut self.state).load_crate_sources(r_idx, &mut self.loaded_dirs, &mut self.src_loaded);
             let root_fid = self.resolve_root_fid(r_idx, fid);
             let db = RidxV5ItemDb::view(ws, &self.src, &self.state);
             self.snapshots.insert(r_idx, CrateSnapshot::build_clean(&db, &self.src, CrateId(r_idx as u32), root_fid));
         }
         self.find_new_files(ws, r_idx);
+        self.add_named_in_std(r_idx, &mut changed, &strays);
         let mut krate = self.map_with(ws, r_idx, &changed, &strays)?;
         for _ in 0..MAX_DEPTH {
             let Some(found) = krate.new_mod_tree.as_ref().map(|tree| self.find_reached(ws, tree, &changed)).filter(|found| !found.is_empty()) else { break };
@@ -348,8 +349,8 @@ impl LiveEngine {
         snap.ensure_dirty_base(&db, &self.src);
         let (new_mod_tree, def_map) = snap.with_dirty_files(&db, &texts, &files, tree_of);
         self.maps += 1;
-        let is_reached =
-            |file: &FileId| !strays.all.contains(file) && self.new_files.contains(file) && new_mod_tree.as_ref().is_some_and(|tree| tree.modules_for_file(*file).next().is_some());
+        let tree = new_mod_tree.as_ref().unwrap_or(&snap.mod_tree);
+        let is_reached = |file: &FileId| !strays.all.contains(file) && self.new_files.contains(file) && tree.modules_for_file(*file).next().is_some();
         let reached = files.into_iter().filter(is_reached).collect();
         Some(CachedDirtyCrate { number: self.maps, new_mod_tree, def_map, reached, left_out: self.asked_left_out() })
     }

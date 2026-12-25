@@ -23,6 +23,7 @@ use ridx_syntax::name_res::{CrateId, FileId, ModuleTree};
 use ridx_syntax::sema_fn::norm_ident;
 use ridx_syntax::SyntaxKind;
 
+use super::libraries::library_with;
 use super::parsed::CachedParsed;
 use super::query::LiveDb;
 use super::query_cfg::is_enabled_in;
@@ -127,6 +128,9 @@ impl LiveEngine {
     /// Where `file` belongs, a path without links that the index does not have: by its `mod` line in the texts as they are now, or by
     /// its folder while it has none that is compiled.
     pub(super) fn place_of_new_file(&mut self, ws: &WorkspaceIndex, file: &Path, open: Open<'_>) -> Option<NewFile> {
+        if let Some(unit) = library_with(ws, &mut self.state, file) {
+            return Some(NewFile { unit, lines: Vec::new(), is_left_out: true });
+        }
         let is_source = file.extension().is_some_and(|extension| extension == "rs") && file.starts_with(&self.src.canon_root);
         if !is_source || !self.state.units_complete {
             return None;
@@ -308,7 +312,7 @@ impl LiveEngine {
     }
 
     /// The text of the new file `file` on disk, when it declares something.
-    fn new_text_on_disk(&mut self, file: FileId) -> Option<Arc<CachedParsed>> {
+    pub(super) fn new_text_on_disk(&mut self, file: FileId) -> Option<Arc<CachedParsed>> {
         if !self.src.path_of(file).is_file() {
             return None;
         }

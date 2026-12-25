@@ -67,10 +67,12 @@ impl<'a, 's> Runner<'a, 's> {
     }
 
     fn lookup_instantiated_field_ty_and_def(&mut self, owner_def: GlobalDefId, name: &str, subst: &[InferTyId]) -> Option<(InferTyId, GlobalDefId)> {
-        let (_, raw_fty, fdef) = self
-            .db
-            .field_ty_and_def(owner_def, name, &mut self.ctx.table.arena)
-            .or_else(|| self.local_defs.field_ty_and_def(owner_def, name, self.root_st, self.root_file_res, self.db, &mut self.ctx.table))?;
+        let known = self.db.field_ty_and_def(owner_def, name, &mut self.ctx.table.arena);
+        let mut in_text = || self.local_defs.field_ty_and_def(owner_def, name, self.root_st, self.root_file_res, self.db, &mut self.ctx.table);
+        let (_, raw_fty, fdef) = match known {
+            Some((generics, ty, def)) if !def.is_some() => (generics, ty, in_text().map_or(def, |(_, _, def)| def)),
+            known => known.or_else(in_text)?,
+        };
         let inst = self.ctx.table.instantiate(raw_fty, subst);
         Some((self.norm(inst), fdef))
     }

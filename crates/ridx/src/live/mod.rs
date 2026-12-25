@@ -15,6 +15,7 @@ mod changed_texts;
 mod disk_text;
 mod kept;
 mod left_out;
+mod libraries;
 mod macros_by_place;
 pub mod meta;
 mod new_files;
@@ -66,6 +67,7 @@ mod query_edit_tests;
 #[cfg(test)]
 mod query_tests;
 
+pub(crate) use libraries::closest_folder;
 pub use meta::{load_reader_metas, CorpusFile, CorpusSourceDb, LineIndex, ReaderMeta};
 pub use query::{Cand, DotCompletion, LiveDb, LiveLocation, LiveTy};
 pub use query_expr::{ExprType, Method, Takes};

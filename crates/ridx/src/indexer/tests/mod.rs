@@ -137,6 +137,7 @@ pub mod inlay_shift_tests;
 pub mod inline_receiver_tests;
 pub mod item_edit_tests;
 pub mod last_good_tests;
+mod library_file_tests;
 pub mod library_symbol_tests;
 pub mod lost_cache_tests;
 pub mod lost_libraries_tests;

@@ -21,7 +21,11 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - A run of `ridx index` that a server started ends with the server, on Windows only when that is not killed. It went on for minutes after the editor was closed (#119).
 - `ridx index` fails when Cargo cannot read a manifest, and `ridx/status` has the error with its file and line. The run said that the workspace was indexed, and published the index of before as a new one.
 - With `CARGO_TERM_COLOR=always` in its environment the server shows how far an index run is and why one failed. It could not read either of them from a log with colors.
+- Hover and Go to Definition work on the names in the sources of the standard library, also from a file that is not open. The index of it has the public items and no uses, so 9 of 60 random names had a hover and 13 a definition; now 57 have both. In the sources of a dependency they know the private items and the files that a feature leaves out too, and highlights give the uses in the file (#177).
+- A rename in the sources of a dependency or of the standard library is refused. It edited the cache of Cargo or the toolchain.
+- Hover and Go to Definition know a field, a variant, a macro and a type parameter at the place where unsaved text declares it. They found nothing there, or another item with the same name.
 - On Windows Go to Definition on an item of the standard library gives a URI that editors can open. It was `file://C%3A%5C…`, without the slashes.
+- With several workspaces open, questions about the source of a dependency go to one that has the dependency.
 - Hover shows the right path of an item in unsaved text when the project is in a folder `src`: `app::shapes::Round`. It was `app::app::src::shapes::Round`.
 - The check of saved files does not run a program `bin/cargo` in the folder around the workspace any more (#119).
 - After the shared cache (`~/.cache/ridx`) was deleted, `ridx index` called the index up to date, and definitions and references in dependencies and in the standard library were gone until the dependencies changed. The next run makes the missing files again (#110).

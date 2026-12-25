@@ -303,6 +303,11 @@ library, as rust-analyzer does (since 0.3.12: `Extend` lists `core::iter::Extend
 line is past the document's end fails with `-32602 InvalidParams` (a column past a line's end is the line's
 end, as the protocol says).
 
+The sources of a dependency and of the standard library can be asked about like any other file, open or not. The index
+has the items of a library and not where its own code uses them, so `hover`, `definition` and `documentHighlight` tell by
+the text what a name is there. `references` lists the uses in the workspace. A rename in these files is refused with
+`Cannot rename external symbol`. **next release**; up to 0.5.2 most names there had no answer.
+
 Standard methods still to complete: `workspace/willRenameFiles` with edits to `mod` declarations and `use`
 paths (today it returns `{}`).
 

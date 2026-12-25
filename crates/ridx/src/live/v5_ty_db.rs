@@ -85,7 +85,9 @@ impl RidxV5ItemDb<'_> {
         let gen_owner = reader.def_ty_for_def(owner.index).and_then(|dt| dt.parent_def_index()).unwrap_or(owner.index);
         let remap = ParamRemap::for_def(self, r_idx, gen_owner, false, arena);
         let fty = lower_v5_ty(self, r_idx, reader.ty_arena(), fv.ty, &remap, arena);
-        let fgid = fv.def_index.map_or(owner, |di| GlobalDefId::new(CrateId(r_idx as u32), di));
+        // Of a private field of the standard library the index has the type alone.
+        let of_itself = if name.starts_with(|c: char| c.is_ascii_digit()) { owner } else { GlobalDefId::NONE };
+        let fgid = fv.def_index.map_or(of_itself, |di| GlobalDefId::new(CrateId(r_idx as u32), di));
         Some((remap.non_lt_count, fty, fgid))
     }
 

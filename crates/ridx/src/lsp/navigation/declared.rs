@@ -114,6 +114,21 @@ pub(crate) fn declared_at<'t>(tree: &SyntaxTree<'t>, at: usize) -> Option<Declar
     Some(Declared { kind, names, around, of_impl: None })
 }
 
+/// Whether the name at the byte `at` of the text is where an item, a member of one, a field, a variant or a parameter is declared.
+pub(crate) fn is_declared_at(tree: &SyntaxTree<'_>, at: usize) -> bool {
+    let Some(name) = raw_names::token_at(tree.src, at) else { return false };
+    let node = tree.covering(name.start);
+    if tree.kind(node) == K::Name {
+        let of = tree.parent(node).map(|of| tree.kind(of));
+        return of.is_some_and(|of| {
+            matches!(of, K::TypeParam | K::ConstParam | K::Module | K::MacroRules | K::Trait | K::TypeAlias | K::Const | K::Static | K::Fn | K::Struct | K::Enum | K::Union)
+        });
+    }
+    // The fields of a struct and the variants of an enum are not parsed.
+    let item = std::iter::once(node).chain(tree.ancestors(node)).find(|&node| tree.kind(node).is_item());
+    item.is_some_and(|item| part_of(tree, item, name.start).is_some())
+}
+
 /// Where the header of the `impl` names the type that it is for, and the trait.
 fn header_of(tree: &SyntaxTree<'_>, node: NodeId) -> Option<(Range<usize>, Option<Range<usize>>)> {
     let name_in = |ty: NodeId| {
@@ -177,6 +192,9 @@ mod tests {
         assert_eq!([told("const |LEN"), told("static |S"), told("fn |run")], [is(DefKind::AssocConst, "Tr::LEN"), is(DefKind::Static, "S"), is(DefKind::Fn, "run")]);
         // Types that are only named, parameters and variables.
         assert_eq!(["first: |T", "Of(|One", "run(|one", "let |two", "for &|One", "= |One as"].map(told), [const { None }; 6]);
+        let is_declared = |mark: &str| is_declared_at(&tree, text.find(&mark.replace('|', "")).unwrap() + mark.find('|').unwrap());
+        assert_eq!(["mod |inner", "One<|T>", "|first: T", "impl<|T>", "|Of(", "|part", "type |Out;", "fn |run"].map(is_declared), [true; 8]);
+        assert_eq!(["first: |T", "Of(|One", "run(|one", "let |two", "for &|One", "= |One as", "super::|Tr"].map(is_declared), [false; 7]);
     }
     #[test]
     fn a_definition_is_found_where_the_text_has_it_now() {

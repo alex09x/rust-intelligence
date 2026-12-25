@@ -178,11 +178,11 @@ impl ExtScopeCache {
 
     /// Resolves the `GlobalDefId` of the active standard prelude module (`std::prelude::rust_2021`, etc.).
     pub fn resolve_prelude_mod(&mut self, db: &dyn ItemDb, tree: &ModuleTree) -> Option<GlobalDefId> {
-        if tree.no_core {
-            return None;
-        }
         if let Some(explicit) = db.prelude_module(tree.krate) {
             return Some(explicit);
+        }
+        if tree.no_core {
+            return None;
         }
         let prelude_krate = if !tree.no_std { db.extern_crate(tree.krate, "std").or_else(|| db.extern_crate(tree.krate, "core")) } else { db.extern_crate(tree.krate, "core") }?;
         let root_def = db.crate_root_def(prelude_krate)?;

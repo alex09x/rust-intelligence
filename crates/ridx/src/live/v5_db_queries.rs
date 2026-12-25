@@ -10,7 +10,7 @@
 
 //! `ridx_syntax::name_res::ItemDb` implementation for [`super::v5_db::RidxV5ItemDb`].
 
-use ridx_format::{DefKind, LangItemKind, UseOwner, USE_FLAG_GLOB, USE_FLAG_PRELUDE, USE_FLAG_REEXPORT, USE_FLAG_UNDERSCORE};
+use ridx_format::{item_path, DefKind, LangItemKind, UseOwner, USE_FLAG_GLOB, USE_FLAG_PRELUDE, USE_FLAG_REEXPORT, USE_FLAG_UNDERSCORE};
 use ridx_syntax::name_res::{CrateId, Edition, FileId, GlobalDefId, ImplTargetKey, IndexedDef, IndexedImpl, IndexedUse, ItemDb, ItemKind};
 
 use super::v5_db::{RidxV5ItemDb, CRATE_ROOT_DEF_IDX, IMPL_SYNTH_BIT, PROC_MACRO_SYNTH_BIT};
@@ -118,6 +118,12 @@ impl<'w> ItemDb for RidxV5ItemDb<'w> {
     fn prelude_module(&self, krate: CrateId) -> Option<GlobalDefId> {
         let r_idx = krate.0 as usize;
         let reader = self.ws.readers().get(r_idx)?;
+        if self.metas[r_idx].is_sysroot && self.metas[r_idx].crate_name == "core" {
+            // The others have theirs from it.
+            let mut modules = reader.definitions().iter().enumerate().filter(|(_, def)| DefKind::from(def.kind) == DefKind::Mod);
+            let prelude = modules.find(|(_, def)| item_path::to_root(reader.get_str(def.path_offset()), "core") == "prelude::rust_2024");
+            return prelude.map(|(def, _)| GlobalDefId::new(krate, def as u32));
+        }
         let pu = reader.prelude_use()?;
         let arena = reader.ty_arena();
         let td = pu.type_def.or(pu.value_def).or(pu.macro_def)?;

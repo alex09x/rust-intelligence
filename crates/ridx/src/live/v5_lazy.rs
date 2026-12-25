@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ridx_format::{join_resolving_overlap, DefKind, ItemVis, TyDefId, TyKindView, UseOwner, WorkspaceIndex, USE_FLAG_REEXPORT};
+use ridx_format::{join_resolving_overlap, without_verbatim_prefix, DefKind, ItemVis, TyDefId, TyKindView, UseOwner, WorkspaceIndex, USE_FLAG_REEXPORT};
 use ridx_syntax::name_res::{join_norm_path, FileId, GlobalDefId};
 
 use super::meta::{collect_rs_files, load_reader_meta_at, CorpusFile, CorpusSourceDb, LineIndex};
@@ -52,7 +52,8 @@ impl CorpusSourceDb {
             }
             return fid;
         }
-        let rel_raw = abs_path.strip_prefix(&self.ws_root).or_else(|_| canon.strip_prefix(&self.canon_root)).unwrap_or(abs_path).to_string_lossy();
+        // One outside of the workspace, the source of a library say, has its whole path, which is read again.
+        let rel_raw = abs_path.strip_prefix(&self.ws_root).or_else(|_| canon.strip_prefix(&self.canon_root)).unwrap_or(without_verbatim_prefix(abs_path)).to_string_lossy();
         let rel_path = join_norm_path("", &rel_raw);
         let id = FileId(self.files.len() as u32);
         let lines = LineIndex::new(&text);
@@ -66,7 +67,7 @@ impl CorpusSourceDb {
                 self.by_rel.entry(join_norm_path("", &crel.to_string_lossy())).or_insert(id);
             }
         }
-        self.by_rel.entry(join_norm_path("", &canon.to_string_lossy())).or_insert(id);
+        self.by_rel.entry(join_norm_path("", &without_verbatim_prefix(canon).to_string_lossy())).or_insert(id);
         self.files.push(CorpusFile { rel_path, text: std::sync::Arc::new(text), lines, newer: None, stamp: None });
         id
     }
@@ -166,10 +167,16 @@ impl RidxV5ItemDb<'_> {
             return;
         }
         self.ensure_meta_at(r_idx);
-        if self.metas[r_idx].is_dependency {
+        if !self.metas[r_idx].is_dependency {
+            self.load_crate_sources(r_idx, loaded_dirs, src_loaded);
+        }
+    }
+
+    /// The same for a library, when one of its files is asked about.
+    pub(crate) fn load_crate_sources(&mut self, r_idx: usize, loaded_dirs: &mut HashSet<PathBuf>, src_loaded: &mut [bool]) {
+        if std::mem::replace(&mut src_loaded[r_idx], true) {
             return;
         }
-        src_loaded[r_idx] = true;
         let ws = self.ws;
         let sr = self.metas[r_idx].source_root.clone().unwrap_or_else(|| self.src.ws_root.clone());
         let out_dir_opt = self.metas[r_idx].env.get("OUT_DIR").map(PathBuf::from);
