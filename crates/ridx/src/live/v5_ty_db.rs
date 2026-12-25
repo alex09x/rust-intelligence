@@ -180,6 +180,9 @@ impl RidxV5ItemDb<'_> {
 
     pub(super) fn v5_inherent_method_cands(&self, target: ImplTargetKey, method_name: &str, out: &mut Vec<MethodCand>) {
         let key = (canon_head(self, target), fnv1a_str(method_name));
+        if let ImplTargetKey::Adt(def) = key.0 {
+            self.asks(def);
+        }
         let list = self.ty_tables.inherent_slice(&key);
         for info in list.iter().filter(|i| i.name.as_str(self.ws) == method_name) {
             let mdef = GlobalDefId::new(CrateId(info.r_idx), info.method_didx);
@@ -204,6 +207,7 @@ impl RidxV5ItemDb<'_> {
     /// The method `name` that the trait `of` declares itself, with the numbers of parameters of the trait and of the method. One that was
     /// added since is in a text.
     fn method_of_trait(&self, of: GlobalDefId, name: &str, arena: &mut InferTyArena) -> Option<(GlobalDefId, u16, u16)> {
+        self.asks(of);
         let known = self.ty_tables.trait_assoc_fns.get(&(of, fnv1a_str(name))).filter(|known| known.has_self && known.name.as_str(self.ws) == name);
         let known = known.map(|known| (GlobalDefId::new(of.krate, known.method_didx), known.trait_gc, known.method_gc));
         known.filter(|&(method, ..)| !self.is_stale(method)).or_else(|| {
@@ -296,6 +300,7 @@ impl RidxV5ItemDb<'_> {
         arena: &mut InferTyArena,
     ) -> Option<MethodCand> {
         let mut trait_def = self.canonical_def(raw_trait);
+        self.asks(trait_def);
         let nh = fnv1a_str(method_name);
         let tm = match self.ty_tables.trait_assoc_fns.get(&(trait_def, nh)).filter(|i| i.has_self && i.name.as_str(self.ws) == method_name) {
             Some(tm) => tm,
@@ -303,6 +308,7 @@ impl RidxV5ItemDb<'_> {
                 let supers = self.trait_supertraits.get(&trait_def)?;
                 let (cs, hit) = supers.iter().find_map(|&s| {
                     let cs = self.canonical_def(s);
+                    self.asks(cs);
                     self.ty_tables.trait_assoc_fns.get(&(cs, nh)).filter(|i| i.has_self && i.name.as_str(self.ws) == method_name).map(|h| (cs, h))
                 })?;
                 trait_def = cs;
@@ -332,6 +338,7 @@ impl RidxV5ItemDb<'_> {
 
     pub(super) fn v5_trait_supertraits(&self, raw_trait: GlobalDefId, out: &mut Vec<GlobalDefId>) {
         let trait_def = self.canonical_def(raw_trait);
+        self.asks(trait_def);
         if let Some(supers) = self.trait_supertraits.get(&trait_def).filter(|_| !self.is_stale(trait_def)) {
             for &s in supers {
                 let cs = self.canonical_def(s);

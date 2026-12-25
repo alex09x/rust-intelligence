@@ -115,7 +115,7 @@ impl ShardTables {
 #[inline]
 fn shard_rel_path<'a>(raw_p: &'a str, meta: &ReaderMeta, def_id_raw: u32) -> (&'a str, bool) {
     let from_root = item_path::to_root(raw_p, &meta.crate_name);
-    if from_root.is_empty() || (def_id_raw == 0 && !meta.is_sysroot) {
+    if from_root.is_empty() || (def_id_raw == 0 && !meta.is_library) {
         ("", true)
     } else {
         (from_root, false)
@@ -161,7 +161,7 @@ pub fn build_shard_tables(r_idx: usize, reader: &IndexReader<Mmap>, meta: &Reade
         let didx = i as u32;
         let dk = DefKind::from(d.kind);
         if d.is_reexport() {
-            if meta.is_sysroot {
+            if meta.is_library {
                 let sig = reader.get_str(d.sig_offset());
                 if !sig.is_empty() {
                     let ps = PoolStr::from_offset(r_idx, reader, d.sig_offset(), false);

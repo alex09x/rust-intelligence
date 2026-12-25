@@ -45,6 +45,13 @@ impl LiveEngine {
             .unwrap_or(fallback_fid)
     }
 
+    /// Makes the snapshot of unit `r_idx` again. The old one keeps the modules of other crates as they were found, those of a crate that
+    /// was not read yet without names.
+    pub(super) fn renew_snapshot(&mut self, ws: &WorkspaceIndex, r_idx: usize, fallback_fid: FileId) {
+        self.snapshots.remove(&r_idx);
+        self.ensure_snapshot(ws, r_idx, fallback_fid);
+    }
+
     pub(super) fn ensure_snapshot(&mut self, ws: &WorkspaceIndex, r_idx: usize, fallback_fid: FileId) {
         if self.snapshots.contains_key(&r_idx) {
             return;

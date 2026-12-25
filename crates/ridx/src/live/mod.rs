@@ -10,6 +10,7 @@
 
 //! Live compiler-free name resolution and type inference adapter over `WorkspaceIndex` (`v5` `.ridx` mmap shards).
 
+mod asked;
 mod changed_texts;
 mod disk_text;
 mod kept;

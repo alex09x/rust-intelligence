@@ -11,48 +11,10 @@
 //! `ridx_syntax::name_res::ItemDb` implementation for [`super::v5_db::RidxV5ItemDb`].
 
 use ridx_format::{DefKind, LangItemKind, UseOwner, USE_FLAG_GLOB, USE_FLAG_PRELUDE, USE_FLAG_REEXPORT, USE_FLAG_UNDERSCORE};
-use ridx_syntax::name_res::{CrateId, Edition, FileId, GlobalDefId, ImplTargetKey, IndexedDef, IndexedImpl, IndexedUse, ItemDb, ItemKind, VisKind};
-use ridx_syntax::sema_fn::norm_ident;
+use ridx_syntax::name_res::{CrateId, Edition, FileId, GlobalDefId, ImplTargetKey, IndexedDef, IndexedImpl, IndexedUse, ItemDb, ItemKind};
 
 use super::v5_db::{RidxV5ItemDb, CRATE_ROOT_DEF_IDX, IMPL_SYNTH_BIT, PROC_MACRO_SYNTH_BIT};
-use super::v5_shard::{def_has_value_ctor, map_ridx_kind, map_use_prim, map_vis};
-
-impl<'w> RidxV5ItemDb<'w> {
-    fn push_def_idx<'a>(&'a self, r_idx: usize, didx: u32, out: &mut Vec<IndexedDef<'a>>) {
-        if (didx & PROC_MACRO_SYNTH_BIT) != 0 {
-            let sym_idx = (didx & !PROC_MACRO_SYNTH_BIT) as usize;
-            if let Some(name) = self.shards.get(r_idx).and_then(|s| s.synth_macros.get(sym_idx)) {
-                let id = GlobalDefId::new(CrateId(r_idx as u32), didx);
-                out.push(IndexedDef { id, name: name.as_str(), kind: ItemKind::Macro, vis: VisKind::Public, has_value_ctor: false, is_by_place: false });
-            }
-            return;
-        }
-        let reader = &self.ws.readers()[r_idx];
-        let Some(d) = reader.definitions().get(didx as usize) else {
-            return;
-        };
-        let Some(kind) = map_ridx_kind(DefKind::from(d.kind)) else {
-            return;
-        };
-        // The name resolution has every name without `r#`; the index has `r#type`.
-        let name = norm_ident(reader.get_str(d.name_offset()));
-        if name.is_empty() {
-            return;
-        }
-        out.push(IndexedDef {
-            id: GlobalDefId::new(CrateId(r_idx as u32), didx),
-            name,
-            kind,
-            vis: if d.is_reexport() { VisKind::Public } else { map_vis(d.visibility) },
-            has_value_ctor: def_has_value_ctor(reader, didx, kind),
-            is_by_place: kind == ItemKind::Macro && reader.is_macro_by_place(didx),
-        });
-    }
-
-    fn push_defs<'a>(&'a self, r_idx: usize, defs: &[u32], out: &mut Vec<IndexedDef<'a>>) {
-        defs.iter().for_each(|&didx| self.push_def_idx(r_idx, didx, out));
-    }
-}
+use super::v5_shard::{map_ridx_kind, map_use_prim, map_vis};
 
 impl<'w> ItemDb for RidxV5ItemDb<'w> {
     #[inline]
@@ -219,7 +181,10 @@ impl<'w> ItemDb for RidxV5ItemDb<'w> {
     fn impls_for_target(&self, target: ImplTargetKey, out: &mut Vec<IndexedImpl>) {
         match target {
             ImplTargetKey::Unknown => {}
-            ImplTargetKey::Adt(adt_def) => out.extend_from_slice(self.adt_impls(adt_def)),
+            ImplTargetKey::Adt(adt_def) => {
+                self.asks(adt_def);
+                out.extend_from_slice(self.adt_impls(adt_def));
+            }
             other => out.extend_from_slice(self.other_impls(other)),
         }
     }
@@ -247,12 +212,14 @@ impl<'w> ItemDb for RidxV5ItemDb<'w> {
     }
 
     fn trait_supertraits(&self, trait_def: GlobalDefId, out: &mut Vec<GlobalDefId>) {
+        self.asks(trait_def);
         if let Some(list) = self.trait_supertraits.get(&trait_def) {
             out.extend_from_slice(list);
         }
     }
 
     fn module_defs<'a>(&'a self, module_def: GlobalDefId, out: &mut Vec<IndexedDef<'a>>) {
+        self.asks(module_def);
         let r_idx = module_def.krate.0 as usize;
         let Some(shard) = self.shards.get(r_idx) else {
             return;
@@ -268,6 +235,7 @@ impl<'w> ItemDb for RidxV5ItemDb<'w> {
     }
 
     fn enum_variants<'a>(&'a self, enum_def: GlobalDefId, out: &mut Vec<IndexedDef<'a>>) {
+        self.asks(enum_def);
         let r_idx = enum_def.krate.0 as usize;
         let Some(shard) = self.shards.get(r_idx) else {
             return;
@@ -278,6 +246,7 @@ impl<'w> ItemDb for RidxV5ItemDb<'w> {
     }
 
     fn module_uses<'a>(&'a self, module_def: GlobalDefId, out: &mut Vec<IndexedUse<'a>>) {
+        self.asks(module_def);
         let r_idx = module_def.krate.0 as usize;
         let Some(reader) = self.ws.readers().get(r_idx) else {
             return;
@@ -320,6 +289,7 @@ impl<'w> ItemDb for RidxV5ItemDb<'w> {
     }
 
     fn assoc_items<'a>(&'a self, owner_def: GlobalDefId, out: &mut Vec<IndexedDef<'a>>) {
+        self.asks(owner_def);
         let r_idx = owner_def.krate.0 as usize;
         let Some(reader) = self.ws.readers().get(r_idx) else {
             return;

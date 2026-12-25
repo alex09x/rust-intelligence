@@ -162,6 +162,7 @@ impl RidxV5ItemDb<'_> {
 
     /// The index that has `def`, when it is to be asked about it.
     pub(super) fn reader_with(&self, def: GlobalDefId) -> Option<&IndexReader<Mmap>> {
+        self.asks(def);
         self.ws.readers().get(def.krate.0 as usize).filter(|_| !self.is_stale(def))
     }
 

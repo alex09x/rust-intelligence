@@ -59,9 +59,15 @@ enum Before {
 /// What can follow the `::` before byte `at` of the file read last.
 pub(super) fn query_names_behind(ws: &WorkspaceIndex, engine: &mut LiveEngine, unit: &(usize, FileId, PathBuf), at: u32) -> BehindPath {
     let Some(parsed) = engine.parsed.clone() else { return BehindPath::default() };
-    let (st, mut cache) = (parsed.tree(), std::mem::take(&mut engine.shared_ext_cache));
-    let found = before_colons(st, at).and_then(|before| names_behind(ws, engine, unit, (&parsed, before, at), &mut cache));
-    engine.shared_ext_cache = cache;
+    let (st, mut found) = (parsed.tree(), None);
+    while let Some(before) = before_colons(st, at) {
+        let mut cache = std::mem::take(&mut engine.shared_ext_cache);
+        found = names_behind(ws, engine, unit, (&parsed, before, at), &mut cache);
+        engine.shared_ext_cache = cache;
+        if !engine.read_asked(ws) {
+            break;
+        }
+    }
     let (names, is_known) = found.unwrap_or_default();
     // Only an index that lacks something has nothing for a crate without edits.
     let is_complete = is_known && (!names.is_empty() || engine.dirty_crates.contains_key(&unit.0));

@@ -17,10 +17,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use memmap2::Mmap;
 use ridx_format::{CtorShape, DefKind, IndexReader, ItemVis, TyKindView, UseOwner, UsePrimTy, WorkspaceIndex, USE_FLAG_GLOB, USE_FLAG_UNDERSCORE};
-use ridx_syntax::name_res::{CrateId, GlobalDefId, ItemKind, PrimTy, VisKind};
+use ridx_syntax::name_res::{CrateId, GlobalDefId, IndexedDef, ItemKind, PrimTy, VisKind};
+use ridx_syntax::sema_fn::norm_ident;
 
 use super::meta::CorpusSourceDb;
-use super::v5_db::LiveState;
+use super::v5_db::{LiveState, RidxV5ItemDb, PROC_MACRO_SYNTH_BIT};
 
 #[inline]
 pub fn fnv1a_str(s: &str) -> u64 {
@@ -318,4 +319,41 @@ pub fn lookup_def_idx_by_exact_path(reader: &IndexReader<Mmap>, shard: &super::v
         }
     }
     fallback
+}
+
+impl<'w> RidxV5ItemDb<'w> {
+    pub(super) fn push_def_idx<'a>(&'a self, r_idx: usize, didx: u32, out: &mut Vec<IndexedDef<'a>>) {
+        if (didx & PROC_MACRO_SYNTH_BIT) != 0 {
+            let sym_idx = (didx & !PROC_MACRO_SYNTH_BIT) as usize;
+            if let Some(name) = self.shards.get(r_idx).and_then(|s| s.synth_macros.get(sym_idx)) {
+                let id = GlobalDefId::new(CrateId(r_idx as u32), didx);
+                out.push(IndexedDef { id, name: name.as_str(), kind: ItemKind::Macro, vis: VisKind::Public, has_value_ctor: false, is_by_place: false });
+            }
+            return;
+        }
+        let reader = &self.ws.readers()[r_idx];
+        let Some(d) = reader.definitions().get(didx as usize) else {
+            return;
+        };
+        let Some(kind) = map_ridx_kind(DefKind::from(d.kind)) else {
+            return;
+        };
+        // The name resolution has every name without `r#`; the index has `r#type`.
+        let name = norm_ident(reader.get_str(d.name_offset()));
+        if name.is_empty() {
+            return;
+        }
+        out.push(IndexedDef {
+            id: GlobalDefId::new(CrateId(r_idx as u32), didx),
+            name,
+            kind,
+            vis: if d.is_reexport() { VisKind::Public } else { map_vis(d.visibility) },
+            has_value_ctor: def_has_value_ctor(reader, didx, kind),
+            is_by_place: kind == ItemKind::Macro && reader.is_macro_by_place(didx),
+        });
+    }
+
+    pub(super) fn push_defs<'a>(&'a self, r_idx: usize, defs: &[u32], out: &mut Vec<IndexedDef<'a>>) {
+        defs.iter().for_each(|&didx| self.push_def_idx(r_idx, didx, out));
+    }
 }

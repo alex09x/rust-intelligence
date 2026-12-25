@@ -166,6 +166,7 @@ pub mod session_library_tests;
 pub mod shard_tests;
 pub mod snapshot_tests;
 pub mod std_name_tests;
+mod through_crates_tests;
 #[cfg(unix)]
 pub mod unfinished_tests;
 pub mod unit_env_tests;

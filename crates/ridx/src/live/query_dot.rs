@@ -43,7 +43,16 @@ pub(crate) fn query_dot_candidates(
     env_salt: u64,
     byte_offset: u32,
 ) -> (Vec<Cand>, Option<PostfixFacts>) {
-    engine.ensure_method_index(ws);
+    loop {
+        let found = candidates_now(ws, engine, r_idx, fid, canon, env_salt, byte_offset);
+        // What the receiver leads to by `Deref` can be in another crate.
+        if !engine.read_asked(ws) {
+            return found;
+        }
+    }
+}
+
+fn candidates_now(ws: &WorkspaceIndex, engine: &mut LiveEngine, r_idx: usize, fid: FileId, canon: &Path, env_salt: u64, byte_offset: u32) -> (Vec<Cand>, Option<PostfixFacts>) {
     let Some(current) = engine.parsed.clone() else { return (Vec::new(), None) };
     let Some(dot_end) = locate_dot_end(&current.src, byte_offset) else { return (Vec::new(), None) };
     let mut found = candidates_in_text(ws, engine, r_idx, fid, canon, env_salt, dot_end);
@@ -68,6 +77,7 @@ fn candidates_in_text(
 ) -> Option<(Vec<Cand>, Option<PostfixFacts>)> {
     let probe_off = dot_end.saturating_sub(1);
     let fn_key = engine.ensure_fn_inferred(ws, r_idx, fid, env_salt, probe_off)?;
+    engine.ensure_method_index(ws);
 
     engine.infer_ctx.table.clear();
     let recv_ty = {

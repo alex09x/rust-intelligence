@@ -200,6 +200,9 @@ pub struct ReaderMeta {
     pub crate_name: String,
     pub edition: Edition,
     pub is_dependency: bool,
+    /// Whether code of the workspace only uses it: a dependency, or a crate of the standard library.
+    pub is_library: bool,
+    /// Whether it is a crate of the standard library.
     pub is_sysroot: bool,
     pub target_kind: String,
     pub is_test_harness: bool,
@@ -218,18 +221,31 @@ pub fn load_reader_metas(ws: &WorkspaceIndex) -> Vec<ReaderMeta> {
     (0..ws.crate_count()).map(|idx| load_reader_meta_at(ws, idx, has_core, true)).collect()
 }
 
+/// Adds the crates `named` to `units`. One can be there by its name and by the name with its unit, `args-440ff4197e92166f`.
+fn add_units(units: &mut BTreeMap<String, String>, named: Vec<(&str, &str)>) {
+    units.extend(named.iter().filter(|(name, _)| !name.contains('-')).map(|(name, unit)| (name.to_string(), unit.to_string())));
+    for (name, unit) in named {
+        units.entry(name.split('-').next().unwrap_or(name).to_string()).or_insert_with(|| unit.to_string());
+    }
+}
+
 pub(crate) fn load_reader_meta_at(ws: &WorkspaceIndex, idx: usize, has_core_sysroot: bool, parse_sidecar: bool) -> ReaderMeta {
     let reader = &ws.readers()[idx];
     let mut crate_name = reader.crate_name().replace('-', "_");
     let mut edition = Edition::Edition2021;
     let mut is_dependency = ws.is_reader_dependency(idx);
-    let is_sysroot = has_core_sysroot && ws.meta_path_at(idx).is_none();
+    let is_library = has_core_sysroot && ws.meta_path_at(idx).is_none();
     let tk_opt = ws.target_kind_at(idx);
     let mut target_kind = tk_opt.map_or_else(String::new, |tk| tk.as_str().to_string());
     let mut is_test_harness = tk_opt == Some(ridx_format::TargetKind::Test);
     let mut source_root = ws.source_root_at(idx).map(Path::to_path_buf);
+    // The sources of the standard library are in the toolchain, and its shards do not say where.
+    let is_sysroot = is_library && source_root.is_none();
     let mut root_rs_abs: Option<PathBuf> = None;
     let mut extern_units: BTreeMap<String, String> = BTreeMap::new();
+    if ws.meta_path_at(idx).is_none() {
+        add_units(&mut extern_units, ws.extern_units_at(idx).into_iter().flatten().map(|(name, unit)| (name.as_str(), unit.as_str())).collect());
+    }
     let mut env: BTreeMap<String, String> = BTreeMap::new();
     let mut named_crates = Vec::new();
 
@@ -249,17 +265,7 @@ pub(crate) fn load_reader_meta_at(ws: &WorkspaceIndex, idx: usize, has_core_sysr
                     source_root = Some(PathBuf::from(sr));
                 }
                 if let Some(obj) = val.get("extern_units").and_then(|v| v.as_object()) {
-                    for (k, v) in obj.iter().filter(|(k, _)| !k.contains('-')) {
-                        if let Some(uk) = v.as_str() {
-                            extern_units.insert(k.clone(), uk.to_string());
-                        }
-                    }
-                    for (k, v) in obj {
-                        let norm_k = k.split('-').next().unwrap_or(k).replace('-', "_");
-                        if let Some(uk) = v.as_str() {
-                            extern_units.entry(norm_k).or_insert_with(|| uk.to_string());
-                        }
-                    }
+                    add_units(&mut extern_units, obj.iter().filter_map(|(name, unit)| Some((name.as_str(), unit.as_str()?))).collect());
                 }
                 if let Some(obj) = val.get("env").and_then(|v| v.as_object()) {
                     for (k, v) in obj {
@@ -287,7 +293,7 @@ pub(crate) fn load_reader_meta_at(ws: &WorkspaceIndex, idx: usize, has_core_sysr
         of.tests && is_target && env.get("CARGO_PKG_NAME") == Some(&of.package)
     };
     let lacks_tests = !is_dependency && !is_test_harness && ws.not_indexed().unwrap_or_default().iter().any(is_it);
-    ReaderMeta { crate_name, edition, is_dependency, is_sysroot, target_kind, is_test_harness, lacks_tests, source_root, root_rs_abs, extern_units, named_crates, env }
+    ReaderMeta { crate_name, edition, is_dependency, is_library, is_sysroot, target_kind, is_test_harness, lacks_tests, source_root, root_rs_abs, extern_units, named_crates, env }
 }
 
 #[inline]
