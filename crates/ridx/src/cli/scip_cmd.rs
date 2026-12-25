@@ -13,6 +13,7 @@
 use super::resolve::find_enclosing_workspace;
 use crate::indexer::direct::coverage::{not_built_here, NOT_BUILT_HERE};
 use crate::indexer::direct::published_variant;
+use crate::indexer::unfinished::Unfinished;
 use crate::indexer::{run_indexing, IndexOptions};
 use crate::scip_export::export;
 use colored::*;
@@ -28,6 +29,11 @@ fn fail(message: String) -> ! {
 /// Whether the index in `dir` (`target/ridx`) is of a build in which some crate failed.
 fn is_partial(dir: &Path) -> bool {
     published_variant(dir).is_some_and(|(_, complete)| !complete) || !not_built_here(&dir.join(NOT_BUILT_HERE)).is_empty()
+}
+
+/// Whether the last run for the index in `dir` was stopped.
+fn is_unfinished(dir: &Path) -> bool {
+    published_variant(dir).is_some_and(|(variant, _)| Unfinished::of(&dir.join(variant)).is_some())
 }
 
 /// How many of the targets without an index are named.
@@ -62,6 +68,9 @@ pub fn cmd_scip(options: IndexOptions, no_index: bool, output: PathBuf) {
     let exporting = Instant::now();
     let done = export(&ws, &root, &output).unwrap_or_else(|e| fail(format!("cannot write {}: {e}", output.display())));
     let dir = published.as_ref().map(|p| p.base_out_dir.clone()).or_else(|| ws.workspace_root().map(|r| r.join("target/ridx")));
+    if dir.as_deref().is_some_and(is_unfinished) {
+        eprintln!("  warning: the last run of `ridx index` was stopped; the file can lack crates until the next one ends");
+    }
     if dir.is_some_and(|d| is_partial(&d)) {
         eprintln!("  warning: part of the workspace did not compile; the file has the crates that built, and the others as this configuration last built them");
     }
@@ -125,6 +134,10 @@ mod tests {
         manifest(r#"{"variant_dir": "variants/dev", "complete": true}"#);
         std::fs::write(dir.join(NOT_BUILT_HERE), r#"["/ws/native"]"#).unwrap();
         assert!(is_partial(&dir), "a package that cannot build here");
+        assert!(!is_unfinished(&dir));
+        std::fs::create_dir_all(dir.join("variants/dev")).unwrap();
+        Unfinished::default().note(&dir.join("variants/dev"));
+        assert!(is_unfinished(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

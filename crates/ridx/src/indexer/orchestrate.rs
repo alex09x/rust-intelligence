@@ -202,6 +202,7 @@ fn run(opts: IndexOptions, cache_dir: &Path) -> Result<PublishedVariant, String>
     } else {
         (variant_id, variant_rel_dir, variant_out_dir, previous_variant)
     };
+    super::unfinished::Unfinished::builder_starts(&variant_out_dir);
     // Mitts compiles every unit again, and takes nothing over.
     let mut seeded = super::seeding::SeedSummary::default();
     if builder == IndexBuilder::Cargo {
@@ -340,6 +341,7 @@ fn run(opts: IndexOptions, cache_dir: &Path) -> Result<PublishedVariant, String>
     // What the next edit's dependents are compared with on the fast path (prod-code, issue #7).
     super::direct::after_cargo::record(&variant_out_dir, &work_dir, check_started, ok, &told);
     kept_files.sweep(&variant_out_dir);
+    super::unfinished::ended(&variant_out_dir);
 
     print_end(&stats, dep_shards.len(), elapsed, &variant_id);
 

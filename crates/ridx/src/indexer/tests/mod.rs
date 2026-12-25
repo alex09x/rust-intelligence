@@ -158,6 +158,8 @@ pub mod session_cache_tests;
 pub mod shard_tests;
 pub mod snapshot_tests;
 pub mod std_name_tests;
+#[cfg(unix)]
+pub mod unfinished_tests;
 pub mod unit_env_tests;
 pub mod unit_key_tests;
 pub mod unsaved_text_tests;

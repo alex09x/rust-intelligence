@@ -15,6 +15,7 @@ use super::feature_graph::{ResolvedFeatureGraph, ResolvedPackageNode};
 use super::feature_seed::{copy_seeded_group, propagate_invalidation, prune_invalidated_artifacts};
 use super::last_good::{pick_sidecars, run_of, set_aside};
 use super::orchestrate::variant_has_shards;
+use super::unfinished::HalfDone;
 use super::variant_states::{Candidate, Earlier, Variants};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -100,6 +101,7 @@ pub fn seed_unaffected_and_prune_invalidated(
         let ddir = vdir.join(".deps");
         let Ok(entries) = fs::read_dir(&ddir) else { continue };
         vm_by_vdir.insert(vdir.clone(), (vm, text));
+        let half_done = HalfDone::of(vdir);
         for entry in entries.flatten() {
             let sp = entry.path();
             if sp.extension().and_then(|s| s.to_str()) != Some("json") {
@@ -107,6 +109,9 @@ pub fn seed_unaffected_and_prune_invalidated(
             }
             let Ok(bytes) = fs::read(&sp) else { continue };
             let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else { continue };
+            if half_done.has(&val) {
+                continue;
+            }
             let Some(sr) = val.get("source_root").and_then(|v| v.as_str()) else { continue };
             let canon_sr = Path::new(sr).canonicalize().unwrap_or_else(|_| PathBuf::from(sr));
             if run_of(&val).is_some() {
