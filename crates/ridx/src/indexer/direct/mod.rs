@@ -188,6 +188,7 @@ pub fn try_direct_crate_indexing(
     // Expand with reverse dependencies
     let mut affected_target_ids: HashSet<String> = changed_units.union(&taken_back).cloned().collect();
     // What the last run did not come to is compared again with the crates it uses.
+    let is_left = !left.units.is_empty();
     affected_target_ids.extend(left.units.into_iter().filter(|unit| crate_map.contains_key(unit)));
     if affected_target_ids.is_empty() {
         eprintln!("[ridx-direct] fallback to Cargo: no workspace crate files modified");
@@ -278,8 +279,12 @@ pub fn try_direct_crate_indexing(
     // Units compiled before a fallback have their new hashes: a run stopped before Cargo is done would find them up to
     // date and never come back to the unit refused here (review of PR #24). The next run goes to Cargo.
     let mut fall_back = || {
-        at.by_builder = true;
-        at.note(variant_out_dir);
+        if compiled > 0 || is_left {
+            at.by_builder = true;
+            at.note(variant_out_dir);
+        } else {
+            ended(variant_out_dir);
+        }
     };
     if !ran {
         fall_back();
