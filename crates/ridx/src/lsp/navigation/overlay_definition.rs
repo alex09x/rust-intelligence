@@ -20,6 +20,9 @@ pub(super) fn lookup(workspace: Option<&WorkspaceIndex>, overlays: &OverlayManag
     }
     let (written, start, _) = doc.get_ident_and_span_at(line, col)?;
     let offset = doc.line_starts.get(line.checked_sub(1)? as usize)? + start;
+    if !doc.can_be_use(&(offset..offset + written.len())) {
+        return None;
+    }
     let before = doc.code_before(offset);
     if before.ends_with('.') && !before.ends_with("..") {
         // Do not pick an unrelated global of the same name for a member.

@@ -14,7 +14,8 @@
 use super::{byte_offset_from_conv_or_overlay, live_db_for, place};
 use crate::live::LiveLocation;
 use crate::lsp::protocol::PositionConverter;
-use crate::overlay::OverlayManager;
+use crate::overlay::{DocumentOverlay, OverlayManager};
+use ridx_format::raw_names::token_at;
 use ridx_format::{ResolvedDefinition, WorkspaceIndex};
 use serde_json::Value;
 
@@ -34,10 +35,19 @@ impl<'a> UnsavedName<'a> {
             return None;
         }
         let offset = byte_offset_from_conv_or_overlay(file, line, col, overlays, conv)?;
-        if overlays.get(file).is_some_and(|o| o.is_opaque(offset as usize)) {
+        let open = overlays.get(file);
+        let name = open.map(|open| token_at(&open.text, offset as usize)).unwrap_or_default();
+        if open.zip(name.as_ref()).is_some_and(|(open, name)| !open.can_be_use(name)) {
             return None;
         }
-        let target = live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).name_target(ws, file, offset, Some(overlays))?;
+        let is_in_string = |open: &DocumentOverlay, name| open.macro_args().at(name).is_some_and(|argument| argument.literal.is_some());
+        // A name in a string is asked about in the text that has it in place of the string.
+        let text = match open.filter(|open| open.is_opaque(offset as usize)) {
+            Some(open) => Some(name.as_ref().filter(|name| is_in_string(open, name)).map(|_| open.macro_args().without_strings(&open.text))?),
+            None => None,
+        };
+        let offset = if text.is_some() { name?.start as u32 } else { offset };
+        let target = live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).name_targets_in(ws, file, text.as_deref(), &[offset], Some(overlays))?.pop()??;
         let def = target.indexed.and_then(|(reader, number)| ws.definition_by_number(reader, number));
         (def.is_some() || target.place.is_some()).then_some(Self { def, place: target.place })
     }

@@ -123,6 +123,7 @@ pub(super) fn build_workspace_crate_index(tcx: TyCtxt<'_>, mut ctx: CrateIndexBu
         writer: IndexWriter::new(crate_name, &ctx.crate_version),
         krate_to_unit,
         seen_refs: std::collections::HashSet::new(),
+        typed_names: std::collections::HashSet::new(),
         in_derived_impl: false,
     };
     visitor.writer.set_unit_key(unit_key);

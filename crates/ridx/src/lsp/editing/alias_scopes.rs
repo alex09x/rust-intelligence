@@ -266,7 +266,7 @@ impl Parsed<'_> {
         }
         let read = || DocumentOverlay::new_with_provenance(String::new(), &self.text.file, 0, self.text.text.clone(), true);
         let (line, col) = self.text.place_of(byte);
-        !self.document.get_or_init(read).find_local_binding_references(line, col).is_empty()
+        !self.document.get_or_init(read).local_binding_references(line, col, &|_| true).is_empty()
     }
 
     /// The `use`s of `name` in the first block around `byte` that has one, or in the module. None where a block has an item of that name.

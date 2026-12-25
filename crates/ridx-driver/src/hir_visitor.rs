@@ -17,7 +17,7 @@ impl<'tcx> HirVisitor<'tcx> {
         self.seen_refs.insert((file_id, line, col, path_id))
     }
 
-    fn current_param_env(&self) -> Option<rustc_middle::ty::ParamEnv<'tcx>> {
+    pub(crate) fn current_param_env(&self) -> Option<rustc_middle::ty::ParamEnv<'tcx>> {
         self.current_body_owner.map(|owner| self.tcx.param_env(owner.to_def_id()))
     }
 
@@ -27,6 +27,15 @@ impl<'tcx> HirVisitor<'tcx> {
 
     /// `is_named_there`: see `written`.
     fn add_ref(&mut self, span: Span, res: Res, is_named_there: bool) {
+        self.add_ref_at(span, res, is_named_there);
+        if matches!(res, Res::Def(..) | Res::Local(_)) {
+            for other in crate::format_refs::same_in_string(self.tcx, span) {
+                self.add_ref_at(other, res, is_named_there);
+            }
+        }
+    }
+
+    fn add_ref_at(&mut self, span: Span, res: Res, is_named_there: bool) {
         let Some((file, s_line, s_col, e_line, e_col, is_macro)) = resolve_span_coords(self.tcx, span, self.package_root.as_deref()) else {
             return;
         };
@@ -317,20 +326,7 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
                 _ => {}
             }
 
-            // Inferred expression type
-            if !expr.span.from_expansion() {
-                if let Some((file, s_line, s_col, e_line, e_col, _)) = resolve_span_coords(self.tcx, expr.span, self.package_root.as_deref()) {
-                    // In a crate with errors a type that failed is `{type error}`: left out, not a type to show.
-                    if let Some(ty) = typeck.expr_ty_opt(expr).filter(|t| !rustc_middle::ty::TypeVisitableExt::references_error(t)) {
-                        let owner_path = resolve_owner_from_ty(self.tcx, ty, self.current_param_env());
-                        let type_name = text(self.tcx, ty);
-                        if matches!(expr.kind, hir::ExprKind::MethodCall(..)) && type_name.contains("{closure") {
-                            self.note_anonymous_type(expr.span, ty);
-                        }
-                        self.writer.add_type_with_owner(RawType { file, start_line: s_line, start_col: s_col, end_line: e_line, end_col: e_col, type_name }, owner_path);
-                    }
-                }
-            }
+            self.add_type_of(expr);
         }
         intravisit::walk_expr(self, expr);
     }

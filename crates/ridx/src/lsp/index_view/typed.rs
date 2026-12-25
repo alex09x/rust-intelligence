@@ -17,6 +17,7 @@ use crate::live::{LiveLocation, NameTarget};
 use crate::lsp::navigation::{live_db_for, type_definition_parse};
 use crate::lsp::position_converter::{Moved, PositionConverter};
 use crate::lsp::protocol::{path_to_uri, uri_to_path};
+use crate::overlay::macro_args::MacroArgs;
 use crate::overlay::mapping::strip_trailing_whitespace_and_comments;
 use crate::overlay::OverlayManager;
 use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
@@ -74,16 +75,26 @@ impl<'a> Texts<'a> {
     /// it.
     pub fn target_at(&self, file: &str, text: &str, at: usize) -> Option<Result<ResolvedDefinition<'a>, LiveLocation>> {
         let name = raw_names::token_at(text, at)?;
+        let macros = MacroArgs::of(text);
+        match macros.at(&name) {
+            Some(argument) if !argument.can_be_use(text) => return None,
+            Some(argument) if argument.literal.is_some() => return self.targets(file, Some(&macros.without_strings(text)), &[name.start]).pop()?,
+            _ => {}
+        }
         if is_member(text, name.start) {
             return self.member(file, name.start);
         }
-        self.targets(file, &[name.start]).pop()?
+        self.targets(file, None, &[name.start]).pop()?
     }
 
-    /// What the names at the bytes `names` of `file` stand for, none of them behind a dot.
-    fn targets(&self, file: &str, names: &[usize]) -> Vec<Option<Result<ResolvedDefinition<'a>, LiveLocation>>> {
+    /// What the names at the bytes `names` of `file` stand for, none of them behind a dot. For those in strings `text` is the one
+    /// [without them](MacroArgs::without_strings).
+    fn targets(&self, file: &str, text: Option<&str>, names: &[usize]) -> Vec<Option<Result<ResolvedDefinition<'a>, LiveLocation>>> {
+        if names.is_empty() {
+            return Vec::new();
+        }
         let bytes: Vec<u32> = names.iter().map(|&at| at as u32).collect();
-        let found = live_db_for(self.ws).lock().unwrap_or_else(|e| e.into_inner()).name_targets(self.ws, file, &bytes, Some(self.now));
+        let found = live_db_for(self.ws).lock().unwrap_or_else(|e| e.into_inner()).name_targets_in(self.ws, file, text, &bytes, Some(self.now));
         found.map_or_else(|| vec![None; names.len()], |found| found.into_iter().map(|target| self.known_target(target?)).collect())
     }
 
@@ -133,7 +144,9 @@ impl<'a> Texts<'a> {
         }
         let before = self.files.get(&file).and_then(|moved| {
             let line = moved.now.lines().nth(place.line as usize - 1)?;
-            Some(self.before(&file, moved, (place.line - 1, character_of(line, byte_of_col(line, place.col))))?.0)
+            let (def, before) = self.before(&file, moved, (place.line - 1, character_of(line, byte_of_col(line, place.col))))?;
+            // `Point { x }` in a pattern names a field where it declares a variable.
+            (def.kind != DefKind::Field || (def.start_line, def.start_col) == before).then_some(def)
         });
         let place = LiveLocation { file: file.into(), ..place };
         Some(before.ok_or(place))
@@ -150,6 +163,8 @@ enum Look {
     Known(Same),
     /// By what it stands for.
     Name(usize),
+    /// The same, for one in a string.
+    Captured(usize),
     /// The same. It declares a variable when it stands for nothing.
     Pattern(usize),
     /// By the type of what is before the dot.
@@ -218,21 +233,36 @@ impl Uses<'_> {
         if found.is_empty() {
             return Vec::new();
         }
-        let tree = ridx_syntax::parse(&moved.now);
+        let (tree, macros) = (ridx_syntax::parse(&moved.now), MacroArgs::of(&moved.now));
         let is_name = |at: usize| ridx_syntax::token_at(&tree.tokens, at as u32).is_some_and(|token| tree.tokens[token].start as usize == at);
-        found.retain(|&(_, at)| is_name(at));
-        let looks: Vec<((Place, Place), Look)> = found.into_iter().map(|(span, at)| (span, self.look(moved, &tree, at))).collect();
+        let in_macro = |at: usize| macros.at(&raw_names::token_at(&moved.now, at)?);
+        found.retain(|&(_, at)| is_name(at) || in_macro(at).is_some_and(|argument| argument.literal.is_some()));
+        let look = |at: usize| match in_macro(at) {
+            Some(argument) if argument.literal.is_some() && !argument.is_use => Look::Known(Same::No),
+            // `static NAME: u8` can be there for a macro, too.
+            Some(argument) if !argument.can_be_use(&moved.now) => Look::Declared(at),
+            Some(argument) if argument.literal.is_some() => Look::Captured(at),
+            _ => self.look(moved, &tree, at),
+        };
+        let looks: Vec<((Place, Place), Look)> = found.into_iter().map(|(span, at)| (span, look(at))).collect();
         let name = |look: &Look| match *look {
             Look::Name(at) | Look::Pattern(at) | Look::PartOf(Some(at)) => Some(at),
             _ => None,
         };
+        let captured = |look: &Look| if let Look::Captured(at) = *look { Some(at) } else { None };
         let names: Vec<usize> = looks.iter().filter_map(|(_, look)| name(look)).collect();
-        let mut targets = if names.is_empty() { Vec::new() } else { self.texts.targets(file, &names) }.into_iter();
+        let mut targets = self.texts.targets(file, None, &names).into_iter();
+        let names: Vec<usize> = looks.iter().filter_map(|(_, look)| captured(look)).collect();
+        let text = if names.is_empty() { String::new() } else { macros.without_strings(&moved.now) };
+        let mut in_strings = self.texts.targets(file, Some(&text), &names).into_iter();
         let mut told = |span: (Place, Place), look: Look| {
-            let target = name(&look).and_then(|_| targets.next()?);
+            let target = match captured(&look) {
+                Some(_) => in_strings.next().flatten(),
+                None => name(&look).and_then(|_| targets.next()?),
+            };
             match look {
                 Look::Known(same) => same,
-                Look::Name(_) => target.map_or(Same::Unknown, |target| self.is_target(target, conv)),
+                Look::Name(_) | Look::Captured(_) => target.map_or(Same::Unknown, |target| self.is_target(target, conv)),
                 Look::Pattern(at) => match target {
                     Some(target) => self.is_target(target, conv),
                     None => self.declares(file, moved, (span, at), conv),

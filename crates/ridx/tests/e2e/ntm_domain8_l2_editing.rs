@@ -138,7 +138,7 @@ fn test_l2_linked_editing_range_local_bindings() {
         }
     });
 
-    let res = handle_linked_editing_range(&req, &overlay_mgr, &mut conv);
+    let res = handle_linked_editing_range(&req, None, &overlay_mgr, &mut conv);
     if !res.is_null() {
         let ranges = res["ranges"].as_array().expect("ranges array");
         assert!(ranges.len() >= 2, "Linked editing must return all local binding references");
@@ -157,7 +157,7 @@ fn test_l2_linked_editing_range_local_bindings() {
             "position": { "line": 999, "character": 0 }
         }
     });
-    let null_res = handle_linked_editing_range(&missing_req, &overlay_mgr, &mut conv);
+    let null_res = handle_linked_editing_range(&missing_req, None, &overlay_mgr, &mut conv);
     assert!(null_res.is_null(), "Non-existent position returns null");
 }
 

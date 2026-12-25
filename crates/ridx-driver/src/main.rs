@@ -18,6 +18,7 @@ extern crate rustc_ast_pretty;
 extern crate rustc_driver;
 extern crate rustc_hir;
 extern crate rustc_interface;
+extern crate rustc_lexer;
 extern crate rustc_metadata;
 extern crate rustc_middle;
 extern crate rustc_session;
@@ -44,7 +45,9 @@ mod callable_hints;
 pub(crate) mod cfg_extract;
 mod crate_items;
 pub(crate) mod expr_ty_dump;
+mod expr_types;
 mod failed;
+mod format_refs;
 mod hir_visitor;
 mod item_path;
 mod keep;
@@ -155,6 +158,8 @@ struct HirVisitor<'tcx> {
     krate_to_unit: std::collections::HashMap<rustc_span::def_id::CrateNum, String>,
     // File ID, line, column and exact interned target path, all local to this writer.
     seen_refs: std::collections::HashSet<(u32, u32, u32, u32)>,
+    /// The names in macro calls that have a type.
+    typed_names: std::collections::HashSet<rustc_span::Span>,
     /// Inside an `#[automatically_derived]` impl: everything in it is the derive's code, wherever its spans point.
     in_derived_impl: bool,
 }

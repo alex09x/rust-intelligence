@@ -119,6 +119,12 @@ pub(super) fn extract_full_ident_around_col(line: &str, col_1based: u32) -> Opti
     if at >= line.len() || is_byte_in_string_or_comment(line, at) {
         return None;
     }
+    word_around_col(line, col_1based)
+}
+
+/// The name at a column of `line`, also in a string or a comment, with the column that it starts at.
+pub(super) fn word_around_col(line: &str, col_1based: u32) -> Option<(u32, &str)> {
+    let at = char_col_to_byte(line, col_1based);
     let token = token_at(line, at).filter(|token| at < token.end)?;
     Some((columns(line, &token).0, &line[token]))
 }
@@ -141,7 +147,9 @@ pub fn check_cursor_not_keyword(file: &str, line_1based: u32, col_1based: u32, o
     };
     let Some(line) = text.lines().nth(line_1based.saturating_sub(1) as usize) else { return Ok(()) };
     let b_pos = char_col_to_byte(line, col_1based);
-    if b_pos >= line.len() || is_byte_in_string_or_comment(line, b_pos) {
+    // A string can have quotes in it, or go over several lines.
+    let is_opaque = overlay_mgr.get(file).is_some_and(|open| open.is_opaque(open.line_char_col_to_byte(line_1based, col_1based)));
+    if b_pos >= line.len() || is_opaque || is_byte_in_string_or_comment(line, b_pos) {
         return Ok(());
     }
     let bytes = line.as_bytes();

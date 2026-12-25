@@ -13,6 +13,7 @@
 use super::ident::*;
 use super::ref_span::span_covers_other_identifier;
 use crate::lsp::error::{LspError, LspResult};
+use crate::lsp::navigation::variable::variable_places;
 use crate::lsp::protocol::{path_to_uri, uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
 use ridx_format::raw_names::is_token_of;
@@ -75,15 +76,20 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
     let mut mod_file_rename: Vec<(String, String)> = Vec::new();
 
     if let Some(overlay) = overlay_opt {
-        let local_refs = overlay.find_local_binding_references(line_1based, col_1based);
+        let local_refs = variable_places(workspace, overlay, line_1based, col_1based);
         if !local_refs.is_empty() {
             let ov_lines: Vec<&str> = overlay.text.lines().collect();
-            let old_ident = overlay.get_ident_at(line_1based, col_1based).unwrap_or_default();
             let mut edits = Vec::new();
             for (sl, sc, el, ec) in local_refs {
                 let start_char = overlay.char_col_to_utf16_col(sl, sc);
                 let end_char = overlay.char_col_to_utf16_col(el, ec);
-                let new_text = super::rename_special::local_edit_new_text(&ov_lines, sl, sc, ec, &old_ident, new_name);
+                let place = overlay.line_char_col_to_byte(sl, sc)..overlay.line_char_col_to_byte(el, ec);
+                // `r#` is no part of a name in a format string.
+                let new_text = if overlay.is_opaque(place.start) {
+                    new_name.trim_start_matches("r#").to_string()
+                } else {
+                    super::rename_special::local_edit_new_text(&ov_lines, sl, sc, ec, &overlay.text[place], new_name)
+                };
                 let edit = json!({
                     "range": {
                         "start": { "line": sl.saturating_sub(1), "character": start_char },

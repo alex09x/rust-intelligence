@@ -10,11 +10,13 @@
 
 //! Linked editing range handler for simultaneous identifier editing.
 
+use crate::lsp::navigation::variable::variable_places;
 use crate::lsp::protocol::{uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
+use ridx_format::WorkspaceIndex;
 use serde_json::{json, Value};
 
-pub fn handle_linked_editing_range(msg: &Value, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Value {
+pub fn handle_linked_editing_range(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Value {
     let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap_or("");
     let file = uri_to_path(uri);
     let line_0based = msg["params"]["position"]["line"].as_u64().unwrap_or(0) as u32;
@@ -29,8 +31,10 @@ pub fn handle_linked_editing_range(msg: &Value, overlay_mgr: &OverlayManager, co
     };
 
     if let Some(overlay) = overlay_opt {
-        let refs = overlay.find_local_binding_references(line_1based, col_1based);
-        if !refs.is_empty() {
+        let refs = variable_places(workspace, overlay, line_1based, col_1based);
+        // What is typed goes to all places as it is: not when `{type}` in a string is an `r#type` elsewhere.
+        let text = |&(line, start, _, end): &(u32, u32, u32, u32)| &overlay.text[overlay.line_char_col_to_byte(line, start)..overlay.line_char_col_to_byte(line, end)];
+        if !refs.is_empty() && refs.iter().all(|place| text(place) == text(&refs[0])) {
             let mut ranges = Vec::new();
             for (sl, sc, el, ec) in refs {
                 let start_char = overlay.char_col_to_utf16_col(sl, sc);

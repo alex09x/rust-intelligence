@@ -19,6 +19,7 @@ use super::{byte_at, byte_of_place, edited, in_index, kept, Asked, Files, Handle
 use crate::live::LiveLocation;
 use crate::lsp::error::{LspError, LspResult};
 use crate::lsp::navigation::handle_references;
+use crate::lsp::navigation::variable::variable_places;
 use crate::lsp::position_converter::Moved;
 use crate::lsp::protocol::{path_to_uri, uri_to_path};
 use crate::overlay::OverlayManager;
@@ -134,7 +135,7 @@ impl IndexView {
         if let Some(open) = world.ov.get(&asked.file) {
             // All uses of a local variable are in the text.
             let (line, col) = (at.0 + 1, open.utf16_col_to_char_col(at.0 + 1, at.1));
-            if !open.find_local_binding_references(line, col).is_empty() {
+            if !variable_places(Some(ws), open, line, col).is_empty() {
                 return handler(msg, world.mr, world.ov, world.conv);
             }
         }

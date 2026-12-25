@@ -18,6 +18,7 @@
 pub mod audit;
 pub mod driver_hash;
 pub mod format;
+pub mod format_string;
 pub mod item_path;
 pub mod kept;
 pub mod large_unit;

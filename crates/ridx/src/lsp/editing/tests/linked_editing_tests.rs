@@ -31,7 +31,7 @@ fn test_linked_editing_local_let_binding() {
         }
     });
 
-    let res = handle_linked_editing_range(&req, &overlay_mgr, &mut conv);
+    let res = handle_linked_editing_range(&req, None, &overlay_mgr, &mut conv);
     assert!(!res.is_null(), "Linked editing must find local binding ranges");
     let ranges = res["ranges"].as_array().expect("ranges array");
     assert!(ranges.len() >= 2, "Must link declaration and reference");
@@ -53,7 +53,7 @@ fn test_linked_editing_fn_parameter() {
         }
     });
 
-    let res = handle_linked_editing_range(&req, &overlay_mgr, &mut conv);
+    let res = handle_linked_editing_range(&req, None, &overlay_mgr, &mut conv);
     if !res.is_null() {
         let ranges = res["ranges"].as_array().unwrap();
         assert!(ranges.len() >= 2);
@@ -76,7 +76,7 @@ fn test_linked_editing_shadowed_variable_scope_isolation() {
         }
     });
 
-    let res = handle_linked_editing_range(&req, &overlay_mgr, &mut conv);
+    let res = handle_linked_editing_range(&req, None, &overlay_mgr, &mut conv);
     if !res.is_null() {
         let ranges = res["ranges"].as_array().unwrap();
         // Inner shadow must only link within its block
@@ -102,7 +102,7 @@ fn test_linked_editing_whitespace_position_returns_null() {
         }
     });
 
-    let res = handle_linked_editing_range(&req, &overlay_mgr, &mut conv);
+    let res = handle_linked_editing_range(&req, None, &overlay_mgr, &mut conv);
     assert!(res.is_null(), "Whitespace position must return null");
 }
 
@@ -121,7 +121,7 @@ fn test_linked_editing_comment_position_returns_null() {
         }
     });
 
-    let res = handle_linked_editing_range(&req, &overlay_mgr, &mut conv);
+    let res = handle_linked_editing_range(&req, None, &overlay_mgr, &mut conv);
     assert!(res.is_null(), "Comment position must return null");
 }
 
@@ -140,7 +140,7 @@ fn test_linked_editing_string_literal_returns_null() {
         }
     });
 
-    let res = handle_linked_editing_range(&req, &overlay_mgr, &mut conv);
+    let res = handle_linked_editing_range(&req, None, &overlay_mgr, &mut conv);
     assert!(res.is_null(), "String literal content must return null");
 }
 
@@ -155,6 +155,6 @@ fn test_linked_editing_missing_overlay_returns_null() {
         }
     });
 
-    let res = handle_linked_editing_range(&req, &overlay_mgr, &mut conv);
+    let res = handle_linked_editing_range(&req, None, &overlay_mgr, &mut conv);
     assert!(res.is_null());
 }

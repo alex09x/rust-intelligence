@@ -9,7 +9,8 @@
  */
 
 //! Documents that are open, and questions about a file that is not. A place in a file that changed on disk since it was indexed is
-//! none in the text of the index: for the time of a question such a file is open with the text it has.
+//! none in the text of the index: for the time of a question such a file is open with the text it has. So is one that is asked about the
+//! uses of a name, as only its text tells where a variable is declared.
 
 use super::is_new_file;
 use super::position_converter::OnDisk;
@@ -47,6 +48,9 @@ const QUESTIONS: &[&str] = &[
     "textDocument/typeDefinition",
 ];
 
+/// Those about the uses of a name.
+const ABOUT_USES: &[&str] = &["textDocument/documentHighlight", "textDocument/prepareRename", "textDocument/references", "textDocument/rename"];
+
 /// Opens the document `uri` with `text`.
 pub(super) fn open_document(uri: &str, text: &str, version: i32, mr: &MultiRootWorkspace, ov: &mut OverlayManager) {
     let file = uri_to_path(uri);
@@ -74,10 +78,11 @@ pub(super) struct ClosedFiles {
 }
 
 impl ClosedFiles {
-    /// Opens the file that `msg` asks about, when no client has it open and its text is not the one that was indexed. It stays open
-    /// until [`Self::close`].
+    /// Opens the file that `msg` asks about, when no client has it open and the index alone cannot answer. It stays open until
+    /// [`Self::close`].
     pub(super) fn open(&mut self, msg: &Value, mr: &MultiRootWorkspace, ov: &mut OverlayManager, conv: &mut PositionConverter) {
-        if !msg["method"].as_str().is_some_and(|method| QUESTIONS.contains(&method)) {
+        let method = msg["method"].as_str().unwrap_or_default();
+        if !QUESTIONS.contains(&method) {
             return;
         }
         let params = &msg["params"];
@@ -85,17 +90,18 @@ impl ClosedFiles {
         let Some(uri) = documents.into_iter().find_map(|document| document["uri"].as_str()) else { return };
         let file = uri_to_path(uri);
         let Some(ws) = mr.find_workspace_for_path(Path::new(&file)).filter(|_| ov.get(&file).is_none()) else { return };
+        let is_recorded = ws.source_hash_for_file(&file).is_some();
         // One that the index does not have yet is a new module, or none that is known.
-        let is_new = ws.source_hash_for_file(&file).is_none() && is_new_file(ws, &file, ov);
+        let is_new = !is_recorded && is_new_file(ws, &file, ov);
         let moved = match conv.on_disk(ws, &file) {
             OnDisk::Moved(moved) => Some(moved),
             OnDisk::Unknown => None,
-            OnDisk::Indexed if is_new => None,
+            OnDisk::Indexed if is_new || (is_recorded && ABOUT_USES.contains(&method)) => None,
             OnDisk::Indexed => return,
         };
         let Some(text) = moved.as_ref().map(|moved| moved.now.clone()).or_else(|| std::fs::read_to_string(&file).ok()) else { return };
         // Where the indexed text is not known, that of the last question can be of an index before.
-        let is_of_index = |document: &DocumentOverlay| moved.as_ref().map_or(is_new, |moved| document.compiled_text.as_ref() == Some(&moved.indexed));
+        let is_of_index = |document: &DocumentOverlay| moved.as_ref().map_or(is_new || !document.is_dirty(), |moved| document.compiled_text.as_ref() == Some(&moved.indexed));
         match self.last.take_if(|(last, document)| *last == file && document.text == text && is_of_index(document)) {
             Some((_, document)) => ov.insert_overlay(&file, document),
             None => open_document(uri, &text, DocumentOverlay::NOT_OPEN, mr, ov),

@@ -21,10 +21,7 @@ pub(super) fn literal_word_is_not(text: &str, line: u32, col: u32, name: &str) -
     if offset >= orig.len() || orig[offset] == mask[offset] {
         return false;
     }
-    let is_id = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-    let start = orig[..offset].iter().rposition(|&c| !is_id(c)).map_or(0, |p| p + 1);
-    let end = orig[offset..].iter().position(|&c| !is_id(c)).map_or(orig.len(), |p| offset + p);
-    let word = &text[start..end];
+    let word = ridx_format::raw_names::token_at(text, offset).map_or("", |word| &text[word]);
     word != name.strip_prefix("r#").unwrap_or(name)
 }
 
@@ -45,6 +42,7 @@ mod tests {
         assert!(literal_word_is_not(src, 1, 41, "Option"), "`is_none` in the literal is no use of `Option`");
         assert!(!literal_word_is_not(src, 1, 33, "Option"), "`Option` spelled in the literal");
         assert!(!literal_word_is_not(src, 2, 19, "value"), "an inline format argument");
+        assert!(!literal_word_is_not("f!(\"{:0value$}\")", 1, 8, "value"), "a width that is filled with zeros");
         assert!(!literal_word_is_not(src, 3, 9, "Option"), "code outside literals is not judged here");
     }
 }

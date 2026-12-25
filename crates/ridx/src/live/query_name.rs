@@ -49,6 +49,18 @@ impl LiveDb {
     /// [`Self::name_target`] for several names of one file, each as the unit that compiles it sees it: code behind `#[cfg(test)]` is in
     /// another one than the rest.
     pub fn name_targets(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, names: &[u32], overlays: Option<&OverlayManager>) -> Option<Vec<Option<NameTarget>>> {
+        self.name_targets_in(ws, file, None, names, overlays)
+    }
+
+    /// The same, were `text` the text of the file. It has all items at the same bytes.
+    pub fn name_targets_in(
+        &mut self,
+        ws: &WorkspaceIndex,
+        file: impl AsRef<Path>,
+        text: Option<&str>,
+        names: &[u32],
+        overlays: Option<&OverlayManager>,
+    ) -> Option<Vec<Option<NameTarget>>> {
         let file = file.as_ref();
         self.activate(ws, file, *names.first()?, overlays)?;
         let units = self.units_of_names(ws, file, names, overlays)?;
@@ -58,7 +70,12 @@ impl LiveDb {
             let Some((r_idx, fid, canon)) = self.activate(ws, file, of_unit[0], overlays) else { continue };
             let engine = self.engine.as_mut()?;
             let parsed = engine.parsed.clone()?;
-            let found = query_names_at(ws, engine, r_idx, fid, &canon, &parsed, &of_unit);
+            let asked = text.map_or_else(|| parsed.clone(), |text| engine.another_text(&parsed, text.to_string()));
+            let mut found = query_names_at(ws, engine, r_idx, fid, &canon, &asked, &of_unit);
+            if text.is_some() {
+                let places = found.iter_mut().flatten().filter_map(|target| target.place.as_mut());
+                places.filter(|place| place.live && place.file == canon).for_each(|place| take_to(place, &asked, &parsed));
+            }
             let found = self.with_functions_of_types(ws, &(r_idx, fid, canon), &of_unit, found);
             numbers.into_iter().zip(found).for_each(|(number, found)| targets[number] = found);
         }
@@ -107,6 +124,14 @@ impl LiveDb {
         let edited = engine.another_text(&parsed, [before, new, after].concat());
         let names: Vec<u32> = names.iter().map(|at| byte_offset + at).collect();
         Some(query_names_at(ws, engine, r_idx, fid, &canon, &edited, &names))
+    }
+}
+
+/// Takes `found` from the lines and columns of `from` to those of `to`, which has all at the same bytes.
+fn take_to(found: &mut LiveLocation, from: &CachedParsed, to: &CachedParsed) {
+    let byte = |line: u32, col: u32| from.lines.to_byte(&from.src, line, col);
+    if let (Some(start), Some(end)) = (byte(found.line, found.col), byte(found.end_line, found.end_col)) {
+        *found = place(&found.file, &to.src, &to.lines, (start, end), found.live);
     }
 }
 
