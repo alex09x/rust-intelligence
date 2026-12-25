@@ -296,6 +296,7 @@ mod tests {
             is_dirty: false,
             named: Default::default(),
             module: None,
+            position: crate::lsp::intelligence::syntax_pos::SyntaxPosition::Any,
         };
         let mut file_traits = None;
         let (owners, _) = expand_dot_owners(&ws, &ctx, "QuantumLatch<'a, quantum_crate::TelemetryCore>", "QuantumLatch", &mut file_traits);

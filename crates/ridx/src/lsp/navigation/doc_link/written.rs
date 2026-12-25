@@ -56,6 +56,29 @@ fn doc_kind(kind: TokenKind, text: &str) -> Option<bool> {
     }
 }
 
+/// The token behind the attribute that starts with the token `start`, if one does.
+fn attribute_behind(tokens: &[Token], start: usize) -> Option<usize> {
+    let mut code = (start..tokens.len()).filter(|&at| !tokens[at].is_trivia());
+    code.next().filter(|&at| tokens[at].kind == TokenKind::Hash)?;
+    let open = code.find(|&at| tokens[at].kind != TokenKind::Bang).filter(|&at| tokens[at].kind == TokenKind::LBracket)?;
+    let mut depth = 0;
+    let close = (open..tokens.len()).find(|&at| {
+        depth += i32::from(tokens[at].kind == TokenKind::LBracket) - i32::from(tokens[at].kind == TokenKind::RBracket);
+        depth == 0
+    })?;
+    Some(close + 1)
+}
+
+/// The first token of the attribute that ends before the token `end`, if one does.
+fn attribute_before(tokens: &[Token], end: usize) -> Option<usize> {
+    if tokens[..end].last().is_none_or(|last| last.kind != TokenKind::RBracket) {
+        return None;
+    }
+    // It can have others in it: `#[made(#[inline])]`.
+    let starts = (0..end).rev().filter(|&at| tokens[at].kind == TokenKind::Hash);
+    starts.take(16).find(|&start| attribute_behind(tokens, start) == Some(end))
+}
+
 impl<'t> Docs<'t> {
     /// The one that byte `at` of `text`, which has the tokens `tokens`, is in.
     pub fn at(text: &'t str, tokens: &[Token], at: usize) -> Option<Self> {
@@ -64,12 +87,22 @@ impl<'t> Docs<'t> {
         // At the end of a line comment the next token starts.
         let here = if of(&tokens[here]).is_some() { here } else { here.checked_sub(1).filter(|&before| tokens[before].end as usize == at)? };
         let is_inner = of(&tokens[here])?;
-        let is_part = |token: &&Token| token.is_trivia() && of(token).is_none_or(|kind| kind == is_inner);
-        let before = tokens[..here].iter().rev().take_while(is_part).count();
-        let behind = tokens[here..].iter().take_while(is_part).count();
+        let is_part = |token: &Token| token.is_trivia() && of(token).is_none_or(|kind| kind == is_inner);
+        // An attribute can stand between two comments of one item.
+        let (mut first, mut behind) = (here, here);
+        while let Some(before) = first.checked_sub(1) {
+            let start = if is_part(&tokens[before]) { Some(before) } else { attribute_before(tokens, first) };
+            let Some(start) = start else { break };
+            first = start;
+        }
+        while let Some(next) = tokens.get(behind) {
+            let end = if is_part(next) { Some(behind + 1) } else { attribute_behind(tokens, behind) };
+            let Some(end) = end else { break };
+            behind = end;
+        }
         let mut lines = Vec::new();
         let mut end = 0;
-        for token in tokens[here - before..here + behind].iter().filter(|token| of(token).is_some()) {
+        for token in tokens[first..behind].iter().filter(|token| of(token).is_some()) {
             let (start, stop) = (token.start as usize + 3, token.end as usize);
             end = stop;
             if token.kind == TokenKind::LineComment {
@@ -314,6 +347,11 @@ mod tests {
             ("/**\n * See [`Made`]\n * and [`Oth|er`].\n */", "Other"),
             ("/// ```\n/// a\n/// ```\n/// [ma|de]", "made"),
             ("/// One\n#[inline]\n/// [`ma|de`]", "made"),
+            ("/// [ma|de]\n#[inline]\n/// [made]: crate::Made\nfn f() {}", "crate::Made"),
+            ("/// [made]\n#[cfg(any(a, b = \"]\"))] #[inline]\n/// [made]: cra|te::Made", "crate Type"),
+            ("//! [ma|de]\n#![allow(unused)]\n//! [made]: crate::Made", "crate::Made"),
+            ("/// [made]: crate::Made\n#[one(#[two] #[three])]\n/// [ma|de]", "crate::Made"),
+            ("/// [made]: crate::Made\nstruct A([u8; 2]);\n/// [ma|de]\nstruct B;", "made"),
             ("/// See [the\n/// `ma|de`](crate::made::new) one.", "crate::made::new"),
             ("/// See [the\n/// `made`](crate::ma|de::new) one.", "crate::made Type"),
             ("/// See [th|e\n    /// `made`](crate::made::new)", "crate::made::new"),

@@ -62,6 +62,8 @@ impl CrateDefMap {
 
     /// Whether `def`, indexed in `file`, may be something else in the text that the file has now.
     pub(super) fn is_stale(&self, db: &dyn ItemDb, file: FileId, def: GlobalDefId) -> bool {
+        // The file may have been opened after the `impl`s of the crate were read.
+        let file = if file.is_some() || def.krate != self.krate { file } else { db.def_file(def) };
         self.is_dirty_file(file) && !db.is_def_kept(def)
     }
 

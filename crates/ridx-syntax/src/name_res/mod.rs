@@ -63,6 +63,7 @@ mod macros_in_order;
 pub mod mbe_expand;
 pub mod mbe_parse;
 pub mod mem_db;
+pub mod members;
 mod mod_builder;
 mod mod_fingerprint;
 mod mod_macro_scope;

@@ -81,12 +81,13 @@ fn text_at(overlays: &OverlayManager, conv: &mut PositionConverter, (file, line,
         Some(open) => open.text[*open.line_starts.get(line.checked_sub(1)? as usize)?..].lines().next()?,
         None => conv.get_line(file, line)?,
     };
-    // Most places are in code. A link can go over several lines.
-    if !shown.contains(['[', ']']) && !shown.trim_start().starts_with("//") {
+    let at = shown.char_indices().nth(col.checked_sub(1)? as usize).map_or(shown.len(), |(at, _)| at);
+    let has_mark = shown.contains(['[', ']']) || shown.trim_start().starts_with("//");
+    let text = open.map(|open| open.text.clone()).or_else(|| conv.text_of(file))?;
+    // Most places are in code. A link can go over several lines, and those of `/** … */` have no mark.
+    if !has_mark && !text.contains("/**") && !text.contains("/*!") {
         return None;
     }
-    let at = shown.char_indices().nth(col.checked_sub(1)? as usize).map_or(shown.len(), |(at, _)| at);
-    let text = open.map(|open| open.text.clone()).or_else(|| conv.text_of(file))?;
     let start = text.split_inclusive('\n').take(line as usize - 1).map(str::len).sum::<usize>();
     Some((text, start + at))
 }

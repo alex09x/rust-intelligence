@@ -87,7 +87,9 @@ pub struct Made {
 }
 /**
  * See [`struct@Made`],
- * [`Made`](super::tools::Made).
+ * [`Made`](super::tools::Made), [the
+ * maker
+ * ](super::tools::make).
  */
 pub fn beside() {}
 ";
@@ -107,7 +109,7 @@ pub fn two() -> Result<(), fmt::Error> {
 ";
 
 /// Each mark, and what it leads to: a file and the text of the line there.
-const LINKS: [(&str, &str, &str, &str); 47] = [
+const LINKS: [(&str, &str, &str, &str); 48] = [
     ("lib", "too|ls::make", "tools", ""),
     ("lib", "tools::ma|ke", "tools", "pub fn make()"),
     ("lib", "[`Sm|all`]", "lib", "pub type Small"),
@@ -150,6 +152,7 @@ const LINKS: [(&str, &str, &str, &str); 47] = [
     ("other", "[tools]: super::too|ls", "tools", ""),
     ("other", "[`struct@Ma|de`]", "other", "pub struct Made"),
     ("other", "[`Ma|de`](super::tools::Made)", "tools", "pub struct Made"),
+    ("other", " * mak|er", "tools", "pub fn make()"),
     ("main", "one::tools::ma|ke", "tools", "pub fn make()"),
     ("main", "[the si|ze]", "other", "    pub size: u16"),
     ("main", "//! on|e](", "other", "pub struct Made"),

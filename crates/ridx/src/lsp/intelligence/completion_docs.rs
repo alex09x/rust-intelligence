@@ -11,14 +11,18 @@
 //! The documentation a resolved completion item shows: the doc comment of its declaration, which the list builders
 //! marked on the item, in rust-analyzer's markdown (code blocks tagged `rust`, a doctest's hidden `# ` lines dropped).
 
+use super::completion_edits::DECL_KEY;
+use crate::overlay::OverlayManager;
 use serde_json::{json, Value};
 
-/// Gives a completion item its declaration's doc comment as `documentation`, when it has one.
-pub(crate) fn resolve_documentation(item: &mut Value) -> bool {
+/// Gives a completion item its declaration's doc comment as `documentation`, when it has one: that of the open text, if there is one.
+pub(crate) fn resolve_documentation(item: &mut Value, overlays: &OverlayManager) -> bool {
     let Some((file, line)) = super::completion_edits::item_decl(item) else { return false };
-    let name = item["filterText"].as_str().or_else(|| item["label"].as_str()).unwrap_or_default();
+    // Under the name of a `use … as name` it is declared by another one.
+    let name = [&item["data"][DECL_KEY]["name"], &item["filterText"], &item["label"]].into_iter().find_map(Value::as_str).unwrap_or_default();
     let name = name.rsplit('.').next().unwrap_or(name).trim_end_matches('!').to_string();
-    let doc = std::fs::read_to_string(&file).ok().and_then(|text| {
+    let text = overlays.get(&file).map(|open| open.text.clone()).or_else(|| std::fs::read_to_string(&file).ok());
+    let doc = text.and_then(|text| {
         let line = super::fn_params::decl_line_near(&text, line, &name).unwrap_or(line);
         doc_comment_above(&text, line)
     });

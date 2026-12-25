@@ -92,11 +92,6 @@ fn live_db_clean_and_dirty_overlay_queries() {
     assert!(dot_labels.contains(&"inc"), "expected inherent method `inc`, got {dot_labels:?}");
     assert!(!dot_labels.contains(&"new"), "assoc fn without self must not appear in dot_candidates");
 
-    let colon_type_off = clean_text.find("Counter::new").unwrap() as u32 + "Counter::".len() as u32;
-    let type_cands = live.path_candidates(&ws, &lib_rs, colon_type_off, None);
-    let type_labels: Vec<&str> = type_cands.iter().map(|c| c.label.as_str()).collect();
-    assert!(type_labels.contains(&"new") && type_labels.contains(&"inc"), "got {type_labels:?}");
-
     // Mutate `ws` in place while `live` stays alive (`LiveDb` holds zero borrow of `ws`).
     ws.bump_generation();
     // Generation bump must auto-invalidate stale caches on next query and repopulate cleanly.
@@ -111,7 +106,7 @@ fn live_db_clean_and_dirty_overlay_queries() {
     // Dirty buffer via OverlayManager adding a brand-new struct + method + incomplete dot
     let mut ov = OverlayManager::new();
     let dirty_text = format!(
-        "{clean_text}\npub struct Added {{ pub val: u64 }}\nimpl Added {{ pub fn double(&self) -> u64 {{ self.val * 2 }} }}\npub fn edit_fn(a: Added) {{\n    let m = Mode::Fast;\n    let h = sub::helper();\n    a.\n}}\n"
+        "{clean_text}\npub struct Added {{ pub val: u64 }}\nimpl Added {{ pub fn double(&self) -> u64 {{ self.val * 2 }} }}\npub fn edit_fn(a: Added) {{\n    let m = Mode::Fast;\n    let h = sub::helper();\n    let d = Added::double;\n    a.\n}}\n"
     );
     let path_str = lib_rs.to_str().unwrap();
     ov.open_with_provenance(&format!("file://{path_str}"), path_str, 1, clean_text, true);
@@ -122,14 +117,19 @@ fn live_db_clean_and_dirty_overlay_queries() {
     let d_labels: Vec<&str> = d_cands.iter().map(|c| c.label.as_str()).collect();
     assert!(d_labels.contains(&"val") && d_labels.contains(&"double"), "dirty dot cands: {d_labels:?}");
 
+    let added_colon = dirty_text.find("Added::double").unwrap() as u32 + "Added::".len() as u32;
+    let added_cands = live.names_behind(&ws, &lib_rs, added_colon, Some(&ov)).names;
+    let added_labels: Vec<&str> = added_cands.iter().map(|c| c.name.name.as_str()).collect();
+    assert_eq!(added_labels, ["double"]);
+
     let mode_colon = dirty_text.find("Mode::Fast").unwrap() as u32 + "Mode::".len() as u32;
-    let mode_cands = live.path_candidates(&ws, &lib_rs, mode_colon, Some(&ov));
-    let mode_labels: Vec<&str> = mode_cands.iter().map(|c| c.label.as_str()).collect();
+    let mode_cands = live.names_behind(&ws, &lib_rs, mode_colon, Some(&ov)).names;
+    let mode_labels: Vec<&str> = mode_cands.iter().map(|c| c.name.name.as_str()).collect();
     assert_eq!(mode_labels, vec!["Fast", "Safe"]);
 
     let sub_colon = dirty_text.find("sub::helper").unwrap() as u32 + "sub::".len() as u32;
-    let sub_cands = live.path_candidates(&ws, &lib_rs, sub_colon, Some(&ov));
-    assert!(sub_cands.iter().any(|c| c.label == "helper" && c.kind == DefKind::Fn));
+    let sub_cands = live.names_behind(&ws, &lib_rs, sub_colon, Some(&ov)).names;
+    assert!(sub_cands.iter().any(|c| c.name.name == "helper" && c.name.kind == DefKind::Fn));
 }
 
 #[test]

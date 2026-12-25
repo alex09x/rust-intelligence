@@ -21,6 +21,7 @@ use crate::overlay::OverlayManager;
 use super::query::{Cand, LiveDb, LiveTy};
 use super::query_level::ModuleLevel;
 use super::query_name::NameTarget;
+use super::query_path::BehindPath;
 use super::query_tests::setup_tiny_workspace;
 
 /// Saved after the items of the tiny workspace.
@@ -79,6 +80,7 @@ const EDITS: [(&str, &str); 15] = [
 enum Answer {
     Name(Option<LiveTy>, Option<Vec<Option<NameTarget>>>),
     Members(Vec<Cand>),
+    Behind(BehindPath),
     Level(Option<ModuleLevel>),
 }
 
@@ -90,7 +92,7 @@ fn answers(live: &mut LiveDb, ws: &WorkspaceIndex, file: &Path, open: &OverlayMa
         let answer = match token.kind {
             TokenKind::Ident => Answer::Name(live.type_at(ws, file, start, Some(open)), live.name_targets(ws, file, &[start], Some(open))),
             TokenKind::Dot => Answer::Members(live.dot_candidates(ws, file, end, Some(open))),
-            TokenKind::Colon => Answer::Members(live.path_candidates(ws, file, end, Some(open))),
+            TokenKind::Colon => Answer::Behind(live.names_behind(ws, file, end, Some(open))),
             TokenKind::LBrace => Answer::Level(live.module_level(ws, file, end, Some(open))),
             _ => continue,
         };

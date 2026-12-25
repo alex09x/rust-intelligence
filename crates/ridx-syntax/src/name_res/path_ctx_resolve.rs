@@ -99,10 +99,15 @@ impl<'a, 's> FileResolver<'a, 's> {
             return None;
         }
         // `config::` with no name typed after it yet: the path goes on from `config`, a module or a type.
-        if count < 16 && self.st.src[self.st.range(path_node).end..].trim_start().starts_with("::") {
+        if count < 16 && self.is_unfinished(path_node) {
             count += 1;
         }
         self.resolve_raw_path(path_node, leading_colon2, &stack_segs[..count], ctx)
+    }
+
+    /// Whether the path `node` ends with `::`.
+    fn is_unfinished(&self, node: NodeId) -> bool {
+        self.st.tokens_of(node).iter().rev().find(|token| !token.is_trivia()).is_some_and(|last| last.kind == T::Colon)
     }
 
     fn resolve_qualified_cst_path(&mut self, path_node: NodeId, qseg: NodeId, rest: impl Iterator<Item = NodeId>, ctx: PathCtx) -> Option<ResTarget> {
@@ -144,6 +149,9 @@ impl<'a, 's> FileResolver<'a, 's> {
         }
         if len == 0 {
             return None;
+        }
+        if len < 16 && self.is_unfinished(path_node) {
+            len += 1;
         }
         let is_last = len == 1;
         let ns = if is_last { ctx_ns(ctx) } else { NsMask::TYPE };

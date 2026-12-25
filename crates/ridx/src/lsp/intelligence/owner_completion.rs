@@ -13,6 +13,7 @@
 use super::super::protocol::lsp_completion_kind;
 use super::completion_spelling::starts_with;
 use super::scope_cache::{get_or_collect_file_referenced_traits, is_profile_completion_enabled};
+use super::syntax_pos::SyntaxPosition;
 use ridx_format::{DefKind, PathIn, ResolvedDefinition, WorkspaceIndex};
 use ridx_syntax::sema_fn::norm_ident;
 use serde_json::Value;
@@ -68,6 +69,8 @@ pub struct OwnerCompletionContext<'a> {
     pub named: BeforeColons<'a>,
     /// The module around the place from the root of its crate, `crate::user`, when it is known.
     pub module: Option<String>,
+    /// What can stand behind the path.
+    pub position: SyntaxPosition,
 }
 
 impl<'a> OwnerCompletionContext<'a> {
@@ -303,9 +306,8 @@ pub fn try_owner_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_
         };
 
         let has_sysroot = ws.has_sysroot();
-        let syntax_pos = super::syntax_pos::classify_colon_position(ctx.trimmed_before);
         let path_here = PathIn::new(ws, ctx.file, ctx.module.as_deref(), qual.split("::").all(|name| matches!(name, "self" | "super")));
-        let is_offered = |name: &str, kind: DefKind| starts_with(name, ctx.prefix) && super::syntax_pos::is_def_allowed_in_position(kind, syntax_pos);
+        let is_offered = |name: &str, kind: DefKind| starts_with(name, ctx.prefix) && super::syntax_pos::is_def_allowed_in_position(kind, ctx.position);
         let mut fields = Vec::new();
         let mut inherent = Vec::new();
         let mut used = Vec::new();

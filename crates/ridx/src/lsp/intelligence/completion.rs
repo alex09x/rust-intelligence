@@ -255,7 +255,7 @@ pub(super) fn completion_list(msg: &Value, workspace: Option<&WorkspaceIndex>, o
     .into())
 }
 
-pub fn handle_completion_resolve(msg: &Value) -> LspResult<Value> {
+pub fn handle_completion_resolve(msg: &Value, overlay_mgr: &OverlayManager) -> LspResult<Value> {
     let params = msg.get("params").ok_or_else(|| LspError::invalid_params("Missing params object"))?;
     if !params.is_object() {
         return Err(LspError::invalid_params("Params must be a CompletionItem object"));
@@ -267,7 +267,7 @@ pub fn handle_completion_resolve(msg: &Value) -> LspResult<Value> {
     }
 
     let mut resolved = params.clone();
-    if resolved.get("documentation").is_none() && !super::completion_docs::resolve_documentation(&mut resolved) {
+    if resolved.get("documentation").is_none() && !super::completion_docs::resolve_documentation(&mut resolved, overlay_mgr) {
         if let Some(detail) = resolved.get("detail").and_then(|d| d.as_str()) {
             resolved["documentation"] = json!({
                 "kind": "markdown",

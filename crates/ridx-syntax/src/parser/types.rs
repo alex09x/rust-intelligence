@@ -40,9 +40,13 @@ pub(crate) fn path(p: &mut Parser<'_>, mode: PathMode) {
         }
         segment(p, mode);
     }
-    // A `::` not followed by a name (`use a::{b}`, `a::*`) ends the path.
-    while p.at_op("::") && matches!(p.nth(2), Some(T::Ident | T::RawIdent | T::SelfKw | T::SelfType | T::Super | T::Crate)) {
+    while p.at_op("::") {
         p.bump_n(2);
+        if !matches!(p.current(), Some(T::Ident | T::RawIdent | T::SelfKw | T::SelfType | T::Super | T::Crate)) {
+            // The next name is still to be typed. What follows is read as if it were there: `fn first(of: Option<I::>) where I: Iterator`.
+            p.expect(T::Ident);
+            break;
+        }
         segment(p, mode);
     }
     m.complete(p, K::Path);

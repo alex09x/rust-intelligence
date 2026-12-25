@@ -13,7 +13,7 @@
 
 use super::{extract_colon_qualifier, item, BeforeColons, OwnerCompletionContext, MAX_COMPLETION_ITEMS};
 use crate::lsp::intelligence::completion_spelling::starts_with;
-use crate::lsp::intelligence::syntax_pos::{classify_colon_position, is_def_allowed_in_position};
+use crate::lsp::intelligence::syntax_pos::is_def_allowed_in_position;
 use ridx_format::WorkspaceIndex;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -37,11 +37,10 @@ pub fn crate_root_items(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext<'_>) -
     if at_root.is_empty() {
         return None;
     }
-    let position = classify_colon_position(ctx.trimmed_before);
     let mut seen = HashSet::new();
     let mut items = Vec::new();
     for (name, def) in at_root {
-        if !starts_with(name, ctx.prefix) || !is_def_allowed_in_position(def.kind, position) {
+        if !starts_with(name, ctx.prefix) || !is_def_allowed_in_position(def.kind, ctx.position) {
             continue;
         }
         let item = item::of_module(ws, here, name, &def);

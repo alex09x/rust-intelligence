@@ -55,9 +55,14 @@ pub fn with_decl(mut item: Value, d: &ResolvedDefinition<'_>) -> Value {
 
 /// The item for `def`, which a module or the root of a crate has under the name `name`, for code of the crate `here`.
 pub fn of_module(ws: &WorkspaceIndex, here: Option<&str>, name: &str, def: &ResolvedDefinition<'_>) -> Value {
+    behind_path(ws, here, (name, None), def)
+}
+
+/// The same for a name that any path goes on with: a type can have it by a trait.
+pub fn behind_path(ws: &WorkspaceIndex, here: Option<&str>, (name, of_trait): (&str, Option<&str>), def: &ResolvedDefinition<'_>) -> Value {
     let krate = def.reader_idx.and_then(|i| ws.readers().get(i)).map_or("", |r| r.crate_name());
     let detail = format!("{} (in {})", def.signature.unwrap_or(def.name), item_path::full(def.path, krate));
-    let mut item = with_decl(item(name, def_note(def, None).as_deref(), kind_of(def.kind, def.signature, here != Some(krate)), &detail), def);
+    let mut item = with_decl(item(name, def_note(def, of_trait).as_deref(), kind_of(def.kind, def.signature, here != Some(krate)), &detail), def);
     if raw_names::of_token(def.name) != name && item["data"].is_object() {
         item["data"][DECL_KEY]["name"] = json!(def.name);
     }
