@@ -69,6 +69,16 @@ impl Moved {
         self.lines.to_baseline(line + 1).map(|line| line - 1)
     }
 
+    /// Whether the index has nothing of the line `line` of now.
+    pub fn is_new(&self, line: u32) -> bool {
+        self.is_unindexed || self.line_before(line).is_none()
+    }
+
+    /// Whether such a line has the name `name`.
+    pub fn has_new(&self, name: &str) -> bool {
+        self.now.lines().enumerate().any(|(number, line)| self.is_new(number as u32) && raw_names::places(line, name).next().is_some())
+    }
+
     /// Where a span of the indexed text is now, when its lines did not change.
     pub fn kept(&self, (start, end): (Place, Place)) -> Option<(Place, Place)> {
         Some(((self.line_now(start.0)?, start.1), (self.line_now(end.0)?, end.1)))

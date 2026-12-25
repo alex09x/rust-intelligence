@@ -12,8 +12,9 @@
 //! an item that was moved for a new one. The live layer knows it by its number.
 
 use super::places::{byte_of, byte_of_col, character_of, place_at, range, span, Place, Span, Walk};
-use super::typed::{name_of, Texts};
+use super::typed::{file_of, name_of, Texts};
 use super::{byte_at, named, Asked, Files, World};
+use crate::live::LiveLocation;
 use crate::lsp::navigation::live_db_for;
 use crate::lsp::position_converter::Moved;
 use crate::lsp::protocol::{path_to_uri, uri_to_path};
@@ -25,6 +26,15 @@ impl Texts<'_> {
     /// Where the text of now has the name of `def`, an item of a file that was edited.
     pub fn declared_now(&self, def: &ResolvedDefinition<'_>) -> Option<Span> {
         self.name_now(&def.resolved_path(), (def.start_line, def.start_col), self.ws.number_of(def))
+    }
+
+    /// The same for an item of any file.
+    pub fn place_now(&self, def: &ResolvedDefinition<'_>) -> Option<LiveLocation> {
+        let (file, at) = (def.resolved_path(), (def.start_line, def.start_col));
+        if self.files.contains_key(&file_of(def)) {
+            return live_db_for(self.ws).lock().unwrap_or_else(|e| e.into_inner()).place_now(self.ws, file, at, self.ws.number_of(def), Some(self.now));
+        }
+        Some(LiveLocation { file, line: at.0, col: at.1, end_line: def.end_line, end_col: def.end_col, live: false })
     }
 
     /// Where the text of now has the name that the indexed text of `file` has at a line and a column from 1, that of the definition `def`.

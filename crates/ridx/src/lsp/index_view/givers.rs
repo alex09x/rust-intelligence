@@ -12,7 +12,8 @@
 //! one of them, and what it stands for does not tell by which.
 
 use super::places::{byte_of, character_of};
-use super::typed::{Same, Target, Texts, Uses};
+use super::target::Target;
+use super::typed::{Same, Texts, Uses};
 use super::uses::is_keyword;
 use super::Place;
 use crate::lsp::editing::alias_names::{Import, Parsed, Text};

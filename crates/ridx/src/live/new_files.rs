@@ -324,6 +324,15 @@ impl LiveEngine {
 }
 
 impl LiveDb {
+    /// Whether `file`, which the index does not have, is by its folder the root of a crate, a test or an example say, and no module of another
+    /// one: `mod common;` in `tests/api.rs`. No other file can name its items then.
+    pub fn is_root_of_target(&mut self, ws: &WorkspaceIndex, file: &str, overlays: Option<&OverlayManager>) -> bool {
+        self.sync_engine(ws);
+        let canon = canonicalize_cached(Path::new(file));
+        let place = self.engine.as_mut().and_then(|engine| engine.place_of_new_file(ws, &canon, (&self.manual_overlays, overlays)));
+        folder_of_target(&canon).is_some() && place.is_none_or(|place| place.lines.is_empty())
+    }
+
     /// Whether the index does not have `file` yet: a source file that is a module of one of its crates now, or will be with a `mod` line.
     pub fn is_new_file(&mut self, ws: &WorkspaceIndex, file: &str, overlays: Option<&OverlayManager>) -> bool {
         self.sync_engine(ws);

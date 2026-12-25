@@ -14,13 +14,17 @@
 
 mod calls;
 mod closed;
+mod found;
 mod given;
 mod givers;
 mod in_macros;
+mod left_out;
+mod look;
 mod macro_bodies;
 mod moved_items;
 mod places;
 mod requests;
+mod target;
 mod typed;
 mod uses;
 mod uses_now;
@@ -95,14 +99,14 @@ fn edited(mr: &MultiRootWorkspace, ov: &OverlayManager) -> Files {
     let texts = |file: String| {
         let document = ov.get(&file).filter(|document| document.is_dirty())?;
         let is_indexed = mr.find_workspace_for_path(Path::new(&file)).is_some_and(|ws| !ws.resolved_reader_file_ids(&file).is_empty());
-        let indexed = if is_indexed {
+        let moved = if is_indexed {
             // The source of a dependency is indexed as it is on disk.
-            document.compiled_text.clone().or_else(|| document.disk_text.clone().filter(|_| document.unhashed_source))?
+            let indexed = document.compiled_text.clone().or_else(|| document.disk_text.clone().filter(|_| document.unhashed_source))?;
+            Moved::new(indexed, document.text.clone())
         } else {
-            // A file that no crate has can only be asked about as it is now.
-            document.text.clone()
+            Moved::unindexed(document.text.clone())
         };
-        Some((file, Arc::new(Moved::new(indexed, document.text.clone()))))
+        Some((file, Arc::new(moved)))
     };
     ov.open_file_paths().into_iter().filter_map(texts).collect()
 }

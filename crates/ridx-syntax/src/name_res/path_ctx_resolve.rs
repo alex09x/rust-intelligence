@@ -171,13 +171,19 @@ impl<'a, 's> FileResolver<'a, 's> {
             self.resolve_on_self_or_target(self_key, GlobalDefId::NONE, false, seg0.name, ns)
         };
         self.walk_segment_args(seg0.seg_node, GlobalDefId::NONE);
-        let (target0, _) = resolved0?;
+        let Some((target0, _)) = resolved0 else { return self.walk_args_of(&tail_segs[1..len]) };
         self.emit_ref(seg0.start, seg0.end, path_node, target0, ctx, is_last);
         if is_last {
             return Some(target0);
         }
-        let state = self.res_target_to_step_state(target0)?;
+        let Some(state) = self.res_target_to_step_state(target0) else { return self.walk_args_of(&tail_segs[1..len]) };
         self.resolve_remaining_segments(path_node, state, &tail_segs[1..len], ctx)
+    }
+
+    /// Resolves what is between the angle brackets of `segs`, the part of a path that is not known: `Known` of `unknown::Of<Known>`.
+    pub(super) fn walk_args_of(&mut self, segs: &[RawSeg<'_>]) -> Option<ResTarget> {
+        segs.iter().for_each(|seg| self.walk_segment_args(seg.seg_node, GlobalDefId::NONE));
+        None
     }
 
     /// Resolves `[::]? segs[0]::segs[1]...`, emitting intermediate and tail [`ResolvedRef`]s.
@@ -187,7 +193,7 @@ impl<'a, 's> FileResolver<'a, 's> {
 
         if leading_colon2 && self.map.edition.has_uniform_paths() {
             self.walk_segment_args(s0.seg_node, GlobalDefId::NONE);
-            let &(cid, rdef) = self.map.extern_prelude.get(s0.name)?;
+            let Some(&(cid, rdef)) = self.map.extern_prelude.get(s0.name) else { return self.walk_args_of(&segs[1..]) };
             let b = extern_crate_binding(cid, self.map.krate, rdef);
             if let Some(rt) = binding_to_res_target(b) {
                 self.emit_ref(s0.start, s0.end, path_node, rt, ctx, is_single);
@@ -238,7 +244,7 @@ impl<'a, 's> FileResolver<'a, 's> {
             }
             T::SelfType => {
                 self.walk_segment_args(s0.seg_node, GlobalDefId::NONE);
-                let sc = self.ribs.self_ctx?;
+                let Some(sc) = self.ribs.self_ctx else { return self.walk_args_of(&segs[1..]) };
                 let rt = ResTarget::SelfTy { target: sc.target, trait_def: sc.trait_def };
                 self.emit_ref(s0.start, s0.end, path_node, rt, ctx, is_single);
                 return if is_single { Some(rt) } else { self.resolve_self_qualified_tail(path_node, sc.target, sc.trait_def, &segs[1..], ctx) };
@@ -260,13 +266,13 @@ impl<'a, 's> FileResolver<'a, 's> {
         } else {
             self.lookup_bare_all_ns(s0.name)
         };
-        let tb0 = pns0.types?;
+        let Some(tb0) = pns0.types else { return self.walk_args_of(segs) };
         let owner_tr = if tb0.kind == ItemKind::Trait { tb0.def } else { GlobalDefId::NONE };
         self.walk_segment_args(s0.seg_node, owner_tr);
         if let Some(rt0) = binding_to_res_target(tb0) {
             self.emit_ref(s0.start, s0.end, path_node, rt0, ctx, false);
         }
-        let state = self.type_binding_to_step_state(tb0)?;
+        let Some(state) = self.type_binding_to_step_state(tb0) else { return self.walk_args_of(&segs[1..]) };
         self.resolve_remaining_segments(path_node, state, &segs[1..], ctx)
     }
 

@@ -253,7 +253,8 @@ impl<'a, 's> FileResolver<'a, 's> {
         idx
     }
 
-    fn walk_tok_generic_args(&mut self, inner: &[Token], trait_def: GlobalDefId) {
+    /// Resolves what is between the angle brackets behind a type or a trait: types, constants and `Item = u8`.
+    pub(super) fn walk_tok_generic_args(&mut self, inner: &[Token], trait_def: GlobalDefId) {
         self.for_each_comma_clause(inner, |this, clause| {
             let Some((fi, ftok)) = next_sig(clause, 0) else {
                 return;
@@ -275,7 +276,8 @@ impl<'a, 's> FileResolver<'a, 's> {
                     }
                 }
             }
-            this.walk_tok_slice_paths(clause, PathCtx::TypeArg);
+            // `{ LEN + 1 }` is an expression.
+            this.walk_tok_slice_paths(clause, if ftok.kind == T::LBrace { PathCtx::Expr } else { PathCtx::TypeArg });
         });
     }
 

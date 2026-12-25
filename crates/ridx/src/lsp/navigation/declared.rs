@@ -81,27 +81,13 @@ pub(crate) fn declared_at<'t>(tree: &SyntaxTree<'t>, at: usize) -> Option<Declar
     names.reverse();
     let mut around: Vec<&str> = chain[item + 1..].iter().filter(|&&around| matches!(tree.kind(around), K::Module | K::Fn)).filter_map(|&around| name_of(around)).collect();
     let is_own_name = tree.child(own, K::Name).is_some_and(|own| tree.range(own).start == name.start);
-    let kind = match tree.kind(own) {
-        _ if !is_own_name => {
-            names.push(name_of(own)?);
-            let (kind, variant) = part_of(tree, own, name.start)?;
-            names.extend(variant);
-            kind
-        }
-        K::Fn if outer.is_some() => DefKind::AssocFn,
-        K::TypeAlias if outer.is_some() => DefKind::AssocTy,
-        K::Const if outer.is_some() => DefKind::AssocConst,
-        K::Fn => DefKind::Fn,
-        K::TypeAlias => DefKind::TyAlias,
-        K::Const => DefKind::Const,
-        K::Static => DefKind::Static,
-        K::Struct => DefKind::Struct,
-        K::Union => DefKind::Union,
-        K::Enum => DefKind::Enum,
-        K::Trait => DefKind::Trait,
-        K::Module => DefKind::Mod,
-        K::MacroRules => DefKind::Macro,
-        _ => return None,
+    let kind = if is_own_name {
+        kind_of(tree.kind(own), outer.is_some())?
+    } else {
+        names.push(name_of(own)?);
+        let part = parts_of(tree, own).into_iter().find(|part| part.name.start == name.start)?;
+        names.extend(part.variant.and_then(|variant| Some(raw_names::of_token(&tree.src[raw_names::token_at(tree.src, variant)?]))));
+        part.kind
     };
     if let Some(outer) = outer.filter(|&outer| tree.kind(outer) == K::Impl) {
         let (ty, of_trait) = header_of(tree, outer)?;
@@ -114,19 +100,82 @@ pub(crate) fn declared_at<'t>(tree: &SyntaxTree<'t>, at: usize) -> Option<Declar
     Some(Declared { kind, names, around, of_impl: None })
 }
 
+/// What an item is, one of an `impl` or a trait when `is_member`.
+fn kind_of(item: K, is_member: bool) -> Option<DefKind> {
+    Some(match item {
+        K::Fn if is_member => DefKind::AssocFn,
+        K::TypeAlias if is_member => DefKind::AssocTy,
+        K::Const if is_member => DefKind::AssocConst,
+        K::Fn => DefKind::Fn,
+        K::TypeAlias => DefKind::TyAlias,
+        K::Const => DefKind::Const,
+        K::Static => DefKind::Static,
+        K::Struct => DefKind::Struct,
+        K::Union => DefKind::Union,
+        K::Enum => DefKind::Enum,
+        K::Trait => DefKind::Trait,
+        K::Module => DefKind::Mod,
+        K::MacroRules => DefKind::Macro,
+        _ => return None,
+    })
+}
+
+/// What the name at the byte `at` of the text declares, a part of a type left out.
+pub(crate) fn kind_at(tree: &SyntaxTree<'_>, at: usize) -> Option<DefKind> {
+    let item = item_at(tree, at)?;
+    match tree.kind(item) {
+        K::TypeParam => Some(DefKind::TyParam),
+        K::ConstParam => Some(DefKind::ConstParam),
+        kind => kind_of(kind, outer_of(tree, item).is_some()),
+    }
+}
+
+/// The item whose name is at the byte `at`.
+fn item_at(tree: &SyntaxTree<'_>, at: usize) -> Option<NodeId> {
+    let name = tree.covering(raw_names::token_at(tree.src, at)?.start);
+    tree.parent(name).filter(|_| tree.kind(name) == K::Name)
+}
+
+/// The `impl` or the trait that `item` is in.
+fn outer_of(tree: &SyntaxTree<'_>, item: NodeId) -> Option<NodeId> {
+    tree.parent(item).and_then(|list| tree.parent(list)).filter(|&outer| matches!(tree.kind(outer), K::Impl | K::Trait))
+}
+
+/// The trait that the item whose name is at the byte `at` is of, by the byte that a name of the trait starts at: the own name of the trait that
+/// has the item, or the one that the `impl` around it gives in its header.
+pub(crate) enum OfTrait {
+    Declared,
+    Implements(usize),
+}
+
+pub(crate) fn trait_of(tree: &SyntaxTree<'_>, at: usize) -> Option<OfTrait> {
+    let outer = outer_of(tree, item_at(tree, at)?)?;
+    if tree.kind(outer) == K::Trait {
+        return Some(OfTrait::Declared);
+    }
+    tree.own_tokens(outer).find(|(_, token)| token.kind == T::For)?;
+    let of = tree.children(outer).find(|&part| tree.kind(part).is_type())?;
+    let path = std::iter::once(of).chain(tree.descendants(of)).find(|&part| tree.kind(part) == K::Path)?;
+    let last = tree.children(path).filter(|&part| tree.kind(part) == K::PathSegment).last()?;
+    Some(OfTrait::Implements(tree.range(last).start))
+}
+
+/// Where the trait whose name starts at the byte `of` declares its item `name`, one of `kind`.
+pub(crate) fn item_of_trait(tree: &SyntaxTree<'_>, of: usize, (kind, name): (DefKind, &str)) -> Option<usize> {
+    let list = tree.child(item_at(tree, of).filter(|&item| tree.kind(item) == K::Trait)?, K::ItemList)?;
+    let names = tree.children(list).filter(|&item| kind_of(tree.kind(item), true) == Some(kind)).filter_map(|item| tree.child(item, K::Name));
+    names.map(|own| tree.range(own)).find(|own| raw_names::is_token_of(&tree.src[own.clone()], name)).map(|own| own.start)
+}
+
+/// Whether the module whose name is at the byte `at` is in a file of its own: `mod name;`.
+pub(crate) fn is_module_of_file(tree: &SyntaxTree<'_>, at: usize) -> bool {
+    item_at(tree, at).is_some_and(|item| tree.kind(item) == K::Module && tree.child(item, K::ItemList).is_none())
+}
+
 /// Whether the name at the byte `at` of the text is where an item, a member of one, a field, a variant or a parameter is declared.
 pub(crate) fn is_declared_at(tree: &SyntaxTree<'_>, at: usize) -> bool {
     let Some(name) = raw_names::token_at(tree.src, at) else { return false };
-    let node = tree.covering(name.start);
-    if tree.kind(node) == K::Name {
-        let of = tree.parent(node).map(|of| tree.kind(of));
-        return of.is_some_and(|of| {
-            matches!(of, K::TypeParam | K::ConstParam | K::Module | K::MacroRules | K::Trait | K::TypeAlias | K::Const | K::Static | K::Fn | K::Struct | K::Enum | K::Union)
-        });
-    }
-    // The fields of a struct and the variants of an enum are not parsed.
-    let item = std::iter::once(node).chain(tree.ancestors(node)).find(|&node| tree.kind(node).is_item());
-    item.is_some_and(|item| part_of(tree, item, name.start).is_some())
+    kind_at(tree, name.start).is_some() || part_at(tree, name.start).is_some()
 }
 
 /// Where the header of the `impl` names the type that it is for, and the trait.
@@ -142,29 +191,63 @@ fn header_of(tree: &SyntaxTree<'_>, node: NodeId) -> Option<(Range<usize>, Optio
     Some((name_in(*types.last()?)?, types.first().filter(|_| is_of_trait).and_then(|&of_trait| name_in(of_trait))))
 }
 
-/// Whether a field or a variant of the type `item` has its name at the byte `at`, and the variant that a field is in.
-fn part_of<'t>(tree: &SyntaxTree<'t>, item: NodeId, at: usize) -> Option<(DefKind, Option<&'t str>)> {
-    let tokens: Vec<_> = tree.tokens_of(tree.child(item, K::TokenTree)?).iter().filter(|token| !token.is_trivia()).collect();
-    let (mut depth, mut variant, mut before) = (0, None, None);
+/// A field or a variant, where a type declares it.
+struct Part {
+    kind: DefKind,
+    name: Range<usize>,
+    /// Where the name of the variant starts that a field is in.
+    variant: Option<usize>,
+}
+
+/// The fields and variants of the type `item`. They are not parsed.
+fn parts_of(tree: &SyntaxTree<'_>, item: NodeId) -> Vec<Part> {
+    let tokens = tree.child(item, K::TokenTree).map_or(&[][..], |body| tree.tokens_of(body));
+    let tokens: Vec<_> = tokens.iter().filter(|token| !token.is_trivia()).collect();
+    let (mut depth, mut variant, mut before, mut found) = (0, None, None, Vec::new());
     for (number, token) in tokens.iter().enumerate() {
         let next = tokens.get(number + 1).map(|next| next.kind);
         // Behind the attributes and the `pub(…)` of it. Not `First` in `Second = First as isize`.
         let is_start = matches!(before.replace(token.kind), Some(T::LBrace | T::Comma | T::RBracket | T::Pub | T::RParen));
-        if token.start as usize == at {
-            return match (tree.kind(item), depth) {
-                (K::Enum, 1) if is_start => Some((DefKind::Variant, None)),
-                (K::Enum, 2) | (K::Struct | K::Union, 1) if is_start && next == Some(T::Colon) => Some((DefKind::Field, variant)),
-                _ => None,
-            };
-        }
+        let name = token.start as usize..token.end as usize;
         match token.kind {
             T::LBrace | T::LParen | T::LBracket => depth += 1,
             T::RBrace | T::RParen | T::RBracket => depth -= 1,
-            T::Ident | T::RawIdent if is_start && depth == 1 && tree.kind(item) == K::Enum => variant = Some(raw_names::of_token(token.text(tree.src))),
+            T::Ident | T::RawIdent if is_start => match (tree.kind(item), depth) {
+                (K::Enum, 1) => {
+                    variant = Some(name.start);
+                    found.push(Part { kind: DefKind::Variant, name, variant: None });
+                }
+                (K::Enum, 2) | (K::Struct | K::Union, 1) if next == Some(T::Colon) => found.push(Part { kind: DefKind::Field, name, variant }),
+                _ => {}
+            },
             _ => {}
         }
     }
-    None
+    found
+}
+
+/// The type around the byte `at`.
+fn type_around(tree: &SyntaxTree<'_>, at: usize) -> Option<NodeId> {
+    let node = tree.covering(at);
+    let item = std::iter::once(node).chain(tree.ancestors(node)).find(|&node| tree.kind(node).is_item());
+    item.filter(|&item| matches!(tree.kind(item), K::Struct | K::Enum | K::Union))
+}
+
+/// The field or the variant whose name starts at the byte `at` where a type declares it, and the byte that the name of what it is in starts at:
+/// of the struct, of the variant or of the enum.
+pub(crate) fn part_at(tree: &SyntaxTree<'_>, at: usize) -> Option<(DefKind, usize)> {
+    let item = type_around(tree, at)?;
+    let part = parts_of(tree, item).into_iter().find(|part| part.name.start == at)?;
+    let own = || Some(tree.range(tree.child(item, K::Name)?).start);
+    Some((part.kind, part.variant.or_else(own)?))
+}
+
+/// Where the field `name` is declared of the struct or the variant whose own name starts at the byte `of`.
+pub(crate) fn field_of(tree: &SyntaxTree<'_>, of: usize, name: &str) -> Option<Range<usize>> {
+    let item = type_around(tree, of)?;
+    let is_own = tree.child(item, K::Name).is_some_and(|own| tree.range(own).start == of);
+    let is_it = |part: &Part| part.kind == DefKind::Field && part.variant == (!is_own).then_some(of) && raw_names::is_token_of(&tree.src[part.name.clone()], name);
+    parts_of(tree, item).into_iter().find(is_it).map(|part| part.name)
 }
 
 #[cfg(test)]
@@ -195,6 +278,12 @@ mod tests {
         let is_declared = |mark: &str| is_declared_at(&tree, text.find(&mark.replace('|', "")).unwrap() + mark.find('|').unwrap());
         assert_eq!(["mod |inner", "One<|T>", "|first: T", "impl<|T>", "|Of(", "|part", "type |Out;", "fn |run"].map(is_declared), [true; 8]);
         assert_eq!(["first: |T", "Of(|One", "run(|one", "let |two", "for &|One", "= |One as", "super::|Tr"].map(is_declared), [false; 7]);
+        let at = |mark: &str| text.find(&mark.replace('|', "")).unwrap() + mark.find('|').unwrap();
+        let parts = ["|first: T", "|Of(", "|part"].map(|mark| part_at(&tree, at(mark)));
+        assert_eq!(parts, [Some((DefKind::Field, at("struct |One"))), Some((DefKind::Variant, at("enum |Kind"))), Some((DefKind::Field, at("|With {")))]);
+        let fields =
+            [("struct |One", "second"), ("|With {", "part"), ("enum |Kind", "part"), ("|Of(", "part")].map(|(of, name)| field_of(&tree, at(of), name).map(|name| name.start));
+        assert_eq!(fields, [Some(at("|second:")), Some(at("|part")), None, None]);
     }
     #[test]
     fn a_definition_is_found_where_the_text_has_it_now() {

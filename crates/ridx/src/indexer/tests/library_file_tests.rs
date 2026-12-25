@@ -105,8 +105,7 @@ fn names_in_the_sources_of_a_dependency_are_known() {
             assert_eq!(definition(&mut project, file, mark), found, "{state} {mark}");
         }
         let (hover, lines) = hover_and_highlights(&mut project, &lib, "self.|side * self");
-        // `Square { side }` in line 12 counts as the variable.
-        assert_eq!((hover, lines), (vec!["shapes::Square".to_string(), "side: u32".to_string()], vec![7, 16, 16, 20]), "{state}");
+        assert_eq!((hover, lines), (vec!["shapes::Square".to_string(), "side: u32".to_string()], vec![7, 12, 16, 16, 20]), "{state}");
         let (hover, lines) = hover_and_highlights(&mut project, &round, "Some(|corner(");
         assert_eq!((hover, lines), (vec!["shapes::round".to_string(), "pub(crate) fn corner(half: u32) -> u32".to_string()], vec![6, 11]), "{state}");
         let (hover, lines) = hover_and_highlights(&mut project, &extra, "square.|area()");
@@ -117,6 +116,10 @@ fn names_in_the_sources_of_a_dependency_are_known() {
             for request in ["prepareRename", "rename"] {
                 assert_eq!(asked(&mut project, request, file, mark), format!("Cannot rename external symbol '{name}'"), "{state}");
             }
+        }
+    }
+}
+
 /// The names in the lines that a rename changes: the file and the line of each, from 1.
 fn renamed(project: &mut Project, file: &Path, mark: &str) -> Vec<String> {
     let edit = asked(project, "rename", file, mark);

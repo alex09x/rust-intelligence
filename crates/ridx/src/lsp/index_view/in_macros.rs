@@ -11,9 +11,10 @@
 //! The names in the bodies of macros that stand for a variable, a parameter or a lifetime of the code around the macro or its call:
 //! `'t` in a macro that is called in an `impl<'t>`. The other places of such a name are in its item, and the text has them.
 
+use super::found::Found;
 use super::places::{byte_of_col, character_of, Place};
 use super::typed::{name_of, place_of, Same};
-use super::uses::{uri_of, Found};
+use super::uses::uri_of;
 use super::{about, byte_at, of_index, Asked, Files, World};
 use crate::lsp::error::{LspError, LspResult};
 use crate::lsp::position_converter::{Moved, OnDisk, PositionConverter};

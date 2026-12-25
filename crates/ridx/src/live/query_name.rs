@@ -21,12 +21,13 @@ use ridx_syntax::name_res::{
 use ridx_syntax::sema_fn::norm_ident;
 use ridx_syntax::{NodeId, SyntaxKind, SyntaxTree};
 
-use crate::lsp::navigation::declared::is_declared_at;
+use crate::lsp::navigation::declared::{field_of, is_declared_at};
 use crate::overlay::OverlayManager;
 
 use super::meta::LineIndex;
 use super::parsed::CachedParsed;
 use super::query::{LiveDb, LiveLocation};
+use super::query_cfg::is_inside_inactive_target_cfg;
 use super::query_loc::resolve_def_location;
 use super::query_state::LiveEngine;
 use super::v5_db::{RidxV5ItemDb, IMPL_SYNTH_BIT, PROC_MACRO_SYNTH_BIT, TY_DEF_SYNTH_BIT};
@@ -100,6 +101,29 @@ impl LiveDb {
             let name = ridx_format::raw_names::token_at(&parsed.src, byte_offset as usize).filter(|name| is_declared_at(parsed.tree(), name.start))?;
             Some(NameTarget { indexed: None, place: Some(place(&asked.2, &parsed.src, &parsed.lines, (name.start as u32, name.end as u32), true)) })
         })
+    }
+
+    /// Whether a `#[cfg(…)]` in the text of `file` leaves out the code at the byte `byte_offset`, in all crates.
+    pub fn is_left_out_at(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, byte_offset: u32, overlays: Option<&OverlayManager>) -> bool {
+        let Some((r_idx, _, canon)) = self.activate(ws, file.as_ref(), byte_offset, overlays) else { return false };
+        let Some((engine, parsed)) = self.engine.as_ref().and_then(|engine| Some((engine, engine.parsed.as_ref()?))) else { return false };
+        is_inside_inactive_target_cfg(parsed.tree(), byte_offset, &RidxV5ItemDb::view(ws, &engine.src, &engine.state), r_idx, &canon)
+    }
+
+    /// The item of a trait that the member of an `impl` at the byte `byte_offset` of `file` is the implementation of, in text that the index
+    /// does not have.
+    pub fn trait_item_at(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, byte_offset: u32, overlays: Option<&OverlayManager>) -> Option<NameTarget> {
+        let (r_idx, fid, canon) = self.activate(ws, file.as_ref(), byte_offset, overlays)?;
+        let engine = self.engine.as_ref()?;
+        let parsed = engine.parsed.clone()?;
+        let name = ridx_format::raw_names::token_at(&parsed.src, byte_offset as usize)?;
+        let now = engine.active_def_map(r_idx)?;
+        let (_, _, dm) = now;
+        let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state).reading(&parsed).within(now);
+        let member = dm.member_at(Some(&db), fid, name.start as u32, name.end as u32)?;
+        let of = dm.local_impls.impls.get(member.owner_impl.0 as usize)?.trait_def;
+        let item = dm.resolve_trait_assoc(&db, of, norm_ident(&parsed.src[name]), member.kind.ns_mask(false))?;
+        declared(&db, dm, &canon, &parsed, parsed.tree(), item.def, LocalItemId::NONE)
     }
 
     fn declared_in(&self, ws: &WorkspaceIndex, (r_idx, fid, canon): &(usize, FileId, PathBuf), byte_offset: u32) -> Option<NameTarget> {
@@ -267,7 +291,7 @@ fn names_at(
         if let Some((def, local)) = names.owner_of_fields_at(at).filter(|_| of_fields) {
             return declared(&db, dm, canon, parsed, st, def, local);
         }
-        let found = names.ref_at_offset(at).or_else(|| names.ref_at_offset(at.checked_sub(1)?))?;
+        let Some(found) = names.ref_at_offset(at).or_else(|| names.ref_at_offset(at.checked_sub(1)?)) else { return new_field_at(&db, dm, canon, parsed, &names, at) };
         // A name of a `use` stands for a type, a value and a macro at once: one of them, in this order.
         let r = names.refs_at_span(found.start, found.end).iter().min_by_key(|r| namespace(r))?;
         let in_file = |start, end| Some(NameTarget { indexed: None, place: Some(place(canon, &parsed.src, &parsed.lines, (start, end), true)) });
@@ -283,6 +307,24 @@ fn names_at(
     let targets = at.iter().map(target).collect();
     engine.shared_ext_cache = cache;
     targets
+}
+
+/// The field that the name before a `:` at the byte `at` stands for, in the braces behind the name of a struct or a variant: `Config { size: 1 }`.
+/// Of those that the index has the resolution of names tells that. This is one in changed text.
+fn new_field_at(db: &RidxV5ItemDb<'_>, dm: &CrateDefMap, canon: &Path, parsed: &CachedParsed, names: &FileNameRes, at: u32) -> Option<NameTarget> {
+    let st = parsed.tree();
+    let label = ridx_format::raw_names::token_at(&parsed.src, at as usize)?;
+    let field = Some(st.covering(label.start)).filter(|&field| matches!(st.kind(field), SyntaxKind::RecordExprField | SyntaxKind::RecordPatField))?;
+    let braces = st.ancestors(field).find(|&node| matches!(st.kind(node), SyntaxKind::RecordExpr | SyntaxKind::RecordPat))?;
+    let path = st.children(st.child(braces, SyntaxKind::Path)?).last()?;
+    let (def, local) = names.owner_of_fields_at(st.range(path).start as u32)?;
+    let of = declared(db, dm, canon, parsed, st, def, local)?.place?;
+    let is_in = |file: FileId| of.file == db.src.path_of(file);
+    let elsewhere = || db.changed_texts.iter().find(|((krate, file), _)| *krate == dm.krate && is_in(*file)).map(|(_, text)| &*text.parsed);
+    let text = if of.file == canon || is_in(parsed.file) { parsed } else { elsewhere()? };
+    let of_byte = text.lines.to_byte(&text.src, of.line, of.col)?;
+    let name = field_of(text.tree(), of_byte as usize, ridx_format::raw_names::of_token(&parsed.src[label]))?;
+    Some(NameTarget { indexed: None, place: Some(place(&of.file, &text.src, &text.lines, (name.start as u32, name.end as u32), true)) })
 }
 
 fn namespace(r: &ResolvedRef) -> u8 {

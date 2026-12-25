@@ -23,12 +23,19 @@ pub(crate) struct Moved {
     pub now: String,
     /// From the lines of `indexed` to those of `now`.
     pub lines: LineMap,
+    /// Whether the index does not have the file. Both texts are the one of now then.
+    pub is_unindexed: bool,
     shorthands: OnceLock<Shorthands>,
 }
 
 impl Moved {
     pub fn new(indexed: String, now: String) -> Self {
-        Self { lines: LineMap::new(&indexed, &now), indexed, now, shorthands: OnceLock::new() }
+        Self { lines: LineMap::new(&indexed, &now), indexed, now, is_unindexed: false, shorthands: OnceLock::new() }
+    }
+
+    /// A file that the index does not have, with the text `now`.
+    pub fn unindexed(now: String) -> Self {
+        Self { is_unindexed: true, ..Self::new(now.clone(), now) }
     }
 
     /// The names of `now` that are a field and its value at once.
