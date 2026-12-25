@@ -12,6 +12,7 @@
 //! Never guess a destination by searching the workspace for the same short name.
 use super::*;
 use crate::lsp::intelligence::use_tree;
+use crate::overlay::mapping::strip_trailing_whitespace_and_comments;
 use crate::overlay::DocumentOverlay;
 use ridx_syntax::{parse, sema_fn::norm_ident, SyntaxKind as K, TokenKind};
 
@@ -285,7 +286,7 @@ impl Source {
                 }
                 let import = ancestors().any(|n| tree.kind(n) == K::Use);
                 let (line, col) = self.doc.byte_to_char_line_col(start);
-                let before = text[..start].trim_end();
+                let before = strip_trailing_whitespace_and_comments(&text[..start]);
                 if before.ends_with('.') || text[end..].starts_with('!') {
                     continue;
                 }

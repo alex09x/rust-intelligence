@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-const LIB: &str = "pub mod shapes;
+pub(super) const LIB: &str = "pub mod shapes;
 use shapes::{area, Grows, Shape};
 
 pub struct Config {
@@ -46,7 +46,7 @@ pub fn second(shape: &Shape) -> u8 {
     area(shape) + shape.by()
 }
 ";
-const SHAPES: &str = "pub struct Shape {
+pub(super) const SHAPES: &str = "pub struct Shape {
     pub side: u8,
 }
 
@@ -80,27 +80,27 @@ pub fn other(limit: u8) -> u8 {
 
 ";
 /// No text that ends so can be indexed.
-const BROKEN: &str = "\npub fn broken() {\n";
+pub(super) const BROKEN: &str = "\npub fn broken() {\n";
 
 /// The lines of `text`, the file `name`, that have `mark`.
-fn lines_with(text: &str, name: &str, mark: &str) -> Vec<String> {
+pub(super) fn lines_with(text: &str, name: &str, mark: &str) -> Vec<String> {
     text.lines().enumerate().filter(|(_, line)| line.contains(mark)).map(|(at, _)| format!("{name}:{}", at + 1)).collect()
 }
 
-struct Edited {
-    server: Server,
-    lib: PathBuf,
-    shapes: PathBuf,
-    texts: BTreeMap<PathBuf, String>,
+pub(super) struct Edited {
+    pub(super) server: Server,
+    pub(super) lib: PathBuf,
+    pub(super) shapes: PathBuf,
+    pub(super) texts: BTreeMap<PathBuf, String>,
     _dir: TestDir,
 }
 
 impl Edited {
-    fn new(name: &str) -> Option<Self> {
+    pub(super) fn new(name: &str) -> Option<Self> {
         Self::with(name, LIB)
     }
 
-    fn with(name: &str, lib_text: &str) -> Option<Self> {
+    pub(super) fn with(name: &str, lib_text: &str) -> Option<Self> {
         let driver = find_driver_binary()?;
         let dir = new_test_dir(name);
         // As the answers have it: on Windows a canonical path starts with `\\?\`.
@@ -114,12 +114,12 @@ impl Edited {
         Some(Self { server: Server::start(&root), lib, shapes, texts, _dir: dir })
     }
 
-    fn edit(&mut self, file: &Path, text: &str) {
+    pub(super) fn edit(&mut self, file: &Path, text: &str) {
         self.server.open_with(file, text);
         self.texts.insert(file.to_path_buf(), text.to_string());
     }
 
-    fn ask(&mut self, method: &str, file: &Path, mark: &str, more: Value) -> Value {
+    pub(super) fn ask(&mut self, method: &str, file: &Path, mark: &str, more: Value) -> Value {
         let (line, character) = place(&self.texts[file], mark);
         let mut params = json!({ "textDocument": { "uri": path_to_uri(file.to_str().unwrap()) }, "position": { "line": line, "character": character } });
         params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
@@ -127,7 +127,7 @@ impl Edited {
     }
 
     /// The lines, from 1, that `value` has places in, by file. They have to spell `name`.
-    fn lines(&self, value: &Value, file: &Path, name: &str) -> Vec<String> {
+    pub(super) fn lines(&self, value: &Value, file: &Path, name: &str) -> Vec<String> {
         let mut lines: Vec<(String, u64)> = Vec::new();
         for item in value.as_array().unwrap_or_else(|| panic!("no list: {value}")) {
             let file = item["uri"].as_str().map_or_else(|| file.to_path_buf(), |uri| PathBuf::from(uri_to_path(uri)));
@@ -142,7 +142,7 @@ impl Edited {
     }
 
     /// The texts after the edits of a rename at `mark`.
-    fn renamed(&mut self, file: &Path, mark: &str, new_name: &str) -> BTreeMap<PathBuf, String> {
+    pub(super) fn renamed(&mut self, file: &Path, mark: &str, new_name: &str) -> BTreeMap<PathBuf, String> {
         let answer = self.ask("textDocument/rename", file, mark, json!({ "newName": new_name }));
         let changes = answer["result"]["changes"].as_object().unwrap_or_else(|| panic!("{mark}: {answer}")).clone();
         let mut texts = self.texts.clone();

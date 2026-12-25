@@ -15,7 +15,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use ridx_format::WorkspaceIndex;
-use ridx_syntax::name_res::{CrateDefMap, CrateId, FileId, FileNameRes, GlobalDefId, ImplTargetKey, ItemKind, LocalItemData, LocalItemId, ModuleId, ResTarget, ResolvedRef};
+use ridx_syntax::name_res::{
+    CrateDefMap, CrateId, FileId, FileNameRes, GlobalDefId, ImplTargetKey, ItemDb, ItemKind, LocalItemData, LocalItemId, ModuleId, ResTarget, ResolvedRef,
+};
 use ridx_syntax::sema_fn::norm_ident;
 use ridx_syntax::{NodeId, SyntaxKind, SyntaxTree};
 
@@ -61,6 +63,24 @@ impl LiveDb {
             numbers.into_iter().zip(found).for_each(|(number, found)| targets[number] = found);
         }
         Some(targets)
+    }
+
+    /// What the name at `byte_offset` of `file` declares: an item, a variant, a member of an `impl` or a trait. A field only while nothing
+    /// of its struct was edited.
+    pub fn declared_target(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, byte_offset: u32, overlays: Option<&OverlayManager>) -> Option<NameTarget> {
+        let (r_idx, fid, canon) = self.activate(ws, file.as_ref(), byte_offset, overlays)?;
+        let engine = self.engine.as_ref()?;
+        let parsed = engine.parsed.clone()?;
+        let name = ridx_format::raw_names::token_at(&parsed.src, byte_offset as usize)?;
+        let (start, end) = (name.start as u32, name.end as u32);
+        let now = engine.active_def_map(r_idx)?;
+        let (_, _, dm) = now;
+        let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state).reading(&parsed).within(now);
+        let item = dm.item_at(Some(&db), fid, start, end).map(|item| (item.index_def, item.id));
+        let member = || dm.member_at(Some(&db), fid, start, end).map(|member| (member.def, LocalItemId::NONE));
+        let indexed = || Some((db.def_at_byte_span(CrateId(r_idx as u32), fid, start, end), LocalItemId::NONE)).filter(|(def, _)| def.is_some());
+        let (def, local) = item.or_else(member).or_else(indexed)?;
+        declared(&db, dm, &canon, &parsed, parsed.tree(), def, local)
     }
 
     /// The unit that compiles each of the bytes `names` of `file`.

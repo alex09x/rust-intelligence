@@ -12,6 +12,7 @@
 
 use super::unsaved_name::UnsavedName;
 use super::*;
+use crate::overlay::mapping::strip_trailing_whitespace_and_comments;
 
 pub(super) fn lookup(workspace: Option<&WorkspaceIndex>, overlays: &OverlayManager, conv: &mut PositionConverter, file: &str, line: u32, col: u32) -> Option<Value> {
     let doc = overlays.get(file)?;
@@ -20,7 +21,7 @@ pub(super) fn lookup(workspace: Option<&WorkspaceIndex>, overlays: &OverlayManag
     }
     let (written, start, _) = doc.get_ident_and_span_at(line, col)?;
     let offset = doc.line_starts.get(line.checked_sub(1)? as usize)? + start;
-    let before = doc.text.get(..offset)?.trim_end();
+    let before = strip_trailing_whitespace_and_comments(doc.text.get(..offset)?);
     if before.ends_with('.') && !before.ends_with("..") {
         // Do not pick an unrelated global of the same name for a member.
         let ws = workspace.filter(|_| !doc.is_opaque(offset))?;

@@ -156,3 +156,14 @@ fn test_a_stale_workspace_file_synced_with_disk_has_no_line_map() {
     assert_eq!(unhashed.line_map().and_then(|m| m.to_baseline(1)), Some(1));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_an_edited_line_is_known_below_new_ones() {
+    let map = LineMap::new("a\nfn one() {\n}\nb\n", "a\n/// Doc.\n/// More.\nfn one() { // c\n}\nb\n");
+    assert_eq!((map.to_live(2), map.near_live(2), map.near_baseline(4)), (None, 4, 2));
+    // The line above is not the one it was.
+    assert_ne!(map.near_live(map.near_baseline(2)), 2);
+    // What is gone is near the line above it.
+    let gone = LineMap::new("a\nfn one() {}\nfn two() {}\nb\n", "a\nfn two() { }\nb\n");
+    assert_eq!((gone.near_live(2), gone.near_live(3), gone.near_baseline(2)), (2, 2, 3));
+}

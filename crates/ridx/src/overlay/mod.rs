@@ -15,6 +15,7 @@
 //! declared items within milliseconds, even when the buffer contains incomplete syntax
 //! or compilation errors.
 
+mod changed_lines;
 pub mod imports;
 mod line_anchors;
 pub mod line_map;

@@ -15,6 +15,9 @@ use crate::overlay::DocumentOverlay;
 fn test_strip_whitespace_and_comments() {
     assert_eq!(strip_trailing_whitespace_and_comments("code; // comment\n  "), "code;");
     assert_eq!(strip_trailing_whitespace_and_comments("code; /* block */ "), "code;");
+    assert_eq!(strip_trailing_whitespace_and_comments("get(\"https://a.b\"). // Then.\n  "), "get(\"https://a.b\").");
+    assert_eq!(strip_trailing_whitespace_and_comments("a; /* https://a.b */"), "a;");
+    assert_eq!(strip_trailing_whitespace_and_comments("r#\"one\n// two\"#. // Then.\n"), "r#\"one\n// two\"#.");
     assert_eq!(strip_leading_whitespace_and_comments("  // comment\ncode;"), "code;");
     assert_eq!(strip_leading_whitespace_and_comments(" /* block */ code;"), "code;");
 }

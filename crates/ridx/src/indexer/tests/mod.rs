@@ -116,6 +116,7 @@ pub mod desugared_ref_tests;
 pub mod direct_tests;
 pub mod driver_tests;
 pub mod edge_tests;
+mod edited_declaration_tests;
 mod edited_questions_tests;
 pub mod edited_text_tests;
 pub mod error_tests;

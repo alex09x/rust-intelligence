@@ -12,6 +12,19 @@
 
 use super::{DocumentOverlay, LineMap};
 
+/// The byte at which the line comment starts that the last line of `text` ends with: the `//` of `"https://…"` starts none.
+fn line_comment(text: &str) -> Option<usize> {
+    let start = text.rfind('\n').map_or(0, |end| end + 1);
+    let line = &text[start..];
+    if !line.contains("//") {
+        return None;
+    }
+    // A string that ends in this line can have started in one above.
+    let from = if line.contains('"') { 0 } else { start };
+    let comments = ridx_syntax::lex(&text[from..]).into_iter().filter(|token| token.kind == ridx_syntax::TokenKind::LineComment);
+    comments.map(|token| from + token.range().start).find(|&comment| comment >= start)
+}
+
 pub fn strip_trailing_whitespace_and_comments(s: &str) -> &str {
     let bytes = s.as_bytes();
     let mut cur = bytes.len();
@@ -46,13 +59,8 @@ pub fn strip_trailing_whitespace_and_comments(s: &str) -> &str {
             }
         }
 
-        let mut line_start = cur;
-        while line_start > 0 && bytes[line_start - 1] != b'\n' {
-            line_start -= 1;
-        }
-        let line_prefix = &bytes[line_start..cur];
-        if let Some(pos) = line_prefix.windows(2).position(|w| w == b"//") {
-            cur = line_start + pos;
+        if let Some(comment) = line_comment(&s[..cur]) {
+            cur = comment;
             continue;
         }
 
@@ -290,7 +298,8 @@ fn path_segments_at(line: &str, col: u32) -> Vec<String> {
 fn method_position(text: &str, at: usize) -> bool {
     let before = &text[..at.min(text.len())];
     let name_start = before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '#');
-    name_start.trim_end().ends_with('.') && !name_start.trim_end().ends_with("..")
+    let code = strip_trailing_whitespace_and_comments(name_start);
+    code.ends_with('.') && !code.ends_with("..")
 }
 
 pub use super::imports::extract_normalized_imports;
