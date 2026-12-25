@@ -10,7 +10,7 @@
 
 //! Semantic rename resolution across unindexed Cargo targets discovered via `cargo metadata`.
 
-pub use super::rename_alias_mod::{build_workspace_edit_json, detect_module_file_rename, expand_generic_param_edits};
+pub use super::rename_alias_mod::{build_workspace_edit_json, detect_module_file_rename};
 use super::rename_alias_mod::{extract_impl_header_owners, has_call_syntax, has_qual_in_code};
 
 use super::ident::ident_places;

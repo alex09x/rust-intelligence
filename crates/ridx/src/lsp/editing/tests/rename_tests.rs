@@ -198,15 +198,8 @@ fn test_rename_and_prepare_rename() {
 }
 
 #[test]
-fn test_rename_special_shorthand_lifetime_alias_and_keyword_refusal() {
-    use crate::lsp::editing::rename_special::{field_edit_new_text, local_edit_new_text};
+fn test_rename_special_lifetime_alias_and_keyword_refusal() {
     use crate::lsp::editing::rename_unindexed::detect_module_file_rename;
-
-    let lines = vec!["pub struct Foo { pub count: i32 }", "pub fn make(count: i32) -> Foo {", "    Foo { count }", "}"];
-    assert_eq!(field_edit_new_text(&lines, 1, 22, 27, true, "count", "total"), "total");
-    assert_eq!(field_edit_new_text(&lines, 3, 11, 16, false, "count", "total"), "total: count");
-    assert_eq!(local_edit_new_text(&lines, 3, 11, 16, "count", "val"), "count: val");
-    assert_eq!(local_edit_new_text(&lines, 2, 13, 18, "count", "val"), "val");
 
     let temp_dir = std::env::temp_dir().join(format!("ridx_special_rename_{}", std::process::id()));
     let _ = fs::remove_dir_all(&temp_dir);

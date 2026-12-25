@@ -151,6 +151,7 @@ pub mod path_module_tests;
 pub mod pipeline_tests;
 pub mod raw_name_edit_tests;
 pub mod raw_name_tests;
+mod rename_place_tests;
 pub mod rename_tests;
 pub mod required_features_tests;
 pub mod root_names_tests;

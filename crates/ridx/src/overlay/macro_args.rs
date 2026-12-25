@@ -38,7 +38,7 @@ impl Argument {
 }
 
 /// Whether the name before `rest` is that of a field, or what has a type or bounds.
-pub(super) fn is_label(rest: &str) -> bool {
+pub(crate) fn is_label(rest: &str) -> bool {
     let rest = strip_leading_whitespace_and_comments(rest);
     rest.starts_with(':') && !rest.starts_with("::")
 }

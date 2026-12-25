@@ -12,8 +12,9 @@
 
 use super::ident::*;
 use super::ref_span::span_covers_other_identifier;
+use super::shorthand::Shorthands;
 use crate::lsp::error::{LspError, LspResult};
-use crate::lsp::navigation::variable::variable_places;
+use crate::lsp::navigation::variable::places_in_text;
 use crate::lsp::protocol::{path_to_uri, uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
 use ridx_format::raw_names::is_token_of;
@@ -53,11 +54,10 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
         conv.utf16_col_to_char_col(&file, line_1based, utf16_col_0based)
     };
 
-    if cur_line.is_none_or(|l| l.contains('\'')) {
-        if let Some(lt_res) = super::rename_special::try_rename_lifetime(&file, line_1based, col_1based, new_name, overlay_mgr, pre, conv) {
-            let mut lt_map = lt_res?;
-            validate_and_dedup_edits(&mut lt_map)?;
-            return Ok(super::rename_unindexed::build_workspace_edit_json(lt_map, Vec::new(), overlay_mgr));
+    if let Some((text, at)) = super::rename_special::quoted_place(full_text, line_1based, col_1based) {
+        if let Some(edits) = super::rename_lifetime::edits(text, at, new_name) {
+            let changes = HashMap::from([(uri.to_string(), edits?)]);
+            return Ok(super::rename_unindexed::build_workspace_edit_json(changes, Vec::new(), overlay_mgr));
         }
     }
     super::rename_special::check_cursor_not_keyword(&file, line_1based, col_1based, overlay_mgr, pre, "No renameable symbol found at this position")?;
@@ -76,30 +76,16 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
     let mut mod_file_rename: Vec<(String, String)> = Vec::new();
 
     if let Some(overlay) = overlay_opt {
-        let local_refs = variable_places(workspace, overlay, line_1based, col_1based);
+        let local_refs = places_in_text(workspace, overlay, line_1based, col_1based).all;
         if !local_refs.is_empty() {
-            let ov_lines: Vec<&str> = overlay.text.lines().collect();
+            let (text, shorthands) = (&overlay.text, Shorthands::of(&overlay.text));
             let mut edits = Vec::new();
             for (sl, sc, el, ec) in local_refs {
-                let start_char = overlay.char_col_to_utf16_col(sl, sc);
-                let end_char = overlay.char_col_to_utf16_col(el, ec);
                 let place = overlay.line_char_col_to_byte(sl, sc)..overlay.line_char_col_to_byte(el, ec);
                 // `r#` is no part of a name in a format string.
-                let new_text = if overlay.is_opaque(place.start) {
-                    new_name.trim_start_matches("r#").to_string()
-                } else {
-                    super::rename_special::local_edit_new_text(&ov_lines, sl, sc, ec, &overlay.text[place], new_name)
-                };
-                let edit = json!({
-                    "range": {
-                        "start": { "line": sl.saturating_sub(1), "character": start_char },
-                        "end": { "line": el.saturating_sub(1), "character": end_char }
-                    },
-                    "newText": new_text
-                });
-                if !edits.iter().any(|e: &Value| e["range"] == edit["range"]) {
-                    edits.push(edit);
-                }
+                let new_name = if overlay.is_opaque(place.start) { new_name.trim_start_matches("r#") } else { new_name };
+                let of_place = shorthands.edits(place.clone(), &text[place], DefKind::Local, new_name).into_iter();
+                edits.extend(of_place.map(|(range, new_text)| json!({ "range": super::alias_again::range_of(text, &range), "newText": new_text })));
             }
             changes_map.insert(uri.to_string(), edits);
             validate_and_dedup_edits(&mut changes_map)?;
@@ -133,6 +119,7 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                 let loc_refs = loc_res.map_err(|r| LspError::request_failed(r.message()))?;
                 let target_name = loc_refs.target_symbol.rsplit("::").next().unwrap_or(loc_refs.target_symbol);
                 let mut file_cache: HashMap<String, (String, Vec<(usize, usize)>)> = HashMap::new();
+                let mut shorthands: HashMap<String, Shorthands> = HashMap::new();
                 if let Some(owned) = disk_text.take() {
                     let offs = split_line_offsets(&owned);
                     file_cache.insert(file.clone(), (owned, offs));
@@ -309,43 +296,30 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                         (to_utf16_col(ref_ov, conv, r_str, mapped_line, mapped_col), to_utf16_col(ref_ov, conv, r_str, mapped_line, end_col))
                     };
                     let sl = mapped_line.saturating_sub(1);
-                    let edit_new_text = if matches!(loc_refs.target_kind, DefKind::Field | DefKind::Local) {
-                        let lines_ref: Vec<&str> = if let Some(rov) = ref_ov {
-                            rov.text.lines().collect()
-                        } else if let Some(e) = cached_entry.as_deref() {
-                            e.1.iter().map(|&(s, en)| &e.0[s..en]).collect()
-                        } else {
-                            Vec::new()
-                        };
-                        let is_decl = r_str == decl_str && Some(mapped_line) == decl_final_line;
-                        if loc_refs.target_kind == DefKind::Field {
-                            super::rename_special::field_edit_new_text(&lines_ref, mapped_line, mapped_col, end_col, is_decl, &occ_str, new_name)
-                        } else if is_decl {
-                            new_name.to_string()
-                        } else {
-                            super::rename_special::local_edit_new_text(&lines_ref, mapped_line, mapped_col, end_col, &occ_str, new_name)
-                        }
-                    } else {
-                        new_name.to_string()
-                    };
-                    let edits = changes_map.entry(r_uri).or_default();
-                    let edit = json!({
-                        "range": { "start": { "line": sl, "character": sc }, "end": { "line": sl, "character": ec } },
-                        "newText": edit_new_text
-                    });
-                    if !edits.iter().any(|e| e["range"] == edit["range"]) {
-                        edits.push(edit);
-                    }
                     let text = cached_entry.as_deref().map(|entry| entry.0.as_str()).or(ref_ov.map(|open| open.text.as_str())).unwrap_or_default();
                     let start = cached_entry.as_deref().and_then(|entry| Some(entry.1.get(sl as usize)?.0));
                     let start = start.unwrap_or_else(|| text.split_inclusive('\n').take(sl as usize).map(str::len).sum());
-                    let end = text[start..].char_indices().nth(end_col as usize - 1).map_or(text.len(), |(byte, _)| start + byte);
+                    let byte_of = |col: u32| text[start..].char_indices().nth(col as usize - 1).map_or(text.len(), |(byte, _)| start + byte);
+                    let (name, end) = (byte_of(mapped_col)..byte_of(end_col), byte_of(end_col));
+                    let written = if matches!(loc_refs.target_kind, DefKind::Field | DefKind::Local) {
+                        let of_file = shorthands.entry(r_str.to_string()).or_insert_with(|| Shorthands::of(text));
+                        of_file.edits(name.clone(), &occ_str, loc_refs.target_kind, new_name)
+                    } else {
+                        vec![(name.clone(), new_name.to_string())]
+                    };
+                    let edits = changes_map.entry(r_uri).or_default();
+                    for (range, new_text) in written {
+                        let here = || json!({ "start": { "line": sl, "character": sc }, "end": { "line": sl, "character": ec } });
+                        let range = if range == name { here() } else { super::alias_again::range_of(text, &range) };
+                        if !edits.iter().any(|e| e["range"] == range) {
+                            edits.push(json!({ "range": range, "newText": new_text }));
+                        }
+                    }
                     if let Some(again) = super::alias_again::named_again(text, end, target_name) {
                         edits.push(json!({ "range": super::alias_again::range_of(text, &again), "newText": new_name }));
                     }
                 }
 
-                super::rename_unindexed::expand_generic_param_edits(&loc_refs, new_name, overlay_mgr, conv, &mut changes_map);
                 super::rename_unindexed::expand_unindexed_cargo_target_edits(ws, &loc_refs, target_name, new_name, conv, &mut changes_map)
                     .map_err(|r| LspError::request_failed(r.message()))?;
             }

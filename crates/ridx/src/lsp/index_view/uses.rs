@@ -14,12 +14,12 @@ use super::closed::add_changed;
 use super::given::{given, rename_new, Given};
 use super::places::{byte_of, range, span, Place, Walk};
 use super::typed::{Same, Target, Texts, Told, Uses};
-use super::uses_now::{new_text, now};
+use super::uses_now::{edits_of, now};
 use super::{byte_at, byte_of_place, edited, in_index, kept, Asked, Files, Handler, IndexView, World};
 use crate::live::LiveLocation;
 use crate::lsp::error::{LspError, LspResult};
 use crate::lsp::navigation::handle_references;
-use crate::lsp::navigation::variable::variable_places;
+use crate::lsp::navigation::variable::places_in_text;
 use crate::lsp::position_converter::Moved;
 use crate::lsp::protocol::{path_to_uri, uri_to_path};
 use crate::overlay::OverlayManager;
@@ -80,8 +80,8 @@ impl<'a> Found<'a> {
             match same {
                 Same::Declared if !self.has_declaration => {}
                 Same::Yes | Same::Declared => {
-                    let new_text = if self.is_rename() { new_text(kind, moved, start, end, self.new_name) } else { String::new() };
-                    self.add_one(file, uri, range(start, end), &new_text, same);
+                    let edits = if self.is_rename() { edits_of(kind, moved, (start, end), self.new_name) } else { vec![(range(start, end), String::new())] };
+                    edits.into_iter().for_each(|(range, new_text)| self.add_one(file, uri, range, &new_text, same));
                 }
                 Same::Unknown if self.is_rename() => {
                     let line = start.0 + 1;
@@ -133,9 +133,9 @@ impl IndexView {
         let method = msg["method"].as_str().unwrap_or_default();
         let (Some(at), Some(ws)) = (asked.at, world.mr.find_workspace_for_path(Path::new(&asked.file))) else { return handler(msg, world.mr, world.ov, world.conv) };
         if let Some(open) = world.ov.get(&asked.file) {
-            // All uses of a local variable are in the text.
+            // All uses of a local variable are in the text, and so are those of a type parameter.
             let (line, col) = (at.0 + 1, open.utf16_col_to_char_col(at.0 + 1, at.1));
-            if !variable_places(Some(ws), open, line, col).is_empty() {
+            if !places_in_text(Some(ws), open, line, col).all.is_empty() {
                 return handler(msg, world.mr, world.ov, world.conv);
             }
         }

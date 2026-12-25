@@ -10,10 +10,11 @@
 
 //! The texts of files that are not open, for the places in them.
 
+use super::editing::shorthand::Shorthands;
 use crate::overlay::LineMap;
 use ridx_format::{is_source_of, WorkspaceIndex};
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
 /// A file that has another text now than the one that was indexed.
@@ -22,11 +23,17 @@ pub(crate) struct Moved {
     pub now: String,
     /// From the lines of `indexed` to those of `now`.
     pub lines: LineMap,
+    shorthands: OnceLock<Shorthands>,
 }
 
 impl Moved {
     pub fn new(indexed: String, now: String) -> Self {
-        Self { lines: LineMap::new(&indexed, &now), indexed, now }
+        Self { lines: LineMap::new(&indexed, &now), indexed, now, shorthands: OnceLock::new() }
+    }
+
+    /// The names of `now` that are a field and its value at once.
+    pub(in crate::lsp) fn shorthands(&self) -> &Shorthands {
+        self.shorthands.get_or_init(|| Shorthands::of(&self.now))
     }
 
     pub fn is_same(&self) -> bool {

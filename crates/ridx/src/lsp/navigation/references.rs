@@ -10,7 +10,7 @@
 
 //! LSP reference tracking and document highlight handlers.
 
-use super::variable::variable_places;
+use super::variable::places_in_text;
 use crate::lsp::protocol::{path_to_uri, uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
 use ridx_format::WorkspaceIndex;
@@ -41,12 +41,10 @@ pub fn handle_references(msg: &Value, workspace: Option<&WorkspaceIndex>, overla
 
     // 1. Overlay local references
     if let Some(overlay) = overlay_opt {
-        let local_refs = variable_places(workspace, overlay, line_1based, col_1based);
-        if !local_refs.is_empty() {
-            // Each of them leads to it, but one that only the macro knows for a use.
-            let decl_pos = local_refs.iter().find_map(|&(line, col, ..)| overlay.find_definition_at(line, col)).map(|d| (d.start_line, d.start_col));
-            for (sl, sc, el, ec) in local_refs {
-                if !include_decl && decl_pos == Some((sl, sc)) {
+        let found = places_in_text(workspace, overlay, line_1based, col_1based);
+        if !found.all.is_empty() {
+            for (sl, sc, el, ec) in found.all {
+                if !include_decl && found.declared == Some((sl, sc)) {
                     continue;
                 }
                 let start_char = overlay.char_col_to_utf16_col(sl, sc);
@@ -189,12 +187,12 @@ pub fn handle_document_highlight(msg: &Value, workspace: Option<&WorkspaceIndex>
 
     // 1. Overlay local references
     if let Some(overlay) = overlay_opt {
-        let local_refs = variable_places(workspace, overlay, line_1based, col_1based);
-        if !local_refs.is_empty() {
-            for (idx, (sl, sc, el, ec)) in local_refs.into_iter().enumerate() {
+        let found = places_in_text(workspace, overlay, line_1based, col_1based);
+        if !found.all.is_empty() {
+            for (sl, sc, el, ec) in found.all {
                 let start_char = overlay.char_col_to_utf16_col(sl, sc);
                 let end_char = overlay.char_col_to_utf16_col(el, ec);
-                let kind = if idx == 0 { 3 } else { 1 };
+                let kind = if found.declared == Some((sl, sc)) { 3 } else { 1 };
                 highlights.push(json!({
                     "range": {
                         "start": { "line": sl.saturating_sub(1), "character": start_char },

@@ -63,6 +63,10 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - What a macro does with a name in its call comes from the index: a variable `name` is not found in `quote! { fn name() {} }`, and is found in `log::info!("{name}")`. In text that is not indexed the first string in the call of a macro from a crate is taken for a format string.
 - Hover shows the type of a variable at each of its mentions in a format string, and where a macro takes it as `$place:ident`. It showed the type of the expression around it there.
 - References, highlights and rename work at the declaration of a variable in a file that is not open. They had no answer there.
+- Renaming a field or a variable writes `size: width` wherever the name stands for both: on a line of its own, with `ref` or `mut` before it, and in the call of a macro. In a function that returns the struct, an argument with the name of the field stays (#149).
+- A type parameter, a const parameter, a lifetime and the label of a loop are found and renamed at all their places, asked at any of them, and not in another `impl` or function that has one of the same name. A const parameter is found in format strings too (#149).
+- The variable of an `if let` that has an `else` is found and renamed at its uses also from where it is declared. Only the declaration was changed (#149).
+- `_` cannot be renamed (#149).
 - Renaming a variable changes it in `0..count` and in `..base`. The old name stayed there, and the code did not compile. Below a string that goes on in the next line after a `\`, variables had no references and could not be renamed.
 - In an open file that no crate compiles, such as a module behind a feature that is off, highlights, references and rename work as they do while it is closed.
 - Go to Implementation leads to the type of an indented `impl` with a header over several lines. It led to the start of the line, with an empty range.

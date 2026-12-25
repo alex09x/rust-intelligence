@@ -76,7 +76,7 @@ pub(super) fn about_item(msg: &Value, text: &str) -> Option<(Value, Value)> {
     Some((msg, range_of(text, &word)))
 }
 
-pub(super) fn range_of(text: &str, word: &Range<usize>) -> Value {
+pub(in crate::lsp) fn range_of(text: &str, word: &Range<usize>) -> Value {
     json!({ "start": position_of(text, word.start), "end": position_of(text, word.end) })
 }
 

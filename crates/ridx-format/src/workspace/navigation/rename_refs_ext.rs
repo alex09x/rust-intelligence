@@ -8,11 +8,11 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! Rename-specific reference expansion (`#[cfg]` siblings, proc-macro quote tokens, field shorthands, `Owner::Child`).
+//! Rename-specific reference expansion (`#[cfg]` siblings, proc-macro quote tokens, `Owner::Child`).
 
 use super::rename_check::detect_enclosing_fn_bounds;
 use super::*;
-use crate::raw_names::{columns, is_token_of, places, token_at};
+use crate::raw_names::{columns, places};
 use crate::workspace::cursor_path::is_in_string_or_comment;
 use crate::workspace::rename_parse::has_self_receiver;
 use crate::TargetKind;
@@ -169,11 +169,6 @@ impl WorkspaceIndex {
             }
         }
 
-        if def.kind == DefKind::Field && !def.name.is_empty() {
-            self.expand_field_shorthand_refs(def, &mut seen_locs, out_refs);
-            return;
-        }
-
         if !matches!(def.kind, DefKind::Enum | DefKind::Struct | DefKind::Union | DefKind::Trait | DefKind::Mod) || def.name.is_empty() {
             return;
         }
@@ -263,87 +258,6 @@ impl WorkspaceIndex {
                             }
                         }
                     }
-                }
-            }
-        }
-    }
-
-    fn expand_field_shorthand_refs<'a>(&'a self, def: &ResolvedDefinition<'a>, seen_locs: &mut HashSet<(String, u32, u32)>, out_refs: &mut Vec<WorkspaceReference<'a>>) {
-        let Some((parent_raw, _)) = def.path.rsplit_once("::") else { return };
-        let parent_type = parent_raw.rsplit("::").next().unwrap_or("");
-        if parent_type.is_empty() {
-            return;
-        }
-        let def_crate = def.reader_idx.map(|ri| self.readers[ri].crate_name()).unwrap_or_else(|| super::qualified_path::extract_root_crate(def.path));
-        let parent_global = self.complete_path(def.reader_idx, parent_raw);
-        let source_readers: Vec<usize> = def.reader_idx.map_or_else(|| self.readers_for_crate_fast(def_crate).into_owned(), |ri| vec![ri]);
-
-        for (i, reader) in self.readers.iter().enumerate().filter(|&(i, _)| !self.is_reader_external(i)) {
-            let same_crate = reader.crate_name() == def_crate;
-            if !same_crate && !source_readers.is_empty() && !self.is_reader_in_dep_graph(&source_readers, i) {
-                continue;
-            }
-            let source_root = self.source_roots.get(i).and_then(|r| r.as_deref()).or(self.workspace_root.as_deref());
-            let unit_key = self.unit_keys.get(i).and_then(|u| u.as_deref());
-            let mut local_spans: Vec<crate::format::Span> =
-                reader.find_references(def.name).into_iter().filter(|r| DefKind::from(r.kind) == DefKind::Local && !r.is_macro_expansion()).map(|r| r.span()).collect();
-
-            let mut cand_fids: Vec<u32> = reader
-                .find_references(&parent_global)
-                .into_iter()
-                .chain(reader.find_references(&reader.recorded(&parent_global)))
-                .map(|r| r.span().file_id())
-                .chain(local_spans.iter().map(|s| s.file_id()))
-                .chain(reader.find_file_id(def.file))
-                .collect();
-            cand_fids.sort_unstable();
-            cand_fids.dedup();
-            let defs = reader.definitions();
-            for fid in cand_fids {
-                for &(_, _, d_idx) in self.unit_match.defs_in_file_up_to(i, fid, u32::MAX) {
-                    if let Some(d) =
-                        defs.get(d_idx as usize).filter(|d| DefKind::from(d.kind) == DefKind::Local && !d.is_macro_expansion() && reader.get_str(d.name_offset()) == def.name)
-                    {
-                        local_spans.push(d.span());
-                    }
-                }
-            }
-
-            for sp in local_spans {
-                let file = reader.get_file(sp.file_id());
-                if seen_locs.contains(&(file.to_string(), sp.start_line(), sp.start_col())) {
-                    continue;
-                }
-                let Some(content) = self.read_source_file(file) else { continue };
-                let (lines, l_idx) = (content.lines().collect::<Vec<&str>>(), sp.start_line().saturating_sub(1) as usize);
-                let Some(&line) = lines.get(l_idx) else { continue };
-                let sb: usize = line.chars().take(sp.start_col().saturating_sub(1) as usize).map(char::len_utf8).sum();
-                let Some(written) = token_at(line, sb) else { continue };
-                let (before, after) = (line[..sb].trim_end(), line[written.end..].trim_start());
-                if written.start != sb
-                    || !is_token_of(&line[written], def.name)
-                    || !(before.ends_with('{') || before.ends_with(','))
-                    || !(after.starts_with('}') || after.starts_with(',') || after.is_empty())
-                    || after.starts_with(':')
-                {
-                    continue;
-                }
-                let mut joined = lines[l_idx.saturating_sub(4)..l_idx].iter().map(|l| l.split("//").next().unwrap_or(l)).collect::<Vec<_>>().join(" ");
-                joined.push(' ');
-                joined.push_str(&line[..sb]);
-                if joined.rsplit_once('{').is_some_and(|(head, _)| head.trim_end().ends_with(parent_type) || (file == def.file && head.trim_end().ends_with("Self"))) {
-                    seen_locs.insert((file.to_string(), sp.start_line(), sp.start_col()));
-                    out_refs.push(WorkspaceReference {
-                        crate_name: reader.crate_name(),
-                        file,
-                        span: sp,
-                        kind: DefKind::Field,
-                        is_write: false,
-                        is_macro_expansion: false,
-                        written: crate::format::Written::Unknown,
-                        source_root,
-                        unit_key,
-                    });
                 }
             }
         }

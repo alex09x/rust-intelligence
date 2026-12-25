@@ -8,8 +8,10 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! The places of a variable in its document, with those in the strings that macros format.
+//! The names whose places are all in the text of one document: variables, with those in the strings that macros format, and the parameters
+//! of items (see [`generic_params`](super::generic_params)).
 
+use super::generic_params;
 use crate::overlay::macro_args::Argument;
 use crate::overlay::DocumentOverlay;
 use ridx_format::{raw_names, WorkspaceIndex};
@@ -19,6 +21,31 @@ use std::ops::Range;
 
 /// A place in a document: the first line and column, and the last ones.
 pub(in crate::lsp) type Span = (u32, u32, u32, u32);
+
+/// The places of such a name, in their order. There are none for another one.
+#[derive(Default)]
+pub(in crate::lsp) struct InText {
+    pub all: Vec<Span>,
+    /// Where the one starts that declares it.
+    pub declared: Option<(u32, u32)>,
+}
+
+/// The places of the variable, the type parameter, the lifetime or the label at `line` and `col` of `document`.
+pub(in crate::lsp) fn places_in_text(ws: Option<&WorkspaceIndex>, document: &DocumentOverlay, line: u32, col: u32) -> InText {
+    let all = variable_places(ws, document, line, col);
+    if !all.is_empty() {
+        // Each of them leads to the declaration, but one that only the macro knows for a use.
+        let declared = all.iter().find_map(|&(line, col, ..)| document.find_definition_at(line, col));
+        return InText { declared: declared.map(|found| (found.start_line, found.start_col)), all };
+    }
+    let Some(found) = generic_params::places(&document.text, document.line_char_col_to_byte(line, col)) else { return InText::default() };
+    let start = |place: &Range<usize>| document.byte_to_char_line_col(place.start);
+    let span = |place: &Range<usize>| {
+        let (line, col) = start(place);
+        (line, col, line, col + document.text[place.clone()].chars().count() as u32)
+    };
+    InText { all: found.all.iter().map(span).collect(), declared: Some(start(&found.declared)) }
+}
 
 /// Whether the index has the type of something between the brackets `call` of a macro call: then the macro made code of what is there.
 /// One that takes no part in this build, as a log macro that is switched off, left nothing.

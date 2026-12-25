@@ -13,6 +13,7 @@
 mod cursor_literal;
 pub mod declaration;
 pub(crate) mod declared;
+pub(in crate::lsp) mod generic_params;
 mod highlight_ext;
 mod impl_line;
 pub(crate) mod inactive;
