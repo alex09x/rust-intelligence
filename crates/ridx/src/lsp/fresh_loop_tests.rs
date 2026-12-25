@@ -53,9 +53,9 @@ pub(super) fn answers(out: &[u8]) -> Vec<Value> {
 /// A loop at the point a request arrives: initialized on the folder `root`.
 pub(super) struct Loop {
     gate: Gate,
-    lifecycle: crate::lsp::LifecycleManager,
-    mr: MultiRootWorkspace,
-    ov: crate::overlay::OverlayManager,
+    pub(super) lifecycle: crate::lsp::LifecycleManager,
+    pub(super) mr: MultiRootWorkspace,
+    pub(super) ov: crate::overlay::OverlayManager,
     session: SessionIndexer,
     cancelled: Mutex<HashSet<Value>>,
 }
@@ -72,6 +72,11 @@ impl Loop {
 
     pub(super) fn intercept(&mut self, msg: Value, out: &mut Vec<u8>) -> Option<Value> {
         intercept(msg, &mut self.gate, out, &mut self.lifecycle, &mut self.mr, &mut self.ov, &self.session, &self.cancelled).unwrap()
+    }
+
+    /// The requests held whose wait is over.
+    pub(super) fn release(&mut self, out: &mut Vec<u8>) -> Vec<Value> {
+        release_waiting(&mut self.gate, out, &mut self.lifecycle, &mut self.mr, &mut self.ov, &self.session, &self.cancelled).unwrap()
     }
 }
 
@@ -182,8 +187,7 @@ fn test_a_held_request_gets_the_failure() {
 
     l.lifecycle.reindex.fail_for_test(&root, "ridx index failed: no driver");
     let mut out = Vec::new();
-    let ready = release_waiting(&mut l.gate, &mut out, &mut l.lifecycle, &mut l.mr, &mut l.ov, &l.session, &l.cancelled).unwrap();
-    assert!(ready.is_empty());
+    assert!(l.release(&mut out).is_empty());
     let a = answers(&out);
     let answer = a.iter().find(|a| a["id"] == 2).unwrap_or_else(|| panic!("answered: {a:?}"));
     assert_eq!(answer["error"]["data"]["reason"], "indexFailed");

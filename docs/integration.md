@@ -52,10 +52,15 @@ configured for rust-analyzer can start it unchanged.
   `prepareRename`, `prepareCallHierarchy`, `prepareTypeHierarchy`) with `-32803` and
   `data: {reason: "indexFailed", root, error}`, so an empty list always means none. Requests also answered
   from the syntax tree (hover, completion, document symbols, formatting, ...) are answered. A root with an
-  older index loaded answers from it, as does one whose index was published since by anyone; one building its
-  first index answers as before (use `minVersion` to wait for it). A request already waiting for `minVersion`
+  older index loaded answers from it, as does one whose index was published since by anyone. A request already waiting for `minVersion`
   when the run fails gets the same error then, not a timeout. The root is the innermost workspace holding the
   file, so a nested workspace whose index failed is refused even inside a loaded outer one. **available since 0.3.10**
+- While the first index of a root is being built, a request at a position waits for it, 30 s at most
+  (`params.minVersionTimeoutMs` changes that). After that the requests above are refused with `-32803` and
+  `data: {reason: "indexBuilding", root, buildingForMs}`, and the others are answered from the text.
+  `workspace/symbol` waits and is refused in the same way as long as no root has an index, also after a run that
+  failed. A request with
+  `minVersion` ends with `reason: "timeout"` (§7). **next release**; up to 0.5.2 all of them got an empty answer then.
 - A save, or a watched-file change of a source, starts a background reindex of the changed crates; the
   same progress token reports it. **available**
 - Since 0.3.28 a document query such as hover can detect a disk edit to a closed, indexed

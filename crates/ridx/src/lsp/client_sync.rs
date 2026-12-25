@@ -9,7 +9,7 @@
  */
 
 use super::*;
-use crate::lsp::{fresh, protocol, reindex, LifecycleManager, MultiRootWorkspace};
+use crate::lsp::{fresh, protocol, refusal, reindex, LifecycleManager, MultiRootWorkspace};
 use crate::overlay::OverlayManager;
 use reindex::Reindexer;
 
@@ -90,6 +90,9 @@ pub(super) fn any_unloaded_root(gate: &Gate, mr: &MultiRootWorkspace, reindex: &
 
 /// Whether `file`'s root is being indexed for the first time this session and no loaded index holds the file.
 pub(crate) fn first_index_of(file: &str, mr: &MultiRootWorkspace, reindex: &Reindexer) -> bool {
+    if file.is_empty() {
+        return refusal::first_of_all(mr, reindex).is_some();
+    }
     let file = ridx_format::canonicalize_best_effort(Path::new(file));
     let held = mr.all_workspaces().filter_map(|ws| ws.workspace_root()).any(|r| file.starts_with(ridx_format::canonicalize_best_effort(r)));
     !held && reindex.root_for(&file).is_some_and(|root| reindex.status_of(&root).0)

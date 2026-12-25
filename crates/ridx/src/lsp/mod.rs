@@ -37,6 +37,7 @@ pub mod params;
 mod position_converter;
 pub mod presentation;
 pub mod protocol;
+mod refusal;
 pub mod reindex;
 mod reindex_log;
 mod requests;
