@@ -155,6 +155,7 @@ pub mod sample;
 pub mod seed_replace_tests;
 mod seen_macro_tests;
 pub mod session_cache_tests;
+pub mod session_library_tests;
 pub mod shard_tests;
 pub mod snapshot_tests;
 pub mod std_name_tests;

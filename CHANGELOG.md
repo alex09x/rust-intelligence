@@ -104,6 +104,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - A rename changes the uses in unit tests, integration tests and other code of targets that have no index, as when a crate they need does not compile. The old name stayed there. Where the text does not tell whether a name is the same one, it stays, and a message names the place and the target (#162).
 - `ridx/safeDelete` refuses an item whose name stands in code of a target without an index, with the reason `notIndexed`, the places and the targets. The item was deleted when a `#[test]` function beside it was all that used it, and in other cases the reason was `staleIndex` (#162).
 - Completion works in unit tests of a crate whose tests have no index.
+- With `RIDX_SESSION_INDEX=1`, unsaved edits show no errors that the code does not have when they are in two crates with a third one between them, or come after saves in two crates by turns. rustc said `found crates … with colliding StableCrateId values` or `found possibly newer version of crate …`, and in the second case a full check followed. The libraries between the open crates, and those that a save left behind, are compiled for the edit (#136).
 
 The index writes names differently than before, so the first run after the update builds it anew.
 

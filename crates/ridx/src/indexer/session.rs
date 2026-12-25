@@ -16,8 +16,10 @@
 //! session (`SessionOutput::report`).
 
 use super::direct::args::{incremental_dir, sanitize_compiler_args_for_direct};
-use super::direct::libraries;
+use super::direct::{for_session, libraries};
+use super::extra_libraries;
 use super::session_report::{diagnostics_of, json_diagnostics, paths_untold, CompilerReport};
+use super::session_units::Unit;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -66,8 +68,12 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
     fs::create_dir_all(variant.join(".deps")).map_err(|e| format!("session directory: {e}"))?;
     link_files(&published, &variant)?;
     link_files(&published.join(".deps"), &variant.join(".deps"))?;
+    let (beside, own_beside) = (extra_libraries::dir(&published), extra_libraries::dir(&variant));
+    if beside.is_dir() {
+        fs::create_dir_all(&own_beside).map_err(|e| format!("session directory: {e}"))?;
+        link_files(&beside, &own_beside)?;
+    }
     fs::write(session_dir.join("ridx_manifest.json"), &manifest).map_err(|e| format!("manifest: {e}"))?;
-    drop(lock);
 
     // The buffers' text, and the list the driver reads.
     let texts = session_dir.join("buffers");
@@ -90,6 +96,12 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
     let unowned: Vec<PathBuf> = sources.iter().filter(|s| !units.iter().any(|u| u.may_own(s))).cloned().collect();
     let (new_tests, unresolved) = super::session_units::new_test_units(&variant.join(".deps"), root, &unowned);
     units.extend(new_tests);
+    // What they are compiled against, by the records that the lock keeps as they are.
+    let held_by: HashSet<String> = units.iter().map(Unit::record).collect();
+    let named = units.iter().filter(|u| u.synthetic.is_some()).flat_map(|u| u.extern_edges()).map(|(_, file, _)| file).collect();
+    let libraries = for_session::libraries(&variant, root, &held_by, &named).unwrap_or_default();
+    units.extend(libraries.compile.into_iter().map(|(_, library)| Unit::library(library)));
+    drop(lock);
     if let Some(why) = units.iter().find_map(|u| libraries::gone(&u.name, &u.args, root)) {
         return Err(libraries_gone(&base, &manifest, &why));
     }
@@ -104,11 +116,11 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
     let libs: HashSet<String> = units.iter().filter(|u| u.is_lib()).map(|u| u.artifact_stem()).collect();
     let mut fresh: HashSet<String> = HashSet::new();
     let mut settled: HashSet<String> = HashSet::new();
-    let mut pending: Vec<&super::session_units::Unit> = units.iter().collect();
+    let mut pending: Vec<&Unit> = units.iter().collect();
     let mut report = CompilerReport::default();
     let mut held: HashSet<PathBuf> = HashSet::new();
     while !pending.is_empty() {
-        let ready = |u: &&super::session_units::Unit| u.extern_edges().iter().all(|(_, stem, _)| !libs.contains(stem) || *stem == u.artifact_stem() || settled.contains(stem));
+        let ready = |u: &&Unit| u.extern_edges().iter().all(|(_, stem, _)| !libs.contains(stem) || *stem == u.artifact_stem() || settled.contains(stem));
         let (mut wave, rest): (Vec<_>, Vec<_>) = pending.into_iter().partition(ready);
         if wave.is_empty() {
             // A cycle cannot come from Cargo; compile the rest against what there is rather than not at all.
@@ -123,20 +135,41 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
         let running = wave
             .iter()
             .map(|u| {
+                // As the last run would compile it.
+                let direct = root.join("target/ridx-direct/deps");
+                let incremental = incremental_dir(&u.args, root, &ctx.incr);
+                let mut args = vec![u.args.first().cloned().unwrap_or_default()];
+                args.extend(sanitize_compiler_args_for_direct(&u.args, &direct, incremental, &libraries.here));
+                let args = sanitize_compiler_args_for_direct(&args, &ctx.deps, incremental, &HashSet::new());
+                // All libraries of the session that it uses, or none: rustc takes no two builds of a crate.
+                let edges = u.extern_edges();
+                let used = std::iter::once(u.record()).chain(edges.iter().map(|(_, file, _)| file.clone()));
+                let is_whole = used.filter_map(|of| libraries.changed.get(&of)).flatten().chain(edges.iter().map(|(_, file, _)| file).filter(|file| libs.contains(*file)));
+                let is_whole = is_whole.into_iter().all(|file| fresh.contains(file));
                 // Each bound file on its own, to a file of the session that replaces it, of its kind: a proc macro is
                 // bound as a dylib the session (metadata only) never writes (review of a21afbc0), and one binding can
                 // name an rlib and a dylib, of which only the first has a replacement (review of 503071cb).
-                let args = super::session_units::rebind_externs(&u.args, |file| {
+                let args = super::session_units::rebind_externs(&args, |file| {
                     let stem = Path::new(file).file_stem()?.to_string_lossy().into_owned();
                     let name = Path::new(file).file_name()?.to_string_lossy().into_owned();
                     let replacement = ctx.deps.join(name.strip_suffix(".rlib").map_or(name.clone(), |s| format!("{s}.rmeta")));
-                    (fresh.contains(&stem) && replacement.is_file()).then_some(replacement)
+                    (is_whole && fresh.contains(&stem) && replacement.is_file()).then_some(replacement)
                 });
-                compile(&ctx, u, &args)
+                compile(&ctx, u, args)
             })
             .collect::<Result<Vec<_>, _>>()?;
         for (unit, staged) in wave.iter().zip(running) {
             let out = staged.finish(unit);
+            let stem = unit.artifact_stem();
+            if unit.is_lib() {
+                if ctx.deps.join(format!("{stem}.rmeta")).is_file() {
+                    fresh.insert(stem.clone());
+                }
+                settled.insert(stem);
+            }
+            if unit.is_library_only {
+                continue;
+            }
             // Which unit said what, and which files it compiled: what holds in one target only says so (issue #17).
             let told = unit.crate_root(root).map(|crate_root| {
                 // Only a unit that ran to the end says what it does not report; one that stopped early lacks warnings
@@ -158,13 +191,6 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
             }
             if out.untold {
                 report.untold.extend(owned());
-            }
-            if unit.is_lib() {
-                let stem = unit.artifact_stem();
-                if ctx.deps.join(format!("{stem}.rmeta")).is_file() {
-                    fresh.insert(stem.clone());
-                }
-                settled.insert(stem);
             }
         }
     }
@@ -291,15 +317,15 @@ struct UnitOutcome {
     untold: bool,
 }
 
-/// Starts the compile of `unit` with `args`, its recorded arguments with the externs the session replaces rebound.
-fn compile(ctx: &Ctx, unit: &super::session_units::Unit, args: &[String]) -> Result<Staged, String> {
+/// Starts the compile of `unit` with `args`: those that it was recorded with, made for the session.
+fn compile(ctx: &Ctx, unit: &Unit, args: Vec<String>) -> Result<Staged, String> {
     let stderr = ctx.deps.with_file_name(format!("{}.stderr", unit.sidecar.file_stem().unwrap_or_default().to_string_lossy()));
     let log = fs::File::create(&stderr).map_err(|e| format!("{}: {e}", stderr.display()))?;
     // The link to the published shard is set aside first, so that the driver writes the session's own in its place
     // and never into the published one.
     let shard = unit.object.as_ref().and_then(|o| o.file_name()).map(|name| ctx.variant.join(name));
     let backup = shard.as_ref().map(|s| s.with_extension("ridx.published")).filter(|b| shard.as_ref().is_some_and(|s| fs::rename(s, b).is_ok()));
-    let args = json_diagnostics(sanitize_compiler_args_for_direct(args, &ctx.deps, incremental_dir(&unit.args, ctx.root, &ctx.incr), &HashSet::new()));
+    let args = json_diagnostics(args);
     let mut cmd = Command::new(ctx.driver);
     cmd.args(&args).current_dir(ctx.root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
     // The environment the unit was built with first, then the session's own over it: a recorded `RIDX_OUT_DIR` (a
@@ -311,6 +337,9 @@ fn compile(ctx: &Ctx, unit: &super::session_units::Unit, args: &[String]) -> Res
         .env("RIDX_WORKSPACE_ROOT", ctx.root)
         .env("RIDX_BUFFERS", ctx.list_file)
         .env("RUSTC_BOOTSTRAP", "1");
+    if unit.is_library_only {
+        cmd.env(ridx_format::RECORD_ONLY_ENV, "1");
+    }
     let target_kinds = ctx.variant.join("target_kinds.json");
     if target_kinds.is_file() {
         cmd.env("RIDX_TARGET_KINDS_FILE", target_kinds);
