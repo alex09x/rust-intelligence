@@ -117,6 +117,52 @@ fn names_in_the_sources_of_a_dependency_are_known() {
             for request in ["prepareRename", "rename"] {
                 assert_eq!(asked(&mut project, request, file, mark), format!("Cannot rename external symbol '{name}'"), "{state}");
             }
+/// The names in the lines that a rename changes: the file and the line of each, from 1.
+fn renamed(project: &mut Project, file: &Path, mark: &str) -> Vec<String> {
+    let edit = asked(project, "rename", file, mark);
+    let documents =
+        edit["documentChanges"].as_array().cloned().unwrap_or_default().into_iter().map(|document| (document["textDocument"]["uri"].clone(), document["edits"].clone()));
+    let changes = edit["changes"].as_object().cloned().unwrap_or_default().into_iter().map(|(uri, edits)| (json!(uri), edits));
+    let mut places = Vec::new();
+    for (uri, edits) in documents.chain(changes) {
+        let path = uri_to_path(uri.as_str().unwrap());
+        let name = path.replace('\\', "/").rsplit('/').take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
+        places.extend(edits.as_array().unwrap().iter().map(|edit| format!("{name}:{}", edit["range"]["start"]["line"].as_u64().unwrap() + 1)));
+    }
+    places.sort();
+    places
+}
+
+/// A package outside of the folder of the workspace is one of the user's own, when no cache has it.
+#[test]
+fn a_package_beside_the_workspace_is_edited_like_those_in_it() {
+    let _lock = lock_indexer_test();
+    let package = |name: &str, more: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{more}");
+    let Some(mut project) = Project::new(&[
+        ("../../shapes/Cargo.toml", &package("shapes", "")),
+        ("../../shapes/src/lib.rs", &LIB.replace("#[cfg(feature = \"extra\")]\nmod extra;\n", "\n\n")),
+        ("../../shapes/src/round.rs", ROUND),
+        ("../Cargo.toml", &package("app", "\n[dependencies]\nshapes = { path = \"../shapes\" }\n\n[workspace]\n")),
+        ("lib.rs", "pub fn area() -> u32 {\n    shapes::Square::new(2).area()\n}\n"),
+    ]) else {
+        return;
+    };
+    let [lib, round, app] = ["../../shapes/src/lib.rs", "../../shapes/src/round.rs", "lib.rs"].map(|file| {
+        let path = project.src.join(file).canonicalize().unwrap();
+        Path::new(path.to_str().unwrap().trim_start_matches(r"\\?\")).to_path_buf()
+    });
+    for state in ["closed", "open"] {
+        if state == "open" {
+            [&lib, &round, &app].into_iter().for_each(|file| drop(project.server.open(file)));
+        }
+        for (file, mark, places) in [
+            (&lib, "fn |half", &["shapes/src/lib.rs:16", "shapes/src/lib.rs:19"][..]),
+            (&lib, "self.|half()", &["shapes/src/lib.rs:16", "shapes/src/lib.rs:19"]),
+            (&lib, "    |side: u32,", &["shapes/src/lib.rs:12", "shapes/src/lib.rs:16", "shapes/src/lib.rs:16", "shapes/src/lib.rs:20", "shapes/src/lib.rs:7"]),
+            (&round, "square.|area()", &["app/src/lib.rs:2", "shapes/src/lib.rs:15", "shapes/src/round.rs:11"]),
+            (&app, "shapes::Square::new(2).|area()", &["app/src/lib.rs:2", "shapes/src/lib.rs:15", "shapes/src/round.rs:11"]),
+        ] {
+            assert_eq!(renamed(&mut project, file, mark), places, "{state} {mark}");
         }
     }
 }
