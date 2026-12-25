@@ -31,6 +31,8 @@ pub(super) struct Unit {
     own: Option<HashSet<PathBuf>>,
     /// For a unit no index has, made for a test file the edit adds (`new_tests`): that file.
     pub(super) synthetic: Option<PathBuf>,
+    /// Whether it holds no buffer, and is compiled for the units that do.
+    pub(super) is_library_only: bool,
 }
 
 /// The `own_sources` a sidecar records (canonical), if it does.
@@ -44,6 +46,16 @@ pub(super) fn sources_recorded(path: &Path) -> Option<HashSet<PathBuf>> {
 }
 
 impl Unit {
+    /// A library that holds no buffer, as the fast path knows it.
+    pub(super) fn library((name, args, env, _, sidecar): super::direct::cutoff::UnitEntry) -> Self {
+        Self { name, args, env, object: None, sidecar, aliases: Vec::new(), own: None, synthetic: None, is_library_only: true }
+    }
+
+    /// The name of its record.
+    pub(super) fn record(&self) -> String {
+        self.sidecar.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+    }
+
     /// Whether the unit may own `source` (canonical): it records it among its own sources, or records none.
     pub(super) fn may_own(&self, source: &Path) -> bool {
         self.own.as_ref().is_none_or(|own| own.contains(source))
@@ -157,7 +169,7 @@ pub(super) fn units_holding(deps: &Path, sources: &HashSet<PathBuf>, root: &Path
             None => {
                 let env: HashMap<String, String> = j["env"].as_object().into_iter().flatten().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string()))).collect();
                 let name = crate_name(&args, &env);
-                by_object.insert(key, Unit { name, args, env, object, sidecar: path.clone(), aliases: Vec::new(), own, synthetic: None });
+                by_object.insert(key, Unit { name, args, env, object, sidecar: path.clone(), aliases: Vec::new(), own, synthetic: None, is_library_only: false });
             }
         }
     }

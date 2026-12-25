@@ -127,7 +127,17 @@ pub(in crate::indexer) fn new_test_units(deps: &Path, root: &Path, files: &[Path
         env.insert("CARGO_CRATE_NAME".into(), crate_name.clone());
         let sidecar = deps.join(format!("{crate_name}-{id}.json"));
         let object = Some(PathBuf::from(format!("{crate_name}-{id}.ridx")));
-        out.push(Unit { name: crate_name, args, env, object, sidecar, aliases: Vec::new(), own: Some([file.clone()].into()), synthetic: Some(file.clone()) });
+        out.push(Unit {
+            name: crate_name,
+            args,
+            env,
+            object,
+            sidecar,
+            aliases: Vec::new(),
+            own: Some([file.clone()].into()),
+            synthetic: Some(file.clone()),
+            is_library_only: false,
+        });
     }
     (out, unresolved)
 }
