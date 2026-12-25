@@ -17,11 +17,10 @@ use std::fs;
 use std::io::Cursor;
 use std::time::Instant;
 
-use crate::PATH_MUTEX;
+use crate::CargoAt;
 
 #[test]
 fn test_didsave_does_not_block_dispatch_loop_and_hover_responds_immediately() {
-    let _path_lock = PATH_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let pid = std::process::id();
     let tmp = std::env::temp_dir().join(format!("test_flycheck_async_{pid}"));
     let bin_dir = tmp.join("bin");
@@ -32,6 +31,7 @@ fn test_didsave_does_not_block_dispatch_loop_and_hover_responds_immediately() {
 
     // Create a slow mock cargo script that sleeps for 3 seconds on "check"
     let mock_cargo = bin_dir.join("cargo");
+    let _cargo = CargoAt::new(&mock_cargo);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -126,7 +126,6 @@ fn test_didsave_does_not_block_dispatch_loop_and_hover_responds_immediately() {
 #[test]
 #[cfg_attr(windows, ignore = "the cargo it runs is a shell script")]
 fn test_flycheck_overlapping_workers_race_and_cancel() {
-    let _path_lock = PATH_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     use ridx::lsp::presentation::flycheck::FlycheckState;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -142,6 +141,7 @@ fn test_flycheck_overlapping_workers_race_and_cancel() {
     fs::write(&count_file, "0").unwrap();
 
     let mock_cargo = bin_dir.join("cargo");
+    let _cargo = CargoAt::new(&mock_cargo);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

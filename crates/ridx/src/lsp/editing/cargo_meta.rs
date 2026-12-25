@@ -87,7 +87,7 @@ fn read_manifests(v: &Value) -> Vec<(PathBuf, String)> {
 
 /// One run of `cargo metadata` for `manifest`; `None` where Cargo gives no answer.
 fn run(manifest: &Path) -> Option<Value> {
-    let out = std::process::Command::new("cargo")
+    let out = std::process::Command::new(crate::indexer::cargo::program())
         .args(["metadata", "--format-version", "1", "--no-deps", "--offline", "--manifest-path"])
         .arg(manifest)
         .stdin(std::process::Stdio::null())

@@ -11,7 +11,7 @@
 use std::fs;
 use std::time::Duration;
 
-use crate::PATH_MUTEX;
+use crate::own_cargo;
 
 const B: &str = "pub trait Shape {
     fn area(&self) -> u32;
@@ -73,7 +73,7 @@ pub fn run() {
 /// none.
 #[test]
 fn test_a_warning_of_one_binary_names_it() {
-    let _path_lock = PATH_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let _cargo = own_cargo();
     use ridx::lsp::presentation::flycheck::FlycheckState;
     use std::sync::{Arc, Mutex};
 

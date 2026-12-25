@@ -13,6 +13,39 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// What every command of Cargo runs: the program that `RIDX_CARGO` names, or the `cargo` of `PATH`. `CARGO` is not read. Cargo sets it for all
+/// that it starts, to the program of one toolchain, and the index needs the toolchain of its driver.
+pub fn program() -> std::ffi::OsString {
+    std::env::var_os("RIDX_CARGO").filter(|path| !path.is_empty()).unwrap_or_else(|| "cargo".into())
+}
+
+/// Has the packages compiled that ask for a newer rustc than the one in use.
+pub(crate) const ANY_RUST_VERSION: &str = "--ignore-rust-version";
+
+/// What to say when a package asks for the Rust version `asked`, and the compiler of the driver is an older one. It is the one that ridx was
+/// built with too.
+pub(super) fn older_driver(asked: Option<&str>) -> Option<String> {
+    older_than(asked?, option_env!("RIDX_BUILD_RUSTC_VERSION")?)
+}
+
+fn older_than(asked: &str, own: &str) -> Option<String> {
+    (version_of(own)? < version_of(asked)?).then(|| {
+        format!(
+            "the workspace asks for Rust {asked}, and ridx-driver has the compiler of {own}. Code that needs the newer one is indexed as far as it compiles. \
+             To have all of it, build ridx and ridx-driver with Rust {asked}: https://github.com/alex09x/rust-intelligence#install"
+        )
+    })
+}
+
+/// The numbers of `1.100.1` and `1.100.1-nightly`. Of `1.100` the last one is 0.
+pub(super) fn version_of(text: &str) -> Option<[u32; 3]> {
+    let mut numbers = [0; 3];
+    for (at, part) in text.split('-').next()?.split('.').enumerate() {
+        *numbers.get_mut(at)? = part.parse().ok()?;
+    }
+    Some(numbers)
+}
+
 pub fn resolve_cargo_home() -> Option<PathBuf> {
     resolve_cargo_home_with(std::env::var("CARGO_HOME").ok().as_deref(), std::env::var("HOME").ok().as_deref())
 }
@@ -104,7 +137,7 @@ pub fn config_env_names(work_dir: &Path) -> Vec<String> {
     if find_cargo_configs(work_dir).is_empty() {
         return Vec::new();
     }
-    let mut cargo = std::process::Command::new("cargo");
+    let mut cargo = std::process::Command::new(program());
     cargo.args(["config", "get", "env", "--format", "json-value", "-Zunstable-options"]).current_dir(work_dir).env("RUSTC_BOOTSTRAP", "1");
     if let Some(toolchain) = driver_toolchain().filter(|_| std::env::var_os("RUSTUP_TOOLCHAIN").is_none()) {
         cargo.env("RUSTUP_TOOLCHAIN", toolchain);
@@ -221,6 +254,24 @@ pub fn compute_sysroot_ld_path() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{relocate_sysroot_lib, toolchain_of_sysroot_lib};
+
+    #[test]
+    fn a_workspace_for_a_newer_compiler_is_told_which_one_the_driver_has() {
+        for (asked, own, is_older) in [
+            ("1.100.1", "1.100.0", true),
+            ("1.101", "1.100.9", true),
+            ("1.103", "1.102.0-nightly", true),
+            ("1.100", "1.100.0", false),
+            ("1.99.3", "1.100.0", false),
+            ("1.102", "1.102.0-nightly", false),
+        ] {
+            assert_eq!(super::older_than(asked, own).is_some(), is_older, "{asked} {own}");
+        }
+        let own = env!("RIDX_BUILD_RUSTC_VERSION");
+        let told = super::older_driver(Some("1.999.1")).expect("the driver has an older one");
+        assert!(told.contains("Rust 1.999.1") && told.contains(&format!("the compiler of {own}.")), "{told}");
+        assert!(super::older_driver(Some("1.56")).is_none() && super::older_driver(None).is_none());
+    }
 
     #[test]
     fn test_the_driver_toolchain_is_read_off_a_rustup_sysroot() {

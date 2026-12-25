@@ -11,7 +11,7 @@
 use std::fs;
 use std::time::Duration;
 
-use crate::PATH_MUTEX;
+use crate::CargoAt;
 
 /// Hold each of the first two checks while ten newer edits arrive. The child must finish
 /// normally, even when its stdout fills after a newer save superseded its diagnostics.
@@ -26,6 +26,7 @@ fn flycheck_coalesces_each_burst_without_killing_the_running_check() {
     fs::create_dir_all(root.join("src")).unwrap();
     fs::create_dir_all(&bin).unwrap();
     let cargo = bin.join("cargo");
+    let _cargo = CargoAt::new(&cargo);
     fs::write(&cargo, r#"#!/bin/sh
 set -eu
 version=$(cat version)
@@ -80,7 +81,6 @@ echo "{\"reason\":\"compiler-message\",\"message\":{\"message\":\"check $version
 #[test]
 #[cfg_attr(windows, ignore = "the cargo it runs is a shell script")]
 fn test_flycheck_checks_every_root_one_after_the_other() {
-    let _path_lock = PATH_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     use ridx::lsp::presentation::flycheck::FlycheckState;
     use std::sync::{Arc, Mutex};
 
@@ -94,8 +94,9 @@ fn test_flycheck_checks_every_root_one_after_the_other() {
         fs::write(root.join("Cargo.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n").unwrap();
         fs::write(root.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
     }
-    // A cargo that reports one warning naming the workspace it ran in (the parent's bin/cargo is the one used).
+    // A cargo that reports one warning naming the workspace it ran in.
     let mock_cargo = bin_dir.join("cargo");
+    let _cargo = CargoAt::new(&mock_cargo);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -128,7 +129,6 @@ exit 0
 #[test]
 #[cfg_attr(windows, ignore = "the cargo it runs is a shell script")]
 fn test_a_save_during_the_checks_on_start_keeps_the_other_roots() {
-    let _path_lock = PATH_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     use ridx::lsp::presentation::flycheck::FlycheckState;
     use std::sync::{Arc, Mutex};
 
@@ -144,6 +144,7 @@ fn test_a_save_during_the_checks_on_start_keeps_the_other_roots() {
     }
     // The first check of `one` is slow, so that the save arrives while it runs.
     let mock_cargo = bin_dir.join("cargo");
+    let _cargo = CargoAt::new(&mock_cargo);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

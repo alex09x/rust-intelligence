@@ -97,9 +97,11 @@ fn test_one_compiler_at_a_time_and_the_same_export() {
     // Another workspace's index and the diagnostics of an editor at once.
     let other = dir.join("other");
     write_sources(&other, 3);
-    fs::create_dir(dir.join("bin")).unwrap();
     let args = dir.join("args");
-    script(&dir.join("bin/cargo"), &format!("echo + >> '{0}'\necho \"$@\" > '{1}'\nsleep 0.5\necho - >> '{0}'\n", log.display(), args.display()));
+    // For the diagnostics only. The index is made by the real one.
+    let own = "case \"$*\" in *'--message-format=json --workspace'*) ;; *) exec cargo \"$@\" ;; esac\n";
+    script(&dir.join("cargo"), &format!("{own}echo + >> '{0}'\necho \"$@\" > '{1}'\nsleep 0.5\necho - >> '{0}'\n", log.display(), args.display()));
+    unsafe { std::env::set_var("RIDX_CARGO", dir.join("cargo")) };
     std::thread::scope(|s| {
         s.spawn(|| index(&other));
         s.spawn(|| FlycheckState::new().run_check(&root, &mut Vec::new()).unwrap());

@@ -224,8 +224,7 @@ where
     // Given up when this check is cancelled or a newer one replaces it.
     let Some(turn) = crate::indexer::low_memory::Turn::wait_while(|| generation.load(Ordering::SeqCst) == my_gen) else { return Ok(0) };
 
-    let cargo_bin = workspace_root.parent().map(|p| p.join("bin").join("cargo")).filter(|p| p.is_file()).unwrap_or_else(|| PathBuf::from("cargo"));
-    let mut cmd = Command::new(cargo_bin);
+    let mut cmd = Command::new(crate::indexer::cargo::program());
     cmd.args(["check", "--message-format=json", "--workspace", "--all-targets"]);
     cmd.args(crate::indexer::low_memory::job_args()).envs(turn.envs());
     cmd.current_dir(workspace_root);

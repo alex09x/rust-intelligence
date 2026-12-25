@@ -233,7 +233,7 @@ fn run(opts: IndexOptions, cache_dir: &Path) -> Result<PublishedVariant, String>
 
     // Held until every target is compiled.
     let turn = super::low_memory::Turn::wait();
-    let (_, args, mut envs) =
+    let (_, mut args, mut envs) =
         build_check_command(&opts, builder, &manifest_path, &work_dir, &driver_bin, &variant_out_dir, cache_dir, &cargo_target_dir, &target_kinds_file, ld_path.as_deref());
     envs.extend(turn.envs());
     envs.push((ridx_format::UNIT_ENV.to_string(), super::cargo::config_env_names(&work_dir).join(",")));
@@ -244,7 +244,11 @@ fn run(opts: IndexOptions, cache_dir: &Path) -> Result<PublishedVariant, String>
 
     let selection = Selection { features: features.as_deref(), no_default: no_default_features, all: all_features, target: target.as_deref() };
     let left_out = SkippedTargets::of(&manifest_path, selection);
+    if let Some(note) = super::cargo::older_driver(left_out.rust_version.as_deref()) {
+        eprintln!("  warning: {note}");
+    }
     let check = Check { builder, envs: &envs, work_dir: &work_dir, cargo_lock_hash: initial_lock_hash.as_deref(), needs_all, capture: opts.capture_child_output };
+    args.extend(check.any_rust_version());
     let Ended { ok, status, stderr_tail, began, units, .. } = check.run(&args, &variant_out_dir, &left_out.members)?;
     // Units rebuilt replace their earlier shards; a unit that did not build keeps the sidecars this run set aside, else
     // those of the variant active before. The crates that built are indexed even when another failed: publish them.

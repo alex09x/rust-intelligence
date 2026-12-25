@@ -121,8 +121,8 @@ impl ResolvedFeatureGraph {
             _ => host_triple.clone()?,
         };
 
-        let run_meta = |prog: &str| -> Option<std::process::Output> {
-            let mut cmd = Command::new(prog);
+        let run_meta = |builder: super::builder::IndexBuilder| -> Option<std::process::Output> {
+            let mut cmd = Command::new(builder.program());
             cmd.args(["metadata", "--format-version", "1", "--manifest-path"]);
             cmd.arg(manifest_path);
             cmd.args(["--filter-platform", &effective_target]);
@@ -139,7 +139,8 @@ impl ResolvedFeatureGraph {
             cmd.output().ok().filter(|o| o.status.success())
         };
 
-        let out = run_meta(builder.as_str()).or_else(|| (builder == super::builder::IndexBuilder::Mitts).then(|| run_meta("cargo")).flatten())?;
+        use super::builder::IndexBuilder::{Cargo, Mitts};
+        let out = run_meta(builder).or_else(|| (builder == Mitts).then(|| run_meta(Cargo)).flatten())?;
         let meta: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
         let ws_members: HashSet<String> = meta.get("workspace_members")?.as_array()?.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
 

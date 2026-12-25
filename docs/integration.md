@@ -341,6 +341,9 @@ does the same. The variable works for every command.
   `target/ridx_cargo/<id>/ridx-kept/`: the files the build scripts wrote, and the libraries. A workspace has an index
   for each set of features and other build options. The generated files stay for all of them, and the libraries for the
   two built last. **available**, and the copies are kept since 0.5.2
+- `RIDX_CARGO` names the Cargo to run in place of the `cargo` in `PATH`, for the index and for the check of saved files.
+  `CARGO` is not read: Cargo sets it for all that it starts, to the program of one toolchain, and the index needs the
+  toolchain of `ridx-driver`. **next release**
 - What nothing uses any more is deleted once a day, after a run. In the workspace that is an index of another
   `Cargo.lock`, set of features or compiler, and a build directory in `target/ridx_cargo/`, both after 7 days without
   a run that used them (the build directories stay when `--out-dir` puts the index elsewhere). In the shared cache it
@@ -414,6 +417,11 @@ The driver links to that compiler's internal libraries. The prebuilt binaries ne
 toolchain and `rust-src`. Building from source also requires `rustc-dev`. The installer reads
 the exact compiler version from the verified archive without changing your project's toolchain.
 See the [README](../README.md#install).
+
+A package can ask for a newer Rust than that (`rust-version`). It is indexed with the compiler of the driver, and
+`ridx index` warns with both versions. Code that needs the newer compiler is indexed as far as it compiles. To have
+all of it, build both binaries with the newer Rust, as the README shows for 1.100.0.
+**next release**; up to 0.5.2 such a workspace had no index.
 
 ## 11. SCIP export
 

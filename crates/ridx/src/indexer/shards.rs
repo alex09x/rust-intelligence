@@ -19,7 +19,7 @@ use std::process::Command;
 /// to primary cargo target kind (e.g. "lib", "bin", "bench", "test", "example", "custom-build").
 pub fn extract_target_kinds(manifest_path: &Path) -> HashMap<PathBuf, String> {
     let mut map = HashMap::new();
-    let Ok(output) = Command::new("cargo").args(["metadata", "--format-version", "1", "--no-deps", "--manifest-path"]).arg(manifest_path).output() else {
+    let Ok(output) = Command::new(super::cargo::program()).args(["metadata", "--format-version", "1", "--no-deps", "--manifest-path"]).arg(manifest_path).output() else {
         return map;
     };
     if !output.status.success() {
