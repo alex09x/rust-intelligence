@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use super::reindex_log::{failure_reason, index_command, REINDEX_LOG};
+use super::reindex_runs::Runs;
 
 /// What a finished `ridx index` publishes: a root without it has no index.
 const MANIFEST: &str = "target/ridx/ridx_manifest.json";
@@ -78,6 +79,7 @@ pub struct Reindexer {
     /// The workspace answered by an index `--index-path` chose elsewhere: nothing runs for it on start, since the
     /// run would load the index in its `target/ridx` in place of that one (ocr review of PR #94).
     chosen_elsewhere: Arc<Mutex<Option<PathBuf>>>,
+    pub(super) runs: Runs,
 }
 
 impl Reindexer {
@@ -238,6 +240,7 @@ impl Reindexer {
         let roots = Arc::clone(&self.roots);
         let finished = Arc::clone(&self.finished);
         let ended = Arc::clone(&self.ended);
+        let runs = self.runs.clone();
         let root = root.to_path_buf();
         std::thread::spawn(move || loop {
             let started = std::time::Instant::now();
@@ -249,7 +252,9 @@ impl Reindexer {
             // was gone by the time anyone looked.
             let _ = std::fs::rename(&log, log.with_file_name("reindex.prev.log"));
             let out = std::fs::File::create(&log).map_or_else(|_| Stdio::null(), Stdio::from);
-            let ok = index_command(&exe, &root).stderr(out).status().is_ok_and(|s| s.success());
+            let mut command = index_command(&exe, &root);
+            command.stderr(out);
+            let Some(ok) = runs.run(command) else { break };
             let msg = format!("reindexed {} in {:.1} s ({}; log {})", root.display(), started.elapsed().as_secs_f64(), if ok { "ok" } else { "failed" }, log.display());
             crate::lsp::logger::log_info(&msg);
             let unchanged = ok && before.is_some() && before == std::fs::read(root.join(MANIFEST)).ok();

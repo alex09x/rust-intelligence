@@ -40,6 +40,7 @@ pub mod protocol;
 mod refusal;
 pub mod reindex;
 mod reindex_log;
+pub(crate) mod reindex_runs;
 mod requests;
 mod ridx_methods;
 mod session_index;
@@ -120,6 +121,7 @@ pub fn run_lsp_server_stream<R: BufRead + Send + 'static, W: Write>(mut reader: 
 
     let mut overlay_mgr = crate::overlay::OverlayManager::new();
     let mut lifecycle = LifecycleManager::new();
+    let _end = reindex_runs::EndWithServer(lifecycle.reindex.runs.clone());
     lifecycle.reindex.answers_from(index_path.as_deref(), multi_root.roots().next());
     let cancelled_requests: Arc<Mutex<HashSet<Value>>> = Arc::new(Mutex::new(HashSet::new()));
 

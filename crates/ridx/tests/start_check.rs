@@ -230,3 +230,39 @@ fn test_an_unused_index_goes_after_a_run() {
     }
     assert!(root.join("target/ridx/last_cleaned").is_file());
 }
+/// The run of a server that was killed went on for minutes with nobody to take its index.
+#[cfg(unix)]
+#[test]
+fn test_a_run_ends_with_a_server_that_is_killed() {
+    if find_driver_binary().is_none() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let (root, cache) = (dir.join("w"), dir.join("cache"));
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"w\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+    std::fs::write(root.join("src/lib.rs"), "").unwrap();
+    let script = "fn main() {\n    std::fs::write(\"started\", std::process::id().to_string()).unwrap();\n    std::thread::sleep(std::time::Duration::from_secs(300));\n}\n";
+    std::fs::write(root.join("build.rs"), script).unwrap();
+
+    let server = Server::start(&root, &cache);
+    let began = Instant::now();
+    let id = loop {
+        match std::fs::read_to_string(root.join("started")).ok().filter(|id| !id.is_empty()) {
+            Some(id) => break id,
+            None => assert!(began.elapsed() < Duration::from_secs(120), "the build script does not start"),
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // One that ended is there until its parent looks at it.
+    let script = format!("kill -0 {id} 2>/dev/null && case \"$(ps -o stat= -p {id} 2>/dev/null)\" in Z*) exit 1;; esac");
+    let is_there = || Command::new("sh").args(["-c", &script]).status().unwrap().success();
+    assert!(is_there());
+    drop(server);
+    let killed = Instant::now();
+    while is_there() {
+        assert!(killed.elapsed() < Duration::from_secs(20), "the build script goes on");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

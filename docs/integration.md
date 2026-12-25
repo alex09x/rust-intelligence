@@ -61,6 +61,8 @@ configured for rust-analyzer can start it unchanged.
   `workspace/symbol` waits and is refused in the same way as long as no root has an index, also after a run that
   failed. A request with
   `minVersion` ends with `reason: "timeout"` (§7). **next release**; up to 0.5.2 all of them got an empty answer then.
+- A run that the server started ends with the server, together with the compilers, also when the server is killed
+  (not on Windows). The next server goes on where it stopped. **next release**
 - A save, or a watched-file change of a source, starts a background reindex of the changed crates; the
   same progress token reports it. **available**
 - Since 0.3.28 a document query such as hover can detect a disk edit to a closed, indexed
