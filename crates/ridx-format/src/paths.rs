@@ -55,6 +55,12 @@ pub fn canonicalize_best_effort(path: &Path) -> PathBuf {
     normalize_path(path)
 }
 
+/// `path`, one without links, as everything else writes it. Windows starts such a path with `\\?\`, which one with a drive does not need.
+pub fn without_verbatim_prefix(path: &Path) -> &Path {
+    let after = path.to_str().and_then(|path| path.strip_prefix(r"\\?\"));
+    after.filter(|after| after.as_bytes().get(1) == Some(&b':')).map_or(path, Path::new)
+}
+
 /// [`canonicalize_best_effort`], remembered per path: lookups run per shard on every request, and a
 /// directory's links do not change while the server runs (a later file under it resolves the same way).
 pub fn canonicalize_cached(path: &Path) -> PathBuf {
@@ -97,6 +103,13 @@ pub fn resolve_cached(path: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_with_a_drive_needs_no_prefix() {
+        for (path, plain) in [(r"\\?\C:\a\lib.rs", r"C:\a\lib.rs"), (r"C:\a\lib.rs", r"C:\a\lib.rs"), (r"\\?\UNC\host\a", r"\\?\UNC\host\a"), ("/a/lib.rs", "/a/lib.rs")] {
+            assert_eq!(without_verbatim_prefix(Path::new(path)), Path::new(plain), "{path}");
+        }
+    }
 
     #[test]
     fn canonicalize_best_effort_resolves_symlink_prefix_for_missing_descendant() {

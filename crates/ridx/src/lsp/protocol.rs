@@ -121,8 +121,15 @@ pub fn uri_to_path(uri: &str) -> String {
 pub use super::uri_windows::{uri_path_of_windows_path, windows_path_of_uri_path};
 
 pub fn path_to_uri(file: &str) -> String {
+    // A standard library file, stored relative by the sysroot shards: the toolchain's `rust-src` holds it, as
+    // rust-analyzer names it (prod-code, m=20226: `file:///library/alloc/src/string.rs` led nowhere).
+    let in_toolchain = || {
+        let src = file.starts_with("library/").then(crate::lsp::navigation::type_definition_parse::sysroot_rust_src)??;
+        Some(src.join(file).to_string_lossy().to_string())
+    };
     if cfg!(windows) {
-        if let Some(uri) = super::uri_windows::windows_file_uri(file) {
+        let uri = super::uri_windows::windows_file_uri(file).or_else(|| super::uri_windows::windows_file_uri(&in_toolchain()?));
+        if let Some(uri) = uri {
             return uri;
         }
     }
@@ -130,12 +137,8 @@ pub fn path_to_uri(file: &str) -> String {
         file.to_string()
     } else if let Ok(canon) = Path::new(file).canonicalize() {
         canon.to_string_lossy().to_string()
-    } else if let (true, Some(src)) = (file.starts_with("library/"), crate::lsp::navigation::type_definition_parse::sysroot_rust_src()) {
-        // A standard library file, stored relative by the sysroot shards: the toolchain's `rust-src` holds it, as
-        // rust-analyzer names it (prod-code, m=20226: `file:///library/alloc/src/string.rs` led nowhere).
-        src.join(file).to_string_lossy().to_string()
     } else {
-        format!("/{}", file)
+        in_toolchain().unwrap_or_else(|| format!("/{file}"))
     };
     format!("file://{}", percent_encode_path(&abs_path))
 }
@@ -195,8 +198,8 @@ mod tests {
     fn test_a_standard_library_file_is_named_in_rust_src() {
         let Some(src) = crate::lsp::navigation::type_definition_parse::sysroot_rust_src() else { return };
         let uri = path_to_uri("library/alloc/src/string.rs");
-        assert_eq!(uri, format!("file://{}", percent_encode_path(&src.join("library/alloc/src/string.rs").to_string_lossy())));
-        assert!(Path::new(&uri_to_path(&uri)).is_file(), "{uri}");
+        assert_eq!(uri, path_to_uri(&src.join("library/alloc/src/string.rs").to_string_lossy()));
+        assert!(uri.starts_with("file:///") && Path::new(&uri_to_path(&uri)).is_file(), "{uri}");
     }
 
     #[test]
