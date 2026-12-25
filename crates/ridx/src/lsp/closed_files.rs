@@ -115,10 +115,12 @@ impl ClosedFiles {
         let is_recorded = ws.source_hash_for_file(&file).is_some();
         // One that the index does not have yet is a new module, or none that is known.
         let is_new = !is_recorded && is_new_file(ws, &file, ov);
+        // Also of one that no crate compiles.
+        let is_about_uses = ABOUT_USES.contains(&method) && (is_recorded || ws.resolved_reader_file_ids(&file).is_empty());
         let moved = match conv.on_disk(ws, &file) {
             OnDisk::Moved(moved) => Some(moved),
             OnDisk::Unknown => None,
-            OnDisk::Indexed if is_new || is_of_library(ws, &file) || (is_recorded && ABOUT_USES.contains(&method)) => None,
+            OnDisk::Indexed if is_new || is_about_uses || is_of_library(ws, &file) => None,
             OnDisk::Indexed => return,
         };
         let Some(text) = moved.as_ref().map(|moved| moved.now.clone()).or_else(|| std::fs::read_to_string(&file).ok()) else { return };
