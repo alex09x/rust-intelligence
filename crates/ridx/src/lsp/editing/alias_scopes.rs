@@ -109,11 +109,15 @@ impl<'a, 't> Scopes<'a, 't> {
         }
     }
 
-    /// Of a name with nothing in front: by the first block around it that has a `use` of the name, or by the module.
+    /// Of a name with nothing in front: by the first block around it that a `use` brings the name into, or by the module.
     fn of_name(&self, (number, byte): Place) -> BTreeSet<usize> {
-        let scopes = self.files[number].scopes_around(byte);
-        let has_it = |&&(scope, is_module): &&(usize, bool)| is_module || self.imports_in((number, scope)).any(|import| self.brings_in(number, import));
-        scopes.iter().find(has_it).map_or_else(BTreeSet::new, |&(scope, _)| self.of_scope((number, scope)))
+        for (scope, is_module) in self.files[number].scopes_around(byte) {
+            let by = self.of_scope((number, scope));
+            if is_module || !by.is_empty() || self.imports_in((number, scope)).any(|import| self.brings_in(number, import)) {
+                return by;
+            }
+        }
+        BTreeSet::new()
     }
 
     fn imports_in(&self, (number, scope): Place) -> impl Iterator<Item = &Import> {
@@ -265,10 +269,15 @@ impl Parsed<'_> {
         !self.document.get_or_init(read).find_local_binding_references(line, col).is_empty()
     }
 
-    /// The `use`s of `name` in the first block around `byte` that has one, or in the module.
+    /// The `use`s of `name` in the first block around `byte` that has one, or in the module. None where a block has an item of that name.
     pub fn closest_imports(&self, name: &str, byte: usize) -> Vec<&Import> {
-        let brings_in = |import: &&Import| import.name().is_some_and(|own| self.text.plain(own) == name);
-        let in_scope = |(scope, _): (usize, bool)| self.imports.iter().filter(|import| import.scope == scope).filter(brings_in).collect::<Vec<_>>();
-        self.scopes_around(byte).into_iter().map(in_scope).find(|imports| !imports.is_empty()).unwrap_or_default()
+        for (scope, _) in self.scopes_around(byte) {
+            let brings_in = |import: &&Import| import.scope == scope && import.name().is_some_and(|own| self.text.plain(own) == name);
+            let found: Vec<&Import> = self.imports.iter().filter(brings_in).collect();
+            if !found.is_empty() || self.declared.iter().any(|(of, item)| *of == scope && self.text.plain(item) == name) {
+                return found;
+            }
+        }
+        Vec::new()
     }
 }

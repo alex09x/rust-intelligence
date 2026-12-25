@@ -11,26 +11,20 @@
 //! The rename of a name in new text that a `use … as` gives. When the index has the name too, the question is about a place of it there.
 //! The uses of a new name are all in new text.
 
-use super::places::character_of;
-use super::typed::{Same, Target, Texts, Uses};
+use super::givers::{before, place_in, text_of, By, Giver, Givers};
+use super::typed::{Same, Target, Texts, Told, Uses};
 use super::uses::{is_keyword, is_nothing, starts, uri_of, Found};
 use super::{about, byte_at, byte_of_place, kept, of_index, Asked, Files, Handler, Place, World};
 use crate::live::LiveLocation;
-use crate::lsp::editing::alias_names::{not_given, Import, Parsed, Text};
-use crate::lsp::editing::alias_scopes::step;
+use crate::lsp::editing::alias_names::{not_given, Parsed};
 use crate::lsp::error::{LspError, LspResult};
-use crate::lsp::position_converter::{Moved, PositionConverter};
-use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
+use ridx_format::{raw_names, DefKind, ResolvedDefinition};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 
 /// What a name stands for: a definition of the index, or the place where new text declares it.
 pub(super) type Item<'a> = Result<ResolvedDefinition<'a>, LiveLocation>;
-
-fn text_of(text: &str) -> Text {
-    Text { file: String::new(), text: text.to_string() }
-}
 
 /// The name of the item in front of `as`, when the one at `at` of `text` stands behind it.
 pub(super) fn item_before(text: &str, at: Place) -> Option<Place> {
@@ -55,11 +49,6 @@ pub(super) fn target_of(item: Item<'_>) -> Target<'_> {
         Ok(def) => Target::Indexed(def, HashSet::new()),
         Err(place) => Target::New(place, true),
     }
-}
-
-fn place_in(text: &str, byte: usize) -> Place {
-    let start = text[..byte].rfind('\n').map_or(0, |end| end + 1);
-    (text[..byte].matches('\n').count() as u32, character_of(&text[start..], byte - start))
 }
 
 /// Where the name asked about, in new text, is one that a `use … as` gives.
@@ -99,36 +88,15 @@ pub(super) fn given(msg: &Value, asked: &Asked, files: &Files, world: &World<'_>
         }
     }
     // Another module has the name.
-    let givers = givers(texts, target_of(item), name, &mut conv);
-    if givers.is_empty() {
-        return Err(LspError::request_failed(not_given(name)));
-    }
-    let of_module = || {
-        let of_import = |import: &Import| import.leaf.path.iter().map(|name| name.start).take(import.leaf.path.len() - 1).collect();
-        let modules = modules_named(texts, &asked.file, &parsed, &import.map_or_else(|| parsed.path_before(word.start), of_import));
-        let mut there = givers.iter().filter(|giver| giver.modules.iter().any(|module| modules.contains(module)));
-        there.next().filter(|_| there.next().is_none())
-    };
-    let Some(giver) = (if givers.len() == 1 { givers.first() } else { of_module() }) else {
-        let line = at.0 + 1;
-        let why = format!("several `use … as {name}` give this name, and line {line} is not indexed yet");
-        return Err(LspError::request_failed(format!("Cannot rename `{name}`: {why}")));
-    };
-    by(&giver.file, giver.place)
-}
-
-/// The paths of the module that the path of the names at `path` leads to in `file`, one for each crate that has the file.
-fn modules_named(texts: Texts<'_>, file: &str, parsed: &Parsed<'_>, path: &[usize]) -> Vec<String> {
-    let text = &parsed.text.text;
-    let word = |start: usize| raw_names::token_at(text, start).map_or("", |word| &text[word]);
-    let (Some(&first), Some(&last)) = (path.first(), path.last()) else { return Vec::new() };
-    if path.iter().all(|&name| matches!(word(name), "self" | "super" | "crate")) {
-        let around = parsed.modules_around(texts.ws, file, first).into_iter();
-        return around.filter_map(|around| path.iter().try_fold(around, |from, &name| step(&from, word(name)))).collect();
-    }
-    match texts.target_at(file, text, last) {
-        Some(Ok(module)) => vec![texts.ws.full_path(&module).into_owned()],
-        _ => Vec::new(),
+    let givers = Givers::of(texts, &target_of(item), name, &mut conv);
+    match givers.of_name(&asked.file, &parsed, word.start) {
+        By::One(giver) => by(&giver.file, giver.before),
+        By::Unknown if !givers.is_empty() => {
+            let line = at.0 + 1;
+            let why = format!("several `use … as {name}` give this name, and line {line} is not indexed yet");
+            Err(LspError::request_failed(format!("Cannot rename `{name}`: {why}")))
+        }
+        _ => Err(LspError::request_failed(not_given(name))),
     }
 }
 
@@ -142,25 +110,6 @@ fn name_of(item: &Item<'_>, files: &Files) -> String {
             name.map(|name| raw_names::of_token(&name).to_string()).unwrap_or_default()
         }
     }
-}
-
-/// Where the indexed text of a file has the name that `import` gives in `text`, its text of now: there, or in a `use` of the same item in
-/// the same module, on a line that is gone.
-fn before(moved: &Moved, text: &Text, import: &Import) -> Option<Place> {
-    let (alias, item) = (import.leaf.alias.as_ref()?, import.leaf.path.last()?);
-    let indexed = text_of(&moved.indexed);
-    let parsed = Parsed::new(&indexed);
-    let same_name = |import: &&Import| import.leaf.alias.as_ref().is_some_and(|of| indexed.plain(of) == text.plain(alias));
-    let place = |import: &Import| Some(place_in(&indexed.text, import.leaf.alias.as_ref()?.start));
-    let there = moved.name_before(place_in(&text.text, alias.start)).map(|(start, _)| start);
-    let modules = Parsed::new(text).modules_in_text(alias.start);
-    let of_item = |import: &&Import| {
-        let is_item = import.leaf.path.last().is_some_and(|of| indexed.plain(of) == text.plain(item));
-        is_item && parsed.modules_in_text(import.leaf.path[0].start) == modules
-    };
-    let mut all = parsed.imports.iter().filter(same_name);
-    let gone = || parsed.imports.iter().filter(same_name).filter(of_item).filter_map(place).find(|place| moved.line_now(place.0).is_none());
-    there.filter(|there| all.any(|import| place(import) == Some(*there))).or_else(gone)
 }
 
 /// A `use … as` in new text that the index has too.
@@ -189,64 +138,6 @@ pub(super) fn given_now<'a>(texts: &Texts<'a>, name: &str, places: &HashSet<(Str
     found
 }
 
-/// A `use … as` that gives an item the name asked about.
-struct Giver {
-    file: String,
-    /// Where the indexed text has the name, if it does.
-    place: Option<Place>,
-    /// The paths of the module it is in.
-    modules: Vec<String>,
-}
-
-/// The ones that give the item `target` the name `name` now.
-fn givers(texts: Texts<'_>, target: Target<'_>, name: &str, conv: &mut PositionConverter) -> Vec<Giver> {
-    let has_name = |text: &str| raw_names::places(text, name).next().is_some();
-    let uses = Uses { texts, name, target: &target };
-    let mut found = Vec::new();
-    for (file, moved) in texts.files.iter().filter(|(_, moved)| has_name(&moved.now)) {
-        let text = text_of(&moved.now);
-        let parsed = Parsed::new(&text);
-        for import in parsed.imports.iter().filter(|import| import.leaf.alias.as_ref().is_some_and(|alias| text.plain(alias) == name)) {
-            let item = import.leaf.path.last().and_then(|item| texts.target_at(file, &text.text, item.start));
-            if item.is_some_and(|item| uses.is_target(item, conv) == Same::Yes) {
-                let modules = parsed.modules_around(texts.ws, file, import.leaf.path[0].start);
-                found.push(Giver { file: file.clone(), place: before(moved, &text, import), modules });
-            }
-        }
-    }
-    if let Target::Indexed(item, _) = &target {
-        found.extend(indexed_givers(texts.ws, item, name, conv).into_iter().filter(|giver| !texts.files.contains_key(&giver.file)));
-    }
-    found
-}
-
-/// The same for the texts that were indexed.
-fn indexed_givers(ws: &WorkspaceIndex, item: &ResolvedDefinition<'_>, name: &str, conv: &mut PositionConverter) -> Vec<Giver> {
-    let mut uses: BTreeMap<String, HashSet<(u32, u32)>> = BTreeMap::new();
-    for r in ws.references_of_item(item) {
-        let path = r.resolved_path();
-        if let Some(file) = path.to_str().filter(|_| !ws.is_external_path(&path)) {
-            uses.entry(file.to_string()).or_default().insert((r.span.start_line(), r.span.start_col()));
-        }
-    }
-    let mut found = Vec::new();
-    for (file, uses) in uses {
-        let Some(text) = conv.text_of(&file).filter(|text| raw_names::places(text, name).next().is_some()) else { continue };
-        let text = text_of(&text);
-        let parsed = Parsed::new(&text);
-        let given = |import: &Import| {
-            let alias = import.leaf.alias.as_ref().filter(|alias| text.plain(alias) == name)?;
-            uses.contains(&text.place_of(import.leaf.path.last()?.start)).then(|| Giver {
-                file: file.clone(),
-                place: Some(place_in(&text.text, alias.start)),
-                modules: parsed.modules_around(ws, &file, alias.start),
-            })
-        };
-        found.extend(parsed.imports.iter().filter_map(given));
-    }
-    found
-}
-
 /// The rename of a name that a new `use … as` gives, in all new text.
 pub(super) fn rename_new(msg: &Value, asked: &Asked, (at, text): (Place, &str), files: &Files, world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
     let known = handler(msg, world.mr, world.ov, world.conv);
@@ -254,19 +145,39 @@ pub(super) fn rename_new(msg: &Value, asked: &Asked, (at, text): (Place, &str), 
     let Some(ws) = ws else { return known };
     let texts = Texts { ws, now: world.ov, files };
     let Some((item, word)) = item_now(asked, (at, text), &texts).zip(raw_names::token_at(text, byte_at(text, at))) else { return known };
-    let (target, name) = (target_of(item), raw_names::of_token(&text[word]));
+    let (target, name) = (target_of(item), raw_names::of_token(&text[word.clone()]));
     let uses = Uses { texts, name, target: &target };
+    let givers = Givers::of(texts, &target, name, world.conv);
+    let asked_text = text_of(text);
+    let By::One(asked_giver) = givers.of_name(&asked.file, &Parsed::new(&asked_text), word.start) else { return known };
     // The handler reads the text of the file alone, and also what is no compiled code.
     let mut found = Found::new(msg, known.as_ref().ok().cloned().unwrap_or_else(|| json!({ "changes": {} })));
     let mut told = HashSet::new();
     starts(&found.value, &asked.uri, &mut told);
     for (file, moved) in files.iter().filter(|(file, _)| uses.can_be_in(file)) {
         let mut names = uses.in_new_text(file, moved, world.conv);
-        names.retain(|((start, _), same)| *same != Same::Unknown || !told.contains(&(file.clone(), *start)));
+        names.retain(|((start, _), _)| !told.contains(&(file.clone(), *start)));
+        only_by(&givers, (file, &moved.now), &mut names, |giver| std::ptr::eq(giver, asked_giver));
         found.add((file, &uri_of(file, world.ov), moved), DefKind::Use, name, names)?;
     }
     if found.value["changes"].as_object().is_some_and(|changes| changes.is_empty()) {
         return known;
     }
     Ok(found.value)
+}
+
+/// Leaves those of `names`, places in `text` that stand for the item, that have the name by one of the `givers` that `is_it` takes.
+pub(super) fn only_by(givers: &Givers<'_>, (file, text): (&str, &str), names: &mut Told, is_it: impl Fn(&Giver) -> bool) {
+    if !names.iter().any(|(_, same)| *same == Same::Yes) {
+        return;
+    }
+    let text = text_of(text);
+    let parsed = Parsed::new(&text);
+    for ((start, _), same) in names.iter_mut().filter(|(_, same)| *same == Same::Yes) {
+        *same = match givers.of_name(file, &parsed, byte_at(&text.text, *start)) {
+            By::One(giver) => Same::from(is_it(giver)),
+            By::Another => Same::No,
+            By::Unknown => Same::Unknown,
+        };
+    }
 }

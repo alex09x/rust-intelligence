@@ -25,7 +25,10 @@ pub struct UseLeaf {
 
 /// The paths of the `use` item `item`.
 pub fn use_leaves(tree: &SyntaxTree<'_>, item: NodeId) -> Vec<UseLeaf> {
-    leaves_of(tree.src, tree.tokens_of(item))
+    // An attribute in front can have the word too.
+    let own = tree.own_tokens(item).find(|(_, token)| token.text(tree.src) == "use").map_or(0, |(_, token)| token.start);
+    let tokens = tree.tokens_of(item);
+    leaves_of(tree.src, &tokens[tokens.partition_point(|token| token.start < own)..])
 }
 
 /// The paths of each `use …;` in the tokens of `node`, a call such as `cfg_if! { … }`: nothing of it is parsed.
@@ -127,6 +130,11 @@ mod tests {
         let tree = crate::parse(text);
         let item = tree.children(tree.root()).find(|&item| tree.kind(item) == SyntaxKind::Use).unwrap_or_else(|| panic!("no `use` in {text}"));
         shown(text, use_leaves(&tree, item))
+    }
+
+    #[test]
+    fn an_attribute_in_front_can_have_the_word() {
+        assert_eq!(leaves("#[cfg_attr(any(), doc(use))]\npub use store::Record as Item;"), ["store::Record as Item"]);
     }
 
     #[test]

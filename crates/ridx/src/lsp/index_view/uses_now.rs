@@ -10,7 +10,8 @@
 
 //! The answer about the uses of a name, taken from the indexed texts to those of now.
 
-use super::given::{given_now, item_before, target_of, Item};
+use super::given::{given_now, item_before, only_by, target_of, Item};
+use super::givers::{other_names, Givers};
 use super::places::{byte_of, position, Place, Walk};
 use super::typed::{can_be_hidden, Same, Target, Texts, Uses};
 use super::uses::{is_keyword, starts, uri_of, Found};
@@ -47,13 +48,16 @@ pub(super) fn now(msg: &Value, (asked, at, text): (&Asked, Place, &str), questio
             items.extend(given.item);
         }
     }
-    let Some(def) = ws.find_definition_at(&of.file, place.0 + 1, conv.utf16_col_to_char_col(&of.file, place.0 + 1, place.1)) else { return Ok(found.value) };
+    let mut def_at = |file: &str, place: Place| ws.find_definition_at(file, place.0 + 1, conv.utf16_col_to_char_col(file, place.0 + 1, place.1));
+    // Asked in code that no crate compiles, the other places of the name tell what it is.
+    let def = def_at(&of.file, place).or_else(|| places.iter().filter(|_| found.is_rename()).find_map(|(file, place)| def_at(file, *place)));
+    let Some(def) = def else { return Ok(found.value) };
     let kind = def.kind;
     let name = def.name.rsplit("::").next().unwrap_or(def.name).to_string();
     // The name asked about can be one that a `use … as` gives. A rename is about that one alone.
     let given = written.filter(|written| *written != name && !is_keyword(written) && can_be_hidden(kind));
     let is_about_given = found.is_rename() && given.is_some();
-    let names: Vec<String> = if is_about_given { given.into_iter().collect() } else { std::iter::once(name).chain(given).collect() };
+    let mut names: Vec<String> = if is_about_given { given.into_iter().collect() } else { std::iter::once(name).chain(given).collect() };
     // It can be given to another item since.
     let is_other = |item: &Item<'_>| item.as_ref().map_or(true, |item| ws.full_path(item) != ws.full_path(&def));
     let other = items.into_iter().find(|item| is_about_given && is_other(item));
@@ -62,6 +66,12 @@ pub(super) fn now(msg: &Value, (asked, at, text): (&Asked, Place, &str), questio
         Some(item) => (target_of(item), Some(known)),
         None => (known, None),
     };
+    if !found.is_rename() && can_be_hidden(kind) {
+        let others = other_names(texts, &target, |file| found.is_about(file, asked), &mut conv);
+        names.extend(others.into_iter().filter(|other| !names.contains(other)).collect::<Vec<_>>());
+    }
+    let (mut givers, mut renamed) = (None, HashSet::new());
+    starts(&found.value, &asked.uri, &mut renamed);
     for name in &names {
         let uses = Uses { texts, name, target: &target };
         for (file, moved) in files.iter().filter(|(file, _)| found.is_about(file, asked) && uses.can_be_in(file)).collect::<Vec<_>>() {
@@ -73,7 +83,13 @@ pub(super) fn now(msg: &Value, (asked, at, text): (&Asked, Place, &str), questio
                 let before = Uses { texts, name, target: former }.in_new_text(file, moved, &mut conv);
                 names.iter_mut().zip(before).filter(|(name, (_, before))| name.1 == Same::No && *before == Same::Yes).for_each(|(name, _)| name.1 = Same::Unknown);
             }
-            names.retain(|((start, _), _)| !told.contains(&(file.clone(), *start)));
+            // A name behind `as` is a place to rename, and no use.
+            names.retain(|((start, _), _)| !told.contains(&(file.clone(), *start)) && (found.is_rename() || item_before(&moved.now, *start).is_none()));
+            if is_about_given && names.iter().any(|(_, same)| *same == Same::Yes) {
+                // Another module can give the item the same name.
+                let givers = givers.get_or_insert_with(|| Givers::of(texts, &target, name, &mut conv));
+                only_by(givers, (file, &moved.now), &mut names, |giver| renamed.contains(&(giver.file.clone(), giver.now)));
+            }
             let is_hidden = is_imported_anew || names.iter().any(|(_, same)| *same == Same::No);
             found.add((file, &uri, moved), kind, name, names)?;
             if is_hidden && can_be_hidden(kind) {

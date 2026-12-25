@@ -23,7 +23,7 @@ use crate::overlay::OverlayManager;
 
 use super::query_dot::query_dot_candidates;
 use super::query_level::{query_items_beside, query_module_level, query_use_start, ModuleLevel};
-use super::query_name::{query_names_at, NameTarget};
+use super::query_name::NameTarget;
 use super::query_path::query_path_candidates;
 use super::query_scope::{query_names_in_scope, NameAt, ScopeName};
 use super::query_state::LiveEngine;
@@ -238,40 +238,6 @@ impl LiveDb {
             return Vec::new();
         };
         query_path_candidates(ws, engine, r_idx, fid, &canon, env_salt, byte_offset)
-    }
-
-    /// What the name at `byte_offset` stands for (any part of a path, of a `use` item or of a macro call), by name
-    /// resolution over the text as it is now.
-    pub fn name_target(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, byte_offset: u32, overlays: Option<&OverlayManager>) -> Option<NameTarget> {
-        self.name_targets(ws, file, &[byte_offset], overlays)?.pop()?
-    }
-
-    /// [`Self::name_target`] for several names of one file, all as the unit that compiles the first one sees them.
-    pub fn name_targets(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, byte_offsets: &[u32], overlays: Option<&OverlayManager>) -> Option<Vec<Option<NameTarget>>> {
-        let (r_idx, fid, canon) = self.activate(ws, file.as_ref(), *byte_offsets.first()?, overlays)?;
-        let engine = self.engine.as_mut()?;
-        let parsed = engine.parsed.clone()?;
-        let found = query_names_at(ws, engine, r_idx, fid, &canon, &parsed, byte_offsets);
-        Some(self.with_functions_of_types(ws, &(r_idx, fid, canon), byte_offsets, found))
-    }
-
-    /// What the names at the bytes `names` of `new` would stand for, were `new` written at `byte_offset` of the file.
-    pub fn name_targets_if_written(
-        &mut self,
-        ws: &WorkspaceIndex,
-        file: impl AsRef<Path>,
-        byte_offset: u32,
-        new: &str,
-        names: &[u32],
-        overlays: Option<&OverlayManager>,
-    ) -> Option<Vec<Option<NameTarget>>> {
-        let (r_idx, fid, canon) = self.activate(ws, file.as_ref(), byte_offset, overlays)?;
-        let engine = self.engine.as_mut()?;
-        let parsed = engine.parsed.clone()?;
-        let (before, after) = parsed.src.split_at_checked(byte_offset as usize)?;
-        let edited = engine.another_text(&parsed, [before, new, after].concat());
-        let names: Vec<u32> = names.iter().map(|at| byte_offset + at).collect();
-        Some(query_names_at(ws, engine, r_idx, fid, &canon, &edited, &names))
     }
 
     /// The names that the module around `byte_offset` has already, for a `use` to be written there.

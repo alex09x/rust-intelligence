@@ -113,6 +113,13 @@ use crate::shop as ⁴imp;
 pub fn fourth() -> u8 {
     ⁴imp::made().0
 }
+pub mod shown {
+    pub use crate::store::Record as ⁵Row;
+}
+pub fn fifth() -> u8 {
+    use shown::*;
+    ⁵Row(5).0
+}
 ";
 
 const USER: &str = "use app::{made, ¹Item};
@@ -131,7 +138,7 @@ mod inner {
 }
 ";
 
-const MARKS: [char; 4] = ['¹', '²', '³', '⁴'];
+const MARKS: [char; 5] = ['¹', '²', '³', '⁴', '⁵'];
 
 fn plain(text: &str) -> String {
     text.replace(MARKS, "")
@@ -195,9 +202,25 @@ fn a_name_given_by_a_use_is_renamed_where_it_is_that_name() {
     for (mark, name) in [('¹', "Item"), ('²', "Item"), ('³', "Held")] {
         rename_from_everywhere(&mut project, &files, mark, name);
     }
-    for (mark, name) in [('¹', "Row"), ('²', "Row"), ('³', "Row"), ('⁴', "imp")] {
+    for (mark, name) in [('¹', "Row"), ('²', "Row"), ('³', "Row"), ('⁴', "imp"), ('⁵', "Row")] {
         rename_from_everywhere(&mut project, &[("many.rs", MANY)], mark, name);
     }
+    // New text goes by the `use` that is there, too.
+    let row = |mark: char| format!("(row: {mark}Row) -> {mark}Row {{\n        {mark}Row(row.0)\n    }}\n");
+    let many = MANY.replacen("    pub mod inner {\n", &format!("    fn anew{}    pub mod inner {{\n", row('²')), 1).replacen(
+        "        use super::*;\n",
+        &format!("        use super::*;\n        fn anew{}", row('²')),
+        1,
+    );
+    let many = format!("{many}fn anew{}fn shown_one(row: shown::⁵Row) -> self::¹Row {{\n    row\n}}\n", row('¹'));
+    project.open("many.rs", &plain(&many));
+    for mark in ['¹', '²', '³', '⁵'] {
+        rename_from_everywhere(&mut project, &[("many.rs", &many)], mark, "Row");
+    }
+    // In another file, too.
+    let lib = format!("{LIB}use store::Record as ¹Row;\nfn anew{}", row('¹'));
+    project.open("lib.rs", &plain(&lib));
+    rename_from_everywhere(&mut project, &[("lib.rs", &lib)], '¹', "Row");
 }
 
 #[test]
@@ -211,7 +234,7 @@ fn a_name_given_by_a_use_is_renamed_in_text_that_is_not_saved() {
         rename_from_everywhere(&mut project, &[("lib.rs", &lib), ("../tests/user.rs", USER)], mark, name);
     }
     // The index does not have the name yet.
-    let fresh = "mod fresh {\n    use crate::{made as ³build, shop::sell as ⁴trade};\n    pub fn fresh() -> u8 {\n        let build = ³build().0;\n        ⁴trade(crate::shop::Item { price: self::³build().0 + build })\n    }\n    mod trade {}\n}\n";
+    let fresh = "mod fresh {\n    use crate::{made as ³build, shop::sell as ⁴trade};\n    pub fn fresh() -> u8 {\n        let build = ³build().0;\n        ⁴trade(crate::shop::Item { price: self::³build().0 + build })\n    }\n    mod trade {}\n    pub fn hides() -> u8 {\n        fn build() -> u8 {\n            4\n        }\n        build()\n    }\n}\n";
     let lib = format!("{LIB}{fresh}");
     project.open("lib.rs", &plain(&lib));
     for (mark, name) in [('³', "build"), ('⁴', "trade")] {
@@ -277,7 +300,7 @@ fn a_name_that_a_use_gives_again_is_that_of_the_item() {
 fn the_uses_of_an_item_are_those_under_its_other_names_too() {
     let _lock = lock_indexer_test();
     let Some(mut project) = project() else { return };
-    let mut references = |text: &str, mark: &str| -> Vec<String> {
+    let references = |project: &mut Project, text: &str, mark: &str| -> Vec<String> {
         let (line, character) = place(text, mark);
         let uri = path_to_uri(project.src.join("lib.rs").to_str().unwrap());
         let at = json!({ "textDocument": { "uri": uri }, "position": { "line": line, "character": character }, "context": { "includeDeclaration": false } });
@@ -291,8 +314,13 @@ fn the_uses_of_an_item_are_those_under_its_other_names_too() {
     let lib = plain(LIB);
     let given = |text: &str, names: &[&str]| names.iter().map(|name| text.matches(name).count()).sum::<usize>();
     // In the body of a macro and behind a `#[cfg]` the index has none.
-    let expected = [given(LIB, &["¹Item"]) - 2 + 3, given(MANY, &["¹Row", "²Row", "³Row"]) - 5 + 3, given(USER, &["¹Item"])];
-    assert_eq!(count(references(&lib, "pub struct |Record")), expected);
+    let expected = [given(LIB, &["¹Item"]) - 2 + 3, given(MANY, &["¹Row", "²Row", "³Row", "⁵Row"]) - 6 + 4, given(USER, &["¹Item"])];
+    assert_eq!(count(references(&mut project, &lib, "pub struct |Record")), expected);
     // `made()`, `r#made()` and `crate::r#made()`, the `use`, and what `build` and `imp::made` are.
-    assert_eq!(count(references(&lib, "pub fn |made")), [4, 4, 2]);
+    assert_eq!(count(references(&mut project, &lib, "pub fn |made")), [4, 4, 2]);
+    // By a new name in text that is not saved, and by one that the index has.
+    let edited = format!("{lib}use store::made as anew;\nfn more(item: Item) -> Item {{\n    Item(anew().0 + item.0)\n}}\n");
+    project.open("lib.rs", &edited);
+    assert_eq!(count(references(&mut project, &edited, "pub struct |Record")), [expected[0] + 3, expected[1], expected[2]]);
+    assert_eq!(count(references(&mut project, &edited, "pub fn |made")), [6, 4, 2]);
 }

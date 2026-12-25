@@ -16,7 +16,7 @@ use super::alias_scopes::Scopes;
 use crate::lsp::protocol::PositionConverter;
 use crate::overlay::{DocumentOverlay, OverlayManager};
 use ridx_format::{canonicalize_cached, raw_names, WorkspaceIndex, WorkspaceReference, Written};
-use ridx_syntax::{use_leaves, use_leaves_in_tokens, SyntaxKind, SyntaxTree, UseLeaf};
+use ridx_syntax::{use_leaves, use_leaves_in_tokens, NodeId, SyntaxKind, SyntaxTree, UseLeaf};
 use serde_json::{json, Value};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -73,6 +73,8 @@ pub(in crate::lsp) struct Parsed<'t> {
     pub text: &'t Text,
     pub tree: SyntaxTree<'t>,
     pub imports: Vec<Import>,
+    /// The names of the items that modules and blocks declare, each with the start of the module or the block.
+    pub declared: Vec<(usize, Range<usize>)>,
     /// The text as a document, for its variables.
     pub document: OnceCell<DocumentOverlay>,
 }
@@ -80,7 +82,8 @@ pub(in crate::lsp) struct Parsed<'t> {
 impl<'t> Parsed<'t> {
     pub fn new(text: &'t Text) -> Self {
         let tree = ridx_syntax::parse(&text.text);
-        let mut parsed = Self { text, tree, imports: Vec::new(), document: OnceCell::new() };
+        let mut parsed = Self { text, tree, imports: Vec::new(), declared: Vec::new(), document: OnceCell::new() };
+        parsed.declared = parsed.tree.descendants(parsed.tree.root()).filter_map(|node| parsed.declares(node)).collect();
         let items: Vec<_> = parsed.tree.descendants(parsed.tree.root()).filter(|&node| matches!(parsed.tree.kind(node), SyntaxKind::Use | SyntaxKind::MacroCall)).collect();
         for item in items {
             let scope = parsed.scopes_around(parsed.tree.range(item).start)[0].0;
@@ -88,6 +91,18 @@ impl<'t> Parsed<'t> {
             parsed.imports.extend(leaves.into_iter().map(|leaf| Import { leaf, scope }));
         }
         parsed
+    }
+
+    /// The name that `node` declares in the module or the block around it, with the start of that.
+    fn declares(&self, node: NodeId) -> Option<(usize, Range<usize>)> {
+        use SyntaxKind as K;
+        if !matches!(self.tree.kind(node), K::Fn | K::Struct | K::Enum | K::Union | K::Trait | K::TypeAlias | K::Const | K::Static | K::Module) {
+            return None;
+        }
+        // One of an `impl` or a trait is no name of its module.
+        let of = self.tree.parent(node).filter(|&of| self.tree.kind(of) == K::ItemList).and_then(|items| self.tree.parent(items));
+        let name = self.tree.child(node, K::Name).filter(|_| of.is_none_or(|of| self.tree.kind(of) == K::Module))?;
+        Some((self.scopes_around(self.tree.range(node).start)[0].0, self.tree.range(name)))
     }
 
     /// The starts of the names with `::` in front of the one at `byte`.

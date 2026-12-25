@@ -80,7 +80,7 @@ pub(super) fn matches_reference_target(reader: &IndexReader<Mmap>, r: &RefEntry,
             if !valid_width {
                 return false;
             }
-        } else if !as_wide && width == name.chars().count() + 2 {
+        } else if !as_wide && r.written() == Written::Unknown && width == name.chars().count() + 2 {
             return false;
         }
     }

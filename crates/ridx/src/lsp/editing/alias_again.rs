@@ -29,10 +29,28 @@ pub(super) fn named_again(text: &str, end: usize, name: &str) -> Option<Range<us
 fn without_trivia(mut text: &str) -> &str {
     loop {
         text = text.trim_start();
-        let (start, end) = if text.starts_with("//") { ("//", "\n") } else { ("/*", "*/") };
-        let Some(comment) = text.strip_prefix(start) else { return text };
-        text = comment.split_once(end).map_or("", |(_, rest)| rest);
+        text = match text {
+            _ if text.starts_with("//") => text.split_once('\n').map_or("", |(_, rest)| rest),
+            _ if text.starts_with("/*") => behind_comment(text),
+            _ => return text,
+        };
     }
+}
+
+/// What follows the block comment that `text` starts with. Others can be in it.
+fn behind_comment(text: &str) -> &str {
+    let (mut depth, mut at) = (0, 0);
+    while let Some(next) = text.as_bytes().get(at..at + 2) {
+        match next {
+            b"/*" => (depth, at) = (depth + 1, at + 2),
+            b"*/" => (depth, at) = (depth - 1, at + 2),
+            _ => at += 1,
+        }
+        if depth == 0 {
+            return &text[at..];
+        }
+    }
+    ""
 }
 
 /// The name of the item in front, when a `use` gives it its own name again at `word`.
@@ -73,7 +91,7 @@ mod tests {
 
     #[test]
     fn the_same_name_behind_as_is_that_of_the_item() {
-        let text = "use store::{r#made as made, other as another, sold /* as\n */ as // once more\n sold};\nfn f() { <made as made>::of() }\n";
+        let text = "use store::{r#made as made, other as another, sold /* as\n /* вот */ */ as // once more\n sold};\nfn f() { <made as made>::of() }\n";
         let again = |before: &str, name: &str| named_again(text, text.find(before).unwrap() + before.len(), name).map(|word| word.start);
         assert_eq!(again("{r#made", "made"), text.find("made, other"));
         assert_eq!(again(", other", "other"), None);
