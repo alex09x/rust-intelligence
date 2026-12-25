@@ -140,6 +140,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - A method that was renamed or deleted in one open file is gone from the others too. When the file was opened after the first request, completion still offered it there, and hover showed it.
 - In unsaved text, the methods and fields of a type are known when another library leads to it. With `args::parse()` giving a `Command` of `args_builder`, `args::parse().run()` had no type, no completion after the dot and no definition of `run`, unless the crate named the type somewhere. Such libraries are read when a question gets to them (#167).
 - In unsaved text, `names.join(", ")` is a `String` and `lists.concat()` a `Vec<u8>`. The first was shown as `Vec<str>`, the second had no type. When the heads of several implementations fit, their bounds now tell which one it is, for traits of the edited crate too (#178).
+- An item that was moved in its file, and is not saved there yet, keeps its call hierarchy, type hierarchy, implementations and place in the symbol search. The hierarchy of such a function was empty, and those of its callers left it out (#179).
 - Completion offers a macro that `#[macro_use] extern crate` brings in from a library outside the workspace without a second `use`.
 
 The index writes names differently than before, so the first run after the update builds it anew.

@@ -14,7 +14,7 @@ use super::closed::add_changed;
 use super::given::{given, rename_new, Given};
 use super::in_macros::{about_declared, place_to_ask, with_names_in_macros};
 use super::macro_bodies::{in_body, InBody};
-use super::places::{byte_of, range, span, Place, Walk};
+use super::places::{byte_of, nowhere, range, span, Place, Walk};
 use super::typed::{Same, Target, Texts, Told, Uses};
 use super::uses_now::{edits_of, now};
 use super::{about, byte_at, byte_of_place, edited, in_index, kept, of_index, Asked, Files, Handler, IndexView, World};
@@ -249,7 +249,7 @@ impl IndexView {
             let answer = self.ask(&question, files, &mut world, handler).value?;
             if kept(&asked, at, &moved, world.ov).is_some() {
                 let texts = |uri: &str| (uri_to_path(uri) == asked.file).then_some(&*moved);
-                return Ok(Walk { uri: &asked.uri, moved: &texts, is_strict: true }.walk(&answer).unwrap_or(answer));
+                return Ok(Walk { uri: &asked.uri, moved: &texts, is_strict: true, declared: &nowhere }.walk(&answer).unwrap_or(answer));
             }
         } else {
             let Some(ws) = world.mr.find_workspace_for_path(Path::new(&asked.file)) else { return known };

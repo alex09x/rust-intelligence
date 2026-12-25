@@ -11,10 +11,10 @@
 //! The calls of a call hierarchy that are in new text. The index knows those in the indexed texts.
 
 use super::closed::add_changed;
-use super::places::{character_of, place, range, span, Place};
+use super::places::{place, place_at, range, span, Place};
 use super::typed::{place_of, Same, Target, Texts, Told, Uses};
 use super::uses::declared_at;
-use super::{byte_at, byte_of_place, in_index, of_index, Asked, Files, Handler, IndexView, World};
+use super::{byte_at, byte_of_place, in_index, of_index, Asked, Files, Handler, IndexView, Items, World};
 use crate::live::LiveLocation;
 use crate::lsp::error::LspResult;
 use crate::lsp::position_converter::Moved;
@@ -24,12 +24,6 @@ use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::Path;
-
-/// The place of byte `at` in `text`.
-fn place_at(text: &str, at: usize) -> Place {
-    let start = text[..at].rfind('\n').map_or(0, |end| end + 1);
-    (text[..start].matches('\n').count() as u32, character_of(&text[start..], at - start))
-}
 
 /// Whether the name at byte `at` is what a call calls.
 fn is_called(tree: &SyntaxTree<'_>, at: usize) -> bool {
@@ -82,8 +76,8 @@ fn add(calls: &mut Vec<Value>, end: &str, item: Value, range: Value) {
 impl IndexView {
     /// The answer of `handler` to who calls the item of `msg`, or what it calls (`is_incoming` or not), with the calls in new text.
     pub(in crate::lsp) fn calls(&mut self, msg: &Value, mut world: World<'_>, is_incoming: bool, handler: &Handler<'_>) -> LspResult<Value> {
-        let (answer, mut files) = self.items_and_files(msg, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler);
-        let mut calls = answer?.as_array().cloned().unwrap_or_default();
+        let Items { value, mut files, is_new } = self.items_and_files(msg, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler);
+        let mut calls = value?.as_array().cloned().unwrap_or_default();
         // Those on lines that were changed are looked for in new text.
         calls.retain(|call| call["fromRanges"].as_array().is_some_and(|ranges| !ranges.is_empty()));
         let asked = Asked::of(msg);
@@ -96,7 +90,7 @@ impl IndexView {
             if let Some((_, sources)) = &sources {
                 incoming(msg, (&asked, at), &files, sources, &mut world, &mut calls);
             } else if let Some(moved) = files.get(&asked.file) {
-                outgoing(&asked, at, moved, &files, &world, &mut calls);
+                outgoing(&asked, (at, is_new), moved, &files, &world, &mut calls);
             }
         }
         Ok(calls.into())
@@ -107,8 +101,8 @@ fn incoming(msg: &Value, (asked, at): (&Asked, Place), files: &Files, sources: &
     let Some(ws) = world.mr.find_workspace_for_path(Path::new(&asked.file)) else { return };
     let mut conv = of_index(files);
     let question = if files.contains_key(&asked.file) { in_index(msg, asked, files, world) } else { Some(msg.clone()) };
-    let before = question.and_then(|question| place(&question["params"]["item"]["selectionRange"]["start"]));
-    let def = before.and_then(|at| ws.find_definition_at(&asked.file, at.0 + 1, conv.utf16_col_to_char_col(&asked.file, at.0 + 1, at.1)));
+    let before = question.and_then(|question| Some((Asked::of(&question).file, place(&question["params"]["item"]["selectionRange"]["start"])?)));
+    let def = before.and_then(|(file, at)| ws.find_definition_at(&file, at.0 + 1, conv.utf16_col_to_char_col(&file, at.0 + 1, at.1)));
     let target = match (def, files.get(&asked.file)) {
         (Some(def), _) => Target::Indexed(def, HashSet::new(), None),
         (None, Some(moved)) => Target::New(declared_at(&asked.file, &moved.now, byte_at(&moved.now, at)), true),
@@ -136,13 +130,14 @@ fn incoming(msg: &Value, (asked, at): (&Asked, Place), files: &Files, sources: &
     }
 }
 
-fn outgoing(asked: &Asked, at: Place, moved: &Moved, files: &Files, world: &World<'_>, calls: &mut Vec<Value>) {
+/// Adds the calls on new lines of the function at `at`, and for one that the index does not have those on all lines.
+fn outgoing(asked: &Asked, (at, is_all): (Place, bool), moved: &Moved, files: &Files, world: &World<'_>, calls: &mut Vec<Value>) {
     let Some(ws) = world.mr.find_workspace_for_path(Path::new(&asked.file)) else { return };
     let (tree, texts) = (ridx_syntax::parse(&moved.now), Texts { ws, now: world.ov, files });
     let node = tree.covering(byte_at(&moved.now, at));
     let Some(caller) = std::iter::once(node).chain(tree.ancestors(node)).find(|&n| tree.kind(n) == K::Fn) else { return };
     let mut conv = of_index(files);
-    let is_new = |node: NodeId| moved.line_before(place_at(&moved.now, tree.range(node).start).0).is_none();
+    let is_new = |node: NodeId| is_all || moved.line_before(place_at(&moved.now, tree.range(node).start).0).is_none();
     let names = tree.descendants(caller).filter(|&n| matches!(tree.kind(n), K::Name | K::PathSegment) && is_new(n));
     for name in names.map(|n| tree.range(n)).filter(|name| is_called(&tree, name.start)) {
         let Some(name) = ridx_format::raw_names::token_at(&moved.now, name.start) else { continue };
@@ -151,7 +146,7 @@ fn outgoing(asked: &Asked, at: Place, moved: &Moved, files: &Files, world: &Worl
             continue;
         }
         let item = match texts.target_at(&asked.file, &moved.now, name.start) {
-            Some(Ok(def)) if matches!(def.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Variant | DefKind::VariantCtor) => item_of(&def, files, &mut conv),
+            Some(Ok(def)) if matches!(def.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Variant | DefKind::VariantCtor) => item_of(&def, &texts, &mut conv),
             Some(Err(place)) => new_item(&place, files),
             _ => None,
         };
@@ -161,10 +156,11 @@ fn outgoing(asked: &Asked, at: Place, moved: &Moved, files: &Files, world: &Worl
     }
 }
 
-fn item_of(def: &ResolvedDefinition<'_>, files: &Files, conv: &mut crate::lsp::position_converter::PositionConverter) -> Option<Value> {
+fn item_of(def: &ResolvedDefinition<'_>, texts: &Texts<'_>, conv: &mut crate::lsp::position_converter::PositionConverter) -> Option<Value> {
     let (file, start) = place_of(def, conv);
     let end = (def.end_line.saturating_sub(1), conv.char_col_to_utf16_col(&file, def.end_line, def.end_col));
-    let (start, end) = files.get(&file).map_or(Some((start, end)), |moved| moved.found((start, end)))?;
+    let now = |moved: &Moved| moved.kept((start, end)).or_else(|| texts.declared_now(def)).or_else(|| moved.found((start, end)));
+    let (start, end) = texts.files.get(&file).map_or(Some((start, end)), |moved| now(moved))?;
     let place = range(start, end);
     Some(json!({ "name": def.name, "kind": lsp_symbol_kind(def.kind), "detail": def.signature, "uri": path_to_uri(&file), "range": place, "selectionRange": place }))
 }

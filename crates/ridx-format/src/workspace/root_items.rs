@@ -183,6 +183,14 @@ impl WorkspaceIndex {
         }
     }
 
+    /// The number of `def` in its reader, and that one.
+    pub fn number_of(&self, def: &ResolvedDefinition<'_>) -> Option<(usize, u32)> {
+        let is_it = |entry: &DefEntry| (entry.span().start_line(), entry.span().start_col(), DefKind::from(entry.kind)) == (def.start_line, def.start_col, def.kind);
+        let reader = self.readers.get(def.reader_idx?)?;
+        let (number, _) = reader.definitions_at_path(def.path).find(|(_, entry)| is_it(entry))?;
+        Some((def.reader_idx?, number))
+    }
+
     /// `def`, or the trait at its path when it is the derive macro of it (`core::cmp::PartialOrd` is both).
     pub fn trait_over_derive<'a>(&'a self, def: ResolvedDefinition<'a>) -> ResolvedDefinition<'a> {
         let of_derive = || {

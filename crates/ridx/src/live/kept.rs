@@ -129,6 +129,11 @@ impl Kept {
         self.places.of(start, end)
     }
 
+    /// Where the bytes `start..end` of the indexed text are now, a token of an item that was not edited.
+    pub fn here(&self, start: u32, end: u32) -> Option<(u32, u32)> {
+        self.places.here(start, end)
+    }
+
     /// Whether the item `name` at the byte `at` of the indexed text is still there. What the call of a macro made that was edited is,
     /// unless the call has lost its name.
     pub fn has(&self, at: u32, name: &str) -> bool {

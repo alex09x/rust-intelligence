@@ -98,6 +98,12 @@ impl Places {
         (run.start <= start).then(|| (run.there + (start - run.start), run.there + (end - run.start)))
     }
 
+    /// The place here of the bytes `start..end` of the other text, a token or a part of one.
+    pub fn here(&self, start: u32, end: u32) -> Option<(u32, u32)> {
+        let run = self.0.iter().find(|run| run.there <= start && end <= run.there + (run.end - run.start))?;
+        Some((run.start + (start - run.there), run.start + (end - run.there)))
+    }
+
     pub fn extend(&mut self, more: Option<Self>) {
         self.0.extend(more.into_iter().flat_map(|more| more.0));
     }
