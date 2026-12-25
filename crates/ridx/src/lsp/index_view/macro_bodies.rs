@@ -71,8 +71,8 @@ fn is_behind_type(before: &str) -> bool {
     path.ends_with('>') || path[start..].starts_with(char::is_uppercase) && !path[..start].ends_with('$')
 }
 
-/// Whether the byte `at` is in an item or a statement of `code` that has a `#[cfg(...)]`. What that leaves out of a build stays as it is
-/// everywhere.
+/// Whether the byte `at` is in an item or a statement of `code` that has a `#[cfg(...)]`. What that leaves out of a build can name what is
+/// not known here, and stays then.
 fn is_conditional(code: &[Token], text: &str, at: usize) -> bool {
     let code: Vec<&Token> = code.iter().filter(|token| !token.is_trivia()).collect();
     let closing = |open: usize| {
@@ -126,25 +126,27 @@ impl Uses<'_> {
         let rest = text[name.end..].trim_start();
         let is_called = rest.starts_with('(') || rest.starts_with("::<");
         let word = before.rsplit(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or_default();
-        if is_conditional(body, text, at) {
-            return Some(Look::Known(Same::No));
-        }
+        let is_optional = is_conditional(body, text, at);
         let is_any = |kinds: &[DefKind]| self.is_kind(kinds);
         let of_type = [DefKind::AssocFn, DefKind::AssocConst, DefKind::AssocTy];
         let is_member = before.ends_with('.') && !before.ends_with("..");
         let is_declared = matches!(word, "fn" | "struct" | "enum" | "union" | "trait" | "type" | "const" | "static" | "mod" | "let" | "mut" | "ref");
         // The type before a dot is up to a call, and a trait that the body implements can have what it declares.
         if is_member && is_any(&[if is_called { DefKind::AssocFn } else { DefKind::Field }]) || is_declared && is_any(&of_type) && self.is_of_trait() {
-            return Some(Look::Known(Same::Unknown));
+            return Some(Look::Known(if is_optional { Same::No } else { Same::Unknown }));
         }
         let is_behind_path = before.ends_with("::");
         let is_other = is_member
             || is_declared
             || is_any(&[DefKind::Field])
-            || !is_behind_path && (is_any(&of_type) || is_label(&text[name.end..]) || is_variable_in_macro(body, text, self.name))
+            || !is_behind_path && (is_any(&of_type) || is_label(&text[name.end..]) || is_variable_in_macro(body, text, self.name, at))
             || !is_any(&of_type) && !is_any(&[DefKind::Variant, DefKind::VariantCtor]) && is_behind_type(before)
             || rest.starts_with('!') != is_any(&[DefKind::Macro]);
-        Some(if is_other { Look::Known(Same::No) } else { Look::Name(at) })
+        Some(match (is_other, is_optional) {
+            (true, _) => Look::Known(Same::No),
+            (false, true) => Look::IfKnown(at),
+            (false, false) => Look::Name(at),
+        })
     }
 
     /// Whether the target is an item of a trait, as the trait or an implementation has it.

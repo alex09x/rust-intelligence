@@ -27,8 +27,8 @@ pub(crate) struct Known {
     is_declarative: HashMap<DefId, bool>,
     /// The names that were looked at, by their bytes and what they stand for: most calls of a macro say the same.
     looked_at: HashSet<(BytePos, BytePos, Target, bool)>,
-    /// The names recorded: file, line, column, and what each stands for.
-    seen: HashSet<(String, u32, u32, String)>,
+    /// The names recorded: file, line, column, and what each stands for, by its path and where it is declared.
+    seen: HashSet<(String, u32, u32, String, BytePos)>,
 }
 
 /// What a name stands for: an item, or the variable with its name at a byte.
@@ -186,7 +186,7 @@ impl<'tcx> HirVisitor<'tcx> {
             _ if is_named_there => Written::OtherName,
             _ => return,
         };
-        if !self.in_macros.seen.insert((place.file.clone(), place.start.0, place.start.1, meaning.path.clone())) {
+        if !self.in_macros.seen.insert((place.file.clone(), place.start.0, place.start.1, meaning.path.clone(), meaning.span.lo())) {
             return;
         }
         let target = resolve_span_coords(self.tcx, meaning.span, self.package_root.as_deref());

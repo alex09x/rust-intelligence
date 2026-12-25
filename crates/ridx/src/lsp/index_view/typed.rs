@@ -171,6 +171,8 @@ pub(super) enum Look {
     Known(Same),
     /// By what it stands for.
     Name(usize),
+    /// The same. It is another name when that is not known.
+    IfKnown(usize),
     /// The same, for one in a string.
     Captured(usize),
     /// The same. It declares a variable when it stands for nothing.
@@ -257,7 +259,7 @@ impl Uses<'_> {
         let look = |at: usize| self.look_in_macro((file, moved), (&tree, &macros), at).unwrap_or_else(|| look(at));
         let looks: Vec<((Place, Place), Look)> = found.into_iter().map(|(span, at)| (span, look(at))).collect();
         let name = |look: &Look| match *look {
-            Look::Name(at) | Look::Pattern(at) => Some(at),
+            Look::Name(at) | Look::IfKnown(at) | Look::Pattern(at) => Some(at),
             _ => None,
         };
         let owner = |look: &Look| if let Look::PartOf(at) = *look { at } else { None };
@@ -278,6 +280,7 @@ impl Uses<'_> {
             match look {
                 Look::Known(same) => same,
                 Look::Name(_) | Look::Captured(_) => target.map_or(Same::Unknown, |target| self.is_target(target, conv)),
+                Look::IfKnown(_) => target.map_or(Same::No, |target| self.is_target(target, conv)),
                 Look::Pattern(at) => match target {
                     Some(target) => self.is_target(target, conv),
                     None => self.declares(file, moved, (span, at), conv),

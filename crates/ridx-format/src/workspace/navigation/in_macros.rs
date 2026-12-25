@@ -27,8 +27,8 @@ fn is_in_item(kind: DefKind) -> bool {
 
 /// Whether two names of files are of one, each as some shard has it: with its whole path, or from a folder on.
 fn is_same_file(one: &str, other: &str) -> bool {
-    let (long, short) = if one.len() < other.len() { (other, one) } else { (one, other) };
-    long.strip_suffix(short).is_some_and(|before| before.is_empty() || before.ends_with(['/', '\\']))
+    let is_part = |of: &str, part: &str| !part.is_empty() && Path::new(of).ends_with(part);
+    one == other || is_part(one, other) || is_part(other, one)
 }
 
 /// What a name stands for, by what every shard has of it alike.
@@ -36,14 +36,14 @@ fn is_same_file(one: &str, other: &str) -> bool {
 struct Meaning<'a> {
     path: Cow<'a, str>,
     kind: DefKind,
-    file: &'a str,
+    file: Cow<'a, str>,
     place: (u32, u32),
 }
 
 impl Meaning<'_> {
     fn is_same(&self, other: &Self) -> bool {
         // All that one call makes is where the call is.
-        self.place == other.place && is_same_file(self.file, other.file) && (is_in_item(self.kind) && is_in_item(other.kind) || self.path == other.path)
+        self.place == other.place && is_same_file(&self.file, &other.file) && (is_in_item(self.kind) && is_in_item(other.kind) || self.path == other.path)
     }
 
     /// The trait whose item it is, or implements: for an item of a type, the type.
@@ -119,7 +119,10 @@ impl WorkspaceIndex {
                 let file = files.entry((idx, span.file_id())).or_insert_with(|| self.path_of_file(idx, reader.get_file(span.file_id())));
                 let kind = DefKind::from(entry.kind);
                 let path = if is_in_item(kind) { Cow::Borrowed(path) } else { reader.complete(path) };
-                let meaning = Meaning { path, kind, file: reader.get_str(entry.target_file_offset()), place: (entry.target_line(), entry.target_col()) };
+                let of = reader.get_str(entry.target_file_offset());
+                // Only its place tells which one it is, and another crate can have a file of this name.
+                let of = if is_in_item(kind) { Cow::Owned(self.path_of_file(idx, of).to_string_lossy().into_owned()) } else { Cow::Borrowed(of) };
+                let meaning = Meaning { path, kind, file: of, place: (entry.target_line(), entry.target_col()) };
                 found.entry((file.clone(), span.start_line(), span.start_col())).or_default().push(Found { reader: idx, entry, meaning });
             }
         }
@@ -136,8 +139,12 @@ impl WorkspaceIndex {
     }
 
     fn meaning_of<'a>(&self, def: &ResolvedDefinition<'a>) -> Meaning<'a> {
-        let path = if is_in_item(def.kind) { Cow::Borrowed(def.path) } else { self.full_path(def) };
-        Meaning { path, kind: def.kind, file: def.file, place: (def.start_line, def.start_col) }
+        let (path, file) = if is_in_item(def.kind) {
+            (Cow::Borrowed(def.path), Cow::Owned(def.resolved_path().to_string_lossy().into_owned()))
+        } else {
+            (self.full_path(def), Cow::Borrowed(def.file))
+        };
+        Meaning { path, kind: def.kind, file, place: (def.start_line, def.start_col) }
     }
 
     fn reference_in_macro<'a>(&'a self, found: &Found<'a>) -> WorkspaceReference<'a> {
@@ -246,20 +253,22 @@ impl WorkspaceIndex {
         there.map(|other| self.make_resolved_definition(idx, other)).collect()
     }
 
-    /// The names in the bodies of macros that stand for the variable, the parameter or the lifetime `name` that `file` declares at `place`.
-    /// The other places of such a name are all in its item, and the text tells them.
-    pub fn names_in_macros_of<'a>(&'a self, name: &'a str, file: &'a str, place: (u32, u32)) -> Result<Vec<WorkspaceReference<'a>>, RenameRefusal> {
-        let item = Meaning { path: Cow::Borrowed(name), kind: DefKind::Local, file, place };
-        let mut found = Vec::new();
+    /// The names in the bodies of macros that stand for the variable, the parameter or the lifetime `name` that `file` declares at `place`, and
+    /// why it cannot be renamed, if one cannot be changed. The other places of such a name are all in its item, and the text tells them.
+    pub fn names_in_macros_of<'a>(&'a self, name: &'a str, file: &'a str, place: (u32, u32)) -> (Vec<WorkspaceReference<'a>>, Option<RenameRefusal>) {
+        let item = Meaning { path: Cow::Borrowed(name), kind: DefKind::Local, file: Cow::Borrowed(file), place };
+        let (mut found, mut refusal) = (Vec::new(), None);
         for ((file, line, _), all) in &self.names_in_macros(name) {
             let Some(first) = of_role(all, DefKind::Local).find(|of| item.is_same(&of.meaning)) else { continue };
-            self.check_macro_file(name, file, *line)?;
-            if let Some(other) = of_role(all, DefKind::Local).find(|of| !item.is_same(&of.meaning)) {
-                return Err(RenameRefusal::NameInMacro { name: name.to_string(), file: file.display().to_string(), line: *line, other: other.meaning.described() });
-            }
+            let other = of_role(all, DefKind::Local).find(|of| !item.is_same(&of.meaning));
+            let is_changed = self.check_macro_file(name, file, *line).and_then(|()| match other {
+                Some(other) => Err(RenameRefusal::NameInMacro { name: name.to_string(), file: file.display().to_string(), line: *line, other: other.meaning.described() }),
+                None => Ok(()),
+            });
+            refusal = refusal.or(is_changed.err());
             found.push(self.reference_in_macro(first));
         }
-        Ok(found)
+        (found, refusal)
     }
 
     /// A place that has the name of `def`, which a macro made: where it is used, or in the body that declares it. Its own place is where the

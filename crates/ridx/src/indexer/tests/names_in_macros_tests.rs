@@ -163,6 +163,10 @@ macro_rules! unused {
     ($x:expr) => {
         $x.alone() + single()
     };
+    (conditional) => {
+        #[cfg(all())]
+        single();
+    };
 }
 
 pub mod left {
@@ -327,7 +331,7 @@ fn the_references_have_the_bodies_of_macros() {
     let highlights = e.ask("textDocument/documentHighlight", &macros, "$x.meas|ure()", json!({}))["result"].clone();
     assert_eq!(e.lines(&highlights, &macros, "measure"), ["macros:11"]);
     // Both calls give the body another module.
-    assert_eq!(uses(&mut e, &main, "pub mod left {\n    pub fn cho|ose()", "choose"), ["main:3", "main:14"]);
+    assert_eq!(uses(&mut e, &main, "pub mod left {\n    pub fn cho|ose()", "choose"), ["main:3", "main:18"]);
 
     // A name in a body leads to what it stands for.
     for (file, mark, target) in [

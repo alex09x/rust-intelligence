@@ -166,6 +166,13 @@ wrap! {
 }
 ";
     assert_eq!(places_of("given_names", code, "Of::first"), [(5, 12)]);
+    // Not at the name of the macro, nor in the call that stands before it in the body.
+    let calls = "pub struct Of { pub first: u8, pub last: u8 }
+macro_rules! id { ($of:expr) => { $of }; }
+macro_rules! first { ($of:expr, $crate_field:tt) => { (id!(stringify!(first)), $of.$crate_field, $of.$crate_field) }; }
+pub fn f(of: Of) -> (&'static str, u8, u8) { first!(of, first) }
+";
+    assert_eq!(places_of("given_beside_calls", calls, "Of::first"), [(4, 57)]);
     // Both items have a parameter of the one name.
     let reader = index_of("given_parameters", code);
     let declared = reader.definitions().iter().filter(|def| reader.get_str(def.name_offset()) == "N").map(|def| (def.span().start_line(), def.span().start_col()));

@@ -169,6 +169,7 @@ pub mod unfinished_tests;
 pub mod unit_env_tests;
 pub mod unit_key_tests;
 pub mod unsaved_text_tests;
+mod unused_macro_tests;
 pub mod variant_lock_tests;
 pub mod variant_tests;
 pub mod without_index_tests;

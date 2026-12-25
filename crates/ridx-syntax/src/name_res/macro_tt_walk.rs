@@ -94,12 +94,7 @@ impl<'a, 's> FileResolver<'a, 's> {
                     prev_sig = Some(T::Ident);
                 }
                 T::Ident | T::RawIdent | T::SelfType | T::SelfKw | T::Super | T::Crate => {
-                    if prev_sig == Some(T::Dot) || self.is_declared_in_macro(prev_sig, norm_ident(tok.text(self.st.src))) {
-                        idx = ti + 1;
-                        prev_sig = Some(tok.kind);
-                        continue;
-                    }
-                    if let Some(owner) = braces.filter(|_| matches!(tok.kind, T::Ident | T::RawIdent)) {
+                    if let Some(owner) = braces.filter(|_| matches!(tok.kind, T::Ident | T::RawIdent) && prev_sig != Some(T::Dot)) {
                         if let Some((ci, ct)) = next_sig(toks, ti + 1) {
                             if ct.kind == T::Colon && !is_colon2(toks, ci) {
                                 self.walk_label(owner, tok, PathCtx::RecordExpr);
@@ -108,6 +103,11 @@ impl<'a, 's> FileResolver<'a, 's> {
                                 continue;
                             }
                         }
+                    }
+                    if prev_sig == Some(T::Dot) || self.is_declared_in_macro(prev_sig, &tok) {
+                        idx = ti + 1;
+                        prev_sig = Some(tok.kind);
+                        continue;
                     }
                     (idx, next_owner) = self.scan_macro_path(toks, ti, false, in_body);
                     prev_sig = Some(T::Ident);

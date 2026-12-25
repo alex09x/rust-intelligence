@@ -18,6 +18,15 @@ impl<'tcx> HirVisitor<'tcx> {
         self.seen_refs.insert((file_id, line, col, path_id, is_macro))
     }
 
+    /// Takes `span` for what a macro made around the code that comes, if one did. Returns what it was before.
+    fn enter(&mut self, span: Span) -> Span {
+        let around = self.around;
+        if span.from_expansion() {
+            self.around = span;
+        }
+        around
+    }
+
     pub(crate) fn current_param_env(&self) -> Option<rustc_middle::ty::ParamEnv<'tcx>> {
         self.current_body_owner.map(|owner| self.tcx.param_env(owner.to_def_id()))
     }
@@ -171,20 +180,27 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
     // A derive's impl (`impl Debug for Kind`) may carry spans of the source tokens (`Debug` in `#[derive(Debug)]`)
     // without an expansion context: its references are the macro's, not uses written there.
     fn visit_item(&mut self, item: &'tcx hir::Item<'tcx>) {
-        if item.span.from_expansion() {
-            self.around = item.span;
-        }
+        let around = self.enter(item.span);
         let derived = matches!(item.kind, hir::ItemKind::Impl(..)) && self.tcx.is_automatically_derived(item.owner_id.to_def_id());
         let prev = std::mem::replace(&mut self.in_derived_impl, derived);
         intravisit::walk_item(self, item);
         self.in_derived_impl = prev;
+        self.around = around;
+    }
+
+    fn visit_trait_item(&mut self, item: &'tcx hir::TraitItem<'tcx>) {
+        let around = self.enter(item.span);
+        intravisit::walk_trait_item(self, item);
+        self.around = around;
     }
 
     fn visit_impl_item(&mut self, item: &'tcx hir::ImplItem<'tcx>) {
+        let around = self.enter(item.span);
         let derived = self.tcx.is_automatically_derived(self.tcx.parent(item.owner_id.to_def_id()));
         let prev = std::mem::replace(&mut self.in_derived_impl, derived);
         intravisit::walk_impl_item(self, item);
         self.in_derived_impl = prev;
+        self.around = around;
     }
 
     fn visit_nested_body(&mut self, id: hir::BodyId) {
@@ -279,9 +295,7 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
     }
 
     fn visit_ty(&mut self, ty: &'tcx hir::Ty<'tcx, hir::AmbigArg>) {
-        if ty.span.from_expansion() {
-            self.around = ty.span;
-        }
+        let around = self.enter(ty.span);
         if let hir::TyKind::Path(hir::QPath::TypeRelative(qself, segment)) = ty.kind {
             // Inside a body typeck resolves the path, but for one that others start with (`T::Item::new()`). There and in a signature the
             // trait is found from `Self` or the parameter.
@@ -290,12 +304,11 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
             self.add_ref_from_res(segment.ident.span, res);
         }
         intravisit::walk_ty(self, ty);
+        self.around = around;
     }
 
     fn visit_expr(&mut self, expr: &'tcx hir::Expr<'tcx>) {
-        if expr.span.from_expansion() {
-            self.around = expr.span;
-        }
+        let around = self.enter(expr.span);
         if let Some(typeck) = self.typeck {
             match expr.kind {
                 hir::ExprKind::Call(callee, _) => self.note_closure_call(callee),
@@ -351,14 +364,14 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
             self.add_type_of(expr);
         }
         intravisit::walk_expr(self, expr);
+        self.around = around;
     }
 
     fn visit_pat(&mut self, pat: &'tcx hir::Pat<'tcx>) {
-        if pat.span.from_expansion() {
-            self.around = pat.span;
-        }
+        let around = self.enter(pat.span);
         self.note_pattern(pat);
         intravisit::walk_pat(self, pat);
+        self.around = around;
     }
 }
 

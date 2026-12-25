@@ -42,7 +42,10 @@ fn is_variable_at(tcx: TyCtxt<'_>, span: Span) -> bool {
     let sources = tcx.sess.source_map();
     let file = sources.lookup_source_file(span.lo());
     // `$crate` is given by no call.
-    let is_variable = |text: &str| text.starts_with('$') && !text.starts_with("$crate");
+    let is_variable = |text: &str| {
+        let name = text.strip_prefix('$').and_then(|rest| rest.split(|c: char| !c.is_alphanumeric() && c != '_').next());
+        name.is_some_and(|name| name != "crate")
+    };
     match file.src.as_deref() {
         Some(text) => text.get(file.relative_position(span.lo()).0 as usize..).is_some_and(is_variable),
         // The text of another crate is read from its file.
@@ -56,14 +59,16 @@ fn given_in_call(tcx: TyCtxt<'_>, mut around: Span, name: Symbol, is_first: bool
     while around.from_expansion() {
         let site = around.ctxt().outer_expn_data().call_site;
         let call = sources.span_to_snippet(site).ok()?;
+        // Behind the name of the macro.
+        let start = call.find('!').map_or(0, |at| at + 1);
         // Of two places it is not told which one the macro took.
-        let at = match places(&call, name.as_str())[..] {
+        let at = match places(&call[start..], name.as_str())[..] {
             [at] => Some(at),
             [at, ..] if is_first => Some(at),
             _ => None,
         };
         if let Some(at) = at {
-            let lo = site.lo() + BytePos(at.0 as u32);
+            let lo = site.lo() + BytePos((start + at.0) as u32);
             return Some(Span::new(lo, lo + BytePos(at.1 as u32), site.ctxt(), None));
         }
         around = site;

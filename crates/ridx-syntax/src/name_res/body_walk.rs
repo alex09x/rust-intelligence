@@ -38,7 +38,7 @@ pub(super) struct FileResolver<'a, 's> {
     /// Leaves out the bodies of functions, values and calls of macros.
     pub only_declarations: bool,
     /// In the body of a macro: the variables declared there.
-    pub in_macro_rules: Option<std::collections::HashSet<String>>,
+    pub(super) in_macro_rules: Option<super::macro_rules_walk::Variables>,
 }
 
 impl<'a, 's> FileResolver<'a, 's> {

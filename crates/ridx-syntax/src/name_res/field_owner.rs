@@ -38,13 +38,14 @@ impl FileNameRes {
 impl FileResolver<'_, '_> {
     /// Records whose fields the braces behind `path`, which stands for `of`, have, and returns it.
     pub(super) fn note_field_owner(&mut self, path: Option<NodeId>, of: Option<ResTarget>) -> GlobalDefId {
-        let last = path.and_then(|path| self.st.children(path).filter(|&part| self.st.kind(part) == K::PathSegment).last());
-        let name = last.and_then(|last| self.st.own_tokens(last).next()).map(|(_, name)| name);
-        name.map_or(GlobalDefId::NONE, |name| self.note_field_owner_at((name.start, name.end), of))
+        let parts = path.into_iter().flat_map(|path| self.st.children(path).filter(|&part| self.st.kind(part) == K::PathSegment));
+        let names: Vec<Token> = parts.filter_map(|part| Some(self.st.own_tokens(part).next()?.1)).collect();
+        let Some(name) = names.last() else { return GlobalDefId::NONE };
+        self.note_field_owner_at((name.start, name.end), names.len() == 2 && names[0].kind == T::SelfType, of)
     }
 
-    /// The same. `name`: the bytes of the last name of the path.
-    fn note_field_owner_at(&mut self, name: (u32, u32), of: Option<ResTarget>) -> GlobalDefId {
+    /// The same. `name`: the bytes of the last name of the path. `is_of_self`: that is `Self::name`.
+    fn note_field_owner_at(&mut self, name: (u32, u32), is_of_self: bool, of: Option<ResTarget>) -> GlobalDefId {
         let known = |target: ImplTargetKey| if let ImplTargetKey::Adt(def) = target { (def, LocalItemId::NONE) } else { (GlobalDefId::NONE, LocalItemId::NONE) };
         let (def, local) = match of {
             Some(ResTarget::Def { def, local, kind: ItemKind::Struct | ItemKind::Union | ItemKind::Variant }) => (def, local),
@@ -52,7 +53,7 @@ impl FileResolver<'_, '_> {
                 let target = self.ribs.lookup_block_alias_target(def).or_else(|| self.map.resolve_alias_target(self.db, def));
                 known(target.unwrap_or(ImplTargetKey::Unknown))
             }
-            Some(ResTarget::Def { kind: ItemKind::AssocTy, .. }) => known(self.type_given_here(name)),
+            Some(ResTarget::Def { kind: ItemKind::AssocTy, .. }) if is_of_self => known(self.type_given_here(name)),
             Some(ResTarget::SelfTy { target, .. }) => known(target),
             _ => known(ImplTargetKey::Unknown),
         };
@@ -93,6 +94,7 @@ impl FileResolver<'_, '_> {
             let kinds = [ItemKind::Struct, ItemKind::Union, ItemKind::Variant, ItemKind::TypeAlias, ItemKind::AssocTy];
             matches!(of, ResTarget::SelfTy { .. }) || matches!(of, ResTarget::Def { kind, .. } if kinds.contains(kind))
         };
-        of.filter(has_fields).map_or(GlobalDefId::NONE, |of| self.note_field_owner_at((last.start, last.end), Some(of)))
+        let is_of_self = segs.len() == 2 && segs[0].tok_kind == T::SelfType;
+        of.filter(has_fields).map_or(GlobalDefId::NONE, |of| self.note_field_owner_at((last.start, last.end), is_of_self, Some(of)))
     }
 }

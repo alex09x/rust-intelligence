@@ -87,11 +87,10 @@ pub(super) fn with_names_in_macros(
     let mut conv = of_index(files);
     let place = (before.0 + 1, conv.utf16_col_to_char_col(&asked.file, before.0 + 1, before.1));
     let mut found = Found::new(msg, known);
-    let refs = match ws.names_in_macros_of(name, &asked.file, place) {
-        Ok(refs) => refs,
-        Err(refusal) if found.is_rename() => return Err(LspError::request_failed(refusal.message())),
-        Err(_) => return Ok(found.value),
-    };
+    let (refs, refusal) = ws.names_in_macros_of(name, &asked.file, place);
+    if let Some(refusal) = refusal.filter(|_| found.is_rename()) {
+        return Err(LspError::request_failed(refusal.message()));
+    }
     let new_name = format!("'{}", found.new_name.trim_start_matches('\''));
     if is_lifetime {
         found.new_name = &new_name;
