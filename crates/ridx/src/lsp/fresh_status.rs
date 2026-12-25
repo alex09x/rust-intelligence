@@ -50,6 +50,8 @@ pub fn status(
             let (building, error) = reindex.status_of(&root);
             let (session_building, session_answers) = session.state_of(&root);
             let (changed, building_ms) = reindex.staleness_of(&root);
+            let outdated = reindex.outdated_of(&root);
+            let named = |files: &[PathBuf]| files.iter().take(100).map(|p| p.display().to_string()).collect::<Vec<_>>();
             json!({
                 "root": root.display().to_string(),
                 "indexed": generation.is_some(),
@@ -60,9 +62,13 @@ pub fn status(
                 "pendingChanges": reindex.pending_of(&root),
                 // Which files those are (at most 100) and how many, and how long the current run has been going: answers
                 // from the loaded index are of the text before them (prod-code #2101).
-                "changedFiles": changed.iter().take(100).map(|p| p.display().to_string()).collect::<Vec<_>>(),
+                "changedFiles": named(&changed),
                 "changedFileCount": changed.len(),
                 "buildingForMs": building_ms,
+                // The files that the last run read and the index is still older than, since a crate of theirs does not
+                // compile (issue #119): answers about them are of the last text that did. `null` before a run compared them.
+                "outdatedFiles": outdated.as_deref().map(named),
+                "outdatedFileCount": outdated.as_ref().map(Vec::len),
                 "error": error,
                 // The targets that the loaded index has no data for, so that a list of references is known to be short of
                 // theirs (issue #156). An index of a version before 0.6.0 does not tell.

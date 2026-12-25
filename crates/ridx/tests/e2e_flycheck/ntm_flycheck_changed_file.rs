@@ -13,7 +13,7 @@
 use std::fs;
 use std::time::Duration;
 
-use crate::PATH_MUTEX;
+use crate::CargoAt;
 
 /// In Zed: a save starts the check, `git checkout -- src/main.rs` reverts the file before it ends. The warning about
 /// the saved text (`unused variable: messy` on its line 2) was mapped onto the reverted text and underlined a
@@ -21,7 +21,6 @@ use crate::PATH_MUTEX;
 #[test]
 #[cfg_attr(windows, ignore = "the cargo it runs is a shell script")]
 fn test_flycheck_drops_diagnostics_of_a_file_changed_during_the_check() {
-    let _path_lock = PATH_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     use ridx::lsp::presentation::flycheck::FlycheckState;
     use ridx::lsp::protocol::path_to_uri;
     use std::sync::{Arc, Mutex};
@@ -42,6 +41,7 @@ fn test_flycheck_drops_diagnostics_of_a_file_changed_during_the_check() {
     fs::write(&gone_file, "fn g() {}\n").unwrap();
 
     let mock_cargo = bin_dir.join("cargo");
+    let _cargo = CargoAt::new(&mock_cargo);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

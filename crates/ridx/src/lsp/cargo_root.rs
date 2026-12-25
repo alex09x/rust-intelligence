@@ -59,7 +59,8 @@ pub fn cargo_workspace_root(dir: &Path) -> Option<PathBuf> {
     if !manifest.is_file() {
         return None;
     }
-    let output = Command::new("cargo").args(["locate-project", "--workspace", "--message-format", "plain", "--manifest-path"]).arg(&manifest).output().ok()?;
+    let output =
+        Command::new(crate::indexer::cargo::program()).args(["locate-project", "--workspace", "--message-format", "plain", "--manifest-path"]).arg(&manifest).output().ok()?;
     if !output.status.success() {
         return None;
     }

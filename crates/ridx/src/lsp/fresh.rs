@@ -22,7 +22,8 @@ use std::time::{Duration, Instant};
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Marks a request at a position of a document whose root is being indexed for the first time, with no index answering
-/// for it: it waits for that index (up to `DEFAULT_TIMEOUT`), then is answered as it would have been. A fresh crate's
+/// for it: it waits for that index (up to `DEFAULT_TIMEOUT`), then is answered from what there is, or refused when only the
+/// index could answer it (`refusal::of_unfinished`). A fresh crate's
 /// completion of `HashMa` answered `[]` before its first index, where rust-analyzer answers once loaded (prod-code,
 /// issue #8).
 pub(crate) const FIRST_INDEX: &str = "__ridxFirstIndex";
@@ -130,7 +131,8 @@ pub(super) fn wanted(msg: &Value) -> Option<(String, i64)> {
         return None;
     }
     if waits_for_first_index(msg) {
-        return Some((super::protocol::uri_to_path(msg["params"]["textDocument"]["uri"].as_str()?), i64::MIN));
+        // A search in all roots names no document.
+        return Some((msg["params"]["textDocument"]["uri"].as_str().map(super::protocol::uri_to_path).unwrap_or_default(), i64::MIN));
     }
     let min = msg["params"]["minVersion"].as_i64()?;
     let uri = msg["params"]["textDocument"]["uri"].as_str()?;
@@ -180,7 +182,7 @@ impl Waiting {
             let Some((file, min)) = wanted(&h.msg) else { continue };
             if cancelled.remove(&h.msg["id"]) {
                 answers.push(response(&h.msg["id"], -32800, "Request cancelled".into(), Value::Null));
-            } else if now >= h.deadline && waits_for_first_index(&h.msg) {
+            } else if now >= h.deadline && waits_for_first_index(&h.msg) && !h.msg["params"]["minVersion"].is_number() {
                 self.released.insert(h.msg["id"].to_string(), h.deadline);
                 ready.push(h.msg);
             } else if now >= h.deadline && is_diagnostic(&h.msg) {
@@ -193,7 +195,8 @@ impl Waiting {
                 answers.push(response(&h.msg["id"], -32803, format!("the compiler's diagnostics of version {min} of the document are not known yet"), data));
             } else if now >= h.deadline {
                 let data = json!({ "reason": "timeout", "coveredVersion": cov.covered_version(&file).flatten() });
-                answers.push(response(&h.msg["id"], -32803, format!("no index covers version {min} of the document yet"), data));
+                let asked = &h.msg["params"]["minVersion"];
+                answers.push(response(&h.msg["id"], -32803, format!("no index covers version {asked} of the document yet"), data));
             } else if let Some(answer) = unavailable(&h.msg, cov) {
                 answers.push(answer);
             } else if goes_now(&h.msg, cov, &file, min) {

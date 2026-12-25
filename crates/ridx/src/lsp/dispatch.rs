@@ -59,7 +59,10 @@ pub(crate) fn reload_changed_index<W: Write>(
     }
     // Not a root whose index this server's run brings opened, running or ended with it not yet loaded.
     for ws in mr.workspaces_mut_except(|root| lifecycle.reindex.brings_index(root)) {
-        any_reloaded |= sync_reloaded_index(ws, ov);
+        if sync_reloaded_index(ws, ov) {
+            any_reloaded = true;
+            ws.workspace_root().into_iter().for_each(|root| lifecycle.reindex.compare_again(root));
+        }
     }
     refresh_after_load(writer, lifecycle, any_reloaded)
 }

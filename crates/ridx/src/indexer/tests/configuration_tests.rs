@@ -14,7 +14,7 @@
 use super::sample::{package, user, with_each_builder, Sample, APP, BASE, MID, PLAIN};
 use super::*;
 use crate::indexer::driver::find_driver_binary;
-use crate::indexer::IndexBuilder;
+use crate::indexer::{try_run_indexing, IndexBuilder};
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
@@ -118,8 +118,11 @@ fn test_a_typo_in_a_manifest_costs_nothing() {
     sample.save(&[]);
     let before = libraries(&sample);
     let workspace = fs::read_to_string(sample.ws.join("Cargo.toml")).unwrap();
-    sample.save(&[("Cargo.toml", &format!("{workspace}[profile.dev]\nopt-level = \n"))]);
-    assert_eq!(sample.uses_of("low").len(), 5, "the index of before stands");
+    let variants = || fs::read_dir(sample.ws.join("target/ridx/variants")).unwrap().count();
+    let known = variants();
+    fs::write(sample.ws.join("Cargo.toml"), format!("{workspace}[profile.dev]\nopt-level = \n")).unwrap();
+    assert!(try_run_indexing(sample.options()).is_err());
+    assert_eq!((sample.uses_of("low").len(), variants()), (5, known), "the index of before stands");
     sample.save(&[("Cargo.toml", &workspace)]);
     sample.check("mended");
     assert!(before.len() > 4 && libraries(&sample) == before, "nothing is compiled again");

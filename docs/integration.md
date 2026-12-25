@@ -27,11 +27,11 @@ configured for rust-analyzer can start it unchanged.
   indexing starts on `initialized`.
 - While an index is built, the server reports work-done progress with a token starting `ridx-index-`
   (`begin`, `report` naming the roots, `end`). `end` means the **attempts ended**, not that a new index was
-  loaded: a run that failed (an invalid `Cargo.toml`, a build script that fails) ends it too and leaves the
+  loaded: a run that failed (an invalid `Cargo.toml`) ends it too and leaves the
   index as it was. A successful run's index is normally loaded before its `end` is sent, but this is not
   guaranteed. There is one token for all folders being indexed, not one per folder. **available**
   While Cargo builds, a root's name in a `report` is followed by the units built out of all of them and the crates
-  being built (`BTCR 464/747 (darling, signatory, …)`), and the report has a `percentage` over all the roots
+  being built (`shop 464/747 (darling, signatory, …)`), and the report has a `percentage` over all the roots
   being indexed. There is no count before Cargo starts building, on the fast path, or with Mitts as the builder.
   **available since 0.3.23**
   To tell a loaded index from a failed run, per folder, ask `ridx/status` (§7) after `end`: each root's
@@ -52,10 +52,19 @@ configured for rust-analyzer can start it unchanged.
   `prepareRename`, `prepareCallHierarchy`, `prepareTypeHierarchy`) with `-32803` and
   `data: {reason: "indexFailed", root, error}`, so an empty list always means none. Requests also answered
   from the syntax tree (hover, completion, document symbols, formatting, ...) are answered. A root with an
-  older index loaded answers from it, as does one whose index was published since by anyone; one building its
-  first index answers as before (use `minVersion` to wait for it). A request already waiting for `minVersion`
+  older index loaded answers from it, as does one whose index was published since by anyone. A request already waiting for `minVersion`
   when the run fails gets the same error then, not a timeout. The root is the innermost workspace holding the
   file, so a nested workspace whose index failed is refused even inside a loaded outer one. **available since 0.3.10**
+- While the first index of a root is being built, a request at a position waits for it, 30 s at most
+  (`params.minVersionTimeoutMs` changes that). After that the requests above are refused with `-32803` and
+  `data: {reason: "indexBuilding", root, buildingForMs}`, and the others are answered from the text.
+  `workspace/symbol` waits and is refused in the same way as long as no root has an index, also after a run that
+  failed. A request with
+  `minVersion` ends with `reason: "timeout"` (§7). **next release**; up to 0.5.2 all of them got an empty answer then.
+- When a crate does not compile, the run ends well, and the crate keeps the index of the last text that did.
+  `outdatedFiles` in `ridx/status` (§7) names the files with a newer text. **next release**
+- A run that the server started ends with the server, together with the compilers, also when the server is killed
+  (not on Windows). The next server goes on where it stopped. **next release**
 - A save, or a watched-file change of a source, starts a background reindex of the changed crates; the
   same progress token reports it. **available**
 - Since 0.3.28 a document query such as hover can detect a disk edit to a closed, indexed
@@ -135,6 +144,12 @@ Both are available. The values of `source` and the rustc `code` values are stabl
 diagnostics unless the client declares pull diagnostics (`textDocument/diagnostic`); then it answers pulls
 only.
 
+The check at startup and after a save is a `cargo check` of the workspace in `target/ridx-flycheck/`, beside the build
+for the index. `initializationOptions: {"checkOnSave": false}` turns it off, as it does for rust-analyzer, and so
+does `RIDX_CHECK_ON_SAVE=0` in the environment of the server. The errors of files as saved are not pushed then. A pull with
+`minVersion` (§7) still has the document compiled and gives what the compiler says of it. The option is declared as
+`capabilities.experimental.ridx.initializationOptions.checkOnSave: 1`. **next release**
+
 ## 6. Code actions
 
 The aim is that every code action produces code that compiles: the refactoring assists are written and tested
@@ -203,7 +218,7 @@ their versions, in `initialize` → `capabilities.experimental.ridx`: `{methods:
 
 | Method | Params → result | Status |
 |---|---|---|
-| `ridx/status` | `{textDocument?}` → `{roots: [{root, indexed, generation, building, pendingChanges, changedFiles, changedFileCount, buildingForMs, error, notIndexed, sessionIndex: {answers, building}}], document?: {version, coveredVersion, building}}`; a root still building its first index, or whose first index failed, is listed with `indexed: false`, `generation: null`; `coveredVersion` is the buffer version whose text the index answering for the file recorded, `null` while edits since are not compiled or when no index answers for it; the published index is reloaded first if it changed; `pendingChanges` (version 2 of the method) is true from the moment a save or a watched-file change of the root is recorded until an index read after it is loaded, and from the start of the server until the index on disk is compared with the files (since 0.5.1), a failed run leaving it true: wait while `building || pendingChanges` before an index question; `changedFiles` (at most 100, sorted) and `changedFileCount` are the files recorded so that no loaded index covers yet, and `buildingForMs` how long the current run has been going (`null` while idle), so a client can answer from the loaded index meanwhile, knowing what it may not see; `notIndexed` lists the targets the loaded index has no data for (below) | available since 0.3.9, `pendingChanges` since 0.3.12, `changedFiles`, `changedFileCount` and `buildingForMs` since 0.3.18, `notIndexed` in the next release |
+| `ridx/status` | `{textDocument?}` → `{roots: [{root, indexed, generation, building, pendingChanges, changedFiles, changedFileCount, buildingForMs, outdatedFiles, outdatedFileCount, error, notIndexed, sessionIndex: {answers, building}}], document?: {version, coveredVersion, building}}`; a root still building its first index, or whose first index failed, is listed with `indexed: false`, `generation: null`; `coveredVersion` is the buffer version whose text the index answering for the file recorded, `null` while edits since are not compiled or when no index answers for it; the published index is reloaded first if it changed; `pendingChanges` (version 2 of the method) is true from the moment a save or a watched-file change of the root is recorded until an index read after it is loaded, and from the start of the server until the index on disk is compared with the files (since 0.5.1), a failed run leaving it true: wait while `building || pendingChanges` before an index question; `changedFiles` (at most 100, sorted) and `changedFileCount` are the files recorded so that no loaded index covers yet, and `buildingForMs` how long the current run has been going (`null` while idle), so a client can answer from the loaded index meanwhile, knowing what it may not see; `outdatedFiles` (at most 100, sorted) and `outdatedFileCount` are the files that the last run read and the loaded index is still older than, because a crate of theirs does not compile: answers about them are of the last text that did. Both are `null` until a run of this server has compared the files; `error` says why the last run failed, and is `null` after a run that left a crate out because it does not compile; `notIndexed` lists the targets the loaded index has no data for (below) | available since 0.3.9, `pendingChanges` since 0.3.12, `changedFiles`, `changedFileCount` and `buildingForMs` since 0.3.18, `outdatedFiles`, `outdatedFileCount` and `notIndexed` in the next release |
 | `minVersion` on any request with `textDocument` | `params.minVersion: N` (the buffer's LSP version) → the request waits until the index answering covers version `N` of that document, or fails with `-32803` and `data: {reason: "timeout", coveredVersion}` once the timeout passed (even if the index arrives later); `$/cancelRequest` ends it with `-32800`, `shutdown` with `-32600`. Requests only: on a notification the field is ignored | available since 0.3.9 |
 | `minVersion` on `textDocument/diagnostic` | The pull waits until the compiler's diagnostics of version `N` (or later) of the document are known, not the index: once a session index compiled that very text, in the document's own workspace: an edited buffer is compiled after the edit, and a buffer as saved is compiled for the request (the check of the saved files does not stand in for it). Then an empty `items` means clean. When the compile of that version gave no diagnostics, the pull fails at once with `-32803` and `data: {reason: "diagnosticsUnavailable", detail, version}`: `detail` is `notChecked` (no unit owning the file checked it to the end, e.g. a proc macro panicked; a parse error is reported as diagnostics) , `pathsUntold` (a unit owning it uses `--remap-path-prefix` or an `@file`), `targetUnresolved` (a new test file of a package whose manifest configures its tests, `autotests` or `[[test]]`: its target is not told for sure, so it is not compiled) or `notInAnyCrate` (an edited buffer no crate includes, counting the other edited buffers: a new file nothing declares; a file as saved that no crate includes is answered with a hint instead, code `unlinked-file`, severity 4, source `ridx`, as rust-analyzer gives; the hint is of the compile that admitted the pull, a write to the file after it does not take it away; pushed diagnostics and a pull without `minVersion` carry it for any buffer no crate includes). After the timeout: `-32803` with `reason: "timeout"` and `coveredVersion`, the version whose diagnostics are known. `ridx/status` gives the same as `document.diagnostics: {state: ready \| unavailable \| pending, version, reason?}`. Declared in `initialize` as `capabilities.experimental.ridx.methods["textDocument/diagnostic"]: 1`; 0.3.10 and 0.3.11 declare `minVersion` but answer a pull once the index covers the version, so a tool that needs this contract checks for the method. The answer to such a pull, an error included, is final for that version: a push of the same version may be provisional (it is sent as results arrive) | available since 0.3.12 |
 | `ridx/diagnosticsFor` | `{texts: {uri: text}}` → `{uri: Diagnostic[]}`: what the compiler would report if these files had this text, without changing the session's buffers | planned (after `minVersion`) |
@@ -341,6 +356,9 @@ does the same. The variable works for every command.
   `target/ridx_cargo/<id>/ridx-kept/`: the files the build scripts wrote, and the libraries. A workspace has an index
   for each set of features and other build options. The generated files stay for all of them, and the libraries for the
   two built last. **available**, and the copies are kept since 0.5.2
+- `RIDX_CARGO` names the Cargo to run in place of the `cargo` in `PATH`, for the index and for the check of saved files.
+  `CARGO` is not read: Cargo sets it for all that it starts, to the program of one toolchain, and the index needs the
+  toolchain of `ridx-driver`. **next release**
 - What nothing uses any more is deleted once a day, after a run. In the workspace that is an index of another
   `Cargo.lock`, set of features or compiler, and a build directory in `target/ridx_cargo/`, both after 7 days without
   a run that used them (the build directories stay when `--out-dir` puts the index elsewhere). In the shared cache it
@@ -414,6 +432,11 @@ The driver links to that compiler's internal libraries. The prebuilt binaries ne
 toolchain and `rust-src`. Building from source also requires `rustc-dev`. The installer reads
 the exact compiler version from the verified archive without changing your project's toolchain.
 See the [README](../README.md#install).
+
+A package can ask for a newer Rust than that (`rust-version`). It is indexed with the compiler of the driver, and
+`ridx index` warns with both versions. Code that needs the newer compiler is indexed as far as it compiles. To have
+all of it, build both binaries with the newer Rust, as the README shows for 1.100.0.
+**next release**; up to 0.5.2 such a workspace had no index.
 
 ## 11. SCIP export
 

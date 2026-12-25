@@ -104,6 +104,11 @@ pub(super) fn sidecars(deps: &Path, started: SystemTime) -> Vec<Sidecar> {
     out
 }
 
+/// Whether a sidecar of `deps` was written since `started`.
+pub(super) fn is_any_written(deps: &Path, started: SystemTime) -> bool {
+    sidecars(deps, started).iter().any(|(.., fresh)| *fresh)
+}
+
 pub(super) fn kept_from_elsewhere(j: &Value) -> bool {
     j.get("kept_from").is_some()
 }

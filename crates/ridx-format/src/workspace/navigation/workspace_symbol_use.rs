@@ -22,16 +22,16 @@ pub(super) fn import_target_kind(ws: &WorkspaceIndex, reader: &crate::reader::In
 /// Whether a private `use` (path `use_path`, importing `target`) takes an explicit visibility from the item it
 /// imports, as rust-analyzer's visibility minimum does: the item is `pub(super)` in a direct child of the importing
 /// module (`use self::state::Version;` with `mod state { pub(super) struct Version; }`), so both visibilities name
-/// the same module and the item's explicit one is kept. Gives the item's file and name position when it lies in such
+/// the same module and the item's explicit one is kept. Gives the number of the item's file and its name's position when it lies in such
 /// a child; `declared_pub_super` then reads its visibility from the source.
-pub(super) fn child_item_of_private_import<'a>(reader: &'a crate::reader::IndexReader<memmap2::Mmap>, use_path: &str, target: &str) -> Option<(&'a str, u32, u32)> {
+pub(super) fn child_item_of_private_import(reader: &crate::reader::IndexReader<memmap2::Mmap>, use_path: &str, target: &str) -> Option<(u32, u32, u32)> {
     let (use_module, _) = use_path.rsplit_once("::")?;
     let (item_module, _) = target.rsplit_once("::")?;
     if item_module.rsplit_once("::").map(|(parent, _)| parent) != Some(use_module) {
         return None;
     }
     let span = reader.find_definition_by_path(target)?.span();
-    Some((reader.get_file(span.file_id()), span.start_line(), span.start_col()))
+    Some((span.file_id(), span.start_line(), span.start_col()))
 }
 
 /// Whether the item whose name is at `(line_1b, col_1b)` of `src` is declared `pub(super)`.

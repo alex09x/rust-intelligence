@@ -9,142 +9,12 @@
  */
 
 use super::path_text::path_matches;
-use super::workspace_symbol_crates::{crate_entries, crate_entry_name, is_crate_entry};
+use super::workspace_symbol_crates::{crate_entry_name, is_crate_entry};
 use super::workspace_symbol_match::{contains_ascii_ci, is_fuzzy_subseq, ra_fuzzy_match};
-use super::workspace_symbol_use::{child_item_of_private_import, declared_pub_super, import_target_kind, use_is_pub};
+use super::workspace_symbol_table::{entry_name, get_or_build_ws_defs, is_excluded_ws_kind, is_ra_type, CachedWsDefs, Sources, SymEntry};
+#[cfg(test)]
+use super::workspace_symbol_use::{declared_pub_super, use_is_pub};
 use super::*;
-
-/// A symbol rust-analyzer's search covers: a workspace definition `(reader, definition)` or a crate root
-/// `(reader, CRATE_ROOT)`, with the kind it is listed under (an import takes the kind of what it imports).
-#[derive(Clone, Copy)]
-struct SymEntry {
-    reader: u32,
-    def: u32,
-    kind: DefKind,
-}
-
-struct CachedWsDefs {
-    /// Every symbol, dependencies' crate roots included, ordered by lowercased name.
-    all_by_name: Vec<SymEntry>,
-    /// The type-like subset rust-analyzer searches first (its default `only_types` search kind).
-    types_by_name: Vec<SymEntry>,
-}
-
-/// The name an entry is matched and ordered by; a raw identifier counts by its name (`async` for `r#async`), as in
-/// rust-analyzer.
-fn entry_name(ws: &WorkspaceIndex, e: SymEntry) -> &str {
-    let reader = &ws.readers[e.reader as usize];
-    if is_crate_entry(e.def) {
-        crate_entry_name(reader, e.def)
-    } else {
-        let name = reader.get_str(reader.definitions()[e.def as usize].name_offset());
-        name.strip_prefix("r#").unwrap_or(name)
-    }
-}
-
-/// What rust-analyzer's `only_types` search returns: types, traits, type aliases and crates, not modules.
-fn is_ra_type_entry(e: &SymEntry) -> bool {
-    is_crate_entry(e.def)
-        || matches!(e.kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::TraitAlias | DefKind::TyAlias | DefKind::AssocTy | DefKind::ForeignTy)
-}
-
-fn get_or_build_ws_defs(ws: &WorkspaceIndex, has_local: bool) -> std::sync::Arc<CachedWsDefs> {
-    use std::collections::{HashMap, HashSet};
-    use std::sync::{Arc, Mutex, OnceLock};
-    type CacheKey = (u64, bool);
-    static CACHE: OnceLock<Mutex<HashMap<CacheKey, Arc<CachedWsDefs>>>> = OnceLock::new();
-    // Every reader's definition table (address and length) identifies the workspace: entries index into them.
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    for r in &ws.readers {
-        std::hash::Hash::hash(&(r.definitions().as_ptr() as usize, r.definitions().len(), r.crate_name()), &mut hasher);
-    }
-    let key = (std::hash::Hasher::finish(&hasher), has_local);
-    let mutex = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = mutex.lock() {
-        if let Some(found) = guard.get(&key) {
-            return Arc::clone(found);
-        }
-    }
-    let mut by_name: Vec<SymEntry> = Vec::new();
-    let mut seen = HashSet::new();
-    let mut sources: HashMap<&str, Option<String>> = HashMap::new();
-    for (i, reader) in ws.readers.iter().enumerate() {
-        if has_local && ws.reader_is_dependency.get(i).copied().unwrap_or(false) {
-            continue;
-        }
-        for (d_idx, def) in reader.definitions().iter().enumerate() {
-            let kind = DefKind::from(def.kind);
-            let name = reader.get_str(def.name_offset());
-            // rust-analyzer lists re-exports (`pub use a::B;`) and renaming imports (`use a::B as C;`) as symbols,
-            // not plain private imports, globs or `self` — except a private import of a child's `pub(super)` item,
-            // which keeps the item's explicit visibility.
-            let target = if def.sig_offset() != 0 { reader.get_str(def.sig_offset()) } else { "" };
-            let renamed = target.rsplit("::").next().is_some_and(|last| !last.is_empty() && last != name);
-            let is_named_import = kind == DefKind::Use && !matches!(name, "*" | "_" | "self") && {
-                let span = def.span();
-                let file = reader.get_file(span.file_id());
-                let read = |file: &str| ws.read_source_file(file).or_else(|| ws.resolve_path_for_crate(reader.crate_name(), file).to_str().and_then(|s| ws.read_source_file(s)));
-                renamed
-                    || sources.entry(file).or_insert_with(|| read(file)).as_deref().is_some_and(|src| use_is_pub(src, span.start_line(), span.start_col()))
-                    || child_item_of_private_import(reader, reader.get_str(def.path_offset()), target)
-                        .is_some_and(|(item_file, l, c)| sources.entry(item_file).or_insert_with(|| read(item_file)).as_deref().is_some_and(|src| declared_pub_super(src, l, c)))
-            };
-            if (is_excluded_ws_kind(kind) && !is_named_import) || name.is_empty() {
-                continue;
-            }
-            let path = reader.get_str(def.path_offset());
-            let span = def.span();
-            // rustc's test descriptor: a `const` named like its `#[test]` function, spanning the attribute, or sharing
-            // the function's path (a `const` and a `fn` never share one otherwise) where a macro wrote both.
-            let width = span.end_col().saturating_sub(span.start_col()) as usize;
-            let spans_attr = span.start_line() == span.end_line() && width != name.chars().count() && width != name.chars().count() + 2;
-            if kind == DefKind::Const && (spans_attr || reader.has_multiple_definitions_at_path(path)) {
-                continue;
-            }
-            // rust-analyzer collects items declared in the bodies of module-level functions, not in method bodies.
-            if path.rsplit_once("::").and_then(|(parent, _)| reader.find_definition_by_path(parent)).is_some_and(|p| DefKind::from(p.kind) == DefKind::AssocFn) {
-                continue;
-            }
-            let file = reader.get_file(span.file_id());
-            if !seen.insert((path, file, span.start_line(), span.start_col())) {
-                continue;
-            }
-            let kind = if is_named_import && !target.is_empty() { import_target_kind(ws, reader, target) } else { kind };
-            by_name.push(SymEntry { reader: i as u32, def: d_idx as u32, kind });
-        }
-    }
-    by_name.extend(crate_entries(ws).into_iter().map(|(reader, def)| SymEntry { reader, def, kind: DefKind::Mod }));
-    // Stable sort: equal lowercased names keep index order. Lowercasing on the fly keeps no name copies alive.
-    by_name.sort_by(|&a, &b| entry_name(ws, a).chars().flat_map(char::to_lowercase).cmp(entry_name(ws, b).chars().flat_map(char::to_lowercase)));
-    let types_by_name = by_name.iter().copied().filter(is_ra_type_entry).collect();
-    let built = Arc::new(CachedWsDefs { all_by_name: by_name, types_by_name });
-    if let Ok(mut guard) = mutex.lock() {
-        if guard.len() >= 16 {
-            guard.clear();
-        }
-        guard.insert(key, Arc::clone(&built));
-    }
-    built
-}
-
-fn is_excluded_ws_kind(kind: DefKind) -> bool {
-    matches!(
-        kind,
-        DefKind::TyParam
-            | DefKind::LifetimeParam
-            | DefKind::ConstParam
-            | DefKind::Local
-            | DefKind::Field
-            | DefKind::Use
-            | DefKind::ExternCrate
-            | DefKind::Impl
-            | DefKind::Closure
-            | DefKind::AnonConst
-            | DefKind::InlineConst
-            | DefKind::StructCtor
-            | DefKind::VariantCtor
-    )
-}
 
 fn is_type_or_mod_ws_kind(kind: DefKind) -> bool {
     matches!(
@@ -184,15 +54,16 @@ impl WorkspaceIndex {
 
     /// rust-analyzer searches types first and all symbols only when no type matches.
     fn search_ra_defs<'a>(&'a self, cached: &CachedWsDefs, query: &str, limit: usize) -> Vec<WorkspaceSymbol<'a>> {
-        let types = self.collect_ra_matches(&cached.types_by_name, query, limit);
+        let types = self.collect_ra_matches(cached, true, query, limit);
         if !types.is_empty() {
             return types;
         }
-        self.collect_ra_matches(&cached.all_by_name, query, limit)
+        self.collect_ra_matches(cached, false, query, limit)
     }
 
-    fn collect_ra_matches<'a>(&'a self, entries: &[SymEntry], query: &str, limit: usize) -> Vec<WorkspaceSymbol<'a>> {
-        let mut out = Vec::new();
+    fn collect_ra_matches<'a>(&'a self, cached: &CachedWsDefs, only_types: bool, query: &str, limit: usize) -> Vec<WorkspaceSymbol<'a>> {
+        let (mut out, mut sources) = (Vec::new(), Sources::default());
+        let entries = if only_types { &cached.types_by_name } else { &cached.all_by_name };
         // One item compiled into several units (lib, lib test, bin) is one symbol: dedupe on the file it resolves to.
         let mut seen = std::collections::HashSet::new();
         let case_sensitive = query.chars().any(char::is_uppercase);
@@ -203,12 +74,17 @@ impl WorkspaceIndex {
             if (skip_dunder && name.starts_with("__")) || !ra_fuzzy_match(name, query, case_sensitive) {
                 continue;
             }
-            let symbol = self.ws_symbol_at(entry);
+            let mut symbol = self.ws_symbol_at(entry);
             // The name is part of the key: a crate root is listed under its crate's name and its target's dashed name
             // (`search_stdin`, `search-stdin`), both at the root file's first position.
-            if !seen.insert((symbol.resolved_path(), symbol.span.start_line(), symbol.span.start_col(), symbol.name)) {
+            let key = (symbol.resolved_path(), symbol.span.start_line(), symbol.span.start_col(), symbol.name);
+            if seen.contains(&key) {
                 continue;
             }
+            // In a file that two modules have, an import can be of two kinds.
+            let Some(kind) = cached.kind_of(self, entry, &mut sources).filter(|&kind| !only_types || is_ra_type(entry.def, kind)) else { continue };
+            seen.insert(key);
+            symbol.kind = kind;
             out.push(symbol);
             if out.len() >= limit {
                 break;
@@ -245,7 +121,7 @@ impl WorkspaceIndex {
             crate_name,
             name: reader.get_str(def.name_offset()),
             path: reader.get_str(def.path_offset()),
-            kind: entry.kind,
+            kind: entry.kind.unwrap_or(DefKind::Use),
             file: reader.get_file(span.file_id()),
             span,
             signature: if def.sig_offset() != 0 { Some(reader.get_str(def.sig_offset())) } else { None },

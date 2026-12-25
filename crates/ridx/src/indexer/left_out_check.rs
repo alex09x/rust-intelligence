@@ -21,7 +21,7 @@ use super::extra_dependencies::{self, is_guest};
 use super::extra_libraries::{self, is_on_disk, used_by, Left, Records};
 use super::last_good::{delete, kept_from_elsewhere, object_of, pick_sidecars, rebuilt, rewrite, settle_after_check, sidecars, unit_of, Checked, STALE_DIR};
 use super::not_indexed::Notes;
-use super::required_features::{check_args, SkippedTargets};
+use super::required_features::{check_args, SkippedTarget, SkippedTargets};
 use ridx_format::{EXTRA_DIR, KEEP_RUN_ENV};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -56,7 +56,7 @@ impl SkippedTargets {
     fn missing_in(&self, dir: &Path, started: SystemTime) -> Self {
         let compiled = rebuilt(&sidecars(&dir.join(".deps"), started), self);
         let targets = self.targets.iter().filter(|t| !compiled.keys().any(|unit| t.is(unit))).cloned().collect();
-        Self { targets, features: self.features.clone(), members: self.members.clone() }
+        Self { targets, features: self.features.clone(), members: self.members.clone(), rust_version: self.rust_version.clone() }
     }
 
     /// Has those indexed in `variant_out_dir` that the check `checked` of the run that began at `started` left out. `older` are
@@ -125,7 +125,7 @@ impl SkippedTargets {
         let is_of_cargo = check.builder == IndexBuilder::Cargo;
         // Returns what the builder says when it fails without the cache, and the units Cargo names.
         let run_once = |args: &[String], cached: bool| {
-            let mut cmd = Command::new(check.builder.as_str());
+            let mut cmd = Command::new(check.builder.program());
             cmd.current_dir(check.work_dir).args(args).args(super::low_memory::job_args()).args(is_of_cargo.then_some(NAME_UNITS));
             cmd.env_remove(MITTS_WRAPPER_CACHE_ENV).envs(check.envs.iter().map(|(name, value)| (name, value))).env("RIDX_OUT_DIR", &scratch);
             cmd.envs(Notes::env_behind_features(check.envs));
@@ -154,13 +154,15 @@ impl SkippedTargets {
             eprintln!("  warning: check of required-feature targets failed ({}): {}", output.status, args.join(" "));
             (String::from_utf8_lossy(&output.stderr).into_owned(), units)
         };
+        let args_for = |targets: &[SkippedTarget]| {
+            let with_option = |args: Vec<String>| args.into_iter().chain(check.any_rust_version()).collect::<Vec<_>>();
+            check_args(targets, manifest_path, &self.features).into_iter().map(with_option).collect::<Vec<_>>()
+        };
         // The feature sets share nearly all their dependencies, and only the targets' own shards are kept: Mitts may
         // serve the rest from its cache. A cached unit does not run the driver, so a target whose own unit was cached
         // gets no shard; it is checked again without the cache.
         if check.builder == IndexBuilder::Mitts {
-            for args in check_args(&self.targets, manifest_path, &self.features) {
-                run(&args, true);
-            }
+            args_for(&self.targets).iter().for_each(|args| drop(run(args, true)));
         }
         let missing = self.missing_in(&scratch, SystemTime::UNIX_EPOCH);
         // Its library is compiled again too, under another name when Mitts names units by their content.
@@ -171,7 +173,7 @@ impl SkippedTargets {
         let began = SystemTime::now();
         let run_all = || {
             let (mut messages, mut units) = (String::new(), Units::default());
-            for (said, named) in check_args(&missing.targets, manifest_path, &self.features).iter().map(|args| run(args, false)) {
+            for (said, named) in args_for(&missing.targets).iter().map(|args| run(args, false)) {
                 messages.push_str(&said);
                 units.extend(named);
             }

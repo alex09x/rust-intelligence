@@ -9,9 +9,19 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - What nothing uses any more is deleted, once a day after a run: the indexes and build directories of a workspace after 7 days without a run that used them, the files of the shared cache after 30 days. All of it stayed for good so far. A workspace has an index for each `Cargo.lock`, set of features and compiler it had, about 150 MB each in the one of ridx, and the shared cache kept every version of every dependency, 12.7 GB on one Mac. `RIDX_CLEAN=0` keeps everything (#110).
 - `ridx/status` names the targets that the loaded index has no data for (`notIndexed`), each with the reason: it does not compile, a crate it needs does not, a build script failed, or it needs a crate for another platform. `ridx_manifest.json` has the same list. References in such targets are missing from an answer, and a client could not tell (#156).
 - `ridx scip` names the targets that are not in the file because they have no index.
+- `ridx/status` names the files that the loaded index is older than (`outdatedFiles`, `outdatedFileCount`). After a syntax error a crate keeps the index of the text before, and nothing said that an answer is of that text (#119).
+- `initializationOptions: {"checkOnSave": false}` or `RIDX_CHECK_ON_SAVE=0` turns off the `cargo check` that the server runs at its start and after a save. In a large workspace it compiles everything a second time (#119).
+- `RIDX_CARGO` names the Cargo that ridx runs in place of the `cargo` in `PATH` (#119).
 
 ### Fixed
 
+- A workspace that asks for a newer Rust than the compiler of `ridx-driver` is indexed, with a warning that names both versions. With `rust-version = "1.100.1"` and a driver of 1.100.0 there was no index (#119).
+- While the first index of a workspace is being built, the requests that only an index can answer and `workspace/symbol` fail with `-32803` and `reason: "indexBuilding"` once they have waited 30 s. They got an empty list, which reads as "there is none" (#119). A request with `minVersion` waits for that version also when the first index is of an older text. It was answered from the older one.
+- The first `workspace/symbol` of a session in a large workspace: 0.7 s in place of 10 to 16 s in tonic. It read the files of all dependencies. The search also finds re-exports of dependencies that it left out, because it looked for them in the `src/lib.rs` of another crate (#119).
+- A run of `ridx index` that a server started ends with the server, on Windows only when that is not killed. It went on for minutes after the editor was closed (#119).
+- `ridx index` fails when Cargo cannot read a manifest, and `ridx/status` has the error with its file and line. The run said that the workspace was indexed, and published the index of before as a new one.
+- With `CARGO_TERM_COLOR=always` in its environment the server shows how far an index run is and why one failed. It could not read either of them from a log with colors.
+- The check of saved files does not run a program `bin/cargo` in the folder around the workspace any more (#119).
 - After the shared cache (`~/.cache/ridx`) was deleted, `ridx index` called the index up to date, and definitions and references in dependencies and in the standard library were gone until the dependencies changed. The next run makes the missing files again (#110).
 - The index of the standard library is the same whatever is compiled first. It serves all workspaces, and took the names of types from the crate that was compiled when it was made: hover showed `test::ExitCode` in place of `std::process::ExitCode` when that was a test (#111).
 - A workspace that compiles the standard library itself (`-Zbuild-std`) for an AArch64 target had no index: `ridx-driver` panicked in `core`, at a structure of two scalable vectors (#112).

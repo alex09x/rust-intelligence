@@ -59,7 +59,7 @@ pub(crate) fn every_target_indexed(
     record: &Path,
     behind_features: impl Fn(&Value) -> bool,
 ) -> bool {
-    let output = Command::new("cargo").args(["metadata", "--format-version", "1", "--no-deps", "--manifest-path"]).arg(manifest_path).output();
+    let output = Command::new(crate::indexer::cargo::program()).args(["metadata", "--format-version", "1", "--no-deps", "--manifest-path"]).arg(manifest_path).output();
     let Some(metadata) = output.ok().filter(|o| o.status.success()).and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()) else { return false };
     record_not_built_here(&metadata, stand_ins, record);
     let Some((_, units, _)) = super::units::read_units(deps_dir, work_dir) else { return false };

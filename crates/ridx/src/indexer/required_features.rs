@@ -11,6 +11,7 @@
 //! Targets whose `required-features` the indexed feature set does not enable. `cargo check --all-targets` skips
 //! them, while rust-analyzer analyzes every target; each is checked on its own (`left_out_check`).
 
+use super::cargo;
 use super::direct::coverage::Selection;
 use super::last_good::{unit_of, Unit};
 use ridx_format::{normalize_path, TargetKind};
@@ -146,17 +147,21 @@ pub(super) struct SkippedTargets {
     pub(super) features: Vec<String>,
     /// The directories of the workspace's packages by their names.
     pub(super) members: BTreeMap<String, PathBuf>,
+    /// The newest Rust version that one of them asks for.
+    pub(super) rust_version: Option<String>,
 }
 
 impl SkippedTargets {
     /// Those the check of `manifest_path` with `selection` leaves out.
     pub(super) fn of(manifest_path: &Path, selection: Selection) -> Self {
-        let output = Command::new("cargo").args(["metadata", "--format-version", "1", "--no-deps", "--manifest-path"]).arg(manifest_path).output();
+        let output = Command::new(cargo::program()).args(["metadata", "--format-version", "1", "--no-deps", "--manifest-path"]).arg(manifest_path).output();
         let metadata = output.ok().and_then(|output| serde_json::from_slice::<serde_json::Value>(&output.stdout).ok());
+        let packages = || metadata.iter().flat_map(|metadata| metadata["packages"].as_array()).flatten();
+        let rust_version = packages().filter_map(|package| package["rust_version"].as_str()).max_by_key(|version| cargo::version_of(version)).map(str::to_string);
         let features: Vec<String> = selection.features.unwrap_or_default().split([',', ' ']).filter(|f| !f.is_empty()).map(str::to_string).collect();
         let targets = metadata.as_ref().filter(|_| !selection.all).map(|metadata| skipped_targets(metadata, &features, selection.no_default)).unwrap_or_default();
-        let members = metadata.iter().flat_map(|metadata| metadata["packages"].as_array()).flatten().map(package_of).collect();
-        Self { targets, features, members }
+        let members = packages().map(package_of).collect();
+        Self { targets, features, members, rust_version }
     }
 
     /// Whether `record` is of a library as a program among them has it, with features that are off for the check.

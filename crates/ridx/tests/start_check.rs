@@ -9,8 +9,8 @@
  */
 
 //! What a server does with the index it finds on disk: takes it as current only once it compared it with the files
-//! (issue #93), has the libraries it was compiled against built again when they are gone, and deletes the indexes of other
-//! states of the workspace that nothing used for long.
+//! (issue #93), has the libraries it was compiled against built again when they are gone, says which files it is older than
+//! (issue #119), and deletes the indexes of other states of the workspace that nothing used for long.
 
 use ridx::indexer::{find_driver_binary, try_run_indexing, IndexBuilder, IndexOptions};
 use serde_json::{json, Value};
@@ -32,6 +32,10 @@ impl Server {
             .arg("lsp")
             .current_dir(root)
             .env("RIDX_CACHE_DIR", cache)
+            // A save is not kept for the next ones.
+            .env("RIDX_REINDEX_ON_SAVE", "1")
+            // What a terminal of the user can have.
+            .env("CARGO_TERM_COLOR", "always")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -82,15 +86,34 @@ impl Server {
 
     /// The status once nothing is pending.
     fn settled(&mut self) -> Value {
+        self.status_when(|status| status["pendingChanges"] == false && status["building"] == false)
+    }
+
+    fn status_when(&mut self, is_it: impl Fn(&Value) -> bool) -> Value {
         let started = Instant::now();
         loop {
             let status = self.root_status();
-            if status["pendingChanges"] == false && status["building"] == false {
+            if is_it(&status) {
                 return status;
             }
             assert!(started.elapsed() < Duration::from_secs(120), "{status}");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Writes `file` and reports it, as an editor does that watches the files.
+    fn write(&mut self, file: &Path, text: &str) {
+        std::fs::write(file, text).unwrap();
+        let uri = ridx::lsp::protocol::path_to_uri(file.to_str().unwrap());
+        self.send(json!({ "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles", "params": { "changes": [{ "uri": uri, "type": 2 }] } }));
+    }
+
+    /// The status once an index of `text` is loaded, the one that `file` gets.
+    fn save(&mut self, file: &Path, text: &str) -> Value {
+        self.write(file, text);
+        // The files of a report are read beside the loop.
+        self.status_when(|status| status["building"] == true || status["changedFileCount"] != 0);
+        self.settled()
     }
 }
 
@@ -229,4 +252,99 @@ fn test_an_unused_index_goes_after_a_run() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(root.join("target/ridx/last_cleaned").is_file());
+}
+
+/// The run after a syntax error ends well: the crate keeps the index of the text before. Nothing said so, and a list of
+/// references looked complete (issue #119). With a manifest that Cargo cannot read, nothing is compiled, and the run failed.
+#[test]
+fn test_the_status_names_the_files_that_the_index_is_older_than() {
+    if find_driver_binary().is_none() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let (root, cache) = (dir.join("w"), dir.join("cache"));
+    let manifest = |name: &str, more: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{more}");
+    for (name, more, text) in [
+        ("base", "", "pub mod part;\npub fn base() -> u32 {\n    1\n}\n"),
+        ("app", "\n[dependencies]\nbase = { path = \"../base\" }\n", "pub fn app() -> u32 {\n    base::base()\n}\n"),
+    ] {
+        std::fs::create_dir_all(root.join(name).join("src")).unwrap();
+        std::fs::write(root.join(name).join("Cargo.toml"), manifest(name, more)).unwrap();
+        std::fs::write(root.join(name).join("src/lib.rs"), text).unwrap();
+    }
+    std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"base\", \"app\"]\nresolver = \"2\"\n").unwrap();
+    let (part, app, app_manifest) = (root.join("base/src/part.rs"), root.join("app/src/lib.rs"), root.join("app/Cargo.toml"));
+    std::fs::write(&part, "pub fn part() {}\n").unwrap();
+    try_run_indexing(IndexOptions { path: root.clone(), builder: Some(IndexBuilder::Cargo), cache_dir: Some(cache.clone()), ..Default::default() }).expect("index");
+
+    // The files named, how many there are, and the error.
+    let told = |status: &Value| {
+        let files = status["outdatedFiles"].as_array().unwrap_or_else(|| panic!("{status}"));
+        let in_root = |file: &Value| file.as_str().unwrap().replace('\\', "/").rsplit_once("/w/").unwrap().1.to_string();
+        (files.iter().map(in_root).collect::<Vec<_>>().join(" "), status["outdatedFileCount"].as_u64().unwrap(), status["error"].as_str().map(|error| error.replace('\\', "/")))
+    };
+    let mut server = Server::start(&root, &cache);
+    let status = server.status_when(|status| !status["outdatedFiles"].is_null());
+    assert_eq!(told(&status), (String::new(), 0, None));
+
+    let older = ("base/src/part.rs".to_string(), 1, None);
+    assert_eq!(told(&server.save(&part, "pub fn part( {}\n")), older);
+    // Mended, and indexed by hand.
+    let good = "pub fn part() {}\npub fn more() {}\n";
+    std::fs::write(&part, good).unwrap();
+    let by_hand = Command::new(env!("CARGO_BIN_EXE_ridx")).args(["index", "--builder", "cargo"]).arg(&root).env("RIDX_CACHE_DIR", &cache).output().unwrap();
+    assert!(by_hand.status.success(), "{}", String::from_utf8_lossy(&by_hand.stderr));
+    server.status_when(|status| status["outdatedFileCount"] == 0);
+    assert_eq!(told(&server.save(&part, "pub fn part( {}\n")), older);
+    // A crate with a wrong type is indexed as it is.
+    assert_eq!(told(&server.save(&app, "pub fn app() -> bool {\n    base::base()\n}\n")), older);
+    let status = server.save(&part, good);
+    assert_eq!(told(&status), (String::new(), 0, None));
+
+    let before = status["generation"].clone();
+    server.write(&app_manifest, "[package\n");
+    let status = server.status_when(|status| status["building"] == false && !status["error"].is_null());
+    let error = told(&status).2.unwrap();
+    assert!(error.contains("app/Cargo.toml:1:9"), "{error}");
+    assert_eq!((&status["pendingChanges"], &status["generation"]), (&json!(true), &before));
+    let status = server.save(&app_manifest, &manifest("app", "\n[dependencies]\nbase = { path = \"../base\" }\n"));
+    assert_eq!((&status["pendingChanges"], told(&status)), (&json!(false), (String::new(), 0, None)));
+}
+
+/// The run of a server that was killed went on for minutes with nobody to take its index.
+#[cfg(unix)]
+#[test]
+fn test_a_run_ends_with_a_server_that_is_killed() {
+    if find_driver_binary().is_none() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let (root, cache) = (dir.join("w"), dir.join("cache"));
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"w\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+    std::fs::write(root.join("src/lib.rs"), "").unwrap();
+    let script = "fn main() {\n    std::fs::write(\"started\", std::process::id().to_string()).unwrap();\n    std::thread::sleep(std::time::Duration::from_secs(300));\n}\n";
+    std::fs::write(root.join("build.rs"), script).unwrap();
+
+    let server = Server::start(&root, &cache);
+    let began = Instant::now();
+    let id = loop {
+        match std::fs::read_to_string(root.join("started")).ok().filter(|id| !id.is_empty()) {
+            Some(id) => break id,
+            None => assert!(began.elapsed() < Duration::from_secs(120), "the build script does not start"),
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // One that ended is there until its parent looks at it.
+    let script = format!("kill -0 {id} 2>/dev/null && case \"$(ps -o stat= -p {id} 2>/dev/null)\" in Z*) exit 1;; esac");
+    let is_there = || Command::new("sh").args(["-c", &script]).status().unwrap().success();
+    assert!(is_there());
+    drop(server);
+    let killed = Instant::now();
+    while is_there() {
+        assert!(killed.elapsed() < Duration::from_secs(20), "the build script goes on");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

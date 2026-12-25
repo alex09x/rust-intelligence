@@ -43,6 +43,12 @@ pub(super) struct Ended {
 }
 
 impl Check<'_> {
+    /// The option for packages that ask for a newer rustc than that of the driver, which compiles them whatever they ask for. Not without
+    /// a lock file: with this option Cargo would choose the versions of all dependencies otherwise.
+    pub(super) fn any_rust_version(&self) -> Option<String> {
+        self.cargo_lock_hash.map(|_| super::cargo::ANY_RUST_VERSION.to_string())
+    }
+
     /// Runs the check for the index in `dir`. Cargo may find units compiled that the index needs from the driver, and has them
     /// compiled again then.
     pub(super) fn run(&self, args: &[String], dir: &Path, members: &BTreeMap<String, PathBuf>) -> Result<Ended, String> {
@@ -77,7 +83,7 @@ impl Check<'_> {
     }
 
     fn once(&self, args: &[String]) -> Result<Ended, String> {
-        let mut cmd = Command::new(self.builder.as_str());
+        let mut cmd = Command::new(self.builder.program());
         cmd.current_dir(self.work_dir).args(args);
         // A unit Mitts takes from its cache does not run the driver, and would be missing from the index.
         cmd.env_remove(MITTS_WRAPPER_CACHE_ENV);

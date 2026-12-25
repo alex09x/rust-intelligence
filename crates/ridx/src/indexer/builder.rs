@@ -37,6 +37,14 @@ impl IndexBuilder {
         }
     }
 
+    /// What runs it.
+    pub fn program(&self) -> std::ffi::OsString {
+        match self {
+            IndexBuilder::Cargo => super::cargo::program(),
+            IndexBuilder::Mitts => self.as_str().into(),
+        }
+    }
+
     /// Resolves the index builder from an explicit CLI flag,
     /// falling back to the `RIDX_INDEX_BUILDER` environment variable,
     /// and falling back to Cargo.
@@ -92,9 +100,13 @@ impl std::str::FromStr for IndexBuilder {
     }
 }
 
-/// The check arguments for a builder release that does not know `--keep-going` yet.
+/// The check arguments for a builder release that does not know `--keep-going` yet, nor the option that came after it.
 pub fn without_keep_going(args: &[String]) -> Vec<String> {
-    args.iter().filter(|a| *a != "--keep-going").cloned().collect()
+    args.iter().filter(|a| !is_new_option(a)).cloned().collect()
+}
+
+fn is_new_option(arg: &str) -> bool {
+    matches!(arg, "--keep-going" | super::cargo::ANY_RUST_VERSION)
 }
 
 /// The arguments of the check pass narrowed to library and binary targets.
@@ -105,7 +117,7 @@ pub fn without_keep_going(args: &[String]) -> Vec<String> {
 pub fn lib_and_bin_fallback_args(args: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len() + 1);
     for a in args {
-        if a == "--keep-going" {
+        if is_new_option(a) {
             continue;
         }
         if a == "--all-targets" {

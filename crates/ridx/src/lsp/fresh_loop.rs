@@ -13,6 +13,7 @@
 
 use super::folders::Folders;
 use super::fresh::{Coverage, Waiting};
+use super::refusal::{self, index_failed};
 use super::session_index::SessionIndexer;
 use crate::lsp::presentation::session_diag::{readiness, Readiness};
 use serde_json::{json, Value};
@@ -20,6 +21,7 @@ use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Instant;
 
 /// Set on a request admitted on the indexes refreshed for it: dispatch answers from them without reloading, so the
 /// index that passed `minVersion` is the one that answers (review of 2045537b: a publication between admission and
@@ -103,7 +105,7 @@ pub(crate) fn release_waiting<W: Write>(
     }
     refresh(gate, writer, lifecycle, mr, ov)?;
     // A request held for its version whose index failed since gets that answer now, not a timeout (review of b3d0d293).
-    let refused = gate.waiting.refuse(|m| refusal(m, mr, &lifecycle.reindex), cancelled);
+    let refused = gate.waiting.refuse(|m| refusal::of_failed(m, mr, &lifecycle.reindex), cancelled);
     gate.send_answers(writer, refused)?;
     let ov: &crate::overlay::OverlayManager = ov;
     let fc = &lifecycle.flycheck;
@@ -189,18 +191,21 @@ pub(crate) fn intercept<W: Write>(
     // indexes refreshed first (review of b3d0d293).
     if index_failed(&msg, mr, &lifecycle.reindex).is_some() {
         refresh(gate, writer, lifecycle, mr, ov)?;
-        if let Some(answer) = refusal(&msg, mr, &lifecycle.reindex) {
+        if let Some(answer) = refusal::of_failed(&msg, mr, &lifecycle.reindex) {
             super::protocol::send_response(writer, &answer)?;
             return Ok(None);
         }
     }
     client_sync::check_disk(&mut msg, lifecycle, mr, ov);
     // A request at a position of a document whose root has no index yet waits for its first one (`fresh::FIRST_INDEX`).
-    let first = |msg: &Value, mr: &super::MultiRootWorkspace| {
-        msg["params"]["textDocument"]["uri"].as_str().is_some_and(|u| first_index_of(&super::protocol::uri_to_path(u), mr, &lifecycle.reindex))
+    let first = |msg: &Value, mr: &super::MultiRootWorkspace, reindex: &super::reindex::Reindexer| {
+        msg["params"]["textDocument"]["uri"].as_str().is_some_and(|u| first_index_of(&super::protocol::uri_to_path(u), mr, reindex))
     };
     let skips = msg["method"].as_str().is_some_and(super::fresh::skips_first_index_wait);
-    if msg["params"]["position"].is_object() && msg.get(super::fresh::FIRST_INDEX).is_none() && first(&msg, mr) {
+    if msg["method"] == refusal::SYMBOLS && refusal::first_of_all(mr, &lifecycle.reindex).is_some() {
+        msg[super::fresh::FIRST_INDEX] = json!(true);
+    }
+    if msg["params"]["position"].is_object() && msg.get(super::fresh::FIRST_INDEX).is_none() && first(&msg, mr, &lifecycle.reindex) {
         if skips {
             // It does not wait, but a first index another run published since is loaded before it is answered (review
             // of PR #36): a held request did that.
@@ -209,10 +214,18 @@ pub(crate) fn intercept<W: Write>(
             msg[super::fresh::FIRST_INDEX] = json!(true);
         }
     }
+    // The first index is there. It may not be of the version that the request names.
+    if msg["params"]["minVersion"].is_number() && msg.get(super::fresh::FIRST_INDEX).is_some() && !first(&msg, mr, &lifecycle.reindex) {
+        msg.as_object_mut().map(|msg| msg.remove(super::fresh::FIRST_INDEX));
+    }
     if super::fresh::wanted(&msg).is_none() {
         return Ok(Some(msg));
     }
     refresh(gate, writer, lifecycle, mr, ov)?;
+    if let Some(answer) = deadline.filter(|&end| Instant::now() >= end).and_then(|_| refusal::of_unfinished(&msg, mr, &lifecycle.reindex)) {
+        super::protocol::send_response(writer, &answer)?;
+        return Ok(None);
+    }
     msg[PINNED] = json!(true);
     let ov: &crate::overlay::OverlayManager = ov;
     let fc = &lifecycle.flycheck;
@@ -239,51 +252,6 @@ fn demand(msg: &Value, cov: &Coverage, mr: &super::MultiRootWorkspace, reindex: 
     if again || !session.is_wanted(&root, &file) {
         session.want(&file, &root);
     }
-}
-
-/// The requests answered from the index alone: on a root without one, an empty answer would read as "none" (no
-/// references, no definition). Hover, completion, symbols, formatting and the rest also answer from the syntax tree.
-const INDEX_ONLY: &[&str] = &[
-    "textDocument/definition",
-    "textDocument/declaration",
-    "textDocument/typeDefinition",
-    "textDocument/implementation",
-    "textDocument/references",
-    "textDocument/rename",
-    "textDocument/prepareRename",
-    "textDocument/prepareCallHierarchy",
-    "textDocument/prepareTypeHierarchy",
-];
-
-/// The root and error when `msg` asks the index of a root that has none loaded because its build failed (prod-code,
-/// m=19837: `references` answered `[]` there, which reads as no references). A root with an older index loaded answers
-/// from it; one still building its first index is answered as before (`minVersion` waits for it).
-/// The root is the innermost of the roots loaded and those indexed this session holding the file: a loaded outer
-/// workspace does not hide a nested one whose index failed, and a root counts as loaded by the index bound to it, not
-/// by the workspace root that index records (review of b3d0d293).
-fn index_failed(msg: &Value, mr: &super::MultiRootWorkspace, reindex: &super::reindex::Reindexer) -> Option<(PathBuf, String)> {
-    if !INDEX_ONLY.contains(&msg["method"].as_str()?) {
-        return None;
-    }
-    let file = ridx_format::canonicalize_best_effort(Path::new(&super::protocol::uri_to_path(msg["params"]["textDocument"]["uri"].as_str()?)));
-    // The roots indexes are bound to, as the index answering a file is chosen: one opened as `W/target/ridx` is bound
-    // to `W` (`MultiRootWorkspace::add_root`; reviews of 11a609ef and 3e51faf9).
-    let loaded: Vec<PathBuf> = mr.roots().map(Path::to_path_buf).collect();
-    let root = loaded.iter().cloned().chain(reindex.roots()).filter(|r| file.starts_with(r)).max_by_key(|r| r.as_os_str().len())?;
-    if loaded.contains(&root) {
-        return None;
-    }
-    match reindex.status_of(&root) {
-        (false, Some(error)) => Some((root, error)),
-        _ => None,
-    }
-}
-
-/// The `-32803` answer to `msg` when `index_failed`.
-fn refusal(msg: &Value, mr: &super::MultiRootWorkspace, reindex: &super::reindex::Reindexer) -> Option<Value> {
-    let (root, error) = index_failed(msg, mr, reindex)?;
-    let data = json!({ "reason": "indexFailed", "root": root.display().to_string(), "error": error });
-    Some(super::fresh::response(&msg["id"], -32803, format!("no index of {}: its build failed", root.display()), data))
 }
 
 /// The workspace whose sessions say what the diagnostics of `file` are: the innermost root of the session holding it,
@@ -320,7 +288,8 @@ pub fn experimental_capabilities() -> Value {
         "requestOptions": { "minVersion": 1, "liveDefinition": 1 },
         // `{"buildScripts": false}`: no build script or procedural macro runs (prod-code, m=20739).
         // `{"lowMemory": true}`: one compiler at a time.
-        "initializationOptions": { "buildScripts": 1, "lowMemory": 1 }
+        // `{"checkOnSave": false}`: no `cargo check` for diagnostics (issue #119).
+        "initializationOptions": { "buildScripts": 1, "checkOnSave": 1, "lowMemory": 1 }
     } })
 }
 
@@ -331,6 +300,9 @@ pub use fresh_status::status;
 #[cfg(test)]
 #[path = "fresh_loop_tests.rs"]
 mod index_failed_tests;
+#[cfg(test)]
+#[path = "refusal_tests.rs"]
+mod refusal_tests;
 
 #[cfg(test)]
 mod tests {

@@ -21,6 +21,7 @@ use colored::*;
 pub fn run_cli(command: Commands) {
     match command {
         Commands::Index { path, out_dir, package, release, features, no_default_features, all_features, target, builder, no_build_scripts } => {
+            lsp::reindex_runs::end_with_server();
             if no_build_scripts {
                 crate::indexer::no_build::set(true);
             }

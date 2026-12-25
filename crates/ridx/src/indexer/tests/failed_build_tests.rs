@@ -136,3 +136,65 @@ fn test_a_crate_that_cannot_be_rebuilt_keeps_its_last_good_index() {
     let app = shard_defs(&third.variant_out_dir, "app").expect("app indexed");
     assert!(app.iter().any(|d| d == "typed_since"), "{app:?}");
 }
+
+/// Cargo compiles nothing then. The run ended well, said that it had indexed the workspace, and published the index of before as a new one.
+#[test]
+fn test_a_run_whose_manifests_cannot_be_read_fails_and_leaves_the_index() {
+    let _lock = lock_indexer_test();
+    let Some(driver) = find_driver_binary() else { return };
+    let dir = new_test_dir("ridx_broken_manifest");
+    let (ws, cas) = (dir.0.join("ws"), dir.0.join("cas"));
+    write_native_and_app(&ws, "pub fn app_api() -> u32 { native::native_api() }\n");
+    let opts = || index_opts(&ws, &cas, &driver);
+    let first = try_run_indexing(opts()).expect("first index");
+    let state = || (fs::read(ws.join("target/ridx/ridx_manifest.json")).unwrap(), shard_defs(&first.variant_out_dir, "app"), shard_defs(&first.variant_out_dir, "native"));
+    let before = state();
+
+    let manifest = fs::read_to_string(ws.join("app/Cargo.toml")).unwrap();
+    write(&ws, "app/src/lib.rs", "pub fn app_api() -> u32 { native::native_api() }\npub fn typed_since() {}\n");
+    for (broken, reason) in [("[package\n".to_string(), "app/Cargo.toml:1:9"), (manifest.replace("../native", "../none"), "failed to load manifest for dependency `native`")] {
+        write(&ws, "app/Cargo.toml", &broken);
+        let error = try_run_indexing(opts()).expect_err("nothing was compiled").replace('\\', "/");
+        assert!(error.contains(reason), "{error}");
+        assert!(state() == before, "the index is the one of before");
+    }
+    write(&ws, "app/Cargo.toml", &manifest);
+    // A feature that no package has.
+    let error = try_run_indexing(IndexOptions { features: Some("app/none".into()), ..opts() }).expect_err("nothing was compiled");
+    assert!(error.contains("none") && state() == before, "{error}");
+    let now = try_run_indexing(opts()).expect("index of the manifests as they were");
+    assert!(shard_defs(&now.variant_out_dir, "app").is_some_and(|defs| defs.iter().any(|name| name == "typed_since")));
+}
+
+/// `rust-version = "1.100.1"` and a driver with 1.100.0: Cargo refused to compile it, and there was no index (issue #119).
+#[test]
+fn test_a_package_that_asks_for_a_newer_compiler_is_indexed() {
+    let _lock = lock_indexer_test();
+    let Some(driver) = find_driver_binary() else { return };
+    let dir = new_test_dir("ridx_rust_version");
+    let (ws, cas) = (dir.0.join("ws"), dir.0.join("cas"));
+    let manifest =
+        |version: &str, more: &str| format!("[package]\nname = \"newer\"\nversion = \"{version}\"\nedition = \"2021\"\nrust-version = \"1.999.1\"\n[features]\nextra = []\n{more}");
+    let example = "[[example]]\nname = \"behind\"\nrequired-features = [\"extra\"]\n";
+    write(&ws, "Cargo.toml", &manifest("0.1.0", example));
+    write(&ws, "src/lib.rs", "pub fn first() {}\n");
+    write(&ws, "examples/behind.rs", "fn main() {\n    newer::first();\n}\n");
+    let opts = || index_opts(&ws, &cas, &driver);
+    let names = |variant: &Path| (shard_defs(variant, "newer").unwrap_or_default(), shard_defs(variant, "behind").is_some());
+    let has = |(names, behind): (Vec<String>, bool), name: &str| behind && names.iter().any(|known| known == name);
+    let index = try_run_indexing(opts()).expect("index");
+    assert!(has(names(&index.variant_out_dir), "first"));
+    // A manifest that changed takes the next run to Cargo again.
+    write(&ws, "Cargo.toml", &manifest("0.1.1", example));
+    write(&ws, "src/lib.rs", "pub fn first() {}\npub fn second() {}\n");
+    let index = try_run_indexing(opts()).expect("index");
+    assert!(has(names(&index.variant_out_dir), "second"));
+    // The plan that tells whether a check with an error left a target out. Without it each save runs the whole check.
+    fs::remove_dir_all(ws.join("examples")).unwrap();
+    write(&ws, "Cargo.toml", &manifest("0.1.2", ""));
+    write(&ws, "src/lib.rs", "pub fn first() {}\npub fn third() -> u32 {\n    \"\"\n}\n");
+    let index = try_run_indexing(opts()).expect("index");
+    assert!(names(&index.variant_out_dir).0.iter().any(|name| name == "third"));
+    let published: serde_json::Value = serde_json::from_slice(&fs::read(ws.join("target/ridx/ridx_manifest.json")).unwrap()).unwrap();
+    assert_eq!(published["complete"], true, "{published}");
+}

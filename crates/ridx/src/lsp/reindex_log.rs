@@ -31,6 +31,8 @@ pub(crate) fn index_command(exe: &Path, root: &Path) -> Command {
         .env("CARGO_TERM_PROGRESS_WHEN", "always")
         // Cargo asks for a width with `always`; the counts fit in any.
         .env("CARGO_TERM_PROGRESS_WIDTH", "100")
+        // The server reads the counts and the errors from it.
+        .env("CARGO_TERM_COLOR", "never")
         .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::null());

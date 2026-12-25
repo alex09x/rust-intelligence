@@ -15,6 +15,7 @@
 //! unit graph does. A unit compiled as a test and one compiled plainly are not told apart there, so units are counted.
 
 use super::coverage::{canonical, Selection};
+use crate::indexer::cargo;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -38,8 +39,12 @@ pub(super) fn names_in(list: &Value) -> BTreeSet<String> {
 
 /// The plan of `cargo check --workspace --all-targets` with `selection`; `None` when Cargo does not give one.
 pub(crate) fn plan(manifest_path: &Path, selection: Selection, metadata: &Value) -> Option<HashMap<Key, Planned>> {
-    let mut cmd = Command::new("cargo");
+    let mut cmd = Command::new(cargo::program());
     cmd.args(["check", "--workspace", "--all-targets", "--unit-graph", "-Z", "unstable-options", "--manifest-path"]).arg(manifest_path).env("RUSTC_BOOTSTRAP", "1");
+    // As the check: without a lock file it would choose the versions of all dependencies otherwise.
+    if manifest_path.with_file_name("Cargo.lock").is_file() {
+        cmd.arg(cargo::ANY_RUST_VERSION);
+    }
     if let Some(f) = selection.features {
         cmd.args(["--features", f]);
     }

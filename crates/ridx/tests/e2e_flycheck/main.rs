@@ -10,7 +10,35 @@
 
 //! Timing-sensitive and environment-mutating flycheck integration tests.
 
-pub static PATH_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+
+/// Held by each test that runs Cargo.
+static CARGO: Mutex<()> = Mutex::new(());
+
+/// Has the server run another program for Cargo, until this goes.
+pub struct CargoAt {
+    _held: MutexGuard<'static, ()>,
+}
+
+impl CargoAt {
+    pub fn new(program: &Path) -> Self {
+        let held = own_cargo();
+        std::env::set_var("RIDX_CARGO", program);
+        Self { _held: held }
+    }
+}
+
+impl Drop for CargoAt {
+    fn drop(&mut self) {
+        std::env::remove_var("RIDX_CARGO");
+    }
+}
+
+/// For a test with the Cargo of the machine.
+pub fn own_cargo() -> MutexGuard<'static, ()> {
+    CARGO.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 mod ntm_flycheck_all_roots;
 mod ntm_flycheck_changed_file;
