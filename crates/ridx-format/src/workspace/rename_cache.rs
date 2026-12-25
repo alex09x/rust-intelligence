@@ -9,13 +9,11 @@
  */
 
 //! Per-workspace precomputed rename index: Cargo target tables, associated-item reference lookup,
-//! `macro_rules!` expansion body index, `proc-macro` source Coupling cache, and unindexed targets.
+//! `proc-macro` source Coupling cache, and unindexed targets.
 
 use super::cargo_targets::CargoWorkspaceTargets;
 use super::rename_factory_idx::{build_factory_return_index, FactoryFnCandidate};
-use super::rename_parse::{
-    extract_macro_rules_blocks, has_self_receiver, parse_unindexed_rust_file, scan_proc_macro_dir, ParsedMacroBlock, ParsedUnindexedTarget, ProcMacroSourceFile,
-};
+use super::rename_parse::{has_self_receiver, parse_unindexed_rust_file, scan_proc_macro_dir, ParsedUnindexedTarget, ProcMacroSourceFile};
 use super::WorkspaceIndex;
 use crate::format::DefKind;
 use std::collections::{HashMap, HashSet};
@@ -39,12 +37,6 @@ pub struct RenameWorkspaceCache {
     pub proc_macro_coupled_methods: HashMap<String, String>,
     /// Pre-loaded workspace `proc-macro` source files.
     pub proc_macro_files: Vec<ProcMacroSourceFile>,
-    /// Crate name -> `(reader_idx, ParsedMacroBlock)` for indexed `macro_rules!` files.
-    pub macro_blocks_by_crate: HashMap<String, Vec<(usize, ParsedMacroBlock)>>,
-    /// `(file, method_name)` -> count of distinct root owners with `fn method(...self...)` in `file`.
-    pub file_self_method_owners: HashMap<(String, String), usize>,
-    /// `(module_path_suffix, method_name)` -> count of distinct root owners in that module.
-    pub mod_self_method_owners: HashMap<(String, String), usize>,
     /// Method name -> `(crate_name, owner_short, is_trait)` for workspace `AssocFn` items with a `self` receiver.
     pub self_methods_by_name: HashMap<String, Vec<(String, String, bool)>>,
     /// Nominal return type short name -> workspace functions/methods whose return type mentions it.
@@ -143,10 +135,6 @@ impl RenameWorkspaceCache {
         let mut dual_bound_short_names: HashSet<String> = HashSet::new();
         let mut ws_trait_short_names: HashSet<String> = HashSet::new();
         let mut type_def_crates_by_name: HashMap<String, HashSet<String>> = HashMap::new();
-        let mut macro_blocks_by_crate: HashMap<String, Vec<(usize, ParsedMacroBlock)>> = HashMap::new();
-        let mut scanned_macro_files: HashSet<(String, String)> = HashSet::new();
-        let mut file_owner_sets: HashMap<(String, String), HashSet<String>> = HashMap::new();
-        let mut mod_owner_sets: HashMap<(String, String), HashSet<String>> = HashMap::new();
         let mut self_methods_by_name: HashMap<String, Vec<(String, String, bool)>> = HashMap::new();
 
         for (i, reader) in ws.readers.iter().enumerate() {
@@ -233,16 +221,12 @@ impl RenameWorkspaceCache {
                 }
             }
 
-            let mut macro_fids = Vec::new();
             for d in defs {
                 let kind = DefKind::from(d.kind);
-                if kind == DefKind::Macro && !d.is_reexport() {
-                    macro_fids.push(d.span().file_id());
-                } else if kind == DefKind::AssocFn && d.sig_offset() != 0 && has_self_receiver(reader.get_str(d.sig_offset())) {
+                if kind == DefKind::AssocFn && d.sig_offset() != 0 && has_self_receiver(reader.get_str(d.sig_offset())) {
                     let name = reader.get_str(d.name_offset());
                     let dp = reader.get_str(d.path_offset());
                     let sp = d.span();
-                    let file = reader.get_file(sp.file_id());
                     let enc_tr = super::navigation::qualified_path::extract_impl_trait(dp).or_else(|| {
                         impls_by_file.get(&sp.file_id()).and_then(|v| v.iter().find_map(|&(sl, el, tr)| (sl <= sp.start_line() && sp.start_line() <= el).then_some(tr)))
                     });
@@ -259,40 +243,11 @@ impl RenameWorkspaceCache {
                                 list.push((cname.to_string(), owner_short, is_tr));
                             }
                         }
-                        file_owner_sets.entry((file.to_string(), name.to_string())).or_default().insert(root_key.clone());
-                        if let Some((parent, _)) = dp.rsplit_once("::") {
-                            let clean_p = parent.split('<').next().unwrap_or(parent).trim();
-                            if let Some((mod_path, _)) = clean_p.rsplit_once("::") {
-                                let local_mod = crate::item_path::to_root(mod_path, cname);
-                                if !local_mod.is_empty() {
-                                    mod_owner_sets.entry((local_mod.to_string(), name.to_string())).or_default().insert(root_key.clone());
-                                    if let Some((_, last_seg)) = local_mod.rsplit_once("::") {
-                                        mod_owner_sets.entry((last_seg.to_string(), name.to_string())).or_default().insert(root_key);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            macro_fids.sort_unstable();
-            macro_fids.dedup();
-            for fid in macro_fids {
-                let f = reader.get_file(fid);
-                if !scanned_macro_files.insert((cname.to_string(), f.to_string())) {
-                    continue;
-                }
-                if let Some(content) = ws.read_source_file(f) {
-                    for blk in extract_macro_rules_blocks(fid, f, &content) {
-                        macro_blocks_by_crate.entry(cname.to_string()).or_default().push((i, blk));
                     }
                 }
             }
         }
 
-        let file_self_method_owners = file_owner_sets.into_iter().map(|(k, v)| (k, v.len())).collect();
-        let mod_self_method_owners = mod_owner_sets.into_iter().map(|(k, v)| (k, v.len())).collect();
         let factory_fns_by_return_short = build_factory_return_index(ws, &type_def_crates_by_name);
 
         let mut proc_macro_coupled_methods = HashMap::new();
@@ -365,9 +320,6 @@ impl RenameWorkspaceCache {
             type_def_crates_by_name,
             proc_macro_coupled_methods,
             proc_macro_files,
-            macro_blocks_by_crate,
-            file_self_method_owners,
-            mod_self_method_owners,
             self_methods_by_name,
             factory_fns_by_return_short,
             unindexed_targets,

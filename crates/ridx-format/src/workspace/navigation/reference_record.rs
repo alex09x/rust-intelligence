@@ -135,6 +135,13 @@ impl WorkspaceIndex {
         self.named_at(files, place, name).iter().any(|(kind, _)| *kind == DefKind::Local)
     }
 
+    /// Where the local variable is declared that the index has under the name `name` at this place: the line and the column of its pattern.
+    pub fn variable_declared_at(&self, files: &[(usize, u32)], (line, col): (u32, u32), name: &str) -> Option<(u32, u32)> {
+        let uses = files.iter().flat_map(|&(idx, fid)| self.readers[idx].references_at_start(fid, line, col));
+        let mut variables = uses.filter(|r| DefKind::from(r.kind) == DefKind::Local && r.has_name(name));
+        variables.next().map(|r| (r.target_line(), r.target_col()))
+    }
+
     /// The kinds and full paths of what the index has under the name `name` at this place.
     fn named_at(&self, files: &[(usize, u32)], (line, col): (u32, u32), name: &str) -> Vec<(DefKind, Cow<'_, str>)> {
         let mut all = Vec::new();

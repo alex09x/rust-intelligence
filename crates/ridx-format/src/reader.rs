@@ -21,6 +21,7 @@ use crate::format::*;
 mod cfg_access;
 mod definition_at;
 mod file_lookup;
+mod in_macros;
 mod macro_access;
 mod name_reference;
 mod own_paths;
@@ -215,7 +216,7 @@ impl<B: AsRef<[u8]>> IndexReader<B> {
     /// Returns the file path for a given file_id.
     pub fn get_file(&self, file_id: u32) -> &str {
         if file_id >= self.header.files_count {
-            return "";
+            return self.file_of_other_crate(file_id).unwrap_or("");
         }
         let offset_in_file_table = (self.header.files_offset as usize) + (file_id as usize) * std::mem::size_of::<crate::format::FileEntry>();
         let bytes = self.bytes();

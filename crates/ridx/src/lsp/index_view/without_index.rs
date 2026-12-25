@@ -13,13 +13,14 @@
 
 use super::closed::add_changed;
 use super::given::only_by;
-use super::givers::Givers;
+use super::givers::{place_in, Givers};
+use super::places::span;
 use super::typed::{Same, Target, Texts, Told, Uses};
 use super::uses::{is_keyword, starts, text_of, uri_of, Found};
-use super::{byte_at, edited, kept, of_index, Asked, Handler, IndexView, Place, World};
+use super::{byte_at, edited, kept, of_index, uri_to_path, Asked, Handler, IndexView, Place, World};
 use crate::lsp::editing::declared_files::declared_files;
 use crate::lsp::editing::test_code::is_for_tests;
-use crate::lsp::error::LspResult;
+use crate::lsp::error::{LspError, LspResult};
 use crate::lsp::position_converter::Moved;
 use ridx_format::{canonicalize_best_effort, raw_names, DefKind, NotIndexed, ResolvedDefinition, WhyNotIndexed, WorkspaceIndex};
 use serde_json::Value;
@@ -35,6 +36,13 @@ impl IndexView {
     pub(super) fn rename(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
         let answer = self.uses(msg, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler)?;
         let asked = Asked::of(msg);
+        if let Some(name) = unchanged(&answer, &asked, &mut world) {
+            return Err(LspError::request_failed(format!(
+                "Cannot rename `{name}`: it is not known what the one in line {} of {} is",
+                asked.at.unwrap_or_default().0 + 1,
+                asked.file
+            )));
+        }
         let ws = world.mr.find_workspace_for_path(Path::new(&asked.file)).filter(|ws| ws.not_indexed().is_some_and(|missing| !missing.is_empty()));
         let Some((ws, at)) = ws.zip(asked.at) else { return Ok(answer) };
         let (text, mut files) = (text_of(&asked, &mut world), edited(world.mr, world.ov));
@@ -57,7 +65,7 @@ impl IndexView {
         }
 
         let (kind, is_given) = (item.kind, !raw_names::is_token_of(&name, own_name(&item)));
-        let target = Target::Indexed(item, HashSet::new());
+        let target = Target::Indexed(item, HashSet::new(), None);
         let uses = Uses { texts, name: &name, target: &target };
         let mut conv = of_index(&files);
         let givers = is_given.then(|| Givers::of(texts, &target, &name, &mut conv));
@@ -100,6 +108,21 @@ impl IndexView {
         }
         Ok(found.value)
     }
+}
+
+/// The name that was asked about, when the edits of a rename leave it as it is: these are other places of the item than the one that is wanted.
+fn unchanged(answer: &Value, asked: &Asked, world: &mut World<'_>) -> Option<String> {
+    let in_changes = answer["changes"].as_object().into_iter().flatten().map(|(uri, edits)| (uri.as_str(), edits));
+    let in_documents = answer["documentChanges"].as_array().into_iter().flatten().filter_map(|document| Some((document["textDocument"]["uri"].as_str()?, &document["edits"])));
+    let all: Vec<(&str, &Value)> = in_changes.chain(in_documents).collect();
+    let (text, at) = (text_of(asked, world), asked.at.filter(|_| !all.is_empty())?);
+    let word = raw_names::token_at(&text, byte_at(&text, at))?;
+    let (start, end) = (place_in(&text, word.start), place_in(&text, word.end));
+    let edits = all.into_iter().filter(|(uri, _)| uri_to_path(uri) == asked.file).filter_map(|(_, edits)| edits.as_array()).flatten();
+    let is_changed = edits.filter_map(|edit| span(&edit["range"])).any(|(from, to)| from <= end && start <= to);
+    // The type is renamed at `Self`, which stays.
+    let name = raw_names::of_token(&text[word]);
+    (!is_changed && !is_keyword(name)).then(|| name.to_string())
 }
 
 /// The byte at a line, from 0, and a column in characters, from 1.

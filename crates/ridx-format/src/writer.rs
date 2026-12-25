@@ -15,12 +15,14 @@ use std::collections::{HashMap, HashSet};
 use crate::format::*;
 
 mod encode;
+mod in_macros;
 mod pending;
 mod typed;
 mod typed_cfg;
 pub(crate) mod typed_generics;
 mod typed_macro;
 
+pub use self::in_macros::PlaceInMacro;
 pub use self::typed_macro::RawMacroDef;
 
 #[cfg(test)]
@@ -101,6 +103,7 @@ pub struct IndexWriter {
     def_owners: Vec<(u32, String)>,
     // Intern repeated paths as they arrive, keeping only one copy of each table.
     references: Vec<RefEntry>,
+    names_in_macros: Vec<RefEntry>,
     ref_ids: pending::Ids,
     types: Vec<TypeEntry>,
     type_ids: pending::Ids,
@@ -136,6 +139,7 @@ impl IndexWriter {
             definitions: Vec::new(),
             def_owners: Vec::new(),
             references: Vec::new(),
+            names_in_macros: Vec::new(),
             ref_ids: pending::Ids::default(),
             types: Vec::new(),
             type_ids: pending::Ids::default(),
@@ -298,7 +302,13 @@ impl IndexWriter {
 
     /// Adds a reference whose text is `written`.
     pub fn add_reference_as(&mut self, r: RawReference, written: Written) {
-        let (file_id, target_path_offset) = self.reference_key(&r.file, &r.target_path);
+        let file_id = self.ref_ids.file(&r.file);
+        let entry = self.reference_entry(file_id, &r, written);
+        self.references.push(entry);
+    }
+
+    fn reference_entry(&mut self, file_id: u32, r: &RawReference, written: Written) -> RefEntry {
+        let target_path_offset = self.ref_ids.string(&r.target_path);
         let target_file_offset = r.target_file.as_deref().map_or(0, |f| self.ref_ids.string(f));
         let target_unit_offset = r.target_unit.as_deref().map_or(0, |u| self.ref_ids.string(u));
 
@@ -316,7 +326,7 @@ impl IndexWriter {
             _pad: 0,
         };
         entry.set_written(written);
-        self.references.push(entry);
+        entry
     }
 
     pub fn add_type(&mut self, t: RawType) {

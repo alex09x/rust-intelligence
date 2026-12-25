@@ -12,6 +12,7 @@
 //! module around it, a path to one of the module before the name, and an import goes on from there.
 
 use super::alias_names::{not_given, Import, Parsed};
+use crate::overlay::macro_args::Argument;
 use crate::overlay::DocumentOverlay;
 use ridx_format::{raw_names, WorkspaceIndex, Written};
 use ridx_syntax::SyntaxKind;
@@ -266,7 +267,7 @@ impl Parsed<'_> {
         }
         let read = || DocumentOverlay::new_with_provenance(String::new(), &self.text.file, 0, self.text.text.clone(), true);
         let (line, col) = self.text.place_of(byte);
-        !self.document.get_or_init(read).local_binding_references(line, col, &|_| true).is_empty()
+        !self.document.get_or_init(read).local_binding_references(line, col, &|_: &Argument| true).is_empty()
     }
 
     /// The `use`s of `name` in the first block around `byte` that has one, or in the module. None where a block has an item of that name.

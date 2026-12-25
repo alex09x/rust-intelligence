@@ -43,7 +43,8 @@ impl WorkspaceIndex {
     }
 
     pub(super) fn find_enclosing_impl_trait_path<'a>(&'a self, def: &ResolvedDefinition<'a>) -> Option<&'a str> {
-        let r = self.readers.get(def.reader_idx?)?;
+        // All that a macro made is where the macro is called: only the path tells the `impl` of an item.
+        let r = self.readers.get(def.reader_idx.filter(|_| !def.is_macro_expansion)?)?;
         find_enclosing_impl_trait_at(r, r.find_file_id(def.file)?, def.start_line)
     }
 
@@ -88,6 +89,10 @@ impl WorkspaceIndex {
     }
 
     pub fn external_trait_for_def(&self, def: &ResolvedDefinition<'_>) -> Option<String> {
+        // The place of what a macro made is no part of an `impl`.
+        if def.is_macro_expansion && extract_impl_trait(def.path).is_none() {
+            return None;
+        }
         self.external_trait_for_target(def.kind, def.path, def.reader_idx, def.file, def.start_line, &def.resolved_path())
     }
 
@@ -111,7 +116,10 @@ impl WorkspaceIndex {
             if base_tr.is_empty() {
                 return None;
             }
-            if matches!(extract_root_crate(base_tr), "core" | "alloc" | "std" | "proc_macro") {
+            let complete = self.complete_path(reader_idx, base_tr);
+            let of_crate = self.readers_for_crate_fast(extract_root_crate(&complete));
+            let is_of_dependency = !of_crate.is_empty() && of_crate.iter().all(|&reader| self.is_reader_external(reader));
+            if is_of_dependency || matches!(extract_root_crate(base_tr), "core" | "alloc" | "std" | "proc_macro") {
                 return Some(base_tr.to_string());
             }
             if self.resolve_workspace_trait_container(base_tr, reader_idx, true).is_some_and(|(t, _, _)| t.is_some_and(|i| !self.is_reader_external(i))) {
@@ -282,6 +290,9 @@ fn find_enclosing_trait_in_impl_for<'a>(lines: &[&'a str], line_idx: usize) -> O
 }
 
 pub(crate) fn find_enclosing_impl_trait_for_entry<'a>(r: &'a IndexReader<memmap2::Mmap>, impl_def: &DefEntry) -> Option<&'a str> {
+    if impl_def.is_macro_expansion() {
+        return None;
+    }
     find_enclosing_impl_trait_at(r, impl_def.span().file_id(), impl_def.span().start_line())
 }
 

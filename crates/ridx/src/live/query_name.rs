@@ -12,7 +12,7 @@
 //! resolution of its file, without inferring types.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ridx_format::WorkspaceIndex;
 use ridx_syntax::name_res::{
@@ -49,16 +49,17 @@ impl LiveDb {
     /// [`Self::name_target`] for several names of one file, each as the unit that compiles it sees it: code behind `#[cfg(test)]` is in
     /// another one than the rest.
     pub fn name_targets(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, names: &[u32], overlays: Option<&OverlayManager>) -> Option<Vec<Option<NameTarget>>> {
-        self.name_targets_in(ws, file, None, names, overlays)
+        self.name_targets_in(ws, file, None, (names, false), overlays)
     }
 
-    /// The same, were `text` the text of the file. It has all items at the same bytes.
+    /// The same, were `text` the text of the file. It has all items at the same bytes. `of_fields`: braces with fields are behind the names, and
+    /// it is asked whose these are. For `type Small = Config<u8>` that is `Config`.
     pub fn name_targets_in(
         &mut self,
         ws: &WorkspaceIndex,
         file: impl AsRef<Path>,
         text: Option<&str>,
-        names: &[u32],
+        (names, of_fields): (&[u32], bool),
         overlays: Option<&OverlayManager>,
     ) -> Option<Vec<Option<NameTarget>>> {
         let file = file.as_ref();
@@ -71,12 +72,12 @@ impl LiveDb {
             let engine = self.engine.as_mut()?;
             let parsed = engine.parsed.clone()?;
             let asked = text.map_or_else(|| parsed.clone(), |text| engine.another_text(&parsed, text.to_string()));
-            let mut found = query_names_at(ws, engine, r_idx, fid, &canon, &asked, &of_unit);
+            let mut found = query_names_at(ws, engine, &(r_idx, fid, canon.clone()), &asked, (&of_unit, of_fields));
             if text.is_some() {
                 let places = found.iter_mut().flatten().filter_map(|target| target.place.as_mut());
                 places.filter(|place| place.live && place.file == canon).for_each(|place| take_to(place, &asked, &parsed));
             }
-            let found = self.with_functions_of_types(ws, &(r_idx, fid, canon), &of_unit, found);
+            let found = if of_fields { found } else { self.with_functions_of_types(ws, &(r_idx, fid, canon), &of_unit, found) };
             numbers.into_iter().zip(found).for_each(|(number, found)| targets[number] = found);
         }
         Some(targets)
@@ -123,7 +124,7 @@ impl LiveDb {
         let (before, after) = parsed.src.split_at_checked(byte_offset as usize)?;
         let edited = engine.another_text(&parsed, [before, new, after].concat());
         let names: Vec<u32> = names.iter().map(|at| byte_offset + at).collect();
-        Some(query_names_at(ws, engine, r_idx, fid, &canon, &edited, &names))
+        Some(query_names_at(ws, engine, &(r_idx, fid, canon), &edited, (&names, false)))
     }
 }
 
@@ -185,8 +186,16 @@ pub(super) fn place(file: &Path, text: &str, lines: &LineIndex, (start, end): (u
     LiveLocation { file: file.to_path_buf(), line, col, end_line, end_col, live }
 }
 
-/// What the names at the bytes `at` of the file `fid`, with the text of `parsed`, stand for in unit `r_idx`.
-pub(super) fn query_names_at(ws: &WorkspaceIndex, engine: &mut LiveEngine, r_idx: usize, fid: FileId, canon: &Path, parsed: &CachedParsed, at: &[u32]) -> Vec<Option<NameTarget>> {
+/// What the names at the bytes `at` of the file `fid`, with the text of `parsed`, stand for in unit `r_idx`. `of_fields`: see
+/// [`LiveDb::name_targets_in`].
+fn query_names_at(
+    ws: &WorkspaceIndex,
+    engine: &mut LiveEngine,
+    (r_idx, fid, canon): &(usize, FileId, PathBuf),
+    parsed: &CachedParsed,
+    (at, of_fields): (&[u32], bool),
+) -> Vec<Option<NameTarget>> {
+    let (r_idx, fid) = (*r_idx, *fid);
     let st = parsed.tree();
     let cache = std::mem::take(&mut engine.shared_ext_cache);
     let Some((snap, mod_tree, dm)) = engine.active_def_map(r_idx) else {
@@ -199,6 +208,9 @@ pub(super) fn query_names_at(ws: &WorkspaceIndex, engine: &mut LiveEngine, r_idx
     snap.resolve_dirty_file_paths_into(&db, mod_tree, dm, fid, st, &mut names);
     let cache = snap.take_ext_cache();
     let target = |&at: &u32| {
+        if let Some((def, local)) = names.owner_of_fields_at(at).filter(|_| of_fields) {
+            return declared(&db, dm, canon, parsed, st, def, local);
+        }
         let found = names.ref_at_offset(at).or_else(|| names.ref_at_offset(at.checked_sub(1)?))?;
         // A name of a `use` stands for a type, a value and a macro at once: one of them, in this order.
         let r = names.refs_at_span(found.start, found.end).iter().min_by_key(|r| namespace(r))?;

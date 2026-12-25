@@ -13,7 +13,6 @@
 use super::rename_check::detect_enclosing_fn_bounds;
 use super::*;
 use crate::raw_names::{columns, places};
-use crate::workspace::cursor_path::is_in_string_or_comment;
 use crate::workspace::rename_parse::has_self_receiver;
 use crate::TargetKind;
 use std::collections::HashSet;
@@ -114,7 +113,7 @@ impl WorkspaceIndex {
         }
 
         if def.kind == DefKind::AssocFn && has_self && !owner_short.is_empty() {
-            self.expand_assoc_fn_field_and_macro_dot_refs(def, owner_raw, owner_short, &cache, &mut seen_locs, out_refs);
+            self.expand_assoc_fn_field_refs(def, owner_raw, owner_short, &mut seen_locs, out_refs);
         }
 
         if let Some(r_idx) = def.reader_idx.filter(|&ri| !self.is_reader_external(ri)) {
@@ -135,37 +134,6 @@ impl WorkspaceIndex {
                         }
                     }
                 }
-                if def.kind == DefKind::Struct && self.read_source_file(def.file).is_some_and(|c| c.contains("macro_rules!") && c.contains(&format!("::<{}>", def.name))) {
-                    if let (Some(fid), Some(fc)) = (reader.find_file_id(def.file), self.read_source_file(def.file)) {
-                        let fls: Vec<_> = fc.lines().collect();
-                        let (known_in, full_path) = (self.resolved_reader_file_ids(def.file), self.full_path(def));
-                        for (li, &ln) in fls.iter().enumerate() {
-                            for place in places(ln, def.name).filter(|place| !is_in_string_or_comment(&fls, li, place.start)) {
-                                let (l1, (from, to)) = ((li + 1) as u32, columns(ln, &place));
-                                if !self.is_of_another(&known_in, (l1, from), def.name, &full_path) && seen_locs.insert((def.file.to_string(), l1, from)) {
-                                    let span = crate::format::Span::new(fid, l1, from, l1, to);
-                                    out_refs.push(make_ref(reader.crate_name(), def.file, span, def.kind, false, source_root, unit_key));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if def.kind == DefKind::AssocFn && has_self && !owner_short.is_empty() {
-                if let Some(blocks) = cache.macro_blocks_by_crate.get(reader.crate_name()) {
-                    for &(b_ri, ref blk) in blocks {
-                        if b_ri == r_idx && blk.idents.contains(owner_short) {
-                            let m_file = reader.get_file(blk.file_id);
-                            for dc in blk.dot_calls.iter().filter(|dc| dc.is_turbofish && dc.method == def.name) {
-                                let (from, to) = dc.columns_1based;
-                                if seen_locs.insert((m_file.to_string(), dc.line_1based, from)) {
-                                    let span = crate::format::Span::new(blk.file_id, dc.line_1based, from, dc.line_1based, to);
-                                    out_refs.push(make_ref(reader.crate_name(), m_file, span, def.kind, false, source_root, unit_key));
-                                }
-                            }
-                        }
-                    }
-                }
             }
         }
 
@@ -175,18 +143,17 @@ impl WorkspaceIndex {
         self.expand_rename_type_prefixes_and_cfg(def, fn_bounds, is_fn_local_dup, &mut seen_locs, out_refs);
     }
 
-    fn expand_assoc_fn_field_and_macro_dot_refs<'a>(
+    fn expand_assoc_fn_field_refs<'a>(
         &'a self,
         def: &ResolvedDefinition<'a>,
         owner_raw: &str,
         owner_short: &str,
-        cache: &crate::workspace::rename_cache::RenameWorkspaceCache,
         seen_locs: &mut HashSet<(String, u32, u32)>,
         out_refs: &mut Vec<WorkspaceReference<'a>>,
     ) {
         let def_crate = def.reader_idx.map(|ri| self.readers[ri].crate_name()).unwrap_or_else(|| super::qualified_path::extract_root_crate(def.path));
         let owner_global = self.complete_path(def.reader_idx, owner_raw);
-        let (owner_ty_pat, owner_mod_pat) = (format!("::{owner_short}<"), format!("::{owner_short}::"));
+        let owner_ty_pat = format!("::{owner_short}<");
         // The calls `.name(` of a text: where the name is.
         let calls = |text: &str| places(text, def.name).filter(|place| text[..place.start].ends_with('.') && text[place.end..].starts_with('(')).collect::<Vec<_>>();
         let source_readers: Vec<usize> = def.reader_idx.map_or_else(|| self.readers_for_crate_fast(def_crate).into_owned(), |ri| vec![ri]);
@@ -226,35 +193,6 @@ impl WorkspaceIndex {
                                         unit_key: uk,
                                     });
                                 }
-                            }
-                        }
-                    }
-                }
-            }
-            if let Some(blocks) = cache.macro_blocks_by_crate.get(other_r.crate_name()) {
-                for &(b_ri, ref blk) in blocks {
-                    if b_ri != i || blk.file_path == def.file || !blk.body.contains(&owner_mod_pat) || calls(&blk.body).is_empty() {
-                        continue;
-                    }
-                    let m_file = other_r.get_file(blk.file_id);
-                    let mc_lines: Vec<&str> = blk.body.lines().collect();
-                    for (k, &ln) in mc_lines.iter().enumerate() {
-                        let after_owner = k > 0 && mc_lines[k - 1].contains(&owner_mod_pat) && mc_lines[k - 1].trim_end().ends_with(')');
-                        let leading_call = after_owner.then(|| calls(ln)).and_then(|calls| calls.into_iter().find(|place| ln[..place.start].trim_start() == "."));
-                        if let Some(place) = leading_call {
-                            let (ln_1, (from, to)) = (blk.start_line_1based + k as u32, columns(ln, &place));
-                            if seen_locs.insert((m_file.to_string(), ln_1, from)) {
-                                out_refs.push(WorkspaceReference {
-                                    crate_name: other_r.crate_name(),
-                                    file: m_file,
-                                    span: crate::format::Span::new(blk.file_id, ln_1, from, ln_1, to),
-                                    kind: def.kind,
-                                    is_write: false,
-                                    is_macro_expansion: false,
-                                    written: crate::format::Written::Unknown,
-                                    source_root: sr,
-                                    unit_key: uk,
-                                });
                             }
                         }
                     }

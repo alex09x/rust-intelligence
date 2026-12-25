@@ -9,8 +9,8 @@
  */
 
 //! The unchanged lines between two edited regions, matched as patience diff matches them: lines that occur exactly
-//! once in each text are anchors, the longest run of them in the same order in both is kept, and identical lines
-//! next to an anchor extend it. O(n log n), no quadratic table: a long file with many edits stays cheap.
+//! once in each text are anchors, but for those without a word in them, the longest run of them in the same order in both is kept, and
+//! identical lines next to an anchor extend it. O(n log n), no quadratic table: a long file with many edits stays cheap.
 
 use std::collections::HashMap;
 
@@ -31,7 +31,9 @@ pub(crate) fn matched_lines(b: &[&str], l: &[&str]) -> Vec<(usize, usize)> {
             e.3 = j;
         }
     }
-    let mut unique: Vec<(usize, usize)> = seen.values().filter(|e| e.0 == 1 && e.1 == 1).map(|e| (e.2, e.3)).collect();
+    // The only empty line of a text is like any other one.
+    let has_word = |line: &str| line.contains(|c: char| c.is_alphanumeric());
+    let mut unique: Vec<(usize, usize)> = seen.iter().filter(|(line, e)| e.0 == 1 && e.1 == 1 && has_word(line)).map(|(_, e)| (e.2, e.3)).collect();
     unique.sort_unstable();
     let anchors = longest_increasing_by_live(&unique);
 
@@ -102,6 +104,14 @@ mod tests {
         assert!(m.contains(&(3, 2)) && m.contains(&(4, 3)), "`fn a` and its body: {m:?}");
         assert!(!m.iter().any(|&(i, _)| i == 0 || i == 6), "removed lines map to nothing: {m:?}");
         assert!(m.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1), "in order: {m:?}");
+    }
+
+    /// The one empty line of both texts paired the end of the first function with the start of the second.
+    #[test]
+    fn test_a_line_without_a_word_is_no_anchor() {
+        let (b, l) = (["fn a() {", "}", "", "fn b() {", "}"], ["fn a() { //", "} //", " //", "fn b() { //", "} //", "", "fn c() {"]);
+        assert_eq!(matched_lines(&b, &l), []);
+        assert_eq!(matched_lines(&["one", "", "two"], &["1", "one", "", "2"]), [(0, 1), (1, 2)]);
     }
 
     #[test]

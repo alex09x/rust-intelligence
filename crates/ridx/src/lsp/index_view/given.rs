@@ -46,7 +46,7 @@ pub(super) fn item_now<'a>(asked: &Asked, (at, text): (Place, &str), texts: &Tex
 
 pub(super) fn target_of(item: Item<'_>) -> Target<'_> {
     match item {
-        Ok(def) => Target::Indexed(def, HashSet::new()),
+        Ok(def) => Target::Indexed(def, HashSet::new(), None),
         Err(place) => Target::New(place, true),
     }
 }

@@ -101,17 +101,21 @@ impl Edited {
     }
 
     pub(super) fn with(name: &str, lib_text: &str) -> Option<Self> {
+        let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+        Self::of_files(name, &[("Cargo.toml", manifest), ("src/lib.rs", lib_text), ("src/shapes.rs", SHAPES)])
+    }
+
+    /// A workspace of these files. The first two sources are those that the fields name.
+    pub(super) fn of_files(name: &str, files: &[(&str, &str)]) -> Option<Self> {
         let driver = find_driver_binary()?;
         let dir = new_test_dir(name);
         // As the answers have it: on Windows a canonical path starts with `\\?\`.
         let root = PathBuf::from(uri_to_path(&path_to_uri(dir.0.canonicalize().unwrap().to_str().unwrap()))).join("ws");
-        write(&root, "Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
-        write(&root, "src/lib.rs", lib_text);
-        write(&root, "src/shapes.rs", SHAPES);
+        files.iter().for_each(|(file, text)| write(&root, file, text));
         try_run_indexing(index_opts(&root, &dir.0.join("cas"), &driver)).expect("index");
-        let (lib, shapes) = (root.join("src/lib.rs"), root.join("src/shapes.rs"));
-        let texts = BTreeMap::from([(lib.clone(), lib_text.to_string()), (shapes.clone(), SHAPES.to_string())]);
-        Some(Self { server: Server::start(&root), lib, shapes, texts, _dir: dir })
+        let sources: Vec<(PathBuf, String)> = files.iter().filter(|(file, _)| file.ends_with(".rs")).map(|(file, text)| (root.join(file), text.to_string())).collect();
+        let (lib, shapes) = (sources[0].0.clone(), sources[1].0.clone());
+        Some(Self { server: Server::start(&root), lib, shapes, texts: sources.into_iter().collect(), _dir: dir })
     }
 
     pub(super) fn edit(&mut self, file: &Path, text: &str) {
@@ -124,6 +128,13 @@ impl Edited {
         let mut params = json!({ "textDocument": { "uri": path_to_uri(file.to_str().unwrap()) }, "position": { "line": line, "character": character } });
         params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         self.server.send(json!({ "method": method, "params": params }))
+    }
+
+    /// The same about the name that starts at byte `at`.
+    pub(super) fn ask_at(&mut self, method: &str, file: &Path, at: usize, more: Value) -> Value {
+        let text = &self.texts[file];
+        let mark = format!("{}|{}", &text[..at], &text[at..]);
+        self.ask(method, file, &mark, more)
     }
 
     /// The lines, from 1, that `value` has places in, by file. They have to spell `name`.
@@ -144,10 +155,15 @@ impl Edited {
     /// The texts after the edits of a rename at `mark`.
     pub(super) fn renamed(&mut self, file: &Path, mark: &str, new_name: &str) -> BTreeMap<PathBuf, String> {
         let answer = self.ask("textDocument/rename", file, mark, json!({ "newName": new_name }));
-        let changes = answer["result"]["changes"].as_object().unwrap_or_else(|| panic!("{mark}: {answer}")).clone();
+        self.after(&answer).unwrap_or_else(|| panic!("{mark}: {answer}"))
+    }
+
+    /// The texts after the edits in `answer`.
+    pub(super) fn after(&self, answer: &Value) -> Option<BTreeMap<PathBuf, String>> {
+        let changes = answer["result"]["changes"].as_object()?;
         let mut texts = self.texts.clone();
         for (uri, edits) in changes {
-            let text = texts.get_mut(Path::new(&uri_to_path(&uri))).unwrap();
+            let text = texts.get_mut(Path::new(&uri_to_path(uri))).unwrap();
             let mut edits: Vec<(usize, usize, String)> = edits
                 .as_array()
                 .unwrap()
@@ -165,7 +181,7 @@ impl Edited {
                 text.replace_range(start..end, &new);
             }
         }
-        texts
+        Some(texts)
     }
 }
 

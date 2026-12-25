@@ -25,12 +25,14 @@ pub enum RenameRefusal {
     ExternalTraitItem { name: String, trait_path: String },
     /// Target symbol is re-exported across crates with unmerged alias references.
     UnmergedReexport { path: String },
-    /// Target method is invoked via an unqualified call inside a `macro_rules!` body across multiple root owners.
-    MacroBodyMultiTargetCoupled { name: String, macro_name: String },
     /// A single identifier token in a macro invocation binds to multiple distinct definitions.
     MacroCallDualBoundToken { name: String },
     /// Target inherent method is synthesized from a string literal in a workspace `proc-macro` crate.
     ProcMacroStringCoupled { name: String, crate_name: String },
+    /// The name stands for something else as well in the body of a macro: which of them depends on the call.
+    NameInMacro { name: String, file: String, line: u32, other: String },
+    /// The body of a macro of a dependency has the name.
+    NameInOtherMacro { name: String, file: String, line: u32 },
     /// An unindexed Cargo target references a method name shared by multiple in-scope owners.
     UnindexedTargetAmbiguous { name: String, file: String },
 }
@@ -49,14 +51,17 @@ impl RenameRefusal {
                 format!("Cannot rename associated item '{name}' of external trait '{trait_path}'")
             }
             Self::UnmergedReexport { .. } => "symbol is re-exported; cross-crate references may be incomplete".to_string(),
-            Self::MacroBodyMultiTargetCoupled { name, macro_name } => {
-                format!("Cannot rename symbol '{name}': identifier is hardcoded in macro_rules! '{macro_name}' across multiple owners")
-            }
             Self::MacroCallDualBoundToken { name } => {
                 format!("Cannot rename symbol '{name}': macro call token binds to multiple definitions")
             }
             Self::ProcMacroStringCoupled { name, crate_name } => {
                 format!("Cannot rename symbol '{name}': identifier is synthesized from string literal in proc-macro crate '{crate_name}'")
+            }
+            Self::NameInMacro { name, file, line, other } => {
+                format!("Cannot rename '{name}': the name in the body of a macro, line {line} of {file}, stands for {other}, too")
+            }
+            Self::NameInOtherMacro { name, file, line } => {
+                format!("Cannot rename '{name}': a macro of a dependency that is called there has the name in its body, line {line} of {file}")
             }
             Self::UnindexedTargetAmbiguous { name, file } => {
                 format!("Cannot rename symbol '{name}': ambiguous unindexed reference in '{file}'")

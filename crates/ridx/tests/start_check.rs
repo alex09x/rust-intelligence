@@ -170,7 +170,9 @@ fn test_a_diagnostic_request_has_libraries_that_are_gone_built_again() {
 
     let mut server = Server::start(&root, &cache);
     server.settled();
-    std::fs::remove_dir_all(root.join("target/ridx_cargo")).unwrap();
+    // Something can be put there while it goes.
+    let is_gone = (0..100).any(|_| std::fs::remove_dir_all(root.join("target/ridx_cargo")).is_ok() || !root.join("target/ridx_cargo").exists());
+    assert!(is_gone);
     let uri = ridx::lsp::protocol::path_to_uri(app.to_str().unwrap());
     let typed = "pub fn app() -> bool {\n    base::base()\n}\n";
     server.send(json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument": { "uri": uri, "languageId": "rust", "version": 1, "text": typed } } }));

@@ -38,8 +38,8 @@ impl Shorthands {
                     let first = tree.node(node).first as usize;
                     found.add(tree, first..tree.node(node).end as usize, None);
                 }
-                // What a macro takes is not parsed.
-                K::TokenTree if !tree.ancestors(node).any(|above| tree.kind(above) == K::TokenTree) => found.add_in_macro(tree, node),
+                // What a macro takes is not parsed, nor what the body of one has. Those of a struct and an enum declare their fields.
+                K::TokenTree if !is_of_item(tree, node) && !tree.ancestors(node).any(|above| tree.kind(above) == K::TokenTree) => found.add_in_macro(tree, node),
                 _ => {}
             }
         }
@@ -80,10 +80,11 @@ impl Shorthands {
         let tokens: Vec<usize> = (tree.node(call).first as usize..tree.node(call).end as usize).filter(|&token| !tree.tokens[token].is_trivia()).collect();
         let kind = |at: usize| tokens.get(at).map(|&token| tree.tokens[token].kind);
         for at in 1..tokens.len() {
-            if kind(at) != Some(T::LBrace) || !is_behind_struct(tree, &tokens[..at]) {
+            if kind(at) != Some(T::LBrace) {
                 continue;
             }
-            let name = &tree.tokens[tokens[at - 1]];
+            let Some(name) = struct_before(tree, &tokens[..at]) else { continue };
+            let name = &tree.tokens[name];
             if name.text(tree.src).trim_start_matches("r#").starts_with(char::is_uppercase) {
                 self.add_fields(tree, &tokens, at, Some(name.start as usize));
             } else if matches!(kind(at + 1), Some(T::Ident | T::RawIdent)) && kind(at + 2) == Some(T::Comma) {
@@ -125,13 +126,27 @@ impl Shorthands {
     }
 }
 
-/// Whether the brace behind the tokens `before` can hold the fields of a struct: a name stands there, and nothing before it takes a block
+/// Whether the brackets `tokens` are those of a struct or an enum, with its fields or variants.
+fn is_of_item(tree: &SyntaxTree<'_>, tokens: NodeId) -> bool {
+    tree.parent(tokens).is_some_and(|of| matches!(tree.kind(of), K::Struct | K::Enum | K::Union))
+}
+
+/// The name of the struct whose fields the brace behind the tokens `before` can hold: one stands there, and nothing before it takes a block
 /// (`if a == LIMIT {`, `impl Config {`, `-> Config {`).
-fn is_behind_struct(tree: &SyntaxTree<'_>, before: &[usize]) -> bool {
+fn struct_before(tree: &SyntaxTree<'_>, before: &[usize]) -> Option<usize> {
     let token = |at: usize| &tree.tokens[before[at]];
-    let Some(last) = before.len().checked_sub(1) else { return false };
+    let mut last = before.len().checked_sub(1)?;
+    if token(last).kind == T::Gt {
+        // `Config::<u8> {`
+        let mut depth = 0;
+        let open = (0..=last).rev().find(|&at| {
+            depth += i32::from(token(at).kind == T::Gt) - i32::from(token(at).kind == T::Lt);
+            depth == 0
+        })?;
+        last = open.checked_sub(3).filter(|_| token(open - 1).kind == T::Colon && token(open - 2).kind == T::Colon)?;
+    }
     if !matches!(token(last).kind, T::Ident | T::RawIdent | T::SelfType) {
-        return false;
+        return None;
     }
     let mut depth = 0;
     for at in (0..last).rev() {
@@ -140,15 +155,15 @@ fn is_behind_struct(tree: &SyntaxTree<'_>, before: &[usize]) -> bool {
             T::RParen | T::RBracket => depth += 1,
             T::LParen | T::LBracket if depth > 0 => depth -= 1,
             _ if depth > 0 => {}
-            T::LParen | T::LBracket | T::LBrace | T::RBrace | T::Comma | T::Semi => return true,
-            T::Gt if follows(T::Eq) => return true,
-            T::Gt if follows(T::Minus) => return false,
-            T::If | T::While | T::Match | T::For | T::Struct | T::Enum | T::Trait | T::Impl | T::Fn => return false,
-            T::Ident if token(at).text(tree.src) == "union" => return false,
+            T::LParen | T::LBracket | T::LBrace | T::RBrace | T::Comma | T::Semi => break,
+            T::Gt if follows(T::Eq) => break,
+            T::Gt if follows(T::Minus) => return None,
+            T::If | T::While | T::Match | T::For | T::Struct | T::Enum | T::Trait | T::Impl | T::Fn => return None,
+            T::Ident if token(at).text(tree.src) == "union" => return None,
             _ => {}
         }
     }
-    true
+    Some(before[last])
 }
 
 #[cfg(test)]
@@ -185,6 +200,8 @@ mod tests {
             ("fn f() { m!(Config { inner: Inner { |size }, depth }) }", "Inner { new: size }", "Inner { size: new }"),
             ("fn f() { m!(if a { 1 } else { 2 }, b => Config { |size }) }", "Config { new: size }", "Config { size: new }"),
             ("fn f() { vec![config { |size, depth }] }", "config { new: size, depth }", "config { size: new, depth }"),
+            ("fn f() { vec![Config::<Vec<u8>> { |size }] }", "Config::<Vec<u8>> { new: size }", "Config::<Vec<u8>> { size: new }"),
+            ("struct Of<const N: usize = { m!(Config { |size }) }>;", "Config { new: size }", "Config { size: new }"),
         ] {
             let [as_field, as_variable] = renamed(text);
             assert!(as_field.contains(field), "{text}: {as_field}");
@@ -210,6 +227,7 @@ mod tests {
             "fn f() { let a = { |size }; [|size, 1]; (|size, |size) }",
             "fn f() { vec![Config { depth: |size }, |size]; m!(f() -> Config { |size }); m!({ |size, a }); m!(if a == B { |size }); m!(if a == b { |size }, a { |size }) }",
             "struct Config { |size: u8 }",
+            "enum Kind { Made { |size: u8 }, Config { |size: u8, depth: u8 } }",
             "fn f() { m! { struct Config { |size, b } match A { |size } } }",
         ] {
             let expected = text.split('|').enumerate().map(|(number, part)| if number == 0 { part.to_string() } else { part.replacen("size", "new", 1) }).collect::<String>();

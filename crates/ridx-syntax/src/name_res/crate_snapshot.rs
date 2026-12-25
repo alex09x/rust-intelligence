@@ -55,6 +55,33 @@ impl CrateSnapshot {
         Self::build_from_index_inner(db, krate, ext_cache)
     }
 
+    /// Resolves all paths in `st` for clean `file` reusing the snapshot's warm [`ExtScopeCache`].
+    pub fn resolve_file_paths_into(&self, db: &dyn ItemDb, file: FileId, st: &SyntaxTree<'_>, out: &mut FileNameRes) {
+        let mut ext_c = self.ext_cache.borrow_mut();
+        self.clean_def_map.resolve_file_paths_into(db, &self.mod_tree, &mut ext_c, file, st, out);
+    }
+
+    /// Resolves only `target_fn`'s ancestor chain and body inside `st`, reusing the snapshot's warm [`ExtScopeCache`].
+    pub fn resolve_fn_paths_into(&self, db: &dyn ItemDb, file: FileId, st: &SyntaxTree<'_>, target_fn: NodeId, out: &mut FileNameRes) {
+        let mut ext_c = self.ext_cache.borrow_mut();
+        self.clean_def_map.resolve_fn_paths_into(db, &self.mod_tree, &mut ext_c, file, st, target_fn, out);
+    }
+
+    /// Resolves all paths in `st` for `file` against a dirty overlay `def_map` (and optional `new_mod_tree`),
+    /// reusing the snapshot's warm [`ExtScopeCache`].
+    pub fn resolve_dirty_file_paths_into(
+        &self,
+        db: &dyn ItemDb,
+        new_mod_tree: Option<&ModuleTree>,
+        def_map: &CrateDefMap,
+        file: FileId,
+        st: &SyntaxTree<'_>,
+        out: &mut FileNameRes,
+    ) {
+        let mut ext_c = self.ext_cache.borrow_mut();
+        def_map.resolve_file_paths_into(db, new_mod_tree.unwrap_or(&self.mod_tree), &mut ext_c, file, st, out);
+    }
+
     #[inline]
     pub fn take_ext_cache(&self) -> ExtScopeCache {
         self.ext_cache.take()

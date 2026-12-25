@@ -12,6 +12,7 @@
 
 use super::given::{given_now, item_before, only_by, target_of, Item};
 use super::givers::{other_names, Givers};
+use super::macro_bodies::NamesInMacros;
 use super::places::{position, range, Place, Walk};
 use super::typed::{can_be_hidden, Same, Target, Texts, Uses};
 use super::uses::{is_keyword, starts, uri_of, Found};
@@ -23,10 +24,18 @@ use crate::lsp::position_converter::{Moved, PositionConverter};
 use crate::lsp::protocol::uri_to_path;
 use ridx_format::{raw_names, DefKind, WorkspaceIndex};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// The answer for the indexed texts, with its places in the text of now and the uses in new text.
-pub(super) fn now(msg: &Value, (asked, at, text): (&Asked, Place, &str), question: &Value, ws: &WorkspaceIndex, answer: Answer, world: &World<'_>) -> LspResult<Value> {
+pub(super) fn now(
+    msg: &Value,
+    (asked, at, text): (&Asked, Place, &str),
+    question: &Value,
+    ws: &WorkspaceIndex,
+    answer: Answer,
+    world: &World<'_>,
+    in_macros: &mut NamesInMacros,
+) -> LspResult<Value> {
     let Answer { value, files, mut conv } = answer;
     let value = value?;
     let moved = |uri: &str| files.get(&uri_to_path(uri)).map(|moved| &**moved);
@@ -61,7 +70,8 @@ pub(super) fn now(msg: &Value, (asked, at, text): (&Asked, Place, &str), questio
     // It can be given to another item since.
     let is_other = |item: &Item<'_>| item.as_ref().map_or(true, |item| ws.full_path(item) != ws.full_path(&def));
     let other = items.into_iter().find(|item| is_about_given && is_other(item));
-    let known = Target::Indexed(def, places);
+    let items = if found.is_rename() { ws.items_of_rename(&def) } else { ws.items_of_references(&def) };
+    let known = Target::Indexed(def, places, Some(items));
     let (target, former) = match other {
         Some(item) => (target_of(item), Some(known)),
         None => (known, None),
@@ -95,6 +105,18 @@ pub(super) fn now(msg: &Value, (asked, at, text): (&Asked, Place, &str), questio
             if is_hidden && can_be_hidden(kind) {
                 drop_others(&mut found.value, &uri, &uses, (file, moved, is_imported_anew), &mut conv);
             }
+        }
+        // No code tells what the names are in the parts of macros that no call takes.
+        for file in in_macros.files(ws, name, &mut conv).iter().chain(files.keys()).collect::<BTreeSet<_>>() {
+            if !found.is_about(file, asked) || !uses.can_be_in(file) {
+                continue;
+            }
+            let open = || world.ov.get(file).map(|open| open.text.clone());
+            let text = if files.contains_key(file) { None } else { open().or_else(|| conv.text_of(file)) };
+            let same = text.map(|text| Moved::new(text.clone(), text));
+            let Some(moved) = files.get(file).map(|moved| &**moved).or(same.as_ref()) else { continue };
+            let names = uses.in_unused_macros(file, moved, &mut conv);
+            found.add((file, &uri_of(file, world.ov), moved), kind, name, names)?;
         }
     }
     Ok(found.value)

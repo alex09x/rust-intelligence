@@ -86,6 +86,9 @@ pub struct LocationReferences<'a> {
     pub target_source_root: Option<&'a Path>,
     pub target_unit_key: Option<&'a str>,
     pub target_reader_idx: Option<usize>,
+    /// Whether the body of a macro declares the target. Its place is then where the macro is called, and the references have the
+    /// declaration.
+    pub is_declared_in_macro: bool,
     pub references: Vec<WorkspaceReference<'a>>,
 }
 
@@ -348,6 +351,7 @@ mod tests {
             target_source_root: Some(root),
             target_unit_key: None,
             target_reader_idx: None,
+            is_declared_in_macro: false,
             references: vec![r_abs],
         };
         assert_eq!(loc_refs.target_resolved_path(), root.join(rel_file));

@@ -110,7 +110,7 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
         if matches!(kind, hir::def::DefKind::Impl { .. }) {
             impl_dids.push(did);
         }
-        let item_span = tcx.def_ident_span(def_id).unwrap_or_else(|| tcx.def_span(def_id));
+        let item_span = crate::given_names::declared_at(tcx, did);
         let Some((file, s_line, s_col, e_line, e_col, is_macro)) = resolve_span_coords(tcx, item_span, package_root) else {
             continue;
         };
@@ -340,6 +340,9 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
             owners,
         );
         local_def_indices.insert(did, def_idx);
+        if is_macro {
+            visitor.note_declared_in_macro(item_span, kind, did);
+        }
         match kind {
             hir::def::DefKind::Fn | hir::def::DefKind::AssocFn => callables.push((did, def_idx)),
             hir::def::DefKind::Struct | hir::def::DefKind::Union | hir::def::DefKind::Enum => adts.push((did, def_idx)),

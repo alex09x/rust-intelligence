@@ -48,13 +48,16 @@ pub(crate) mod expr_ty_dump;
 mod expr_types;
 mod failed;
 mod format_refs;
+mod given_names;
 mod hir_visitor;
+mod in_macros;
 mod item_path;
 mod keep;
 pub(crate) mod macro_extract;
 mod metadata;
 mod no_build;
 mod notes;
+mod patterns;
 mod span_and_kind;
 mod stand_in;
 pub(crate) mod ty_lower;
@@ -156,10 +159,13 @@ struct HirVisitor<'tcx> {
     package_root: Option<PathBuf>,
     writer: IndexWriter,
     krate_to_unit: std::collections::HashMap<rustc_span::def_id::CrateNum, String>,
-    // File ID, line, column and exact interned target path, all local to this writer.
-    seen_refs: std::collections::HashSet<(u32, u32, u32, u32)>,
+    // File ID, line, column and exact interned target path, all local to this writer, and whether the target is a macro.
+    seen_refs: std::collections::HashSet<(u32, u32, u32, u32, bool)>,
     /// The names in macro calls that have a type.
     typed_names: std::collections::HashSet<rustc_span::Span>,
+    in_macros: in_macros::Known,
+    /// What a macro made around the code that is visited.
+    around: Span,
     /// Inside an `#[automatically_derived]` impl: everything in it is the derive's code, wherever its spans point.
     in_derived_impl: bool,
 }

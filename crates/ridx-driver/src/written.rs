@@ -32,7 +32,7 @@ impl HirVisitor<'_> {
 }
 
 /// Whether `text` is a name that an item can have, and not one of the keywords in paths.
-fn is_name(text: &str) -> bool {
+pub(crate) fn is_name(text: &str) -> bool {
     raw_names::token_at(text, 0).is_some_and(|name| name == (0..text.len())) && !matches!(text, "Self" | "self" | "super" | "crate" | "_")
 }
 

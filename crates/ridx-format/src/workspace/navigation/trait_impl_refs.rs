@@ -221,18 +221,12 @@ impl WorkspaceIndex {
         let mut expanded_impl_refs = 0usize;
         let mut seen_impl_paths: HashSet<(usize, &'a str)> = HashSet::new();
         let mut assoc_files: Vec<(usize, u32)> = Vec::new();
-        let mut macro_files: Vec<(usize, u32, u32)> = Vec::new();
         if for_rename {
             if let Some(t_idx) = trait_reader_idx.filter(|&idx| !self.is_reader_external(idx)) {
                 let r = &self.readers[t_idx];
                 if def.kind == DefKind::AssocTy {
                     if let Some(td) = r.find_definition_by_path(local_trait) {
                         assoc_files.push((t_idx, td.span().file_id()));
-                    }
-                }
-                for t_def in r.find_definitions_by_owner(local_trait) {
-                    if DefKind::from(t_def.kind) == def.kind && r.get_str(t_def.name_offset()) == item_name && t_def.is_macro_expansion() {
-                        macro_files.push((t_idx, t_def.span().file_id(), t_def.span().start_line()));
                     }
                 }
             }
@@ -284,11 +278,8 @@ impl WorkspaceIndex {
                     if for_rename && def.kind == DefKind::AssocTy {
                         assoc_files.push((i, span.file_id()));
                     }
-                    if impl_def.is_macro_expansion() {
-                        if for_rename {
-                            macro_files.push((i, span.file_id(), span.start_line()));
-                        }
-                    } else if seen_locs.insert((file.to_string(), span.start_line(), span.start_col())) {
+                    // Where the call of a macro makes it stands no name of it.
+                    if !impl_def.is_macro_expansion() && seen_locs.insert((file.to_string(), span.start_line(), span.start_col())) {
                         out_refs.push(WorkspaceReference {
                             crate_name: reader.crate_name(),
                             file,
@@ -339,11 +330,7 @@ impl WorkspaceIndex {
                 if for_rename && def.kind == DefKind::AssocTy {
                     assoc_files.push((i, span.file_id()));
                 }
-                if impl_def.is_macro_expansion() {
-                    if for_rename {
-                        macro_files.push((i, span.file_id(), span.start_line()));
-                    }
-                } else if seen_locs.insert((file.to_string(), span.start_line(), span.start_col())) {
+                if !impl_def.is_macro_expansion() && seen_locs.insert((file.to_string(), span.start_line(), span.start_col())) {
                     out_refs.push(WorkspaceReference {
                         crate_name: reader.crate_name(),
                         file,
@@ -364,7 +351,7 @@ impl WorkspaceIndex {
             if def.kind == DefKind::AssocTy {
                 self.expand_assoc_ty_projections(def, item_name, raw_parent, local_trait, global_trait, &std_cands, &mut assoc_files, seen_locs, out_refs);
             }
-            self.expand_trait_macro_rules_refs(def, item_name, local_trait, &macro_files, seen_locs, out_refs);
+            self.expand_trait_proc_macro_refs(def, item_name, local_trait, seen_locs, out_refs);
         }
     }
 }

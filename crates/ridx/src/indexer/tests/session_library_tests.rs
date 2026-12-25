@@ -14,7 +14,7 @@
 use super::sample::{with_each_builder, Sample, APP, BASE};
 use super::*;
 use crate::indexer::driver::find_driver_binary;
-use crate::indexer::session::build_session_index;
+use crate::indexer::session::{build_session_index, BUSY};
 
 /// Without incremental compilation, as in CI, the check of the target behind a feature has builds of its own with Mitts: `base` lies beside
 /// the index, too.
@@ -34,7 +34,13 @@ fn samples_with(incremental: &str, test: impl Fn(&Sample, &dyn Fn(&[(&str, &str)
         // The errors of the texts, as rustc says them.
         let errors = |buffers: &[(&str, &str)]| {
             let buffers: Vec<_> = buffers.iter().map(|(file, text)| (sample.ws.join(file), text.to_string())).collect();
-            let session = build_session_index(&sample.ws, &sample.ws.join("target/ridx/sessions/1-1"), &buffers).unwrap_or_else(|why| panic!("with {builder}: {why}"));
+            let session = loop {
+                match build_session_index(&sample.ws, &sample.ws.join("target/ridx/sessions/1-1"), &buffers) {
+                    // A process that is started for the other builder has the open files of this one, and its lock, until its program runs.
+                    Err(why) if why == BUSY => std::thread::sleep(std::time::Duration::from_millis(20)),
+                    session => break session.unwrap_or_else(|why| panic!("with {builder}: {why}")),
+                }
+            };
             let of_errors = session.report.messages.iter().filter(|message| message["level"] == "error").map(|message| message["message"].as_str().unwrap());
             // That of two builds of one crate has no code.
             let mut errors: Vec<String> = of_errors.filter(|message| !message.starts_with("aborting due to")).map(str::to_string).collect();

@@ -23,7 +23,7 @@ pub const EXTRACTOR_VERSION: &str = "0.1.0";
 /// 3: the module or enum a grouped import names before its braces. 4: an item at the root of a crate that is named like a
 /// crate, with everything in it, under its complete path (issue #106). 5: a name that is a keyword in some editions only
 /// without `r#` (issue #108). 6: whether a reference has the name of its target, or one that a `use … as` gives it
-/// (issue #116).
+/// (issue #116), and the names in the bodies of `macro_rules!` with what they stand for (issue #148).
 pub const EXTRACTOR_REVISION: u32 = 6;
 
 /// Whether a manifest of `format_version` can be opened: versions 3 and 4 read with empty newer tables.
@@ -50,6 +50,7 @@ mod use_item;
 
 pub use self::cfg_item::{CfgEntry, NO_CFG_VALUE};
 pub use self::defs::{DefEntry, DefKind, Span, FLAG_MACRO_EXPANSION, FLAG_REEXPORT};
+pub(crate) use self::entries::FILE_OF_OTHER_CRATE;
 pub use self::entries::{DerefEntry, HashIndexEntry, OwnerIndexEntry, RefEntry, TypeEntry, Written};
 pub use self::field_item::{
     CtorShape, DefTyEntry, FieldEntry, ItemVis, DEF_TY_FLAG_DEFAULT_ASSOC, DEF_TY_FLAG_FUNDAMENTAL, DEF_TY_FLAG_MUT_STATIC, DEF_TY_FLAG_NON_EXHAUSTIVE, DEF_TY_FLAG_UNSAFE_STATIC,

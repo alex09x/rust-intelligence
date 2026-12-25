@@ -128,7 +128,8 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                 let decl_str = decl_path.to_str().unwrap_or(loc_refs.target_file);
                 let mut decl_final_line = None;
 
-                if !loc_refs.target_file.is_empty() && loc_refs.target_file != "external" {
+                // What the body of a macro declares is among the references.
+                if !loc_refs.is_declared_in_macro && !loc_refs.target_file.is_empty() && loc_refs.target_file != "external" {
                     let decl_uri = path_to_uri(decl_str);
                     let decl_ov = overlay_mgr.get(decl_str);
                     if let Some(dov) = decl_ov {
@@ -276,7 +277,7 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                     let end_col = mapped_col + occ_str.chars().count() as u32;
                     let cached_line = cached_entry.as_deref().and_then(|e| get_cached_line(e, mapped_line));
                     if let Some(line_str) = cached_line {
-                        if loc_refs.target_kind != DefKind::Macro && line_str.chars().nth(end_col.saturating_sub(1) as usize) == Some('!') {
+                        if ![loc_refs.target_kind, r.kind].contains(&DefKind::Macro) && line_str.chars().nth(end_col.saturating_sub(1) as usize) == Some('!') {
                             continue;
                         }
                         if r_str == decl_str && matches!(loc_refs.target_kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait) {

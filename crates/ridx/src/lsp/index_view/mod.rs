@@ -16,6 +16,8 @@ mod calls;
 mod closed;
 mod given;
 mod givers;
+mod in_macros;
+mod macro_bodies;
 mod places;
 mod requests;
 mod typed;
@@ -34,7 +36,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
-use typed::{place_of, Texts};
+use typed::Texts;
 
 /// The files that have another text now than the one that was indexed.
 type Files = BTreeMap<String, Arc<Moved>>;
@@ -104,6 +106,7 @@ pub struct IndexView {
     /// What was open under the names that they have now.
     aside: Vec<(String, Option<DocumentOverlay>)>,
     sources: closed::Sources,
+    in_macros: macro_bodies::NamesInMacros,
     /// What the client is to show the user, after the answer.
     messages: Vec<String>,
 }
@@ -259,7 +262,7 @@ fn byte_of_place(text: &str, place: &LiveLocation) -> usize {
 fn named(asked: &Asked, at: Place, files: &Files, world: &World<'_>) -> Option<(String, Place)> {
     let texts = Texts { ws: world.mr.find_workspace_for_path(Path::new(&asked.file))?, now: world.ov, files };
     let def = given::item_now(asked, (at, &files.get(&asked.file)?.now), &texts)?.ok()?;
-    Some(place_of(&def, &mut of_index(files)))
+    Some(in_macros::place_to_ask(texts.ws, &def, &mut of_index(files)))
 }
 
 /// A converter for places in the texts that were indexed.

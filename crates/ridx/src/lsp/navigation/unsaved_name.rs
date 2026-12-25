@@ -16,7 +16,7 @@ use crate::live::LiveLocation;
 use crate::lsp::protocol::PositionConverter;
 use crate::overlay::{DocumentOverlay, OverlayManager};
 use ridx_format::raw_names::token_at;
-use ridx_format::{ResolvedDefinition, WorkspaceIndex};
+use ridx_format::{DefKind, ResolvedDefinition, WorkspaceIndex};
 use serde_json::Value;
 
 /// What a name stands for: at least one of the two is known.
@@ -37,7 +37,8 @@ impl<'a> UnsavedName<'a> {
         let offset = byte_offset_from_conv_or_overlay(file, line, col, overlays, conv)?;
         let open = overlays.get(file);
         let name = open.map(|open| token_at(&open.text, offset as usize)).unwrap_or_default();
-        if open.zip(name.as_ref()).is_some_and(|(open, name)| !open.can_be_use(name)) {
+        let is_use = open.zip(name.as_ref()).is_none_or(|(open, name)| open.can_be_use(name));
+        if !is_use && open.is_some_and(|open| open.is_opaque(offset as usize)) {
             return None;
         }
         let is_in_string = |open: &DocumentOverlay, name| open.macro_args().at(name).is_some_and(|argument| argument.literal.is_some());
@@ -47,8 +48,11 @@ impl<'a> UnsavedName<'a> {
             None => None,
         };
         let offset = if text.is_some() { name?.start as u32 } else { offset };
-        let target = live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).name_targets_in(ws, file, text.as_deref(), &[offset], Some(overlays))?.pop()??;
+        let target = live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).name_targets_in(ws, file, text.as_deref(), (&[offset], false), Some(overlays))?.pop()??;
         let def = target.indexed.and_then(|(reader, number)| ws.definition_by_number(reader, number));
+        // `vec![Config { size: 1 }]`: what is no use there can be the name of a field.
+        let is_field = || def.as_ref().is_some_and(|def| def.kind == DefKind::Field);
+        (is_use || is_field()).then_some(())?;
         (def.is_some() || target.place.is_some()).then_some(Self { def, place: target.place })
     }
 

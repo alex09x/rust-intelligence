@@ -36,7 +36,11 @@ impl HirVisitor<'_> {
     fn note_macro_call(&mut self, data: &ExpnData) {
         let site = data.call_site;
         let (&ExpnKind::Macro(kind, _), Some(did)) = (&data.kind, data.macro_def_id) else { return };
-        if site.is_dummy() || site.from_expansion() || matches!(self.tcx.crate_name(did.krate).as_str(), "core" | "std" | "alloc") {
+        if site.is_dummy() || matches!(self.tcx.crate_name(did.krate).as_str(), "core" | "std" | "alloc") {
+            return;
+        }
+        // One in the body of a macro is no call that the sources have here.
+        if site.from_expansion() && !self.is_in_macro(site) {
             return;
         }
         let Ok(text) = self.tcx.sess.source_map().span_to_snippet(site) else { return };
@@ -45,6 +49,10 @@ impl HirVisitor<'_> {
         // The name of a function-like call may be an alias (`use m as n; n!()`), as a path's is. An attribute's or a
         // derive's span may lie elsewhere, so only the macro's own name is taken there.
         if !bang && self.tcx.opt_item_name(did).is_none_or(|n| !raw_names::is_token_of(&text[start..start + len], n.as_str())) {
+            return;
+        }
+        if site.from_expansion() {
+            self.note_call_in_macro(site, (start, len), did);
             return;
         }
         let lo = site.lo() + BytePos(start as u32);

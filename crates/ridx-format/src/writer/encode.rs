@@ -126,6 +126,8 @@ impl IndexWriter {
         }
         ref_hashes.sort_by_key(|e| e.hash);
 
+        self.sort_names_in_macros();
+
         // Sort types by source span
         self.types.sort_by_key(|a| (a.span.file_id, a.span.start_line, a.span.start_col));
 
@@ -167,7 +169,9 @@ impl IndexWriter {
         current_offset = align_up(defs_by_hash_offset + defs_by_hash_len, 8);
 
         let refs_offset = current_offset;
-        let refs_len = (self.references.len() * std::mem::size_of::<RefEntry>()) as u64;
+        // The names in the bodies of macros have the same form, and stand right behind.
+        let names_in_macros_offset = refs_offset + (self.references.len() * std::mem::size_of::<RefEntry>()) as u64;
+        let refs_len = ((self.references.len() + self.names_in_macros.len()) * std::mem::size_of::<RefEntry>()) as u64;
         current_offset = align_up(refs_offset + refs_len, 8);
 
         let refs_by_target_offset = current_offset;
@@ -210,7 +214,7 @@ impl IndexWriter {
             _pad2: 0,
             refs_offset,
             refs_count: self.references.len() as u32,
-            _pad3: 0,
+            names_in_macros_count: self.names_in_macros.len() as u32,
             refs_by_target_offset,
             refs_by_target_count: ref_hashes.len() as u32,
             _pad4: 0,
@@ -253,6 +257,7 @@ impl IndexWriter {
         write_le_items(writer, defs_offset, &def_entries, DefEntry::to_le)?;
         write_le_items(writer, defs_by_hash_offset, &def_hashes, HashIndexEntry::to_le)?;
         write_le_items(writer, refs_offset, &self.references, RefEntry::to_le)?;
+        write_le_items(writer, names_in_macros_offset, &self.names_in_macros, RefEntry::to_le)?;
         write_le_items(writer, refs_by_target_offset, &ref_hashes, HashIndexEntry::to_le)?;
         write_le_items(writer, types_offset, &self.types, TypeEntry::to_le)?;
         write_le_items(writer, defs_by_owner_offset, &owner_entries, OwnerIndexEntry::to_le)?;

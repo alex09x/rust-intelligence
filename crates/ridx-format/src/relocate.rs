@@ -11,13 +11,15 @@
 //! Moving the targets of a shard's references to where their definitions now are, without compiling the crate again.
 //! A reference records the line and column of the definition it resolved to (`RefEntry::target_line`/`target_col`),
 //! and references, rename and safe delete compare them with the definition's current position: when a crate is edited
-//! without a change of what its dependents see, only these numbers in the dependents' shards are out of date.
+//! without a change of what its dependents see, only these numbers in the dependents' shards are out of date. And those of the names in the
+//! bodies of its macros, which a dependent's shard has for the calls there.
 
-use crate::format::RefEntry;
+use crate::format::{RefEntry, FILE_OF_OTHER_CRATE};
 use crate::reader::IndexReader;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
+use std::mem::offset_of;
 use std::path::Path;
 
 /// Where the definition a reference targets is now.
@@ -32,54 +34,60 @@ pub enum Placement {
 }
 
 /// Rewrites the target position of each reference of the shard at `path` as `place` says, given the reference's target
-/// file (as recorded) and its target line and column; a reference with no target line is left as it is. The file is
-/// replaced whole (written next to it, then renamed over it), so a server holding the old one mapped keeps reading it.
-/// Returns how many references moved, or `None` when `place` answered [`Placement::Unknown`] for one: nothing is then
-/// written.
+/// file (as recorded) and its target line and column; a reference with no target line is left as it is. For a name in the
+/// body of another crate's macro its own place is rewritten, too. The file is replaced whole (written next to it, then
+/// renamed over it), so a server holding the old one mapped keeps reading it. Returns how many references moved, or `None`
+/// when `place` answered [`Placement::Unknown`] for one: nothing is then written.
 pub fn relocate_reference_targets(path: &Path, mut place: impl FnMut(&str, u32, u32) -> Placement) -> io::Result<Option<usize>> {
     let reader = IndexReader::open(path)?;
     let refs_offset = reader.header().refs_offset as usize;
-    let mut moves = Vec::new();
+    // The numbers to write, each with where it is in the file, and how many references they are of.
+    let (mut writes, mut moved): (Vec<(usize, u32)>, usize) = (Vec::new(), 0);
     // Many references share a target: each is placed once.
     let mut placed: HashMap<(u32, u32, u32), Placement> = HashMap::new();
-    for (i, r) in reader.references().iter().enumerate() {
-        let (line, col) = (r.target_line(), r.target_col());
-        if line == 0 {
-            continue;
+    let mut moved_to = |file: u32, line: u32, col: u32| match *placed.entry((file, line, col)).or_insert_with(|| place(reader.get_str(file), line, col)) {
+        Placement::Moved(to_line, to_col) => Ok(Some((to_line, to_col)).filter(|to| *to != (line, col))),
+        Placement::Same => Ok(None),
+        Placement::Unknown => Err(()),
+    };
+    // The names in macros stand right behind the references.
+    for (number, r) in reader.references().iter().chain(reader.names_in_macros()).enumerate() {
+        let (entry, span) = (refs_offset + number * std::mem::size_of::<RefEntry>(), r.span());
+        let target = if r.target_line() == 0 { Ok(None) } else { moved_to(r.target_file_offset(), r.target_line(), r.target_col()) };
+        let is_elsewhere = span.file_id() & FILE_OF_OTHER_CRATE != 0;
+        let own = if is_elsewhere { moved_to(span.file_id() & !FILE_OF_OTHER_CRATE, span.start_line(), span.start_col()) } else { Ok(None) };
+        let (Ok(target), Ok(own)) = (target, own) else { return Ok(None) };
+        if let Some((line, col)) = target {
+            writes.extend([(entry + offset_of!(RefEntry, target_line), line), (entry + offset_of!(RefEntry, target_col), col)]);
         }
-        let key = (r.target_file_offset(), line, col);
-        let placement = *placed.entry(key).or_insert_with(|| place(reader.get_str(r.target_file_offset()), line, col));
-        match placement {
-            Placement::Same => {}
-            Placement::Moved(l, c) if (l, c) == (line, col) => {}
-            Placement::Moved(l, c) => moves.push((i, l, c)),
-            Placement::Unknown => return Ok(None),
+        if let Some((line, col)) = own {
+            let start = [(offset_of!(RefEntry, span.start_line), line), (offset_of!(RefEntry, span.start_col), col)];
+            let end = [(offset_of!(RefEntry, span.end_line), line), (offset_of!(RefEntry, span.end_col), col + span.end_col() - span.start_col())];
+            writes.extend(start.into_iter().chain(end).map(|(at, number)| (entry + at, number)));
         }
+        moved += usize::from(target.is_some() || own.is_some());
     }
     drop(reader);
-    if moves.is_empty() {
+    if moved == 0 {
         return Ok(Some(0));
     }
     let mut bytes = fs::read(path)?;
-    let size = std::mem::size_of::<RefEntry>();
-    let (line_at, col_at) = (std::mem::offset_of!(RefEntry, target_line), std::mem::offset_of!(RefEntry, target_col));
-    for &(i, line, col) in &moves {
-        let entry = refs_offset + i * size;
-        bytes[entry + line_at..entry + line_at + 4].copy_from_slice(&line.to_le_bytes());
-        bytes[entry + col_at..entry + col_at + 4].copy_from_slice(&col.to_le_bytes());
+    for (at, number) in writes {
+        bytes[at..at + 4].copy_from_slice(&number.to_le_bytes());
     }
     let tmp = path.with_extension(format!("ridx.relocate.{}", std::process::id()));
     if let Err(e) = fs::write(&tmp, &bytes).and_then(|()| fs::rename(&tmp, path)) {
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
-    Ok(Some(moves.len()))
+    Ok(Some(moved))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::writer::{IndexWriter, RawReference};
+    use crate::writer::{IndexWriter, PlaceInMacro, RawReference};
+    use crate::Written;
 
     fn reference(line: u32, target_file: &str, target_line: u32, target_col: u32) -> RawReference {
         RawReference {
@@ -141,5 +149,27 @@ mod tests {
         let moved = relocate_reference_targets(&path, |_, line, _| if line == 3 { Placement::Moved(4, 8) } else { Placement::Unknown }).unwrap();
         assert_eq!(moved, None);
         assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn test_a_name_in_a_macro_of_another_crate_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = IndexWriter::new("b", "0.1.0");
+        w.add_reference(reference(1, "a/src/lib.rs", 3, 8));
+        for (file, line, is_of_other_crate) in [("src/lib.rs", 3, false), ("/a/src/lib.rs", 3, true)] {
+            let name = RawReference { file: file.into(), target_file: Some("a/src/lib.rs".into()), ..reference(line, "", 30, 8) };
+            w.add_name_in_macro(name, Written::Name, PlaceInMacro { is_of_other_crate, is_declaration: false });
+        }
+        let path = dir.path().join("b.ridx");
+        w.write_to(&mut fs::File::create(&path).unwrap()).unwrap();
+        let moved = relocate_reference_targets(&path, |file, line, col| if file.ends_with("a/src/lib.rs") { Placement::Moved(line + 2, col + 1) } else { Placement::Same });
+        assert_eq!(moved.unwrap(), Some(3));
+        let reader = IndexReader::open(&path).unwrap();
+        let mut names: Vec<_> =
+            reader.names_in_macros().iter().map(|r| (reader.get_file(r.span().file_id()), r.span().start_line(), r.span().start_col(), r.span().end_col())).collect();
+        names.sort();
+        assert_eq!(names, [("/a/src/lib.rs", 5, 6, 10), ("src/lib.rs", 3, 5, 9)]);
+        assert!(reader.names_in_macros().iter().all(|r| (r.target_line(), r.target_col()) == (32, 9)));
+        assert_eq!((reader.references()[0].target_line(), reader.references()[0].span().start_line()), (5, 1));
     }
 }

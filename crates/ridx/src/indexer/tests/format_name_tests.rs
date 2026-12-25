@@ -38,11 +38,17 @@ macro_rules! assign {
 macro_rules! silent {
     ($($arg:tt)*) => {};
 }
+macro_rules! opened {
+    ($($body:tt)*) => { $($body)* };
+}
+macro_rules! apart {
+    ($($body:tt)*) => { { $($body)* } };
+}
 
 ";
 
 /// Functions with `«»` around all places of one variable or constant.
-const CASES: [&str; 13] = [
+const CASES: [&str; 17] = [
     "pub fn mentions(«name»: &str) -> String {\n    format!(\"{«name»} {«name»:?} {«name»:>5} {{name}} {}\", \"{name}\")\n}\n",
     "pub fn counts(«width»: usize, text: &str) -> String {\n    format!(\"{text:«width»$.«width»$} {:>«width»$} {:0«width»$}\", 1, 2)\n}\n",
     "pub fn given(«name»: &str) -> String {\n    format!(\"{name} {name:?} {}\", 2, name = «name».len())\n}\n",
@@ -58,6 +64,11 @@ const CASES: [&str; 13] = [
     "pub fn unformatted(«name»: &str) -> String {\n    plain!(\"{name}\") + «name»\n}\n",
     "pub fn assigned() -> usize {\n    let mut «total» = 1;\n    assign!(«total» = «total» + 1);\n    «total»\n}\n",
     "pub fn hidden(«name»: &str) -> usize {\n    macro_rules! println {\n        ($text:literal) => { $text.len() };\n    }\n    println!(\"{name}\") + «name».len()\n}\n",
+    // What a `let` between the braces of a call declares can be seen behind it.
+    "pub fn behind(count: usize) -> usize {\n    opened! {\n        let «made» = count + 1;\n        opened! { let kept = «made»; }\n    }\n    «made» * kept\n}\n",
+    "pub fn inner(count: usize) -> usize {\n    opened! {\n        let made = count + 1;\n        opened! { let mut «kept» = made; }\n        «kept» += 1;\n    }\n    made * «kept»\n}\n",
+    "pub fn shadowed(made: usize) -> usize {\n    opened! {\n        let mut «made» = made + 1;\n        «made» += 1;\n    }\n    «made»\n}\n",
+    "pub fn outer(«made»: usize) -> usize {\n    apart! {\n        let made = 1;\n        let _ = made;\n    }\n    «made»\n}\n",
 ];
 
 /// The text without the marks, and what is between them: the line, the column and the name.
@@ -154,7 +165,7 @@ fn names_in_format_strings_that_are_not_indexed() {
     let _lock = lock_indexer_test();
     let Some(mut e) = Edited::with("ridx_new_format_names", MACROS) else { return };
     let lib = e.lib.clone();
-    for case in &CASES[..10] {
+    for case in CASES[..10].iter().chain(&CASES[13..15]) {
         let text = format!("{MACROS}{case}{BROKEN}");
         e.edit(&lib, &marked(&text).0);
         check(&mut e, &text);

@@ -10,7 +10,9 @@
 
 //! Item parsing methods for OverlayParser: functions, parameters, let-bindings, and named items.
 
-use super::{is_ident, skip_string_or_char_literal, OverlayParser, OverlaySymbol, Scope};
+use super::extent::{behind_attributes, param_list};
+use super::patterns::{before_type, only_name, parameters, pattern_bindings};
+use super::{skip_string_or_char_literal, OverlayParser, OverlaySymbol, Scope};
 use ridx_format::raw_names::of_token;
 use ridx_format::DefKind;
 
@@ -66,11 +68,8 @@ impl<'a> OverlayParser<'a> {
         self.scopes.push(Scope { id: fn_scope_id, parent: Some(current_scope), start_byte: start, end_byte: len, sel_start_byte, body_start_byte: None, pattern: false });
 
         // Parse parameters inside `(...)` and assign them to fn_scope_id
-        if let Some(open_paren) = self.text[start..sig_end].find('(') {
-            if let Some(close_paren) = self.text[start + open_paren..sig_end].find(')') {
-                let params_text = self.text[start + open_paren + 1..start + open_paren + close_paren].to_string();
-                self.extract_params(&params_text, start + open_paren + 1, fn_scope_id);
-            }
+        if let Some((open, close)) = param_list(self.text, end).filter(|&(_, close)| close <= sig_end) {
+            self.add_params(open + 1, close, fn_scope_id);
         }
 
         // If followed by `{`, register pending_fn_scope so the body block reuses this scope
@@ -82,39 +81,18 @@ impl<'a> OverlayParser<'a> {
         }
     }
 
-    pub(crate) fn extract_params(&mut self, params_text: &str, base_byte: usize, scope_id: usize) {
-        for part in params_text.split(',') {
-            let trimmed = part.trim();
-            if trimmed.is_empty() || trimmed == "self" || trimmed == "&self" || trimmed == "&mut self" {
+    /// The variables that the parameters between `start` and `end` declare, each of which has a type: `(left, right): (u8, u8)`.
+    fn add_params(&mut self, start: usize, end: usize, scope_id: usize) {
+        for (from, to) in parameters(self.text, start, end) {
+            let pattern_end = before_type(self.text, from, to);
+            if pattern_end == to {
                 continue;
             }
-            if let Some((p_name, _)) = trimmed.split_once(':') {
-                let mut p_name = p_name.trim();
-                if let Some(after) = p_name.strip_prefix("mut") {
-                    if after.chars().next().is_some_and(|c| c.is_whitespace()) {
-                        p_name = after.trim();
-                    }
-                }
-                if !p_name.is_empty() && is_ident(p_name) {
-                    let offset = part.find(p_name).unwrap();
-                    let abs_offset = base_byte + (part.as_ptr() as usize - params_text.as_ptr() as usize) + offset;
-                    let (s_line, s_col) = self.byte_to_char_line_col(abs_offset);
-                    let (e_line, e_col) = self.byte_to_char_line_col(abs_offset + p_name.len());
-                    self.symbols.push(OverlaySymbol {
-                        name: of_token(p_name).to_string(),
-                        kind: DefKind::Local,
-                        signature: Some(trimmed.to_string()),
-                        start_line: s_line,
-                        start_col: s_col,
-                        end_line: e_line,
-                        end_col: e_col,
-                        scope_id,
-                        decl_start_byte: abs_offset,
-                        decl_end_byte: abs_offset + p_name.len(),
-                        scope_start_byte: base_byte,
-                    });
-                }
-            }
+            let (first, pattern) = (self.symbols.len(), behind_attributes(self.text, from));
+            let names = only_name(self.text, pattern, pattern_end).map_or_else(|| pattern_bindings(self.text, pattern, pattern_end), |name| vec![name]);
+            self.push_locals(names, scope_id, start);
+            let signature = Some(self.text[from..to].trim().to_string());
+            self.symbols[first..].iter_mut().for_each(|symbol| symbol.signature.clone_from(&signature));
         }
     }
 

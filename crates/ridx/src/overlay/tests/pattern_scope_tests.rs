@@ -161,3 +161,35 @@ fn test_the_body_of_a_header() {
     assert_eq!(linked_word(code, "v", 1), occurrences(code, "v", &[1, 2]));
     assert_eq!(linked_word(code, "v", 4), occurrences(code, "v", &[4, 5]));
 }
+
+/// The parameters of a function are those with a type: not what stands behind a comma in the type of another one, and also those behind a
+/// closed bracket.
+#[test]
+fn test_the_parameters_of_a_function() {
+    let code = "fn f<G, F: Fn(u8) -> u8>(#[cfg(unix)] graph: G, each: &dyn Fn(G, G::Edge) -> u8, (left, right): (u8, u8), last: F) -> G {
+    each(graph, left); last(right)
+}
+";
+    assert_eq!(linked_word(code, "graph", 0), occurrences(code, "graph", &[0, 1]));
+    assert_eq!(linked_word(code, "each", 0), occurrences(code, "each", &[0, 1]));
+    assert_eq!(linked_word(code, "left", 0), occurrences(code, "left", &[0, 1]));
+    assert_eq!(linked_word(code, "right", 1), occurrences(code, "right", &[0, 1]));
+    assert_eq!(linked_word(code, "last", 0), occurrences(code, "last", &[0, 1]));
+    for number in 0..code.matches('G').count() {
+        assert!(linked_word(code, "G", number).is_empty(), "{number}");
+    }
+    assert!(linked_word(code, "unix", 0).is_empty());
+
+    // Whatever they are called, and with comments between them.
+    let code = "fn f(self: Box<Self>, Msg: u8, /* first, second */ actual: u8, // The last, or not.
+    mut Top: u8) {
+    self.go(Msg, actual, Top, first, second, or)
+}
+";
+    for name in ["self", "Msg", "actual", "Top"] {
+        assert_eq!(linked_word(code, name, 0), occurrences(code, name, &[0, 1]), "{name}");
+    }
+    for name in ["first", "second", "or"] {
+        assert!(linked_word(code, name, 1).is_empty(), "{name}");
+    }
+}

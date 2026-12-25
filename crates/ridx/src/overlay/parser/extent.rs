@@ -57,6 +57,32 @@ pub(super) fn find_code(text: &str, from: usize, mut at: impl FnMut(usize, usize
     None
 }
 
+/// The parentheses around the parameters of a function whose name ends at `from`. They are behind the generic ones, which can have some, too:
+/// `<F: Fn(u8) -> u8>`.
+pub(super) fn param_list(text: &str, from: usize) -> Option<(usize, usize)> {
+    let b = text.as_bytes();
+    let mut angles = 0;
+    let open = find_code(text, from, |p, depth| {
+        angles += i32::from(depth == 0 && b[p] == b'<') - i32::from(depth == 0 && b[p] == b'>' && b[p - 1] != b'-');
+        depth == 0 && angles <= 0 && matches!(b[p], b'(' | b'{' | b';')
+    });
+    let open = open.filter(|&p| b[p] == b'(')?;
+    Some((open, find_code(text, open + 1, |p, depth| depth == 0 && b[p] == b')')?))
+}
+
+/// The byte behind the attributes at `from`: `#[cfg(unix)] file: &File`.
+pub(super) fn behind_attributes(text: &str, from: usize) -> usize {
+    let mut pos = from;
+    loop {
+        skip_trivia(text, &mut pos);
+        let end = text[pos..].starts_with("#[").then(|| find_code(text, pos + 2, |p, depth| depth == 0 && text.as_bytes()[p] == b']')).flatten();
+        match end {
+            Some(end) => pos = end + 1,
+            None => return pos,
+        }
+    }
+}
+
 /// The byte after the `}` closing the block opened at `open`.
 pub(super) fn block_end(text: &str, open: usize) -> usize {
     let b = text.as_bytes();

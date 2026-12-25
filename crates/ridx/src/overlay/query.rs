@@ -22,6 +22,24 @@ fn is_type(kind: DefKind) -> bool {
     matches!(kind, DefKind::TyParam | DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::TyAlias | DefKind::AssocTy)
 }
 
+/// What is known of the names of a text besides the text.
+pub trait Known {
+    /// Whether the name in a macro call is a use of the variable or the item that is called so.
+    fn is_use(&self, argument: &Argument) -> bool;
+
+    /// Whether the name at the bytes `name` is the variable that `declared`, a `let` in a macro call before it, declares. `is_only`: no other
+    /// variable has this name there.
+    fn is_declared_in_call(&self, _name: &std::ops::Range<usize>, _declared: &OverlaySymbol, _is_only: bool) -> bool {
+        false
+    }
+}
+
+impl<F: Fn(&Argument) -> bool> Known for F {
+    fn is_use(&self, argument: &Argument) -> bool {
+        self(argument)
+    }
+}
+
 impl DocumentOverlay {
     /// What the macro calls of the text have between their brackets.
     pub fn macro_args(&self) -> &MacroArgs {
@@ -44,16 +62,16 @@ impl DocumentOverlay {
     }
 
     /// Whether the name before `suffix`, whose bytes are `name`, can be a use of something of `kind`. It is none as the name of a field
-    /// (`User { name: given }`) or of an argument (`format!("{name}", name = given)`), and in a string that no macro formats. `is_use`
+    /// (`User { name: given }`) or of an argument (`format!("{name}", name = given)`), and in a string that no macro formats. `known`
     /// decides on what only the macro knows.
-    fn can_name(&self, kind: DefKind, name: std::ops::Range<usize>, suffix: &str, is_use: &dyn Fn(&Argument) -> bool) -> bool {
+    fn can_name(&self, kind: DefKind, name: std::ops::Range<usize>, suffix: &str, known: &dyn Known) -> bool {
         let is_opaque = self.is_opaque(name.start);
         let is_label = !is_opaque && is_label(suffix);
         match self.argument(&name) {
             _ if is_label && is_type(kind) => true,
             Some(mut argument) => {
                 argument.is_use &= !is_label;
-                is_use(&argument)
+                known.is_use(&argument)
             }
             None if is_label => false,
             // The link of a doc comment names items.
@@ -78,11 +96,25 @@ impl DocumentOverlay {
 
     /// Finds a symbol definition at a cursor location within the active buffer.
     pub fn find_definition_at(&self, line: u32, col: u32) -> Option<OverlayDefinition> {
-        self.definition_at(line, col, &|argument| argument.is_use)
+        self.definition_at(line, col, &|argument: &Argument| argument.is_use)
     }
 
-    /// The same. `is_use` decides on a name in a macro call that only the macro knows.
-    fn definition_at(&self, line: u32, col: u32, is_use: &dyn Fn(&Argument) -> bool) -> Option<OverlayDefinition> {
+    /// The variables `name` that macro calls before byte `at` declare between their braces, in a block around it, the last one first: what
+    /// comes behind `attempt! { let made = 1; }` sees it, if the macro makes no block of that. `scope`: the innermost one around `at`.
+    fn declared_in_calls(&self, name: &str, at: usize, scope: usize) -> Vec<&OverlaySymbol> {
+        let parent = |id: usize| self.scopes.get(id)?.parent;
+        let is_call = |id: usize| self.scopes.get(id).is_some_and(|scope| scope.end_byte <= at && !scope.pattern && self.code_before(scope.start_byte).ends_with('!'));
+        let is_seen = |symbol: &&OverlaySymbol| {
+            let block = std::iter::successors(Some(symbol.scope_id), |&id| parent(id)).find(|&id| !is_call(id));
+            block != Some(symbol.scope_id) && std::iter::successors(Some(scope), |&id| parent(id)).any(|around| Some(around) == block)
+        };
+        let mut found: Vec<&OverlaySymbol> = self.symbols.iter().filter(|symbol| symbol.kind == DefKind::Local && symbol.name == name).filter(is_seen).collect();
+        found.sort_by_key(|symbol| std::cmp::Reverse(symbol.scope_start_byte));
+        found
+    }
+
+    /// The same. `known` decides on a name in a macro call that only the macro knows.
+    fn definition_at(&self, line: u32, col: u32, known: &dyn Known) -> Option<OverlayDefinition> {
         // 1. Direct hit on an existing overlay definition span
         for sym in &self.symbols {
             if line < sym.start_line || line > sym.end_line {
@@ -153,7 +185,8 @@ impl DocumentOverlay {
         // Walk up scope chain to find nearest visible matching symbol
         let name = self.index_form(&ident, ident_start);
         let mut cur = Some(best_scope);
-        while let Some(sid) = cur {
+        let mut found = None;
+        while let Some(sid) = cur.filter(|_| found.is_none()) {
             let mut best_match: Option<&OverlaySymbol> = None;
             for sym in &self.symbols {
                 if sym.scope_id == sid && sym.name == name {
@@ -172,25 +205,25 @@ impl DocumentOverlay {
                     }
                 }
             }
-            if let Some(sym) = best_match {
-                if !self.can_name(sym.kind, ident_start..ident_end, suffix, is_use) {
-                    return None;
-                }
-                return Some(OverlayDefinition {
-                    name: sym.name.clone(),
-                    kind: sym.kind,
-                    signature: sym.signature.clone(),
-                    file: self.file_path.clone(),
-                    start_line: sym.start_line,
-                    start_col: sym.start_col,
-                    end_line: sym.end_line,
-                    end_col: sym.end_col,
-                });
-            }
+            found = best_match;
             cur = self.scopes.get(sid).and_then(|s| s.parent);
         }
-
-        None
+        let in_calls = self.declared_in_calls(&name, ident_start, best_scope);
+        let in_call = in_calls.iter().copied().find(|in_call| {
+            let is_later = found.is_none_or(|sym| sym.scope_start_byte < in_call.scope_start_byte);
+            is_later && known.is_declared_in_call(&(ident_start..ident_end), in_call, found.is_none() && in_calls.len() == 1)
+        });
+        let sym = in_call.or(found).filter(|sym| self.can_name(sym.kind, ident_start..ident_end, suffix, known))?;
+        Some(OverlayDefinition {
+            name: sym.name.clone(),
+            kind: sym.kind,
+            signature: sym.signature.clone(),
+            file: self.file_path.clone(),
+            start_line: sym.start_line,
+            start_col: sym.start_col,
+            end_line: sym.end_line,
+            end_col: sym.end_col,
+        })
     }
 
     /// Returns the identifier at a given 1-based (line, char_col) in the buffer.
@@ -256,13 +289,13 @@ impl DocumentOverlay {
     /// Finds all references (including declaration) that resolve to the same local definition as (line, col), in the order of the text.
     #[cfg(test)]
     pub fn find_local_binding_references(&self, line: u32, col: u32) -> Vec<(u32, u32, u32, u32)> {
-        self.local_binding_references(line, col, &|argument| argument.is_use)
+        self.local_binding_references(line, col, &|argument: &Argument| argument.is_use)
     }
 
-    /// The places that resolve to the same local definition as (line, col), with its declaration, in the order of the text. `is_use`
-    /// decides on the names in macro calls that only the macro knows.
-    pub fn local_binding_references(&self, line: u32, col: u32, is_use: &dyn Fn(&Argument) -> bool) -> Vec<(u32, u32, u32, u32)> {
-        let Some(target_def) = self.definition_at(line, col, is_use) else {
+    /// The places that resolve to the same local definition as (line, col), with its declaration, in the order of the text. `known` decides
+    /// on the names in macro calls that only the macro knows.
+    pub fn local_binding_references(&self, line: u32, col: u32, known: &dyn Known) -> Vec<(u32, u32, u32, u32)> {
+        let Some(target_def) = self.definition_at(line, col, known) else {
             return Vec::new();
         };
 
@@ -273,7 +306,7 @@ impl DocumentOverlay {
 
         let target_name = &target_def.name;
         let is_it = |line: u32, col: u32| {
-            let resolved = self.definition_at(line, col, is_use);
+            let resolved = self.definition_at(line, col, known);
             resolved.is_some_and(|it| it.start_line == target_def.start_line && it.start_col == target_def.start_col && it.file == target_def.file)
         };
         // All real code identifier tokens across the document, and the names in strings.
