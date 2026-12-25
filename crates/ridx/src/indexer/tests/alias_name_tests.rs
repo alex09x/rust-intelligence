@@ -66,7 +66,18 @@ pub fn held() -> ³Held {
 ";
 
 /// Several modules give one item the same name, each for itself.
-const MANY: &str = "use crate::store::Record as ¹Row;
+const MANY: &str = "pub fn third() -> u8 {
+    use crate::store::Record as ³Row;
+    let row = ³Row(1);
+    macro_rules! row {
+        ($e:expr) => {
+            ³Row($e)
+        };
+    }
+    row!(row.0).0
+}
+
+use crate::store::Record as ¹Row;
 
 pub fn first(row: ¹Row) -> ¹Row {
     row
@@ -96,16 +107,6 @@ pub mod second {
     }
 }
 
-pub fn third() -> u8 {
-    use crate::store::Record as ³Row;
-    let row = ³Row(1);
-    macro_rules! row {
-        ($e:expr) => {
-            ³Row($e)
-        };
-    }
-    row!(row.0).0
-}
 #[cfg(not(any()))]
 use crate::store as ⁴imp;
 #[cfg(any())]
