@@ -153,9 +153,10 @@ mod tests {
             needs: vec![],
         };
         let (unit_tests, all, script) = (of("b", "lib", true), of("all", "test", false), of("build", "custom-build", false));
-        let dir = Path::new("/no/ws/b");
-        let targets = [(&unit_tests, "src/lib.rs"), (&all, "tests/all.rs"), (&script, "build.rs")].map(|(of, root)| (of, dir.to_path_buf(), dir.join(root))).to_vec();
-        let without = WithoutIndex { dirs: vec!["/no/ws".into(), dir.into(), dir.join("src/nested")], targets };
+        // On Windows it gets a drive.
+        let dir = canonicalize_best_effort(Path::new("/no/ws/b"));
+        let targets = [(&unit_tests, "src/lib.rs"), (&all, "tests/all.rs"), (&script, "build.rs")].map(|(of, root)| (of, dir.clone(), dir.join(root))).to_vec();
+        let without = WithoutIndex { dirs: vec![dir.parent().unwrap().into(), dir.clone(), dir.join("src/nested")], targets };
         let names = |file: &str, is_indexed: bool| without.targets_of(&dir.join(file), is_indexed).iter().map(|of| of.target.as_str()).collect::<Vec<_>>();
         assert_eq!((names("src/more.rs", false), names("src/lib.rs", true)), (vec!["b"], vec!["b"]));
         assert_eq!((names("tests/common/mod.rs", false), names("tests/all.rs", true)), (vec!["all"], vec![]));
