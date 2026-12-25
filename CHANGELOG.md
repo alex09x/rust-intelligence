@@ -15,6 +15,8 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 - A workspace that asks for a newer Rust than the compiler of `ridx-driver` is indexed, with a warning that names both versions. With `rust-version = "1.100.1"` and a driver of 1.100.0 there was no index (#119).
 - The first `workspace/symbol` of a session in a large workspace: 0.7 s in place of 10 to 16 s in tonic. It read the files of all dependencies. The search also finds re-exports of dependencies that it left out, because it looked for them in the `src/lib.rs` of another crate (#119).
+- `ridx index` fails when Cargo cannot read a manifest, and `ridx/status` has the error with its file and line. The run said that the workspace was indexed, and published the index of before as a new one.
+- With `CARGO_TERM_COLOR=always` in its environment the server shows how far an index run is and why one failed. It could not read either of them from a log with colors.
 - The check of saved files does not run a program `bin/cargo` in the folder around the workspace any more (#119).
 - After the shared cache (`~/.cache/ridx`) was deleted, `ridx index` called the index up to date, and definitions and references in dependencies and in the standard library were gone until the dependencies changed. The next run makes the missing files again (#110).
 - The index of the standard library is the same whatever is compiled first. It serves all workspaces, and took the names of types from the crate that was compiled when it was made: hover showed `test::ExitCode` in place of `std::process::ExitCode` when that was a test (#111).

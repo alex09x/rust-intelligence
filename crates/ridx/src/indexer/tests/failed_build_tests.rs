@@ -137,6 +137,35 @@ fn test_a_crate_that_cannot_be_rebuilt_keeps_its_last_good_index() {
     assert!(app.iter().any(|d| d == "typed_since"), "{app:?}");
 }
 
+/// Cargo compiles nothing then. The run ended well, said that it had indexed the workspace, and published the index of before as a new one.
+#[test]
+fn test_a_run_whose_manifests_cannot_be_read_fails_and_leaves_the_index() {
+    let _lock = lock_indexer_test();
+    let Some(driver) = find_driver_binary() else { return };
+    let dir = new_test_dir("ridx_broken_manifest");
+    let (ws, cas) = (dir.0.join("ws"), dir.0.join("cas"));
+    write_native_and_app(&ws, "pub fn app_api() -> u32 { native::native_api() }\n");
+    let opts = || index_opts(&ws, &cas, &driver);
+    let first = try_run_indexing(opts()).expect("first index");
+    let state = || (fs::read(ws.join("target/ridx/ridx_manifest.json")).unwrap(), shard_defs(&first.variant_out_dir, "app"), shard_defs(&first.variant_out_dir, "native"));
+    let before = state();
+
+    let manifest = fs::read_to_string(ws.join("app/Cargo.toml")).unwrap();
+    write(&ws, "app/src/lib.rs", "pub fn app_api() -> u32 { native::native_api() }\npub fn typed_since() {}\n");
+    for (broken, reason) in [("[package\n".to_string(), "app/Cargo.toml:1:9"), (manifest.replace("../native", "../none"), "failed to load manifest for dependency `native`")] {
+        write(&ws, "app/Cargo.toml", &broken);
+        let error = try_run_indexing(opts()).expect_err("nothing was compiled").replace('\\', "/");
+        assert!(error.contains(reason), "{error}");
+        assert!(state() == before, "the index is the one of before");
+    }
+    write(&ws, "app/Cargo.toml", &manifest);
+    // A feature that no package has.
+    let error = try_run_indexing(IndexOptions { features: Some("app/none".into()), ..opts() }).expect_err("nothing was compiled");
+    assert!(error.contains("none") && state() == before, "{error}");
+    let now = try_run_indexing(opts()).expect("index of the manifests as they were");
+    assert!(shard_defs(&now.variant_out_dir, "app").is_some_and(|defs| defs.iter().any(|name| name == "typed_since")));
+}
+
 /// `rust-version = "1.100.1"` and a driver with 1.100.0: Cargo refused to compile it, and there was no index (issue #119).
 #[test]
 fn test_a_package_that_asks_for_a_newer_compiler_is_indexed() {

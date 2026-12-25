@@ -14,7 +14,7 @@ use super::builder::{build_check_command, IndexBuilder};
 use super::check::{Check, Ended};
 use super::direct::{coverage::Selection, try_direct_crate_indexing};
 use super::driver::find_driver_binary;
-use super::last_good::{settle_after_check, Checked};
+use super::last_good::{is_any_written, settle_after_check, Checked};
 use super::manifest::{publish_manifest, ManifestParams};
 use super::not_indexed::{Notes, Run};
 use super::required_features::SkippedTargets;
@@ -250,6 +250,16 @@ fn run(opts: IndexOptions, cache_dir: &Path) -> Result<PublishedVariant, String>
     let check = Check { builder, envs: &envs, work_dir: &work_dir, cargo_lock_hash: initial_lock_hash.as_deref(), needs_all, capture: opts.capture_child_output };
     args.extend(check.any_rust_version());
     let Ended { ok, status, stderr_tail, began, units, .. } = check.run(&args, &variant_out_dir, &left_out.members)?;
+    // It could not load the manifests, say: nothing was compiled, and the index stays as it was.
+    let gave_up = !ok && units.is_none() && (builder == IndexBuilder::Cargo || feature_graph.is_none()) && !is_any_written(&variant_out_dir.join(".deps"), began);
+    let failure = || match stderr_tail.as_str() {
+        "" => format!("{} check exited with {status}", builder.as_str()),
+        said => format!("{} check exited with {status}\n{said}", builder.as_str()),
+    };
+    if gave_up && !variant_has_shards(&variant_out_dir) {
+        let _ = fs::remove_dir_all(&variant_out_dir);
+        return Err(failure());
+    }
     // Units rebuilt replace their earlier shards; a unit that did not build keeps the sidecars this run set aside, else
     // those of the variant active before. The crates that built are indexed even when another failed: publish them.
     kept_files.set_older_aside(&variant_out_dir);
@@ -265,13 +275,10 @@ fn run(opts: IndexOptions, cache_dir: &Path) -> Result<PublishedVariant, String>
             stand_ins.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", ")
         );
     }
-    if !ok && variant_has_shards(&variant_out_dir) {
+    if !ok && !gave_up && variant_has_shards(&variant_out_dir) {
         eprintln!("  warning: {} check exited with {status}; publishing the crates that built", builder.as_str());
     } else if !ok {
-        if stderr_tail.is_empty() {
-            return Err(format!("{} check exited with {status}", builder.as_str()));
-        }
-        return Err(format!("{} check exited with {status}\n{stderr_tail}", builder.as_str()));
+        return Err(failure());
     }
 
     let told = left_out.index(&check, &manifest_path, &variant_out_dir, &checked, check_started, older);
