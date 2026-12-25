@@ -12,10 +12,8 @@
 
 use super::body_ribs::block_has_inner_items;
 use super::body_walk::FileResolver;
-use super::db::{GlobalDefId, ItemKind};
-use super::path_res::{PathCtx, ResTarget};
-use super::per_ns::LocalItemId;
-use crate::sema_fn::norm_ident;
+use super::db::GlobalDefId;
+use super::path_res::PathCtx;
 use crate::syntax_kind::SyntaxKind as K;
 use crate::token::TokenKind as T;
 use crate::tree::NodeId;
@@ -256,8 +254,9 @@ impl<'a, 's> FileResolver<'a, 's> {
     }
 
     fn walk_record_expr(&mut self, rec_expr: NodeId) {
-        let owner_def =
-            self.st.child(rec_expr, K::Path).and_then(|p| self.resolve_cst_path(p, PathCtx::RecordExpr)).map_or(GlobalDefId::NONE, |rt| self.adt_or_variant_def_from_target(rt));
+        let path = self.st.child(rec_expr, K::Path);
+        let of = path.and_then(|path| self.resolve_cst_path(path, PathCtx::RecordExpr));
+        let owner = self.note_field_owner(path, of);
         let Some(fl) = self.st.child(rec_expr, K::RecordExprFieldList) else {
             return;
         };
@@ -266,12 +265,9 @@ impl<'a, 's> FileResolver<'a, 's> {
                 if !self.expr_cfg_enabled(ch) {
                     continue;
                 }
-                if self.st.own_tokens(ch).any(|(_, t)| t.kind == T::Colon) && owner_def.is_some() {
-                    if let Some((_, ftok)) = self.st.own_tokens(ch).find(|(_, t)| matches!(t.kind, T::Ident | T::RawIdent | T::Int)) {
-                        if let Some(fdef) = self.db.adt_field(owner_def, norm_ident(ftok.text(self.st.src))) {
-                            let rt = ResTarget::Def { def: fdef, local: LocalItemId::NONE, kind: ItemKind::Field };
-                            self.emit_ref(ftok.start, ftok.end, NodeId(u32::MAX), rt, PathCtx::RecordExpr, false);
-                        }
+                if self.st.own_tokens(ch).any(|(_, t)| t.kind == T::Colon) {
+                    if let Some((_, label)) = self.st.own_tokens(ch).find(|(_, t)| matches!(t.kind, T::Ident | T::RawIdent | T::Int)) {
+                        self.walk_label(owner, label, PathCtx::RecordExpr);
                     }
                 }
                 if let Some(en) = self.st.children(ch).find(|&c| is_expr_or_macro(self.st.kind(c))) {

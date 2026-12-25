@@ -8,14 +8,11 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! Pattern walker (`walk_pat`) and record/struct field owner resolution for [`FileResolver`].
+//! Pattern walker (`walk_pat`) for [`FileResolver`].
 
 use super::body_ribs::norm_byte_span;
 use super::body_walk::FileResolver;
-use super::db::{GlobalDefId, ItemKind};
-use super::db_impls::ImplTargetKey;
-use super::path_res::{PathCtx, ResTarget};
-use super::per_ns::LocalItemId;
+use super::path_res::PathCtx;
 use crate::sema_fn::norm_ident;
 use crate::syntax_kind::SyntaxKind as K;
 use crate::token::TokenKind as T;
@@ -78,20 +75,18 @@ impl<'a, 's> FileResolver<'a, 's> {
                 }
             }
             K::RecordPat => {
-                let owner_def =
-                    self.st.child(pat, K::Path).and_then(|p| self.resolve_cst_path(p, PathCtx::PatRecord)).map_or(GlobalDefId::NONE, |rt| self.adt_or_variant_def_from_target(rt));
+                let path = self.st.child(pat, K::Path);
+                let of = path.and_then(|path| self.resolve_cst_path(path, PathCtx::PatRecord));
+                let owner = self.note_field_owner(path, of);
                 for ch in self.st.children(pat) {
                     if self.st.kind(ch) == K::RecordPatField {
                         if !self.expr_cfg_enabled(ch) {
                             continue;
                         }
                         let has_colon = self.st.own_tokens(ch).any(|(_, t)| t.kind == T::Colon);
-                        if has_colon && owner_def.is_some() {
-                            if let Some((_, ftok)) = self.st.own_tokens(ch).find(|(_, t)| matches!(t.kind, T::Ident | T::RawIdent | T::Int)) {
-                                if let Some(fdef) = self.db.adt_field(owner_def, norm_ident(ftok.text(self.st.src))) {
-                                    let rt = ResTarget::Def { def: fdef, local: LocalItemId::NONE, kind: ItemKind::Field };
-                                    self.emit_ref(ftok.start, ftok.end, NodeId(u32::MAX), rt, PathCtx::PatRecord, false);
-                                }
+                        if has_colon {
+                            if let Some((_, label)) = self.st.own_tokens(ch).find(|(_, t)| matches!(t.kind, T::Ident | T::RawIdent | T::Int)) {
+                                self.walk_label(owner, label, PathCtx::PatRecord);
                             }
                         }
                         if let Some(sp) = self.st.children(ch).find(|&c| self.st.kind(c).is_pat()) {
@@ -128,18 +123,6 @@ impl<'a, 's> FileResolver<'a, 's> {
                     self.walk_pat(sp, or_base, false);
                 }
             }
-        }
-    }
-
-    pub(super) fn adt_or_variant_def_from_target(&self, rt: ResTarget) -> GlobalDefId {
-        match rt {
-            ResTarget::Def { def, kind: ItemKind::Struct | ItemKind::Union | ItemKind::Variant, .. } => def,
-            ResTarget::Def { def, kind: ItemKind::TypeAlias, .. } if def.is_some() => match self.map.resolve_alias_target(self.db, def) {
-                Some(ImplTargetKey::Adt(adt_def)) => adt_def,
-                _ => GlobalDefId::NONE,
-            },
-            ResTarget::SelfTy { target: ImplTargetKey::Adt(adt_def), .. } => adt_def,
-            _ => GlobalDefId::NONE,
         }
     }
 }

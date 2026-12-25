@@ -79,24 +79,30 @@ impl<'a> Texts<'a> {
         let name = raw_names::token_at(text, at)?;
         let macros = MacroArgs::of(text);
         match macros.at(&name) {
-            Some(argument) if !argument.can_be_use(text) => return None,
-            Some(argument) if argument.literal.is_some() => return self.targets(file, Some(&macros.without_strings(text)), &[name.start]).pop()?,
+            Some(argument) if argument.literal.is_some() && !argument.is_use => return None,
+            Some(argument) if !argument.can_be_use(text) => {
+                // `vec![Config { size: 1 }]`
+                let field = self.targets(file, None, (&[name.start], false)).pop()?;
+                return field.filter(|found| found.as_ref().is_ok_and(|field| field.kind == DefKind::Field));
+            }
+            Some(argument) if argument.literal.is_some() => return self.targets(file, Some(&macros.without_strings(text)), (&[name.start], false)).pop()?,
             _ => {}
         }
         if is_member(text, name.start) {
             return self.member(file, name.start);
         }
-        self.targets(file, None, &[name.start]).pop()?
+        self.targets(file, None, (&[name.start], false)).pop()?
     }
 
     /// What the names at the bytes `names` of `file` stand for, none of them behind a dot. For those in strings `text` is the one
-    /// [without them](MacroArgs::without_strings).
-    fn targets(&self, file: &str, text: Option<&str>, names: &[usize]) -> Vec<Option<Result<ResolvedDefinition<'a>, LiveLocation>>> {
+    /// [without them](MacroArgs::without_strings). `of_fields`: see
+    /// [`LiveDb::name_targets_in`](crate::live::LiveDb::name_targets_in).
+    fn targets(&self, file: &str, text: Option<&str>, (names, of_fields): (&[usize], bool)) -> Vec<Option<Result<ResolvedDefinition<'a>, LiveLocation>>> {
         if names.is_empty() {
             return Vec::new();
         }
         let bytes: Vec<u32> = names.iter().map(|&at| at as u32).collect();
-        let found = live_db_for(self.ws).lock().unwrap_or_else(|e| e.into_inner()).name_targets_in(self.ws, file, text, &bytes, Some(self.now));
+        let found = live_db_for(self.ws).lock().unwrap_or_else(|e| e.into_inner()).name_targets_in(self.ws, file, text, (&bytes, of_fields), Some(self.now));
         found.map_or_else(|| vec![None; names.len()], |found| found.into_iter().map(|target| self.known_target(target?)).collect())
     }
 
@@ -251,19 +257,23 @@ impl Uses<'_> {
         let look = |at: usize| self.look_in_macro((file, moved), (&tree, &macros), at).unwrap_or_else(|| look(at));
         let looks: Vec<((Place, Place), Look)> = found.into_iter().map(|(span, at)| (span, look(at))).collect();
         let name = |look: &Look| match *look {
-            Look::Name(at) | Look::Pattern(at) | Look::PartOf(Some(at)) => Some(at),
+            Look::Name(at) | Look::Pattern(at) => Some(at),
             _ => None,
         };
+        let owner = |look: &Look| if let Look::PartOf(at) = *look { at } else { None };
         let captured = |look: &Look| if let Look::Captured(at) = *look { Some(at) } else { None };
         let names: Vec<usize> = looks.iter().filter_map(|(_, look)| name(look)).collect();
-        let mut targets = self.texts.targets(file, None, &names).into_iter();
+        let mut targets = self.texts.targets(file, None, (&names, false)).into_iter();
+        let names: Vec<usize> = looks.iter().filter_map(|(_, look)| owner(look)).collect();
+        let mut owners = self.texts.targets(file, None, (&names, true)).into_iter();
         let names: Vec<usize> = looks.iter().filter_map(|(_, look)| captured(look)).collect();
         let text = if names.is_empty() { String::new() } else { macros.without_strings(&moved.now) };
-        let mut in_strings = self.texts.targets(file, Some(&text), &names).into_iter();
+        let mut in_strings = self.texts.targets(file, Some(&text), (&names, false)).into_iter();
         let mut told = |span: (Place, Place), look: Look| {
-            let target = match captured(&look) {
-                Some(_) => in_strings.next().flatten(),
-                None => name(&look).and_then(|_| targets.next()?),
+            let target = match look {
+                Look::Captured(_) => in_strings.next().flatten(),
+                Look::PartOf(at) => at.and_then(|_| owners.next()?),
+                _ => name(&look).and_then(|_| targets.next()?),
             };
             match look {
                 Look::Known(same) => same,

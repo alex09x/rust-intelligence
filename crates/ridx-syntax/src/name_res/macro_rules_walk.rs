@@ -12,6 +12,7 @@
 //! the macro stands: the same for a path from `$crate`, and mostly for another one.
 
 use super::body_walk::FileResolver;
+use super::db::GlobalDefId;
 use super::tok_slice_scan::{colon2_after, find_matching_delim, is_colon2, next_sig};
 use crate::sema_fn::norm_ident;
 use crate::syntax_kind::SyntaxKind as K;
@@ -85,7 +86,7 @@ impl FileResolver<'_, '_> {
     pub(super) fn walk_macro_rules_node(&mut self, item: NodeId) {
         for body in macro_bodies(self.st, item) {
             let outside = self.in_macro_rules.replace(variables(body, self.st.src));
-            self.walk_macro_tt_slice(body, true, true);
+            self.walk_macro_tt_slice(body, Some(GlobalDefId::NONE), true);
             self.in_macro_rules = outside;
         }
     }

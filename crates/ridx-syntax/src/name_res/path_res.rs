@@ -15,7 +15,6 @@ use std::sync::Arc;
 
 use super::body_ribs::RibStack;
 use super::body_walk::FileResolver;
-use super::crate_snapshot::CrateSnapshot;
 use super::db::{FileId, GlobalDefId, ItemDb, ItemKind, ModuleId, SourceDb};
 use super::db_impls::ImplTargetKey;
 use super::def_map::CrateDefMap;
@@ -187,6 +186,7 @@ pub struct FileNameRes {
     pub block_trait_imports: Vec<(NodeId, NodeId, GlobalDefId)>,
     pub self_trait_scopes: Vec<(NodeId, NodeId, GlobalDefId)>,
     pub param_trait_bounds: Vec<super::body_walk_generics::ParamBound>,
+    pub(super) field_owners: Vec<super::field_owner::FieldOwner>,
     pub(super) ribs: RibStack,
 }
 
@@ -210,6 +210,7 @@ impl FileNameRes {
         self.block_trait_imports.clear();
         self.self_trait_scopes.clear();
         self.param_trait_bounds.clear();
+        self.field_owners.clear();
         self.ribs.clear();
     }
 
@@ -367,34 +368,5 @@ impl CrateDefMap {
         resolver.walk_file();
         out.ribs = resolver.ribs;
         out.finalize();
-    }
-}
-
-impl CrateSnapshot {
-    /// Resolves all paths in `st` for clean `file` reusing the snapshot's warm [`ExtScopeCache`].
-    pub fn resolve_file_paths_into(&self, db: &dyn ItemDb, file: FileId, st: &SyntaxTree<'_>, out: &mut FileNameRes) {
-        let mut ext_c = self.ext_cache.borrow_mut();
-        self.clean_def_map.resolve_file_paths_into(db, &self.mod_tree, &mut ext_c, file, st, out);
-    }
-
-    /// Resolves only `target_fn`'s ancestor chain and body inside `st`, reusing the snapshot's warm [`ExtScopeCache`].
-    pub fn resolve_fn_paths_into(&self, db: &dyn ItemDb, file: FileId, st: &SyntaxTree<'_>, target_fn: NodeId, out: &mut FileNameRes) {
-        let mut ext_c = self.ext_cache.borrow_mut();
-        self.clean_def_map.resolve_fn_paths_into(db, &self.mod_tree, &mut ext_c, file, st, target_fn, out);
-    }
-
-    /// Resolves all paths in `st` for `file` against a dirty overlay `def_map` (and optional `new_mod_tree`),
-    /// reusing the snapshot's warm [`ExtScopeCache`].
-    pub fn resolve_dirty_file_paths_into(
-        &self,
-        db: &dyn ItemDb,
-        new_mod_tree: Option<&ModuleTree>,
-        def_map: &CrateDefMap,
-        file: FileId,
-        st: &SyntaxTree<'_>,
-        out: &mut FileNameRes,
-    ) {
-        let mut ext_c = self.ext_cache.borrow_mut();
-        def_map.resolve_file_paths_into(db, new_mod_tree.unwrap_or(&self.mod_tree), &mut ext_c, file, st, out);
     }
 }

@@ -50,6 +50,7 @@ mod def_solver;
 pub mod dirty_overlay;
 mod dirty_splice;
 pub mod ext_scope;
+mod field_owner;
 pub mod ident_key;
 mod ids;
 pub mod impl_collect;

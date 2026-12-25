@@ -67,6 +67,8 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - A type parameter, a const parameter, a lifetime and the label of a loop are found and renamed at all their places, asked at any of them, and not in another `impl` or function that has one of the same name. A const parameter is found in format strings too (#149).
 - The variable of an `if let` that has an `else` is found and renamed at its uses also from where it is declared. Only the declaration was changed (#149).
 - A variable that is declared between the braces of a macro call (`attempt! { let made = 1; }`) is found and renamed behind the call too, where the macro makes no block of its own.
+- In unsaved text, a field is found and renamed in a struct literal or a pattern behind another name of its type: `type Small = Config<u8>`, `Self::Output`. The old name stayed there, and the code did not compile. Go to Definition and hover work on such a name in the call of a macro too.
+- A rename that would leave the very name it was asked at is refused.
 - `_` cannot be renamed (#149).
 - Renaming an item changes its name in the bodies of `macro_rules!` too, in every file of the workspace, and leaves a name there that stands for something else. The index records what each name in a body stands for in the calls of the macro. So far such a name was compared by its spelling, or stayed as it was (#148).
 - Find References lists the uses of an item in the bodies of macros. Highlights, Go to Definition and hover work there, and what a body declares can be renamed: a function, a type, a field, a variable (#148).
