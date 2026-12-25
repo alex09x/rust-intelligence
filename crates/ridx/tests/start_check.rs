@@ -108,12 +108,11 @@ impl Server {
         self.send(json!({ "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles", "params": { "changes": [{ "uri": uri, "type": 2 }] } }));
     }
 
-    /// The status once an index of `text` is loaded, the one that `file` gets.
+    /// The status once an index of `text` is loaded, the one that `file` gets. A run can begin and end between two looks at the status.
     fn save(&mut self, file: &Path, text: &str) -> Value {
+        let before = self.root_status()["generation"].clone();
         self.write(file, text);
-        // The files of a report are read beside the loop.
-        self.status_when(|status| status["building"] == true || status["changedFileCount"] != 0);
-        self.settled()
+        self.status_when(|status| status["generation"] != before && status["pendingChanges"] == false && status["building"] == false)
     }
 }
 
