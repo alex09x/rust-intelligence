@@ -34,7 +34,7 @@ fn builds(texts: &[&str]) -> Records {
 
 #[test]
 fn test_a_build_stands_for_those_that_have_nothing_more() {
-    let cases: [(&str, &[&str], &[&str], &str); 11] = [
+    let cases: [(&str, &[&str], &[&str], &str); 14] = [
         ("fewer features", &["dep-1 a,b"], &["dep-2 a"], "| dep-1: dep-2"),
         ("a feature more", &["dep-1 a"], &["dep-2 a,b"], "dep-2 |"),
         ("a crate the index does not have", &[], &["dep-2 a", "dep-3 a,b"], "dep-3 | dep-3: dep-2"),
@@ -44,6 +44,9 @@ fn test_a_build_stands_for_those_that_have_nothing_more() {
         ("the same build in another file", &["dep-1:key a"], &["dep-2:key a"], "|"),
         ("the closest", &["dep-1 a,b,c", "dep-2 a,b"], &["dep-3 a"], "| dep-2: dep-3"),
         ("two targets with builds of their own", &[], &["wire-1", "x-1 a wire-1", "wire-2", "x-2 . wire-2"], "wire-1 x-1 | wire-1: wire-2 x-1: x-2"),
+        ("one is compiled against a build of the index", &["wire-1"], &["wire-2 a", "x-1 a wire-2", "x-2 . wire-1"], "wire-2 x-1 x-2 |"),
+        ("both are, and one uses a crate more", &["wire-1"], &["net-1", "x-1 a wire-1,net-1", "x-2 . wire-1"], "net-1 x-1 | x-1: x-2"),
+        ("the one with the same build", &["wire-1", "wire-2 a", "x-1 . wire-1", "x-2 b,c wire-2"], &["wire-3 a", "x-3 . wire-3"], "| wire-2: wire-3 x-2: x-3"),
         ("a library of the workspace is no dependency", &[], &["dep-1 a app-1"], "dep-1 |"),
         ("nothing", &["dep-1 a"], &[], "|"),
     ];

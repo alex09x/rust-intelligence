@@ -17,7 +17,7 @@
 //! ([`extra_libraries`](super::extra_libraries)): one that it has stands for each.
 
 use super::direct::units::read_record;
-use super::extra_libraries::{used_by, Records};
+use super::extra_libraries::{name_of, used_by, Records};
 use super::last_good::rewrite;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -68,12 +68,23 @@ pub(super) fn recorded(dirs: &[PathBuf], name: &str) -> Option<Value> {
 struct Build {
     key: String,
     features: BTreeSet<String>,
-    /// Those of the guests that it is compiled against.
-    guests: BTreeSet<String>,
+    /// What it is compiled against: the build of each crate that the index has for it.
+    uses: BTreeMap<Crate, String>,
+}
+
+impl Build {
+    /// How many of the crates in `uses` are other builds here: a type of theirs is another one behind this build.
+    fn differences(&self, uses: &BTreeMap<Crate, String>) -> usize {
+        uses.iter().filter(|(krate, key)| self.uses.get(*krate).is_some_and(|other| other != *key)).count()
+    }
 }
 
 /// The package of a build, its crate and what that is compiled for.
 type Crate = [String; 3];
+
+fn crate_of(record: &Value) -> Crate {
+    ["source_root", "name", "target"].map(|field| text(record, field))
+}
 
 fn text(record: &Value, field: &str) -> String {
     record[field].as_str().unwrap_or_default().to_string()
@@ -84,9 +95,13 @@ fn features_of(record: &Value) -> BTreeSet<String> {
 }
 
 /// Finds a place in the index for each build that targets behind features use. A build stands for another of its crate that has no
-/// feature more, when it is compiled against the same guests: else a type of theirs would be another one behind it.
+/// feature more, when it is compiled against the same guests: else a type of theirs would be another one behind it. A guest has to have
+/// the same builds of all crates that both use. One that the index has anyway can differ in these, and of several that do the one with
+/// the fewest differences is taken.
 struct Places<'a> {
     found: &'a Records,
+    /// The dependencies that the check of the workspace has, by the names of their records.
+    own: HashMap<String, (Crate, String)>,
     builds: HashMap<Crate, Vec<Build>>,
     /// The key of the build in the index that each of `found` is, or that stands for it.
     held: HashMap<&'a str, String>,
@@ -99,10 +114,13 @@ struct Places<'a> {
 impl<'a> Places<'a> {
     /// `own` are the records of the dependencies that the check of the workspace has.
     fn find<'o>(own: impl Iterator<Item = &'o Value>, found: &'a Records) -> Self {
-        let mut places = Self { found, builds: HashMap::new(), held: HashMap::new(), guests: BTreeMap::new(), stands_for: BTreeMap::new() };
+        let own: Vec<&Value> = own.collect();
+        let names = own.iter().filter_map(|record| Some((name_of(record)?, (crate_of(record), text(record, "unit_key"))))).collect();
+        let mut places = Self { found, own: names, builds: HashMap::new(), held: HashMap::new(), guests: BTreeMap::new(), stands_for: BTreeMap::new() };
         for record in own {
-            let build = Build { key: text(record, "unit_key"), features: features_of(record), guests: BTreeSet::new() };
-            places.builds.entry(["source_root", "name", "target"].map(|field| text(record, field))).or_default().push(build);
+            let uses = used_by(record).iter().filter_map(|used| places.own.get(used).cloned()).collect();
+            let build = Build { key: text(record, "unit_key"), features: features_of(record), uses };
+            places.builds.entry(crate_of(record)).or_default().push(build);
         }
         // Those with the most features first: they can stand for the rest.
         let mut names: Vec<(usize, &str)> = found.iter().map(|(name, record)| (features_of(record).len(), name.as_str())).collect();
@@ -121,17 +139,23 @@ impl<'a> Places<'a> {
         let (name, record) = self.found.get_key_value(name)?;
         let key = text(record, "unit_key");
         self.held.insert(name, key.clone());
-        let guests: BTreeSet<String> = used_by(record).iter().filter_map(|used| self.hold(used).filter(|used| self.guests.contains_key(used))).collect();
+        let place = |used: &String| match self.found.get(used) {
+            Some(record) => Some((crate_of(record), self.hold(used)?)),
+            None => self.own.get(used).cloned(),
+        };
+        let uses: BTreeMap<Crate, String> = used_by(record).iter().filter_map(place).collect();
         let features = features_of(record);
-        let builds = self.builds.entry(["source_root", "name", "target"].map(|field| text(record, field))).or_default();
-        let fits = |build: &&Build| build.key == key || (features.is_subset(&build.features) && guests.is_subset(&build.guests));
-        let best = builds.iter().filter(fits).min_by_key(|build| (build.key != key, build.features.len(), build.key.clone()));
+        let builds = self.builds.entry(crate_of(record)).or_default();
+        let has_guests = |build: &Build| uses.iter().filter(|(_, key)| self.guests.contains_key(*key)).all(|(krate, key)| build.uses.get(krate) == Some(key));
+        let is_as_good = |build: &Build| has_guests(build) && (!self.guests.contains_key(&build.key) || build.differences(&uses) == 0);
+        let fits = |build: &&Build| build.key == key || (features.is_subset(&build.features) && is_as_good(build));
+        let best = builds.iter().filter(fits).min_by_key(|build| (build.key != key, build.differences(&uses), build.features.len(), build.key.clone()));
         let held = best.map_or_else(|| key.clone(), |build| build.key.clone());
         if held != key {
             self.stands_for.entry(held.clone()).or_default().insert(key);
             self.held.insert(name, held.clone());
         } else if best.is_none() {
-            builds.push(Build { key: key.clone(), features, guests });
+            builds.push(Build { key: key.clone(), features, uses });
             self.guests.insert(key, name);
         }
         Some(held)
