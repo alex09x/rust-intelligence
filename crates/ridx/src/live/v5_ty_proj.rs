@@ -13,12 +13,10 @@
 
 use ridx_format::{GenericParamKind, WherePredIter, WherePredView};
 use ridx_syntax::name_res::{CrateId, GlobalDefId};
-use ridx_syntax::ty_infer::autoderef::impl_target_key_of_ty;
 use ridx_syntax::ty_infer::bounds::named_in_bound;
 use ridx_syntax::ty_infer::uf_table::InlineTyBuf;
 use ridx_syntax::ty_infer::{unify, InferTyArena, InferTyId, InferTyKind, TyDefDb, UnionFindTable};
 
-use super::query_dot::canon_head;
 use super::v5_db::RidxV5ItemDb;
 use super::v5_ty_lower::{lower_generic_args, lower_v5_ty, ParamRemap};
 use super::v5_ty_tables::{fnv1a_str, TraitImplInfo};
@@ -216,115 +214,7 @@ impl<'w> RidxV5ItemDb<'w> {
                 return Some(found);
             }
         }
-        let head = canon_head(self, impl_target_key_of_ty(arena, self_ty));
-        let concrete = self.ty_tables.concrete_impls(&(trait_gid, head));
-        let blanket = self.ty_tables.blanket_impls(&trait_gid);
-        let args_have_infer = trait_args.iter().any(|&a| matches!(arena.kind(vars.shallow_resolve(arena, a)), InferTyKind::Infer(_)));
-        if args_have_infer && concrete.len() > 1 {
-            let mut self_matches = 0u8;
-            for imp in concrete.iter().filter(|imp| !self.is_impl_stale(imp)) {
-                let r_idx = imp.r_idx as usize;
-                let reader = &self.ws.readers()[r_idx];
-                let Some(iv) = reader.impl_view(imp.impl_idx) else { continue };
-                let va = reader.ty_arena();
-                let remap = ParamRemap::for_impl(self, r_idx, imp.impl_idx, arena);
-                let raw_imp_self = lower_v5_ty(self, r_idx, va, iv.self_ty(), &remap, arena);
-                let mut raw_imp_args = InlineTyBuf::new();
-                lower_generic_args(self, r_idx, va, iv.trait_args(), &remap, arena, &mut raw_imp_args, 1);
-                let snap = vars.start_snapshot();
-                let mut subst = InlineTyBuf::new();
-                for _ in 0..imp.impl_gc {
-                    subst.push(vars.new_var(arena, ridx_syntax::ty_infer::TyVarKind::General).1);
-                }
-                let inst_self = instantiate_v5(arena, raw_imp_self, subst.as_slice(), 0);
-                let mut ok = unify::equate(arena, vars, self_ty, inst_self).is_ok();
-                if ok && raw_imp_args.as_slice().len() >= trait_args.len() {
-                    for (i, &actual_arg) in trait_args.iter().enumerate() {
-                        let cand_arg = instantiate_v5(arena, raw_imp_args.as_slice()[i], subst.as_slice(), 0);
-                        if unify::coerce(arena, vars, actual_arg, cand_arg).is_err() {
-                            ok = false;
-                            break;
-                        }
-                    }
-                }
-                vars.rollback_to(snap);
-                if ok {
-                    self_matches += 1;
-                    if self_matches > 1 {
-                        return None;
-                    }
-                }
-            }
-        }
-
-        let cur_arity = self.callable_input_arity(self_ty, arena);
-        for imp in concrete.iter().chain(blanket.iter()) {
-            if (imp.fn_bound_arity != u8::MAX && cur_arity.is_some_and(|a| a != imp.fn_bound_arity)) || self.is_impl_stale(imp) {
-                continue;
-            }
-            let r_idx = imp.r_idx as usize;
-            let reader = &self.ws.readers()[r_idx];
-            let Some(iv) = reader.impl_view(imp.impl_idx) else { continue };
-            let va = reader.ty_arena();
-            let remap = ParamRemap::for_impl(self, r_idx, imp.impl_idx, arena);
-            let raw_imp_self = lower_v5_ty(self, r_idx, va, iv.self_ty(), &remap, arena);
-            let mut raw_imp_args = InlineTyBuf::new();
-            lower_generic_args(self, r_idx, va, iv.trait_args(), &remap, arena, &mut raw_imp_args, 1);
-
-            let snap = vars.start_snapshot();
-            let mut subst = InlineTyBuf::new();
-            for _ in 0..imp.impl_gc {
-                subst.push(vars.new_var(arena, ridx_syntax::ty_infer::TyVarKind::General).1);
-            }
-            if let Some((pi, clen)) = arena.extract_array_const_param(raw_imp_self, self_ty) {
-                subst.set(pi, arena.mk_array(InferTyId::NEVER, clen));
-            }
-            let inst_self = instantiate_v5(arena, raw_imp_self, subst.as_slice(), 0);
-            let mut ok = unify::equate(arena, vars, self_ty, inst_self).is_ok();
-            if ok && !trait_args.is_empty() && raw_imp_args.as_slice().len() >= trait_args.len() {
-                for (i, &actual_arg) in trait_args.iter().enumerate() {
-                    let cand_arg = instantiate_v5(arena, raw_imp_args.as_slice()[i], subst.as_slice(), 0);
-                    if unify::coerce(arena, vars, actual_arg, cand_arg).is_err() {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-            if ok && imp.is_blanket && !self.check_impl_where_bounds_ext(r_idx, imp.impl_idx, &remap, subst.as_slice(), arena, vars, false, depth) {
-                ok = false;
-            }
-            if ok {
-                if subst.as_slice().iter().any(|&v| matches!(arena.kind(vars.shallow_resolve(arena, v)), InferTyKind::Infer(_))) {
-                    self.eval_impl_proj_eqs(r_idx, imp.impl_idx, &remap, subst.as_slice(), arena, vars, depth + 1);
-                }
-                let rhs_opt = iv.find_assoc_ty(assoc_name).map(|tid| {
-                    let rty = lower_v5_ty(self, r_idx, va, tid, &remap, arena);
-                    instantiate_v5(arena, rty, subst.as_slice(), 0)
-                });
-                if let Some(resolved_rhs) = rhs_opt {
-                    vars.commit(snap);
-                    return Some(vars.shallow_resolve(arena, resolved_rhs));
-                }
-                if let Some(&(agid, _)) = self.ty_tables.trait_assoc_tys.get(&(trait_gid, nh)).filter(|&&(_, s)| s.as_str(self.ws) == assoc_name) {
-                    let tr_r = agid.krate.0 as usize;
-                    let tr_rdr = &self.ws.readers()[tr_r];
-                    if let Some(dt) = tr_rdr.def_ty_for_def(agid.index).filter(|dt| dt.is_default_assoc_ty()) {
-                        let tr_remap = ParamRemap::for_def(self, tr_r, trait_gid.index, false, arena);
-                        let tpl = lower_v5_ty(self, tr_r, tr_rdr.ty_arena(), dt.ty(), &tr_remap, arena);
-                        let mut tr_subst = InlineTyBuf::new();
-                        tr_subst.push(inst_self);
-                        for &ia in raw_imp_args.as_slice() {
-                            tr_subst.push(instantiate_v5(arena, ia, subst.as_slice(), 0));
-                        }
-                        let inst_def = instantiate_v5(arena, tpl, tr_subst.as_slice(), 0);
-                        vars.commit(snap);
-                        return Some(vars.shallow_resolve(arena, inst_def));
-                    }
-                }
-            }
-            vars.rollback_to(snap);
-        }
-        None
+        self.assoc_ty_by_impls((trait_gid, assoc_name), self_ty, trait_args, arena, vars, depth)
     }
 
     pub fn probe_impl_compat(&self, imp: &TraitImplInfo, raw_step_ty: InferTyId, arena: &mut InferTyArena, vars: &mut UnionFindTable) -> Option<(InferTyId, InlineTyBuf)> {

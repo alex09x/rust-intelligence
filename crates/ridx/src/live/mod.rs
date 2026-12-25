@@ -45,6 +45,7 @@ mod types_now;
 pub mod v5_db;
 pub mod v5_db_queries;
 pub mod v5_impl_bounds;
+mod v5_impl_fit;
 pub mod v5_lazy;
 pub mod v5_macro_res;
 pub mod v5_refs;

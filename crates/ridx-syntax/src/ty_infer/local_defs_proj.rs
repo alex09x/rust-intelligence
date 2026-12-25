@@ -24,6 +24,17 @@ use crate::syntax_kind::SyntaxKind as K;
 use crate::token::TokenKind as T;
 use crate::tree::{NodeId, SyntaxTree};
 
+/// The head of an `impl` of the text that says what the associated type asked for is.
+struct ImplHead {
+    node: NodeId,
+    generics: u16,
+    self_ty: InferTyId,
+    args: InlineTyBuf,
+    /// The `type Name = …;` and what it is there.
+    assoc: NodeId,
+    value: NodeId,
+}
+
 impl LocalCstDefs {
     pub fn project_local_deref(&self, self_ty: InferTyId, st: &SyntaxTree<'_>, file_res: &FileNameRes, db: &dyn TyDefDb, table: &mut InferenceTable) -> Option<InferTyId> {
         let deref_tr = db.lang_item(TyLangItem::Deref).unwrap_or(GlobalDefId::NONE);
@@ -158,112 +169,69 @@ impl LocalCstDefs {
             let ra = table.shallow_resolve(a);
             matches!(table.arena.kind(ra), InferTyKind::Infer(_))
         });
-        for want_blanket in [false, true] {
-            let mut match_count = 0u8;
-            let mut single_hit: Option<(NodeId, NodeId, u16, InferTyId, InlineTyBuf)> = None;
-            for imp in &self.impls {
-                if !imp.has_for || imp.is_negative || (imp.indexed_in_clean_db && trait_def.is_some() && !trait_def.is_overlay()) {
+        let heads = self.heads_of_impls((trait_def, fallback_trait_name), assoc_name, st, file_res, db, table);
+        let is_for_all = |head: &ImplHead, table: &InferenceTable| matches!(table.arena.kind(head.self_ty), InferTyKind::Param { .. });
+        let mut is_refused = false;
+        // An `impl` for the type first, then those for all types. The heads of several can fit, then the bounds tell which one it is. One whose
+        // bounds do not hold is taken after all others, for not all that makes them hold is known here.
+        for (of_all, by_bounds) in [(false, true), (true, true), (false, false)] {
+            if !by_bounds && !is_refused {
+                break;
+            }
+            let is_choice = heads.iter().filter(|head| is_for_all(head, table) == of_all).count() > 1;
+            let mut only: Option<(&ImplHead, InlineTyBuf)> = None;
+            for head in &heads {
+                if is_for_all(head, table) != of_all {
                     continue;
                 }
-                if let Some(tp) = imp.trait_path {
-                    let tp_def = file_res.path_tail_ref_in_st(st, tp).map_or(GlobalDefId::NONE, |r| effective_target_def(r.target));
-                    let fast_ok =
-                        (trait_def.is_some() && tp_def == trait_def) || (!fallback_trait_name.is_empty() && impl_trait_tail_name(st, imp.node) == Some(fallback_trait_name));
-                    if !fast_ok {
-                        continue;
-                    }
-                }
-                let Some((imp_tr, imp_args, imp_self)) = self.lower_trait_impl_header(imp.node, imp.impl_generics, st, file_res, db, table) else {
-                    continue;
-                };
-                let is_blanket = matches!(table.arena.kind(imp_self), InferTyKind::Param { .. });
-                if is_blanket != want_blanket || imp_self == InferTyId::UNKNOWN {
-                    continue;
-                }
-                let tr_match = (trait_def.is_some() && imp_tr == trait_def) || (!fallback_trait_name.is_empty() && impl_trait_tail_name(st, imp.node) == Some(fallback_trait_name));
-                if !tr_match {
-                    continue;
-                }
-                let Some(ta_node) = assoc_ty_in(st, imp.node, assoc_name) else {
-                    continue;
-                };
-                let Some(rhs_ty_node) = st.children(ta_node).find(|&c| st.kind(c).is_type()) else {
-                    continue;
-                };
                 // Made before the snapshot, for what is known of them after it.
                 let mut subst = InlineTyBuf::new();
-                for _ in 0..imp.impl_generics {
+                for _ in 0..head.generics {
                     subst.push(table.new_ty_var());
                 }
                 let (made, snap) = (table.vars.var_count(), table.start_snapshot());
-                let inst_self = table.instantiate(imp_self, subst.as_slice());
+                let inst_self = table.instantiate(head.self_ty, subst.as_slice());
                 let mut ok = table.equate(actual_self, inst_self).is_ok();
                 // The arguments of the trait, and those of the type itself: `<Emit as Mode>::Output<T>`.
-                let (of_trait, of_type) = actual_args.split_at(actual_args.len().min(imp_args.as_slice().len()));
+                let (of_trait, of_type) = actual_args.split_at(actual_args.len().min(head.args.as_slice().len()));
                 if ok && !actual_args.is_empty() {
-                    ok = of_trait.len() == imp_args.as_slice().len() && of_type.len() == count_cst_generics(st, ta_node) as usize;
+                    ok = of_trait.len() == head.args.as_slice().len() && of_type.len() == count_cst_generics(st, head.assoc) as usize;
                     ok = ok
-                        && of_trait.iter().zip(imp_args.as_slice()).all(|(&actual, &arg)| {
+                        && of_trait.iter().zip(head.args.as_slice()).all(|(&actual, &arg)| {
                             let arg = table.instantiate(arg, subst.as_slice());
                             table.coerce(actual, arg).is_ok()
                         });
                 }
                 of_type.iter().for_each(|&arg| subst.push(arg));
-                if ok && is_for_any(&table.arena, imp_self) {
-                    ok = super::trait_solve::check_cst_impl_bounds_in_table(self, imp.node, imp.impl_generics, subst.as_slice(), st, file_res, db, table, false, depth + 1);
+                let is_for_any = is_for_any(&table.arena, head.self_ty);
+                if ok && (is_for_any || (is_choice && by_bounds)) {
+                    // With an argument that is not known yet, one whose bounds may hold is still a choice.
+                    let is_open_ok = args_have_infer && !is_for_any;
+                    ok = super::trait_solve::check_cst_impl_bounds_in_table(self, head.node, head.generics, subst.as_slice(), st, file_res, db, table, is_open_ok, depth + 1);
+                    is_refused |= !ok && !is_for_any;
                 }
-                if ok {
-                    if !args_have_infer {
-                        table.commit(snap);
-                        let env = LowerTyEnv {
-                            st,
-                            file_res,
-                            db,
-                            local_defs: self,
-                            self_ty: Some(imp_self),
-                            impl_owner: Some(imp.node),
-                            impl_generics: imp.impl_generics,
-                            item_owner: Some(ta_node),
-                            in_body: false,
-                            sub_map: None,
-                        };
-                        let raw_rhs = env.lower_cst_ty_rec(table, rhs_ty_node, depth + 1);
-                        let inst_rhs = table.instantiate(raw_rhs, subst.as_slice());
-                        return Some(table.shallow_resolve(inst_rhs));
-                    }
-                    match_count += 1;
-                    let mut res_subst = InlineTyBuf::new();
-                    for &s in subst.as_slice() {
-                        let bound = table.shallow_resolve(s);
-                        let is_of_snapshot = matches!(table.arena.kind(bound), InferTyKind::Infer(var) if var.0 as usize >= made);
-                        res_subst.push(if is_of_snapshot { s } else { bound });
-                    }
+                if !ok {
                     table.rollback_to(snap);
-                    if match_count > 1 {
-                        return None;
-                    }
-                    single_hit = Some((imp.node, ta_node, imp.impl_generics, imp_self, res_subst));
                     continue;
                 }
+                if !args_have_infer {
+                    table.commit(snap);
+                    return Some(self.value_in(head, subst.as_slice(), st, file_res, db, table, depth));
+                }
+                let mut known = InlineTyBuf::new();
+                for &var in subst.as_slice() {
+                    let bound = table.shallow_resolve(var);
+                    let is_of_snapshot = matches!(table.arena.kind(bound), InferTyKind::Infer(var) if var.0 as usize >= made);
+                    known.push(if is_of_snapshot { var } else { bound });
+                }
                 table.rollback_to(snap);
+                if only.is_some() {
+                    return None;
+                }
+                only = Some((head, known));
             }
-            if let Some((imp_node, ta_node, impl_gc, imp_self, res_subst)) = single_hit {
-                let rhs_ty_node = st.children(ta_node).find(|&c| st.kind(c).is_type())?;
-                let env = LowerTyEnv {
-                    st,
-                    file_res,
-                    db,
-                    local_defs: self,
-                    self_ty: Some(imp_self),
-                    impl_owner: Some(imp_node),
-                    impl_generics: impl_gc,
-                    item_owner: Some(ta_node),
-                    in_body: false,
-                    sub_map: None,
-                };
-                let raw_rhs = env.lower_cst_ty_rec(table, rhs_ty_node, depth + 1);
-                let inst_rhs = table.instantiate(raw_rhs, res_subst.as_slice());
-                return Some(table.shallow_resolve(inst_rhs));
+            if let Some((head, known)) = only {
+                return Some(self.value_in(head, known.as_slice(), st, file_res, db, table, depth));
             }
         }
         if trait_def.is_some() {
@@ -282,6 +250,49 @@ impl LocalCstDefs {
             }
         }
         None
+    }
+
+    /// The `impl`s of the text for the trait `of`, by its number or its name, that have an associated type `name`.
+    fn heads_of_impls(
+        &self,
+        (of, of_name): (GlobalDefId, &str),
+        name: &str,
+        st: &SyntaxTree<'_>,
+        file_res: &FileNameRes,
+        db: &dyn TyDefDb,
+        table: &mut InferenceTable,
+    ) -> Vec<ImplHead> {
+        let is_it = |def: GlobalDefId, node| (of.is_some() && def == of) || (!of_name.is_empty() && impl_trait_tail_name(st, node) == Some(of_name));
+        let mut heads = Vec::new();
+        for imp in &self.impls {
+            if !imp.has_for || imp.is_negative || (imp.indexed_in_clean_db && of.is_some() && !of.is_overlay()) {
+                continue;
+            }
+            // Its path tells that in most cases, and takes less time than the types of the head.
+            let named = |path| file_res.path_tail_ref_in_st(st, path).map_or(GlobalDefId::NONE, |r| effective_target_def(r.target));
+            if imp.trait_path.is_some_and(|path| !is_it(named(path), imp.node)) {
+                continue;
+            }
+            let Some((def, args, self_ty)) = self.lower_trait_impl_header(imp.node, imp.impl_generics, st, file_res, db, table) else { continue };
+            if self_ty == InferTyId::UNKNOWN || !is_it(def, imp.node) {
+                continue;
+            }
+            let Some(assoc) = assoc_ty_in(st, imp.node, name) else { continue };
+            let Some(value) = st.children(assoc).find(|&c| st.kind(c).is_type()) else { continue };
+            heads.push(ImplHead { node: imp.node, generics: imp.impl_generics, self_ty, args, assoc, value });
+        }
+        heads
+    }
+
+    /// What the associated type in `head` is with `subst` for the parameters of the `impl` and of the type itself.
+    #[allow(clippy::too_many_arguments)]
+    fn value_in(&self, head: &ImplHead, subst: &[InferTyId], st: &SyntaxTree<'_>, file_res: &FileNameRes, db: &dyn TyDefDb, table: &mut InferenceTable, depth: u8) -> InferTyId {
+        let (impl_owner, item_owner) = (Some(head.node), Some(head.assoc));
+        let self_ty = Some(head.self_ty);
+        let env = LowerTyEnv { st, file_res, db, local_defs: self, self_ty, impl_owner, impl_generics: head.generics, item_owner, in_body: false, sub_map: None };
+        let raw = env.lower_cst_ty_rec(table, head.value, depth + 1);
+        let value = table.instantiate(raw, subst);
+        table.shallow_resolve(value)
     }
 }
 
