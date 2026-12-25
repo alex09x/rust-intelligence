@@ -12,8 +12,85 @@
 
 use super::{declared_pub_super, use_is_pub};
 use crate::workspace::routing_tests::build_mock_workspace;
+use crate::workspace::WorkspaceIndex;
 use crate::{DefKind, IndexWriter, RawDefinition};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+/// A shard in `dir` of the crate `name` with `defs`: the name, the path, the kind and the signature of each, one in a line from column `col`.
+fn shard(dir: &Path, name: &str, col: u32, defs: &[(&str, &str, DefKind, Option<&str>)]) -> PathBuf {
+    let mut writer = IndexWriter::new(name, "0.1.0");
+    for (line, (name, path, kind, signature)) in (1..).zip(defs) {
+        writer.add_definition(RawDefinition {
+            def_id: line,
+            kind: *kind,
+            visibility: 0,
+            is_macro_expansion: false,
+            file: "src/lib.rs".into(),
+            name: name.to_string(),
+            start_line: line,
+            start_col: col,
+            end_line: line,
+            end_col: col + name.len() as u32,
+            path: path.to_string(),
+            signature: signature.map(str::to_string),
+        });
+    }
+    let path = dir.join(format!("{name}.ridx"));
+    writer.write_to(&mut std::fs::File::create(&path).unwrap()).unwrap();
+    path
+}
+
+fn found(ws: &WorkspaceIndex, query: &str) -> Vec<(String, String)> {
+    ws.search_workspace_symbols(query, 128).iter().map(|symbol| (symbol.crate_name.to_string(), symbol.name.to_string())).collect()
+}
+
+/// Whether an import is a re-export says the text of its own crate. A dependency's was judged by the first `src/lib.rs` of any crate.
+/// It is read when a query comes to the import: the first search read the files of all dependencies (issue #119).
+#[test]
+fn test_an_import_is_judged_by_the_text_of_its_own_crate() {
+    let dir = tempfile::tempdir().unwrap();
+    let texts = [("app", "use far::Thing;\n"), ("near", "pub use far::Thing;\n"), ("away", "    use far::Thing;\n")];
+    let mut shards = Vec::new();
+    for (krate, text) in texts {
+        std::fs::create_dir_all(dir.path().join(krate).join("src")).unwrap();
+        std::fs::write(dir.path().join(krate).join("src/lib.rs"), text).unwrap();
+        let col = text.find("Thing").unwrap() as u32 + 1;
+        shards.push((shard(dir.path(), krate, col, &[("Thing", "Thing", DefKind::Use, Some("far::Thing"))]), dir.path().join(krate)));
+    }
+    let far = shard(dir.path(), "far", 12, &[("Thing", "Thing", DefKind::Struct, None), ("Think", "Think", DefKind::Fn, None)]);
+    shards.push((far, dir.path().join("far")));
+    let mut ws = build_mock_workspace(shards.iter().map(|(shard, folder)| (shard, Some(folder.clone()), None, HashMap::new())).collect(), dir.path().to_path_buf());
+    (1..4).for_each(|unit| ws.reader_is_dependency[unit] = true);
+    let of = |krate: &str, name: &str| (krate.to_string(), name.to_string());
+    // The one of `app` is private, so nothing of the workspace matches, and the dependencies are searched.
+    let expected = [of("near", "Thing"), of("far", "Thing")];
+    assert_eq!(found(&ws, "Thing"), expected);
+    // The next query finds the same, though the files are gone.
+    texts.iter().for_each(|(krate, _)| std::fs::remove_dir_all(dir.path().join(krate)).unwrap());
+    assert_eq!(found(&ws, "Thing"), expected);
+    // No import has this name.
+    assert_eq!(found(&ws, "Think"), [of("far", "Think")]);
+}
+
+/// The names of a large workspace are put in order by several threads, each those of some crates. The result is that of one.
+#[test]
+fn test_the_symbols_of_many_crates_are_in_the_order_of_their_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let names: Vec<String> = (0..60_000).map(|at| format!("{}{at}", ["item_", "Item_", "ITEM_"][at % 3])).collect();
+    let shards: Vec<PathBuf> = (0..12)
+        .map(|krate| {
+            let of_it = names.iter().skip(krate).step_by(12);
+            shard(dir.path(), &format!("crate{krate}"), 1, &of_it.map(|name| (name.as_str(), name.as_str(), DefKind::Fn, None)).collect::<Vec<_>>())
+        })
+        .collect();
+    let ws = build_mock_workspace(shards.iter().map(|shard| (shard, None, None, HashMap::new())).collect(), dir.path().to_path_buf());
+    let all: Vec<String> = ws.search_workspace_symbols("item_", usize::MAX).iter().map(|symbol| symbol.name.to_string()).collect();
+    let mut sorted = names.clone();
+    sorted.sort_by_key(|name| name.to_lowercase());
+    assert_eq!(all.len(), names.len());
+    assert!(all == sorted, "the first that differs: {:?}", all.iter().zip(&sorted).find(|(is, should)| is != should));
+}
 
 /// prod-code, m=23269: in a crate depending on rapidfire, `rapidfire::mpsc::bounded` and `mpsc::bounded` came back
 /// empty while `bounded` found it, and `Receiver::recv_many` could not match `mpsc::Receiver::<T>::recv_many`.

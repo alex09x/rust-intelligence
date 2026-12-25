@@ -12,6 +12,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ### Fixed
 
+- The first `workspace/symbol` of a session in a large workspace: 0.7 s in place of 10 to 16 s in tonic. It read the files of all dependencies. The search also finds re-exports of dependencies that it left out, because it looked for them in the `src/lib.rs` of another crate (#119).
 - After the shared cache (`~/.cache/ridx`) was deleted, `ridx index` called the index up to date, and definitions and references in dependencies and in the standard library were gone until the dependencies changed. The next run makes the missing files again (#110).
 - The index of the standard library is the same whatever is compiled first. It serves all workspaces, and took the names of types from the crate that was compiled when it was made: hover showed `test::ExitCode` in place of `std::process::ExitCode` when that was a test (#111).
 - A workspace that compiles the standard library itself (`-Zbuild-std`) for an AArch64 target had no index: `ridx-driver` panicked in `core`, at a structure of two scalable vectors (#112).
