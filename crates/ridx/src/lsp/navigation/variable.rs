@@ -13,7 +13,8 @@
 
 use super::generic_params;
 use crate::overlay::macro_args::Argument;
-use crate::overlay::DocumentOverlay;
+use crate::overlay::query::Known;
+use crate::overlay::{DocumentOverlay, OverlaySymbol};
 use ridx_format::{raw_names, WorkspaceIndex};
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
@@ -47,35 +48,63 @@ pub(in crate::lsp) fn places_in_text(ws: Option<&WorkspaceIndex>, document: &Doc
     InText { all: found.all.iter().map(span).collect(), declared: Some(start(&found.declared)) }
 }
 
-/// Whether the index has the type of something between the brackets `call` of a macro call: then the macro made code of what is there.
-/// One that takes no part in this build, as a log macro that is switched off, left nothing.
-fn is_compiled(ws: &WorkspaceIndex, document: &DocumentOverlay, call: &Range<usize>) -> bool {
-    let (start, end) = (document.byte_to_char_line_col(call.start), document.byte_to_char_line_col(call.end));
-    let mut lines = (start.0..=end.0).filter_map(|line| Some((line, document.map_live_to_compiled(line, 1)?.0)));
-    lines.any(|(line, before)| {
-        let types = ws.types_in_lines(&document.file_path, before, before);
-        types.iter().any(|&((_, col), ..)| (line, col) > start && (line, col) < end)
-    })
+/// What the index knows of the names in macro calls, where these were compiled. In new text a name is taken for what it looks like.
+struct Indexed<'a> {
+    ws: Option<&'a WorkspaceIndex>,
+    document: &'a DocumentOverlay,
+    files: OnceCell<Vec<(usize, u32)>>,
+    /// Whether the macro calls, each by its start, made code.
+    compiled: RefCell<HashMap<usize, bool>>,
+}
+
+impl Indexed<'_> {
+    /// The place in the indexed text of what byte `at` is now.
+    fn before(&self, at: usize) -> Option<(u32, u32)> {
+        let (line, col) = self.document.byte_to_char_line_col(at);
+        self.document.map_live_to_compiled(line, col)
+    }
+
+    fn files(&self, ws: &WorkspaceIndex) -> &[(usize, u32)] {
+        self.files.get_or_init(|| ws.resolved_reader_file_ids(&self.document.file_path))
+    }
+
+    /// Whether the index has the type of something between the brackets `call` of a macro call: then the macro made code of what is there.
+    /// One that takes no part in this build, as a log macro that is switched off, left nothing.
+    fn is_compiled(&self, ws: &WorkspaceIndex, call: &Range<usize>) -> bool {
+        let document = self.document;
+        let (start, end) = (document.byte_to_char_line_col(call.start), document.byte_to_char_line_col(call.end));
+        let mut lines = (start.0..=end.0).filter_map(|line| Some((line, document.map_live_to_compiled(line, 1)?.0)));
+        let has_type = |(line, before)| {
+            let types = ws.types_in_lines(&document.file_path, before, before);
+            types.iter().any(|&((_, col), ..)| (line, col) > start && (line, col) < end)
+        };
+        *self.compiled.borrow_mut().entry(call.start).or_insert_with(|| lines.any(has_type))
+    }
+}
+
+impl Known for Indexed<'_> {
+    fn is_use(&self, argument: &Argument) -> bool {
+        let (Some(ws), Some(place)) = (self.ws, self.before(argument.name.start)) else { return argument.is_use };
+        // A macro can make another string of the one it is given. The names in that are where the string starts.
+        let start = argument.literal.as_ref().and_then(|literal| self.before(literal.start));
+        let name = raw_names::of_bare(&self.document.text[argument.name.clone()]);
+        let is_variable = |place| ws.is_variable_at(self.files(ws), place, &name);
+        is_variable(place) || start.is_some_and(is_variable) || argument.is_use && !argument.call.as_ref().is_some_and(|call| self.is_compiled(ws, call))
+    }
+
+    fn is_declared_in_call(&self, name: &Range<usize>, declared: &OverlaySymbol, is_only: bool) -> bool {
+        let (Some(ws), Some(place)) = (self.ws, self.before(name.start)) else { return is_only };
+        let word = raw_names::of_token(&self.document.text[name.clone()]);
+        match ws.variable_declared_at(self.files(ws), place, word) {
+            // The index has the place of the whole pattern: `mut made`.
+            Some((line, col)) => self.document.map_live_to_compiled(declared.start_line, declared.start_col).is_some_and(|(of, start)| of == line && col <= start),
+            None => is_only && !ws.is_known_at(self.files(ws), place, word),
+        }
+    }
 }
 
 /// The places of the variable at `line` and `col` of `document`, in their order; none when that is no variable. What a macro does with a
-/// name in its call the index `ws` knows, where the call was compiled. In new text it is taken for what it looks like.
+/// name in its call the index `ws` knows, where the call was compiled.
 pub(in crate::lsp) fn variable_places(ws: Option<&WorkspaceIndex>, document: &DocumentOverlay, line: u32, col: u32) -> Vec<Span> {
-    let (indexed, compiled) = (OnceCell::new(), RefCell::new(HashMap::new()));
-    let before = |byte: usize| {
-        let (line, col) = document.byte_to_char_line_col(byte);
-        document.map_live_to_compiled(line, col)
-    };
-    document.local_binding_references(line, col, &|argument: &Argument| {
-        let (Some(ws), Some(place)) = (ws, before(argument.name.start)) else { return argument.is_use };
-        let files: &Vec<(usize, u32)> = indexed.get_or_init(|| ws.resolved_reader_file_ids(&document.file_path));
-        // A macro can make another string of the one it is given. The names in that are where the string starts.
-        let start = argument.literal.as_ref().and_then(|literal| before(literal.start));
-        let name = raw_names::of_bare(&document.text[argument.name.clone()]);
-        if ws.is_variable_at(files, place, &name) || start.is_some_and(|start| ws.is_variable_at(files, start, &name)) {
-            return true;
-        }
-        let is_compiled = |call: &Range<usize>| *compiled.borrow_mut().entry(call.start).or_insert_with(|| is_compiled(ws, document, call));
-        argument.is_use && !argument.call.as_ref().is_some_and(is_compiled)
-    })
+    document.local_binding_references(line, col, &Indexed { ws, document, files: OnceCell::new(), compiled: RefCell::default() })
 }

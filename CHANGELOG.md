@@ -66,6 +66,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - Renaming a field or a variable writes `size: width` wherever the name stands for both: on a line of its own, with `ref` or `mut` before it, and in the call of a macro. In a function that returns the struct, an argument with the name of the field stays (#149).
 - A type parameter, a const parameter, a lifetime and the label of a loop are found and renamed at all their places, asked at any of them, and not in another `impl` or function that has one of the same name. A const parameter is found in format strings too (#149).
 - The variable of an `if let` that has an `else` is found and renamed at its uses also from where it is declared. Only the declaration was changed (#149).
+- A variable that is declared between the braces of a macro call (`attempt! { let made = 1; }`) is found and renamed behind the call too, where the macro makes no block of its own.
 - `_` cannot be renamed (#149).
 - Renaming a variable changes it in `0..count` and in `..base`. The old name stayed there, and the code did not compile. Below a string that goes on in the next line after a `\`, variables had no references and could not be renamed.
 - In an open file that no crate compiles, such as a module behind a feature that is off, highlights, references and rename work as they do while it is closed.
