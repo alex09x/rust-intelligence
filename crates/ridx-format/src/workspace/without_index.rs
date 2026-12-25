@@ -99,22 +99,27 @@ impl<'w> WithoutIndex<'w> {
 
     /// Every source that one of them may have.
     pub fn files(&self) -> BTreeSet<PathBuf> {
+        let sources = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).collect::<Vec<_>>();
+        let is_source = |path: &PathBuf| path.extension().is_some_and(|extension| extension == "rs");
         let mut files = BTreeSet::new();
         let mut dirs: Vec<PathBuf> = Vec::new();
         for (of, _, root) in &self.targets {
-            files.insert(root.clone());
-            dirs.extend(root.parent().filter(|_| of.kind != "custom-build").map(Path::to_path_buf));
+            let Some(dir) = root.parent() else { continue };
+            match of.kind == "custom-build" {
+                true => files.extend(sources(dir).into_iter().filter(is_source)),
+                false => dirs.push(dir.to_path_buf()),
+            }
         }
         let mut seen = BTreeSet::new();
         while let Some(dir) = dirs.pop().filter(|_| files.len() < 20_000) {
             if !seen.insert(dir.clone()) {
                 continue;
             }
-            for path in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|entry| entry.path()) {
+            for path in sources(&dir) {
                 let is_hidden = path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.') || name == "target");
                 if path.is_dir() && !is_hidden && !path.join("Cargo.toml").is_file() && !path.join("CACHEDIR.TAG").is_file() {
                     dirs.push(path);
-                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                } else if is_source(&path) {
                     files.insert(path);
                 }
             }
@@ -123,9 +128,13 @@ impl<'w> WithoutIndex<'w> {
     }
 }
 
-/// Whether the target `of`, whose root file is `root`, may have `file` for a module.
+/// Whether the target `of`, whose root file is `root`, may have `file` for a module. Beside a build script is the whole package: only the
+/// files next to it count.
 fn may_have(of: &NotIndexed, root: &Path, file: &Path) -> bool {
-    file == root || (of.kind != "custom-build" && root.parent().is_some_and(|dir| file.starts_with(dir)))
+    match of.kind == "custom-build" {
+        true => file.parent() == root.parent(),
+        false => root.parent().is_some_and(|dir| file.starts_with(dir)),
+    }
 }
 
 #[cfg(test)]
@@ -150,7 +159,8 @@ mod tests {
         let names = |file: &str, is_indexed: bool| without.targets_of(&dir.join(file), is_indexed).iter().map(|of| of.target.as_str()).collect::<Vec<_>>();
         assert_eq!((names("src/more.rs", false), names("src/lib.rs", true)), (vec!["b"], vec!["b"]));
         assert_eq!((names("tests/common/mod.rs", false), names("tests/all.rs", true)), (vec!["all"], vec![]));
-        assert_eq!((names("build.rs", false), names("other.rs", false), names("src/nested/src/lib.rs", false)), (vec!["build"], vec![], vec![]));
+        assert_eq!((names("build.rs", false), names("helper.rs", false), names("benches/speed.rs", false)), (vec!["build"], vec!["build"], vec![]));
+        assert_eq!(names("src/nested/src/lib.rs", false), Vec::<&str>::new());
     }
 
     #[test]
