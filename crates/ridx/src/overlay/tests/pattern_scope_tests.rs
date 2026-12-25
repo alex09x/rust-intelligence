@@ -109,3 +109,12 @@ fn test_header_blocks_with_else_chains_and_operators() {
     // `other`: 0 param, 1 the arm `{ v } + other`, 2 the `None` arm's: no false binding from `+ other`.
     assert_eq!(linked_word(code, "other", 0), occurrences(code, "other", &[0, 1, 2]));
 }
+
+/// A comment that ends with a dot, or a range, before `match` is no member of something.
+#[test]
+fn test_the_arms_of_a_match_behind_a_dot() {
+    for before in ["", "// Then.\n    ", "/* Then. */ ", "0..", "0.. // Then.\n    "] {
+        let code = format!("fn f(x: Option<u8>) {{\n    {before}match x {{\n        Some(v) => v,\n        None => 0,\n    }};\n}}\n");
+        assert_eq!(linked_word(&code, "v", 0), occurrences(&code, "v", &[0, 1]), "{code}");
+    }
+}

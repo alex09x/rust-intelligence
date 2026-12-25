@@ -10,7 +10,7 @@
 
 //! Symbol resolution, definition lookup, and identifier inspection for document overlays.
 
-use super::mapping::{strip_leading_whitespace_and_comments, strip_trailing_whitespace_and_comments};
+use super::mapping::strip_leading_whitespace_and_comments;
 use super::parser::is_rust_ident_continue;
 use super::{DocumentOverlay, OverlayDefinition, OverlaySymbol};
 use ridx_format::raw_names::{of_bare, path_before, plain, token_at};
@@ -77,7 +77,7 @@ impl DocumentOverlay {
         // If the token is part of a qualified path (e.g. `foo::bar` or `foo.bar` or `bar::baz`),
         // across newlines or comments, the single-file lexical overlay lacks path/type semantics:
         // abstain (return None) so the compiled index can resolve it accurately.
-        let prefix = strip_trailing_whitespace_and_comments(&self.text[..ident_start]);
+        let prefix = self.code_before(ident_start);
         if prefix.ends_with("::") || (prefix.ends_with('.') && !prefix.ends_with("..")) {
             return None;
         }
@@ -151,7 +151,7 @@ impl DocumentOverlay {
         let line_idx = line.saturating_sub(1) as usize;
         let line_start = *self.line_starts.get(line_idx)?;
         let ident_start = line_start + start_b;
-        let prefix = strip_trailing_whitespace_and_comments(&self.text[..ident_start]);
+        let prefix = self.code_before(ident_start);
         if let Some(raw_path) = prefix.strip_suffix("::") {
             let path = raw_path.trim_end();
             return path_before(path, path.len()).map(|path| self.index_form(path, ident_start));

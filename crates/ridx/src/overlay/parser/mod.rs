@@ -14,7 +14,6 @@ pub mod items;
 mod patterns;
 pub(crate) mod trivia;
 
-use super::mapping::strip_trailing_whitespace_and_comments;
 pub use super::OverlaySymbol;
 use ridx_format::DefKind;
 
@@ -309,7 +308,7 @@ impl<'a> OverlayParser<'a> {
                             }
                         }
                         "for" => self.parse_for(pos),
-                        "match" if !strip_trailing_whitespace_and_comments(&self.text[..start]).ends_with('.') => self.parse_match(pos),
+                        "match" if !self.is_behind_dot(start) => self.parse_match(pos),
                         _ => {}
                     }
                     continue;

@@ -12,17 +12,19 @@
 
 use super::{DocumentOverlay, LineMap};
 
-/// The byte at which the line comment starts that the last line of `text` ends with: the `//` of `"https://…"` starts none.
-fn line_comment(text: &str) -> Option<usize> {
-    let start = text.rfind('\n').map_or(0, |end| end + 1);
-    let line = &text[start..];
-    if !line.contains("//") {
-        return None;
+/// `text` up to the byte `at`, without the spaces and comments at its end, also without the line comment that `at` is in. `opaque` are the
+/// comments and literals of the text, in order.
+pub(super) fn code_before<'t>(text: &'t str, opaque: &[(usize, usize)], at: usize) -> &'t str {
+    let before = opaque.partition_point(|&(_, end)| end <= at);
+    let comment = opaque.get(before).filter(|&&(start, _)| start < at && text[start..].starts_with("//"));
+    let mut code = text[..comment.map_or(at, |&(start, _)| start)].trim_end();
+    for &(start, end) in opaque[..before].iter().rev() {
+        if end < code.len() || !text[start..].starts_with('/') {
+            break;
+        }
+        code = text[..start].trim_end();
     }
-    // A string that ends in this line can have started in one above.
-    let from = if line.contains('"') { 0 } else { start };
-    let comments = ridx_syntax::lex(&text[from..]).into_iter().filter(|token| token.kind == ridx_syntax::TokenKind::LineComment);
-    comments.map(|token| from + token.range().start).find(|&comment| comment >= start)
+    code
 }
 
 pub fn strip_trailing_whitespace_and_comments(s: &str) -> &str {
@@ -59,8 +61,14 @@ pub fn strip_trailing_whitespace_and_comments(s: &str) -> &str {
             }
         }
 
-        if let Some(comment) = line_comment(&s[..cur]) {
-            cur = comment;
+        let line_start = s[..cur].rfind('\n').map_or(0, |end| end + 1);
+        if let Some(comment) = s[line_start..cur].find("//") {
+            // The `//` of `"https://…"` starts none, and a string that ends here can have started in a line above.
+            if s[line_start..cur].contains('"') {
+                let tokens = ridx_syntax::lex(&s[..cur]);
+                return &s[..tokens.iter().rev().find(|token| !token.is_trivia()).map_or(0, |token| token.range().end)];
+            }
+            cur = line_start + comment;
             continue;
         }
 
@@ -204,6 +212,20 @@ impl DocumentOverlay {
         self.line_map()?.to_live(compiled_line)
     }
 
+    /// The text before the byte `at`, without the spaces and comments at its end, also without the line comment that `at` is in.
+    pub fn code_before(&self, at: usize) -> &str {
+        code_before(&self.text, &self.opaque, at)
+    }
+
+    /// Whether the name at byte `at` follows a `.`, on its line or one above (`x.\n    run()`): a method or field. A raw name
+    /// (`x.r#match()`) counts with its `r#`.
+    fn is_member_at(&self, at: usize) -> bool {
+        let before = &self.text[..at.min(self.text.len())];
+        let name_start = before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '#').len();
+        let code = self.code_before(name_start);
+        code.ends_with('.') && !code.ends_with("..")
+    }
+
     pub fn map_live_to_compiled(&self, line: u32, col: u32) -> Option<(u32, u32)> {
         let cl = self.map_line_to_compiled(line)?;
         Some((cl, col))
@@ -244,7 +266,7 @@ impl DocumentOverlay {
         let Some(name) = self.get_ident_at(line, col) else { return true };
         let line_text = self.text.lines().nth(line.saturating_sub(1) as usize).unwrap_or("");
         let segments = path_segments_at(line_text, col);
-        let after_dot = segments.len() <= 1 && method_position(&self.text, self.line_char_col_to_byte(line, col));
+        let after_dot = segments.len() <= 1 && self.is_member_at(self.line_char_col_to_byte(line, col));
         let Some((changed, reaches_methods)) = self.changed_import_names() else { return true };
         let hit = |n: &str| changed.contains(n.trim_start_matches("r#"));
         hit(&name) || segments.iter().any(|s| hit(s)) || after_dot && reaches_methods
@@ -291,15 +313,6 @@ fn path_segments_at(line: &str, col: u32) -> Vec<String> {
         start -= 1;
     }
     chars[start..end].iter().collect::<String>().split("::").filter(|s| !s.is_empty()).map(str::to_string).collect()
-}
-
-/// Whether the name at byte `at` of `text` follows a `.`, on its line or one above (`x.\n    run()`): a method or
-/// field. A raw name (`x.r#match()`) counts with its `r#`.
-fn method_position(text: &str, at: usize) -> bool {
-    let before = &text[..at.min(text.len())];
-    let name_start = before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '#');
-    let code = strip_trailing_whitespace_and_comments(name_start);
-    code.ends_with('.') && !code.ends_with("..")
 }
 
 pub use super::imports::extract_normalized_imports;
