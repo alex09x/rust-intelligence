@@ -12,7 +12,8 @@
 
 use super::closed::add_changed;
 use super::places::{place, place_at, range, span, Place};
-use super::typed::{place_of, Same, Target, Texts, Told, Uses};
+use super::target::Target;
+use super::typed::{place_of, Same, Texts, Told, Uses};
 use super::uses::declared_at;
 use super::{byte_at, byte_of_place, in_index, of_index, Asked, Files, Handler, IndexView, Items, World};
 use crate::live::LiveLocation;
@@ -99,17 +100,17 @@ impl IndexView {
 
 fn incoming(msg: &Value, (asked, at): (&Asked, Place), files: &Files, sources: &[(String, u64)], world: &mut World<'_>, calls: &mut Vec<Value>) {
     let Some(ws) = world.mr.find_workspace_for_path(Path::new(&asked.file)) else { return };
-    let mut conv = of_index(files);
+    let (mut conv, texts) = (of_index(files), Texts { ws, now: world.ov, files });
     let question = if files.contains_key(&asked.file) { in_index(msg, asked, files, world) } else { Some(msg.clone()) };
     let before = question.and_then(|question| Some((Asked::of(&question).file, place(&question["params"]["item"]["selectionRange"]["start"])?)));
     let def = before.and_then(|(file, at)| ws.find_definition_at(&file, at.0 + 1, conv.utf16_col_to_char_col(&file, at.0 + 1, at.1)));
     let target = match (def, files.get(&asked.file)) {
         (Some(def), _) => Target::Indexed(def, HashSet::new(), None),
-        (None, Some(moved)) => Target::New(declared_at(&asked.file, &moved.now, byte_at(&moved.now, at)), true),
+        (None, Some(moved)) => Target::New(texts.new_at(declared_at(&asked.file, &moved.now, byte_at(&moved.now, at)))),
         _ => return,
     };
     let name = msg["params"]["item"]["name"].as_str().unwrap_or_default();
-    let uses = Uses { texts: Texts { ws, now: world.ov, files }, name, target: &target };
+    let uses = Uses { texts, name, target: &target };
     let in_new = files.iter().filter(|(file, _)| uses.can_be_in(file)).map(|(file, moved)| (file.clone(), moved.now.clone(), uses.in_new_text(file, moved, &mut conv)));
     let mut found: Vec<(String, String, Told)> = in_new.collect();
     if matches!(target, Target::New(..)) {

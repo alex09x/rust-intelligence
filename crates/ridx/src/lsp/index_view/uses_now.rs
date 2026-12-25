@@ -10,12 +10,14 @@
 
 //! The answer about the uses of a name, taken from the indexed texts to those of now.
 
-use super::given::{given_now, item_before, only_by, target_of, Item};
+use super::found::{starts, Found};
+use super::given::{given_now, item_before, only_by};
 use super::givers::{other_names, Givers};
 use super::macro_bodies::NamesInMacros;
-use super::places::{nowhere, position, range, Place, Walk};
-use super::typed::{can_be_hidden, Same, Target, Texts, Uses};
-use super::uses::{is_keyword, starts, uri_of, Found};
+use super::places::{nowhere, position, Place, Walk};
+use super::target::{Item, Target};
+use super::typed::{can_be_hidden, Same, Texts, Uses};
+use super::uses::{is_keyword, uri_of};
 use super::{byte_at, Answer, Asked, World};
 use crate::lsp::editing::alias_again::range_of;
 use crate::lsp::error::LspResult;
@@ -73,7 +75,7 @@ pub(super) fn now(
     let items = if found.is_rename() { ws.items_of_rename(&def) } else { ws.items_of_references(&def) };
     let known = Target::Indexed(def, places, Some(items));
     let (target, former) = match other {
-        Some(item) => (target_of(item), Some(known)),
+        Some(item) => (texts.target_of(item), Some(known)),
         None => (known, None),
     };
     if !found.is_rename() && can_be_hidden(kind) {
@@ -124,9 +126,6 @@ pub(super) fn now(
 
 /// The edits that a rename makes of a use: with the name of the field in front where the braces of a struct had only one name for both.
 pub(super) fn edits_of(kind: DefKind, moved: &Moved, (start, end): (Place, Place), new_name: &str) -> Vec<(Value, String)> {
-    if !matches!(kind, DefKind::Field | DefKind::Local) {
-        return vec![(range(start, end), new_name.to_string())];
-    }
     let name = byte_at(&moved.now, start)..byte_at(&moved.now, end);
     let edits = moved.shorthands().edits(name.clone(), &moved.now[name], kind, new_name);
     edits.into_iter().map(|(bytes, new_text)| (range_of(&moved.now, &bytes), new_text)).collect()

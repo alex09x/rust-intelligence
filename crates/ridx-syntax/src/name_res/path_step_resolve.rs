@@ -30,12 +30,12 @@ impl<'a, 's> FileResolver<'a, 's> {
         let seg0 = rest[0];
         let res = self.resolve_on_self_or_target(target, trait_def, true, seg0.name, ns);
         self.walk_segment_args(seg0.seg_node, GlobalDefId::NONE);
-        let (rt0, _) = res?;
+        let Some((rt0, _)) = res else { return self.walk_args_of(&rest[1..]) };
         self.emit_ref(seg0.start, seg0.end, path_node, rt0, ctx, is_last);
         if is_last {
             return Some(rt0);
         }
-        let next_st = self.res_target_to_step_state(rt0)?;
+        let Some(next_st) = self.res_target_to_step_state(rt0) else { return self.walk_args_of(&rest[1..]) };
         self.resolve_remaining_segments(path_node, next_st, &rest[1..], ctx)
     }
 
@@ -60,13 +60,14 @@ impl<'a, 's> FileResolver<'a, 's> {
                 }
             }
             let ns = if is_last { ctx_ns(ctx) } else { NsMask::TYPE };
-            let (rt, next_state, owner_tr) = self.step_one_segment(cur, seg.name, ns, is_last, ctx)?;
+            let Some((rt, next_state, owner_tr)) = self.step_one_segment(cur, seg.name, ns, is_last, ctx) else { return self.walk_args_of(&rest[idx..]) };
             self.walk_segment_args(seg.seg_node, owner_tr);
             self.emit_ref(seg.start, seg.end, path_node, rt, ctx, is_last);
             if is_last {
                 return Some(rt);
             }
-            cur = next_state?;
+            let Some(next) = next_state else { return self.walk_args_of(&rest[idx + 1..]) };
+            cur = next;
         }
         None
     }

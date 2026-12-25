@@ -260,7 +260,7 @@ impl WorkspaceIndex {
         self.rebuild_path_index();
     }
 
-    /// Checks whether a target file, path, or unit key belongs to an external dependency or outside the workspace.
+    /// Checks whether a target file, path, or unit key belongs to an external dependency or to no package of the workspace.
     pub fn is_external_target(&self, target_file: &str, target_path: &Path, target_unit_key: Option<&str>) -> bool {
         // 1. Explicit sentinel for external reference
         if target_file == "external" {
@@ -287,21 +287,14 @@ impl WorkspaceIndex {
             return true;
         }
 
-        let effective_root = self.workspace_root().or(self.root_dir.as_deref());
-
-        if let Some(ws_root) = effective_root {
-            if target_path.is_absolute() {
-                let in_ws = target_path.starts_with(ws_root) || crate::paths::canonicalize_cached(target_path).starts_with(crate::paths::canonicalize_cached(ws_root));
-                if !in_ws {
-                    return true;
-                }
-            }
-        }
-
-        false
+        let Some(ws_root) = self.workspace_root().or(self.root_dir.as_deref()).filter(|_| target_path.is_absolute()) else { return false };
+        let is_in = |folder: &Path| target_path.starts_with(folder) || crate::paths::canonicalize_cached(target_path).starts_with(crate::paths::canonicalize_cached(folder));
+        // A package outside of the folder of the workspace, which a `path` leads to, is one of the user's own like the others.
+        let own = (0..self.readers.len()).filter(|&reader| !self.is_reader_dependency(reader)).filter_map(|reader| self.source_root_at(reader));
+        !is_in(ws_root) && !own.into_iter().any(is_in)
     }
 
-    /// Checks whether an arbitrary path belongs to an external dependency or outside the workspace.
+    /// Checks whether an arbitrary path belongs to an external dependency or to no package of the workspace.
     pub fn is_external_path(&self, path: &Path) -> bool {
         let s = path.to_str().unwrap_or("");
         self.is_external_target(s, path, None)

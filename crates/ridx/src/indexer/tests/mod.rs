@@ -148,6 +148,7 @@ pub mod mitts_index_tests;
 mod moved_item_tests;
 mod names_in_macros_tests;
 mod new_file_tests;
+mod new_item_tests;
 mod not_indexed_tests;
 pub mod open_files_tests;
 pub mod open_project;

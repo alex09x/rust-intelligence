@@ -11,20 +11,18 @@
 //! The rename of a name in new text that a `use … as` gives. When the index has the name too, the question is about a place of it there.
 //! The uses of a new name are all in new text.
 
+use super::found::{starts, Found};
 use super::givers::{before, place_in, text_of, By, Giver, Givers};
-use super::typed::{Same, Target, Texts, Told, Uses};
-use super::uses::{is_keyword, is_nothing, starts, uri_of, Found};
+use super::target::Item;
+use super::typed::{Same, Texts, Told, Uses};
+use super::uses::{is_keyword, is_nothing, uri_of};
 use super::{about, byte_at, byte_of_place, kept, of_index, Asked, Files, Handler, Place, World};
-use crate::live::LiveLocation;
 use crate::lsp::editing::alias_names::{not_given, Parsed};
 use crate::lsp::error::{LspError, LspResult};
-use ridx_format::{raw_names, DefKind, ResolvedDefinition};
+use ridx_format::{raw_names, DefKind};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::Path;
-
-/// What a name stands for: a definition of the index, or the place where new text declares it.
-pub(super) type Item<'a> = Result<ResolvedDefinition<'a>, LiveLocation>;
 
 /// The name of the item in front of `as`, when the one at `at` of `text` stands behind it.
 pub(super) fn item_before(text: &str, at: Place) -> Option<Place> {
@@ -44,13 +42,6 @@ pub(super) fn item_now<'a>(asked: &Asked, (at, text): (Place, &str), texts: &Tex
     texts.target_at(&asked.file, text, byte).or_else(|| texts.declared(&asked.file, text, byte))
 }
 
-pub(super) fn target_of(item: Item<'_>) -> Target<'_> {
-    match item {
-        Ok(def) => Target::Indexed(def, HashSet::new(), None),
-        Err(place) => Target::New(place, true),
-    }
-}
-
 /// Where the name asked about, in new text, is one that a `use … as` gives.
 pub(super) enum Given {
     /// The index has the name too: the question about a place of it there.
@@ -61,7 +52,8 @@ pub(super) enum Given {
 
 /// `None` when the name asked about is no such one, or its place has an indexed text. An error when it cannot be told which `use` gives it.
 pub(super) fn given(msg: &Value, asked: &Asked, files: &Files, world: &World<'_>) -> LspResult<Option<Given>> {
-    let edited = asked.at.zip(files.get(&asked.file)).filter(|&(at, moved)| kept(asked, at, moved, world.ov).is_none());
+    // The index has nothing of a file that it does not have, though the text of that is the same.
+    let edited = asked.at.zip(files.get(&asked.file)).filter(|&(at, moved)| moved.is_unindexed || kept(asked, at, moved, world.ov).is_none());
     let Some(((at, moved), ws)) = edited.zip(world.mr.find_workspace_for_path(Path::new(&asked.file))) else { return Ok(None) };
     let text = text_of(&moved.now);
     let (Some(word), parsed) = (raw_names::token_at(&text.text, byte_at(&moved.now, at)), Parsed::new(&text)) else { return Ok(None) };
@@ -73,7 +65,7 @@ pub(super) fn given(msg: &Value, asked: &Asked, files: &Files, world: &World<'_>
     if let Some(import) = import.filter(|import| import.leaf.alias.is_some()) {
         // `use made as made` gives nothing new.
         let is_own = import.leaf.path.last().is_some_and(|item| text.plain(item) == name);
-        return if is_own { Ok(None) } else { by(&asked.file, before(moved, &text, import)) };
+        return if is_own { Ok(None) } else { by(&asked.file, before(moved, &text, import).filter(|_| !moved.is_unindexed)) };
     }
 
     let texts = Texts { ws, now: world.ov, files };
@@ -82,13 +74,13 @@ pub(super) fn given(msg: &Value, asked: &Asked, files: &Files, world: &World<'_>
         return Ok(None);
     }
     let mut conv = of_index(files);
-    if let Some(place) = import.and_then(|import| Some(moved.name_before(place_in(&text.text, import.name()?.start))?.0)) {
+    if let Some(place) = import.filter(|_| !moved.is_unindexed).and_then(|import| Some(moved.name_before(place_in(&text.text, import.name()?.start))?.0)) {
         if ws.has_another_name_at(&asked.file, place.0 + 1, conv.utf16_col_to_char_col(&asked.file, place.0 + 1, place.1)) {
             return by(&asked.file, Some(place));
         }
     }
     // Another module has the name.
-    let givers = Givers::of(texts, &target_of(item), name, &mut conv);
+    let givers = Givers::of(texts, &texts.target_of(item), name, &mut conv);
     match givers.of_name(&asked.file, &parsed, word.start) {
         By::One(giver) => by(&giver.file, giver.before),
         By::Unknown if !givers.is_empty() => {
@@ -145,7 +137,7 @@ pub(super) fn rename_new(msg: &Value, asked: &Asked, (at, text): (Place, &str), 
     let Some(ws) = ws else { return known };
     let texts = Texts { ws, now: world.ov, files };
     let Some((item, word)) = item_now(asked, (at, text), &texts).zip(raw_names::token_at(text, byte_at(text, at))) else { return known };
-    let (target, name) = (target_of(item), raw_names::of_token(&text[word.clone()]));
+    let (target, name) = (texts.target_of(item), raw_names::of_token(&text[word.clone()]));
     let uses = Uses { texts, name, target: &target };
     let givers = Givers::of(texts, &target, name, world.conv);
     let asked_text = text_of(text);

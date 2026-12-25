@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use ridx_format::{DefKind, WorkspaceIndex};
+use ridx_format::{canonicalize_cached, DefKind, WorkspaceIndex};
 use ridx_syntax::name_res::FileId;
 
 use crate::overlay::OverlayManager;
@@ -57,6 +57,11 @@ pub struct LiveLocation {
     pub end_col: u32,
     /// Whether the span is in the text open now (a definition of an edited buffer), rather than in the indexed text.
     pub live: bool,
+}
+
+/// The paths that a file is asked for with: as it is called, and without links.
+fn names_of(file: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    [file.to_path_buf(), canonicalize_cached(file)].into_iter().chain(file.canonicalize().ok())
 }
 
 /// Inferred type at cursor formatted in rustc/RA style together with component type definitions.
@@ -139,20 +144,15 @@ impl LiveDb {
         self.engine.get_or_insert_with(|| LiveEngine::new(ws))
     }
 
-    /// Overrides the live buffer text of `file` in memory (used alongside or instead of [`OverlayManager`]).
-    pub fn set_file_overlay(&mut self, file: impl AsRef<Path>, text: String) {
-        let p = file.as_ref();
-        let key = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-        self.manual_overlays.insert(key, text);
+    /// Takes `text` for the one of `file`, whatever that has in the editor or on disk, until [`Self::clear_file_overlay`].
+    pub fn set_file_overlay(&mut self, file: impl AsRef<Path>, text: &str) {
+        self.manual_overlays.extend(names_of(file.as_ref()).map(|name| (name, text.to_string())));
     }
 
-    /// Removes any manual buffer override previously registered for `file`.
     pub fn clear_file_overlay(&mut self, file: impl AsRef<Path>) {
-        let p = file.as_ref();
-        self.manual_overlays.remove(p);
-        if let Ok(c) = p.canonicalize() {
-            self.manual_overlays.remove(&c);
-        }
+        // The file can have been made, and asked for by another path, in between.
+        let names: Vec<PathBuf> = names_of(file.as_ref()).collect();
+        self.manual_overlays.retain(|name, _| !names.contains(name) && !names.contains(&canonicalize_cached(name)));
     }
 
     /// Returns the inferred type of the expression, local variable, pattern, or type annotation at `byte_offset`.

@@ -113,6 +113,54 @@ fn names_where_new_text_declares_them() {
     }
 }
 
+/// In the body of a struct or an enum the name of a type or a constant is a use. That of a field, a variant or a parameter is none, nor is one
+/// in an attribute.
+#[test]
+fn a_name_in_the_body_of_a_new_type() {
+    let _lock = lock_indexer_test();
+    let Some(mut e) = Edited::new("ridx_edited_bodies") else { return };
+    let lib = e.lib.clone();
+    let added = "pub const SIDES: usize = 4;
+pub struct Added {
+    #[allow(limit)]
+    one: Config,
+    pub(crate) two: Vec<Option<crate::Config>>,
+    call: fn(limit: Config) -> [u8; SIDES],
+    limit: u8,
+}
+pub enum Kind {
+    Config,
+    One(Config, [u8; SIDES]),
+    Two { size: Config, limit: u8 },
+}
+pub struct Pair(Config, pub Option<Config>);
+pub union Bits {
+    of: std::mem::ManuallyDrop<Config>,
+}
+";
+    let now = LIB.replace("pub fn limit()", &format!("{added}pub fn limit()")) + BROKEN;
+    e.edit(&lib, &now);
+    let renamed = with_name(&now, "Config", "Whole").replace("    Whole,\n", "    Config,\n");
+    for mark in [
+        "pub struct Con|fig {",
+        "first(config: &Con|fig)",
+        "one: Con|fig",
+        "crate::Con|fig",
+        "fn(limit: Con|fig)",
+        "One(Con|fig",
+        "size: Con|fig",
+        "Pair(Con|fig",
+        "ManuallyDrop<Con|fig",
+    ] {
+        assert_eq!(e.renamed(&lib, mark, "Whole")[&lib], renamed, "{mark}");
+    }
+    let renamed = with_name(&now, "SIDES", "EDGES");
+    assert_eq!(["const SI|DES", "One(Config, [u8; SI|DES"].map(|mark| e.renamed(&lib, mark, "EDGES")[&lib] == renamed), [true; 2]);
+    // The function, and nothing that only has its name.
+    let renamed = ["pub fn limit()", "size + limit()", "grow() + limit()"].into_iter().fold(now.clone(), |text, line| text.replace(line, &line.replace("limit", "most")));
+    assert_eq!(e.renamed(&lib, "pub fn lim|it", "most")[&lib], renamed);
+}
+
 /// Behind a comment that ends with a dot a name is no member of something.
 #[test]
 fn names_behind_comments() {

@@ -11,8 +11,10 @@
 //! What a name in the body of a macro (`macro_rules!`) is where no compiled code tells: on a line that was edited since, and in a part that
 //! no call in the workspace takes.
 
+use super::look::Look;
 use super::places::{byte_of, character_of, Place};
-use super::typed::{name_of, Look, Same, Target, Told, Uses};
+use super::target::Target;
+use super::typed::{name_of, Same, Told, Uses};
 use crate::lsp::position_converter::{Moved, PositionConverter};
 use crate::overlay::macro_args::{is_label, MacroArgs};
 use crate::overlay::mapping::strip_trailing_whitespace_and_comments;
@@ -23,7 +25,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 /// The macro whose definition has the byte `at`, but for the name of the macro.
-fn macro_around(tree: &SyntaxTree<'_>, at: usize) -> Option<NodeId> {
+pub(super) fn macro_around(tree: &SyntaxTree<'_>, at: usize) -> Option<NodeId> {
     let node = tree.covering(at);
     let item = std::iter::once(node).chain(tree.ancestors(node)).find(|&node| tree.kind(node) == K::MacroRules)?;
     let is_name = tree.child(item, K::Name).is_some_and(|name| tree.range(name).contains(&at));
@@ -130,7 +132,16 @@ impl Uses<'_> {
         let is_any = |kinds: &[DefKind]| self.is_kind(kinds);
         let of_type = [DefKind::AssocFn, DefKind::AssocConst, DefKind::AssocTy];
         let is_member = before.ends_with('.') && !before.ends_with("..");
-        let is_declared = matches!(word, "fn" | "struct" | "enum" | "union" | "trait" | "type" | "const" | "static" | "mod" | "let" | "mut" | "ref");
+        // `&mut Config` and `*const Config` declare nothing.
+        let is_of_pointer = || {
+            let outer = strip_trailing_whitespace_and_comments(&before[..before.len() - word.len()]);
+            let lifetime = outer.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_');
+            outer.ends_with(['&', '*']) || lifetime.strip_suffix('\'').is_some_and(|before| before.trim_end().ends_with('&'))
+        };
+        let is_declared = match word {
+            "mut" | "const" => !is_of_pointer(),
+            _ => matches!(word, "fn" | "struct" | "enum" | "union" | "trait" | "type" | "static" | "mod" | "let" | "ref"),
+        };
         // The type before a dot is up to a call, and a trait that the body implements can have what it declares.
         if is_member && is_any(&[if is_called { DefKind::AssocFn } else { DefKind::Field }]) || is_declared && is_any(&of_type) && self.is_of_trait() {
             return Some(Look::Known(if is_optional { Same::No } else { Same::Unknown }));
@@ -151,7 +162,10 @@ impl Uses<'_> {
 
     /// Whether the target is an item of a trait, as the trait or an implementation has it.
     fn is_of_trait(&self) -> bool {
-        let Target::Indexed(target, ..) = self.target else { return false };
+        let target = match self.target {
+            Target::Indexed(target, ..) => target,
+            Target::New(new) => return new.is_of_trait,
+        };
         let ws = self.texts.ws;
         let is_trait = |of: &str| ws.find_definition_by_path(of).is_some_and(|of| of.kind == DefKind::Trait);
         ws.find_trait_item_declaration(target).is_some() || ws.full_path(target).rsplit_once("::").is_some_and(|(of, _)| is_trait(of))
@@ -159,7 +173,7 @@ impl Uses<'_> {
 
     /// Whether a format string can name the target: a constant can stand in one.
     fn can_be_captured(&self) -> bool {
-        matches!(self.target, Target::New(..)) || self.is_kind(&[DefKind::Const, DefKind::Static])
+        self.is_kind(&[DefKind::Const, DefKind::Static]) || matches!(self.target, Target::New(new) if new.kind == DefKind::Local)
     }
 
     /// What the name at byte `at` of an edited line in the body of a macro was in the indexed text, if the index knows that.

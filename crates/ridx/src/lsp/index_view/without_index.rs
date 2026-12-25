@@ -12,11 +12,13 @@
 //! (issue #162). The text tells what a name is there. Where it does not, the name stays, and the client shows where.
 
 use super::closed::add_changed;
+use super::found::{starts, Found};
 use super::given::only_by;
 use super::givers::{place_in, Givers};
 use super::places::span;
-use super::typed::{Same, Target, Texts, Told, Uses};
-use super::uses::{is_keyword, starts, text_of, uri_of, Found};
+use super::target::Target;
+use super::typed::{Same, Texts, Told, Uses};
+use super::uses::{is_keyword, text_of, uri_of};
 use super::{byte_at, edited, kept, of_index, uri_to_path, Asked, Handler, IndexView, Place, World};
 use crate::lsp::editing::declared_files::declared_files;
 use crate::lsp::editing::test_code::is_for_tests;

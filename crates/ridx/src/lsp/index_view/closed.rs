@@ -11,8 +11,10 @@
 //! The files of the workspace that no answer of the index leads to: a use may be in one that changed on disk since it was indexed, or
 //! at a name that stood for nothing then.
 
+use super::macro_bodies::macro_around;
+use super::places::{byte_of, Place};
 use super::typed::{name_of, Same, Told, Uses};
-use super::{Files, World};
+use super::{byte_at, Files, World};
 use crate::lsp::position_converter::{Moved, OnDisk, PositionConverter};
 use crate::overlay::OverlayManager;
 use ridx_format::{join_resolving_overlap, raw_names, WorkspaceIndex};
@@ -70,21 +72,34 @@ pub(super) fn add_changed<'s>(files: &mut Files, (ws, sources): (&WorkspaceIndex
 }
 
 impl Uses<'_> {
-    /// The uses of an item that is new in the files that have the text which was indexed: the index does not know what the name is there.
+    /// The uses of an item that is new in the files that have the text which was indexed.
     pub fn in_indexed_text(&self, sources: &[(String, u64)], ov: &OverlayManager, conv: &mut PositionConverter) -> Vec<(String, Moved, Told)> {
-        let ws = self.texts.ws;
         let mut found = Vec::new();
         for (file, _) in sources.iter().filter(|(file, _)| !self.texts.files.contains_key(file) && self.can_be_in(file)) {
             let text = ov.get(file).map(|open| open.text.clone()).or_else(|| conv.text_of(file));
             let Some(text) = text.filter(|text| has_name(text, self.name)) else { continue };
-            let known_in = ws.resolved_reader_file_ids(file);
-            let moved = Moved::new(String::new(), text);
-            let mut uses = self.told(file, &moved, |line, col| !ws.is_known_at(&known_in, (line + 1, col), self.name), conv);
-            uses.retain(|(_, same)| *same == Same::Yes);
+            let moved = Moved::new(text.clone(), text);
+            let uses = self.in_indexed_lines(file, &moved, conv);
             if !uses.is_empty() {
                 found.push((file.clone(), moved, uses));
             }
         }
         found
+    }
+
+    /// The same on the lines of `moved`, the file `file`, that have the text which was indexed. The index does not know what the name is there, or
+    /// knows what it was before: a new item hides what a `*` or the prelude gives, and a new method is found before the one of a trait.
+    pub fn in_indexed_lines(&self, file: &str, moved: &Moved, conv: &mut PositionConverter) -> Told {
+        let mut uses = self.told(file, moved, |line, _| moved.line_before(line).is_some(), conv);
+        let tree = uses.iter().any(|(_, same)| *same == Same::Unknown).then(|| ridx_syntax::parse(&moved.now));
+        // What no compiled code tells is only looked at in a macro, as for an item of the index.
+        let is_unknown = |start: Place| {
+            let (files, line) = (self.texts.ws.resolved_reader_file_ids(file), moved.now.lines().nth(start.0 as usize).unwrap_or_default());
+            let before = (moved.line_before(start.0).map_or(0, |line| line + 1), line[..byte_of(line, start.1)].chars().count() as u32 + 1);
+            let is_in_macro = tree.as_ref().is_some_and(|tree| macro_around(tree, byte_at(&moved.now, start)).is_some());
+            is_in_macro && !self.texts.ws.is_known_at(&files, before, self.name)
+        };
+        uses.retain(|((start, _), same)| *same != Same::No && (*same != Same::Unknown || is_unknown(*start)));
+        uses
     }
 }

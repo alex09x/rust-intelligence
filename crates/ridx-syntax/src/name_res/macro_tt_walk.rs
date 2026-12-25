@@ -185,7 +185,16 @@ impl<'a, 's> FileResolver<'a, 's> {
             if followed_by_bang {
                 self.resolve_raw_path(NodeId(u32::MAX), false, &segs[..1], PathCtx::MacroCall);
             } else {
-                self.resolve_macro_bare_ident(s0, in_body);
+                // `Err<u32>, 16` has a type, whatever value has the name. Behind the second bracket of `A<b && c>d` a value follows.
+                let angles = next_sig(toks, idx).filter(|(_, token)| token.kind == T::Lt).and_then(|(open, _)| Some((open, find_matching_angle(toks, open)?)));
+                let is_ended = |close: usize| next_sig(toks, close + 1).is_none_or(|(_, token)| matches!(token.kind, T::Comma | T::Semi | T::Colon | T::Eq | T::Gt));
+                let angles = angles.filter(|&(_, close)| in_body && s0.name.starts_with(char::is_uppercase) && is_ended(close));
+                self.resolve_macro_bare_ident(s0, in_body, angles.is_some());
+                if let Some((open, close)) = angles.filter(|_| alen < 16) {
+                    arg_ranges[alen] = (open + 1, close);
+                    alen += 1;
+                    idx = close + 1;
+                }
             }
         } else if slen > 0 {
             let ctx = if followed_by_bang {
@@ -203,12 +212,12 @@ impl<'a, 's> FileResolver<'a, 's> {
         let owner = if next == Some(T::LBrace) { self.field_owner_in_macro(&segs[..slen], of) } else { GlobalDefId::NONE };
 
         for &(as_, ae) in &arg_ranges[..alen] {
-            self.walk_tok_slice_paths(&toks[as_..ae], PathCtx::Type);
+            self.walk_tok_generic_args(&toks[as_..ae], GlobalDefId::NONE);
         }
         (idx, owner)
     }
 
-    fn resolve_macro_bare_ident(&mut self, s0: RawSeg<'_>, in_body: bool) {
+    fn resolve_macro_bare_ident(&mut self, s0: RawSeg<'_>, in_body: bool, is_type: bool) {
         match s0.tok_kind {
             T::SelfKw => {
                 if in_body {
@@ -238,7 +247,7 @@ impl<'a, 's> FileResolver<'a, 's> {
             return;
         }
         let pns = self.lookup_bare_all_ns(s0.name);
-        let chosen = if in_body { pns.values.or(pns.types) } else { pns.types.or(pns.values) };
+        let chosen = if in_body && !is_type { pns.values.or(pns.types) } else { pns.types.or(pns.values) };
         if let Some(b) = chosen {
             if b.kind == ItemKind::Mod {
                 return;
