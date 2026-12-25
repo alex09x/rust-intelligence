@@ -15,7 +15,7 @@ use super::type_definition_lookup::collect_type_refs_in_range;
 use super::type_definition_parse::{is_fn_type, strip_leading_for_binder};
 use super::type_definition_walk::{collect_following_generic_args, collect_type_components, finalize_locations, resolve_path_with_alias_expansion};
 use crate::lsp::protocol::PositionConverter;
-use ridx_format::{raw_names, DefKind, DefKind::*, IndexReader, RefEntry, WorkspaceIndex};
+use ridx_format::{raw_names, DefKind, DefKind::*, IndexReader, RefEntry, WorkspaceIndex, Written};
 use serde_json::Value;
 
 pub(super) use super::type_definition_self::{resolve_self_into_locs, resolve_self_only_in_impl};
@@ -81,8 +81,7 @@ pub(super) fn is_single_token_ref<B: AsRef<[u8]>>(reader: &IndexReader<B>, r: &R
     }
     let target_path = reader.get_str(r.target_path_offset());
     let target_name = target_path.rsplit("::").next().unwrap_or(target_path);
-    let width = span.end_col().saturating_sub(span.start_col()) as usize;
-    raw_names::is_width_of(width, target_name) || token_slice(line_str, span.start_col(), span.end_col()) == Some("Self")
+    r.written() == Written::OtherName || r.has_name(target_name) || token_slice(line_str, span.start_col(), span.end_col()) == Some("Self")
 }
 
 fn token_slice(line_str: &str, start_col_1based: u32, end_col_1based: u32) -> Option<&str> {
@@ -168,7 +167,7 @@ pub(super) fn resolve_qualified_path_fallback(
             }
             let target_path = c.reader.get_str(r.target_path_offset());
             let target_name = target_path.rsplit("::").next().unwrap_or(target_path);
-            if !raw_names::is_width_of(span.end_col().saturating_sub(span.start_col()) as usize, target_name) {
+            if r.written() != Written::OtherName && !r.has_name(target_name) {
                 continue;
             }
             let kind = DefKind::from(r.kind);

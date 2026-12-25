@@ -24,7 +24,7 @@ impl WorkspaceIndex {
         seen_locs.insert((def.file.to_string(), def.start_line, def.start_col));
         let make_ref =
             |crate_name: &'a str, file: &'a str, span: crate::format::Span, kind: DefKind, is_macro_expansion: bool, source_root: Option<&'a Path>, unit_key: Option<&'a str>| {
-                WorkspaceReference { crate_name, file, span, kind, is_write: false, is_macro_expansion, source_root, unit_key }
+                WorkspaceReference { crate_name, file, span, kind, is_write: false, is_macro_expansion, written: crate::format::Written::Unknown, source_root, unit_key }
             };
 
         let owner_raw = def.path.rsplit_once("::").map(|(p, _)| super::trait_impl_refs::strip_generics(p).trim_end_matches("::")).unwrap_or("");
@@ -226,6 +226,7 @@ impl WorkspaceIndex {
                                         kind: def.kind,
                                         is_write: false,
                                         is_macro_expansion: false,
+                                        written: crate::format::Written::Unknown,
                                         source_root: sr,
                                         unit_key: uk,
                                     });
@@ -255,6 +256,7 @@ impl WorkspaceIndex {
                                     kind: def.kind,
                                     is_write: false,
                                     is_macro_expansion: false,
+                                    written: crate::format::Written::Unknown,
                                     source_root: sr,
                                     unit_key: uk,
                                 });
@@ -338,6 +340,7 @@ impl WorkspaceIndex {
                         kind: DefKind::Field,
                         is_write: false,
                         is_macro_expansion: false,
+                        written: crate::format::Written::Unknown,
                         source_root,
                         unit_key,
                     });

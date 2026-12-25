@@ -16,7 +16,7 @@ use crate::lsp::error::{LspError, LspResult};
 use crate::lsp::protocol::{path_to_uri, uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
 use ridx_format::raw_names::is_token_of;
-use ridx_format::{DefKind, WorkspaceIndex};
+use ridx_format::{DefKind, WorkspaceIndex, Written};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -40,6 +40,9 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
     let pre = disk_text.as_deref();
     let full_text = overlay_opt.map(|o| o.text.as_str()).or(pre);
     let cur_line = full_text.and_then(|t| t.lines().nth(line_0based as usize));
+    if let Some((msg, _)) = full_text.and_then(|text| super::alias_again::about_item(msg, text)) {
+        return handle_rename(&msg, workspace, overlay_mgr, conv);
+    }
 
     let col_1based = if let Some(overlay) = overlay_opt {
         overlay.utf16_col_to_char_col(line_1based, utf16_col_0based)
@@ -62,11 +65,10 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
         return Err(LspError::request_failed(format!("Invalid name '{new_name}': not a valid Rust identifier")));
     }
 
-    if full_text.is_none_or(|t| t.contains(" as ")) {
-        if let Some(mut alias_map) = super::rename_unindexed::try_rename_use_as_alias(workspace, &file, line_1based, col_1based, new_name, overlay_mgr, pre, conv) {
-            validate_and_dedup_edits(&mut alias_map)?;
-            return Ok(super::rename_unindexed::build_workspace_edit_json(alias_map, Vec::new(), overlay_mgr));
-        }
+    if let Some(places) = super::alias_names::of_name_at(workspace, (&file, line_1based, col_1based), overlay_mgr, conv) {
+        let edits = |ranges: Vec<Value>| ranges.into_iter().map(|range| json!({ "range": range, "newText": new_name })).collect();
+        let changes = places.map_err(LspError::request_failed)?.into_iter().map(|(file, ranges)| (path_to_uri(&file), edits(ranges))).collect();
+        return Ok(super::rename_unindexed::build_workspace_edit_json(changes, Vec::new(), overlay_mgr));
     }
 
     let mut changes_map: HashMap<String, Vec<Value>> = HashMap::new();
@@ -192,7 +194,8 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                     }));
                 }
 
-                for r in &loc_refs.references {
+                // A use of it under a name that a `use … as` gives stays.
+                for r in loc_refs.references.iter().filter(|r| r.written != Written::OtherName) {
                     let r_path = r.resolved_path();
                     if ws.is_external_path(&r_path) {
                         continue;
@@ -326,6 +329,13 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                     });
                     if !edits.iter().any(|e| e["range"] == edit["range"]) {
                         edits.push(edit);
+                    }
+                    let text = cached_entry.as_deref().map(|entry| entry.0.as_str()).or(ref_ov.map(|open| open.text.as_str())).unwrap_or_default();
+                    let start = cached_entry.as_deref().and_then(|entry| Some(entry.1.get(sl as usize)?.0));
+                    let start = start.unwrap_or_else(|| text.split_inclusive('\n').take(sl as usize).map(str::len).sum());
+                    let end = text[start..].char_indices().nth(end_col as usize - 1).map_or(text.len(), |(byte, _)| start + byte);
+                    if let Some(again) = super::alias_again::named_again(text, end, target_name) {
+                        edits.push(json!({ "range": super::alias_again::range_of(text, &again), "newText": new_name }));
                     }
                 }
 

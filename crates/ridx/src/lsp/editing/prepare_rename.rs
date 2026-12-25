@@ -91,6 +91,13 @@ pub fn handle_prepare_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
     let pre = disk_text.as_deref();
     let full_text = overlay_opt.map(|o| o.text.as_str()).or(pre);
     let cur_line = full_text.and_then(|t| t.lines().nth(line_0based as usize));
+    if let Some((msg, range)) = full_text.and_then(|text| super::alias_again::about_item(msg, text)) {
+        let mut answer = handle_prepare_rename(&msg, workspace, overlay_mgr, conv)?;
+        if answer.is_object() {
+            answer["range"] = range;
+        }
+        return Ok(answer);
+    }
 
     let col_1based = if let Some(overlay) = overlay_opt {
         overlay.utf16_col_to_char_col(line_1based, utf16_col_0based)
@@ -106,10 +113,14 @@ pub fn handle_prepare_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
         }
     }
     super::rename_special::check_cursor_not_keyword(&file, line_1based, col_1based, overlay_mgr, pre, "Cannot prepare rename: no identifier found at this position")?;
-    if full_text.is_none_or(|t| t.contains(" as ")) {
-        if let Some(alias_val) = super::rename_unindexed::try_prepare_rename_use_as_alias(&file, line_1based, col_1based, overlay_mgr, pre, conv) {
-            return Ok(alias_val);
-        }
+    let is_given = super::alias_names::is_given_at(workspace, (&file, line_1based, col_1based), overlay_mgr, conv).map_err(LspError::request_failed)?;
+    let word = cur_line.and_then(|line| Some((line, super::rename_special::extract_full_ident_around_col(line, col_1based)?)));
+    if let Some((line, (start, written))) = word.filter(|_| is_given) {
+        let (start, end) = utf16_cols_on_line(line, start, start + written.chars().count() as u32);
+        return Ok(json!({
+            "range": { "start": { "line": line_0based, "character": start }, "end": { "line": line_0based, "character": end } },
+            "placeholder": written
+        }));
     }
 
     if let Some(overlay) = overlay_opt {

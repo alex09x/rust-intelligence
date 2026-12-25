@@ -47,6 +47,7 @@ impl WorkspaceIndex {
                     kind: def.kind,
                     is_write: false,
                     is_macro_expansion: is_mac,
+                    written: crate::format::Written::Unknown,
                     source_root,
                     unit_key,
                 });
@@ -218,7 +219,7 @@ impl WorkspaceIndex {
     ) {
         let make_ref =
             |crate_name: &'a str, file: &'a str, span: crate::format::Span, kind: DefKind, is_macro_expansion: bool, source_root: Option<&'a Path>, unit_key: Option<&'a str>| {
-                WorkspaceReference { crate_name, file, span, kind, is_write: false, is_macro_expansion, source_root, unit_key }
+                WorkspaceReference { crate_name, file, span, kind, is_write: false, is_macro_expansion, written: crate::format::Written::Unknown, source_root, unit_key }
             };
         let target_crate = def.reader_idx.map(|ri| self.readers[ri].crate_name()).unwrap_or_else(|| super::qualified_path::extract_root_crate(def.path));
         let global_path = self.complete_path(def.reader_idx, def.path);

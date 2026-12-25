@@ -171,6 +171,14 @@ fn a_new_file_is_what_it_is_on_disk() {
     assert_eq!(project.types("lib.rs", &lib), ["own: ?"]);
     write_and_tell(&mut project, "made.rs", "pub struct Own(pub u64);\n");
     assert_eq!(project.types("lib.rs", &lib), ["own: u64"]);
+    // Asked about after nobody told that it is gone.
+    write_and_tell(&mut project, "made.rs", &asks(&["1u16"]));
+    let path = project.src.join("made.rs");
+    let at = json!({ "textDocument": { "uri": path_to_uri(path.to_str().unwrap()) }, "position": { "line": 2, "character": 8 } });
+    let mut hover = || project.server.send(json!({ "method": "textDocument/hover", "params": at }))["result"].clone();
+    assert!(hover().is_object());
+    fs::remove_file(&path).unwrap();
+    assert!(hover().is_null());
 }
 
 #[test]

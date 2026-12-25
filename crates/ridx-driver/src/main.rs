@@ -56,6 +56,7 @@ mod span_and_kind;
 mod stand_in;
 pub(crate) mod ty_lower;
 mod unit_key;
+mod written;
 
 use build_index::*;
 use crate_items::*;

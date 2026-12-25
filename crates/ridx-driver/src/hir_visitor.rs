@@ -9,6 +9,7 @@
  */
 
 use super::*;
+use ridx_format::Written;
 
 impl<'tcx> HirVisitor<'tcx> {
     fn first_reference(&mut self, file: &str, line: u32, col: u32, target: &str) -> bool {
@@ -21,6 +22,11 @@ impl<'tcx> HirVisitor<'tcx> {
     }
 
     pub(crate) fn add_ref_from_res(&mut self, span: Span, res: Res) {
+        self.add_ref(span, res, true);
+    }
+
+    /// `is_named_there`: see `written`.
+    fn add_ref(&mut self, span: Span, res: Res, is_named_there: bool) {
         let Some((file, s_line, s_col, e_line, e_col, is_macro)) = resolve_span_coords(self.tcx, span, self.package_root.as_deref()) else {
             return;
         };
@@ -42,8 +48,9 @@ impl<'tcx> HirVisitor<'tcx> {
                 let target_def_id = if def_id.krate == rustc_span::def_id::LOCAL_CRATE { Some(def_id.index.as_u32()) } else { None };
 
                 let target_unit = self.krate_to_unit.get(&def_id.krate).cloned();
+                let written = self.tcx.opt_item_name(def_id).map_or(Written::Unknown, |name| self.written(span, name, is_named_there));
 
-                self.writer.add_reference(RawReference {
+                let reference = RawReference {
                     file,
                     start_line: s_line,
                     start_col: s_col,
@@ -58,9 +65,11 @@ impl<'tcx> HirVisitor<'tcx> {
                     kind: map_def_kind(kind),
                     is_write: false,
                     is_macro_expansion: is_macro,
-                });
+                };
+                self.writer.add_reference_as(reference, written);
             }
             Res::Local(hir_id) => {
+                let written = self.written(span, self.tcx.hir_name(hir_id), false);
                 let name = self.tcx.hir_name(hir_id).to_string();
                 if !self.first_reference(&file, s_line, s_col, &name) {
                     return;
@@ -73,7 +82,7 @@ impl<'tcx> HirVisitor<'tcx> {
 
                 let target_unit = self.krate_to_unit.get(&rustc_span::def_id::LOCAL_CRATE).cloned();
 
-                self.writer.add_reference(RawReference {
+                let reference = RawReference {
                     file,
                     start_line: s_line,
                     start_col: s_col,
@@ -88,7 +97,8 @@ impl<'tcx> HirVisitor<'tcx> {
                     kind: RDefKind::Local,
                     is_write: false,
                     is_macro_expansion: is_macro,
-                });
+                };
+                self.writer.add_reference_as(reference, written);
             }
             _ => {}
         }
@@ -207,15 +217,16 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
 
         if path.segments.len() >= 2 {
             let pen_seg = &path.segments[path.segments.len() - 2];
+            let is_named_there = !matches!(pen_seg.res, Res::Def(hir::def::DefKind::TyAlias, _));
             match path.res {
                 Res::Def(hir::def::DefKind::Ctor(hir::def::CtorOf::Variant, _), ctor_did) => {
                     let var_did = self.tcx.parent(ctor_did);
                     let enum_did = self.tcx.parent(var_did);
-                    self.add_ref_from_res(pen_seg.ident.span, Res::Def(hir::def::DefKind::Enum, enum_did));
+                    self.add_ref(pen_seg.ident.span, Res::Def(hir::def::DefKind::Enum, enum_did), is_named_there);
                 }
                 Res::Def(hir::def::DefKind::Variant, var_did) => {
                     let enum_did = self.tcx.parent(var_did);
-                    self.add_ref_from_res(pen_seg.ident.span, Res::Def(hir::def::DefKind::Enum, enum_did));
+                    self.add_ref(pen_seg.ident.span, Res::Def(hir::def::DefKind::Enum, enum_did), is_named_there);
                 }
                 // `<T as Trait>::Item` in a type names its trait too.
                 Res::Def(hir::def::DefKind::AssocFn | hir::def::DefKind::AssocConst | hir::def::DefKind::AssocTy, item_did) => {
@@ -232,7 +243,7 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
                     } else {
                         Res::Def(parent_kind, parent_did)
                     };
-                    self.add_ref_from_res(pen_seg.ident.span, target_res);
+                    self.add_ref(pen_seg.ident.span, target_res, is_named_there);
                 }
                 _ => {}
             }

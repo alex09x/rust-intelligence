@@ -11,6 +11,7 @@
 //! What a name stands for in the text as it is now: any part of a path, of a `use` item or of a macro call, by the name
 //! resolution of its file, without inferring types.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use ridx_format::WorkspaceIndex;
@@ -18,9 +19,11 @@ use ridx_syntax::name_res::{CrateDefMap, CrateId, FileId, FileNameRes, GlobalDef
 use ridx_syntax::sema_fn::norm_ident;
 use ridx_syntax::{NodeId, SyntaxKind, SyntaxTree};
 
+use crate::overlay::OverlayManager;
+
 use super::meta::LineIndex;
 use super::parsed::CachedParsed;
-use super::query::LiveLocation;
+use super::query::{LiveDb, LiveLocation};
 use super::query_loc::resolve_def_location;
 use super::query_state::LiveEngine;
 use super::v5_db::{RidxV5ItemDb, IMPL_SYNTH_BIT, PROC_MACRO_SYNTH_BIT, TY_DEF_SYNTH_BIT};
@@ -32,6 +35,59 @@ pub struct NameTarget {
     pub indexed: Option<(usize, u32)>,
     /// Where it is declared, when that is in text the index has not compiled.
     pub place: Option<LiveLocation>,
+}
+
+impl LiveDb {
+    /// What the name at `byte_offset` stands for (any part of a path, of a `use` item or of a macro call), by name
+    /// resolution over the text as it is now.
+    pub fn name_target(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, byte_offset: u32, overlays: Option<&OverlayManager>) -> Option<NameTarget> {
+        self.name_targets(ws, file, &[byte_offset], overlays)?.pop()?
+    }
+
+    /// [`Self::name_target`] for several names of one file, each as the unit that compiles it sees it: code behind `#[cfg(test)]` is in
+    /// another one than the rest.
+    pub fn name_targets(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, names: &[u32], overlays: Option<&OverlayManager>) -> Option<Vec<Option<NameTarget>>> {
+        let file = file.as_ref();
+        self.activate(ws, file, *names.first()?, overlays)?;
+        let units = self.units_of_names(ws, file, names, overlays)?;
+        let mut targets = vec![None; names.len()];
+        for unit in units.iter().copied().collect::<BTreeSet<usize>>() {
+            let (numbers, of_unit): (Vec<usize>, Vec<u32>) = names.iter().enumerate().filter(|(number, _)| units[*number] == unit).map(|(number, &name)| (number, name)).unzip();
+            let Some((r_idx, fid, canon)) = self.activate(ws, file, of_unit[0], overlays) else { continue };
+            let engine = self.engine.as_mut()?;
+            let parsed = engine.parsed.clone()?;
+            let found = query_names_at(ws, engine, r_idx, fid, &canon, &parsed, &of_unit);
+            let found = self.with_functions_of_types(ws, &(r_idx, fid, canon), &of_unit, found);
+            numbers.into_iter().zip(found).for_each(|(number, found)| targets[number] = found);
+        }
+        Some(targets)
+    }
+
+    /// The unit that compiles each of the bytes `names` of `file`.
+    fn units_of_names(&mut self, ws: &WorkspaceIndex, file: &Path, names: &[u32], overlays: Option<&OverlayManager>) -> Option<Vec<usize>> {
+        let engine = self.engine.as_mut()?;
+        let (file_unit, _, canon) = engine.locate_and_parse_file(ws, file, &self.manual_overlays, overlays)?;
+        Some(names.iter().map(|&name| engine.unit_for_cursor(ws, file_unit, &canon, name)).collect())
+    }
+
+    /// What the names at the bytes `names` of `new` would stand for, were `new` written at `byte_offset` of the file.
+    pub fn name_targets_if_written(
+        &mut self,
+        ws: &WorkspaceIndex,
+        file: impl AsRef<Path>,
+        byte_offset: u32,
+        new: &str,
+        names: &[u32],
+        overlays: Option<&OverlayManager>,
+    ) -> Option<Vec<Option<NameTarget>>> {
+        let (r_idx, fid, canon) = self.activate(ws, file.as_ref(), byte_offset, overlays)?;
+        let engine = self.engine.as_mut()?;
+        let parsed = engine.parsed.clone()?;
+        let (before, after) = parsed.src.split_at_checked(byte_offset as usize)?;
+        let edited = engine.another_text(&parsed, [before, new, after].concat());
+        let names: Vec<u32> = names.iter().map(|at| byte_offset + at).collect();
+        Some(query_names_at(ws, engine, r_idx, fid, &canon, &edited, &names))
+    }
 }
 
 /// The text that the def map `dm` has the places of, for a file of its crate, and whether that is another one than was

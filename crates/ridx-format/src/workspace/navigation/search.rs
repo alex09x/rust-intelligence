@@ -331,6 +331,7 @@ impl WorkspaceIndex {
                                 kind: def.kind,
                                 is_write: false,
                                 is_macro_expansion: false,
+                                written: crate::format::Written::Unknown,
                                 source_root: self.source_roots.get(i).and_then(|r| r.as_deref()).or(self.workspace_root.as_deref()),
                                 unit_key: self.unit_keys.get(i).and_then(|u| u.as_deref()),
                             });

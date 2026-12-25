@@ -10,6 +10,23 @@
 
 use super::{Span, FLAG_MACRO_EXPANSION};
 
+/// The text at the place of a reference is the name of its target, with or without `r#`.
+const FLAG_NAMED: u8 = 1 << 1;
+/// It is another name, which a `use … as` gives to the target.
+const FLAG_RENAMED: u8 = 1 << 2;
+
+/// What the text at the place of a reference is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Written {
+    /// The name of the target.
+    Name,
+    /// Another name of the target, from a `use … as`.
+    OtherName,
+    /// A keyword as `Self`, an operator, code that a macro made, or not told.
+    #[default]
+    Unknown,
+}
+
 /// A reference/usage record pointing to a target definition or symbol.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -32,7 +49,7 @@ pub struct RefEntry {
     pub kind: u8,
     /// Usage flags: 1 = write/mutable, 0 = read/call
     pub is_write: u8,
-    /// Flags (bit 0: is_macro_expansion)
+    /// Flags (bit 0: is_macro_expansion, bits 1 and 2: what the text at the span is, see [`Written`])
     pub flags: u8,
     pub _pad: u8,
 }
@@ -103,6 +120,35 @@ impl RefEntry {
     #[inline]
     pub fn is_macro_expansion(&self) -> bool {
         (self.flags & FLAG_MACRO_EXPANSION) != 0
+    }
+
+    /// What the text at its place is.
+    #[inline]
+    pub fn written(&self) -> Written {
+        match (self.flags & FLAG_NAMED != 0, self.flags & FLAG_RENAMED != 0) {
+            (true, _) => Written::Name,
+            (_, true) => Written::OtherName,
+            _ => Written::Unknown,
+        }
+    }
+
+    /// Whether the text at its place is `name`, the name of its target. Where the index does not tell, by the width.
+    #[inline]
+    pub fn has_name(&self, name: &str) -> bool {
+        match self.written() {
+            Written::Name => true,
+            Written::OtherName => false,
+            Written::Unknown => crate::raw_names::is_width_of(self.span().end_col().saturating_sub(self.span().start_col()) as usize, name),
+        }
+    }
+
+    pub(crate) fn set_written(&mut self, written: Written) {
+        self.flags &= !(FLAG_NAMED | FLAG_RENAMED);
+        self.flags |= match written {
+            Written::Name => FLAG_NAMED,
+            Written::OtherName => FLAG_RENAMED,
+            Written::Unknown => 0,
+        };
     }
 }
 

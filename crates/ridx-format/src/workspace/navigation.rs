@@ -10,6 +10,7 @@
 
 //! Cross-crate code navigation, symbol search, hover, and reference tracking.
 
+mod alias_refs;
 pub mod blast_radius;
 mod cross_definition;
 pub(crate) mod decl_lookup;

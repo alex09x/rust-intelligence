@@ -293,11 +293,16 @@ impl IndexWriter {
     }
 
     pub fn add_reference(&mut self, r: RawReference) {
+        self.add_reference_as(r, Written::Unknown);
+    }
+
+    /// Adds a reference whose text is `written`.
+    pub fn add_reference_as(&mut self, r: RawReference, written: Written) {
         let (file_id, target_path_offset) = self.reference_key(&r.file, &r.target_path);
         let target_file_offset = r.target_file.as_deref().map_or(0, |f| self.ref_ids.string(f));
         let target_unit_offset = r.target_unit.as_deref().map_or(0, |u| self.ref_ids.string(u));
 
-        let entry = RefEntry {
+        let mut entry = RefEntry {
             span: Span::new(file_id, r.start_line, r.start_col, r.end_line, r.end_col),
             target_def_id: r.target_def_id.unwrap_or(u32::MAX),
             target_path_offset,
@@ -310,6 +315,7 @@ impl IndexWriter {
             flags: if r.is_macro_expansion { FLAG_MACRO_EXPANSION } else { 0 },
             _pad: 0,
         };
+        entry.set_written(written);
         self.references.push(entry);
     }
 

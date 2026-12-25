@@ -38,11 +38,14 @@ pub mod token;
 pub mod tree;
 mod tree_dump;
 pub mod ty_infer;
+mod use_tree;
 
 pub use char_class::is_ident_continue_char;
+use char_class::is_ident_start_char;
 pub use lexer::lex;
 pub use owned_tree::OwnedTree;
 pub use parser::{parse, parse_for_offset};
 pub use syntax_kind::SyntaxKind;
 pub use token::{token_at, Token, TokenKind, HAS_ERROR, JOINT_NEXT};
 pub use tree::{NodeId, SyntaxTree};
+pub use use_tree::{use_leaves, use_leaves_in_tokens, UseLeaf};

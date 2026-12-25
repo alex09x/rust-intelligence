@@ -125,6 +125,7 @@ impl WorkspaceIndex {
                         kind: DefKind::from(r.kind),
                         is_write: r.is_write != 0,
                         is_macro_expansion: r.is_macro_expansion(),
+                        written: crate::format::Written::Unknown,
                         source_root,
                         unit_key,
                     });
@@ -283,6 +284,7 @@ impl WorkspaceIndex {
                             kind: DefKind::AssocTy,
                             is_write: false,
                             is_macro_expansion: false,
+                            written: crate::format::Written::Unknown,
                             source_root,
                             unit_key,
                         });
@@ -324,6 +326,7 @@ impl WorkspaceIndex {
                                     kind: DefKind::AssocTy,
                                     is_write: false,
                                     is_macro_expansion: false,
+                                    written: crate::format::Written::Unknown,
                                     source_root,
                                     unit_key,
                                 });

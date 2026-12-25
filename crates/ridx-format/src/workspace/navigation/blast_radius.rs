@@ -16,7 +16,7 @@
 
 use super::reference_record::{matches_reference_target, ReferenceTarget};
 use super::*;
-use crate::format::{fnv1a_64, Span};
+use crate::format::{fnv1a_64, Span, Written};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -142,10 +142,10 @@ impl BlastRadiusIndex {
                     continue;
                 }
                 let name = raw_target.rsplit("::").next().unwrap_or(raw_target);
-                if r_kind != DefKind::Macro {
+                if r_kind != DefKind::Macro && r.written() != Written::OtherName {
                     let width = s.end_col().saturating_sub(s.start_col()) as usize;
                     let looks_raw = width == name.strip_prefix("r#").unwrap_or(name).chars().count() + 2;
-                    if (r.is_macro_expansion() || looks_raw) && !crate::raw_names::is_width_of(width, name) {
+                    if (r.is_macro_expansion() || looks_raw) && !r.has_name(name) {
                         continue;
                     }
                 }

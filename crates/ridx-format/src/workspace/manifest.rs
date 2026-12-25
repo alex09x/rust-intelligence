@@ -53,6 +53,8 @@ pub struct WorkspaceReference<'a> {
     pub kind: DefKind,
     pub is_write: bool,
     pub is_macro_expansion: bool,
+    /// Whether it is the name of the target there, or one that a `use … as` gives it.
+    pub written: crate::format::Written,
     pub source_root: Option<&'a Path>,
     pub unit_key: Option<&'a str>,
 }
@@ -318,6 +320,7 @@ mod tests {
             kind: DefKind::Fn,
             is_write: false,
             is_macro_expansion: false,
+            written: crate::format::Written::Unknown,
             source_root: Some(root),
             unit_key: None,
         };
