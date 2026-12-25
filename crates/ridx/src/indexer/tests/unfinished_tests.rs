@@ -62,7 +62,8 @@ fn stop(sample: &Sample, edits: Edit, name: &str) -> Option<Unfinished> {
     }
     // The crates before it write their records.
     std::thread::sleep(Duration::from_millis(100));
-    assert!(Command::new("kill").args(["-KILL", &format!("-{}", child.id())]).status().unwrap().success());
+    // With all that it started. The `kill` of the shell takes a group in the same way on Linux and macOS.
+    assert!(Command::new("sh").args(["-c", &format!("kill -s KILL -- -{}", child.id())]).status().unwrap().success());
     child.wait().unwrap();
     Unfinished::of(&sample.variant().unwrap())
 }
