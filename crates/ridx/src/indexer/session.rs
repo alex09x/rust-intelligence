@@ -119,6 +119,7 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
     let mut pending: Vec<&Unit> = units.iter().collect();
     let mut report = CompilerReport::default();
     let mut held: HashSet<PathBuf> = HashSet::new();
+    let mut of_libraries = Vec::new();
     while !pending.is_empty() {
         let ready = |u: &&Unit| u.extern_edges().iter().all(|(_, stem, _)| !libs.contains(stem) || *stem == u.artifact_stem() || settled.contains(stem));
         let (mut wave, rest): (Vec<_>, Vec<_>) = pending.into_iter().partition(ready);
@@ -168,6 +169,7 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
                 settled.insert(stem);
             }
             if unit.is_library_only {
+                of_libraries.extend(out.messages);
                 continue;
             }
             // Which unit said what, and which files it compiled: what holds in one target only says so (issue #17).
@@ -194,7 +196,7 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
             }
         }
     }
-    if let Some(why) = libraries::not_found(&report.messages) {
+    if let Some(why) = libraries::not_found(&report.messages).or_else(|| libraries::not_found(&of_libraries)) {
         return Err(libraries_gone(&base, &manifest, why));
     }
     report.unheld = sources.difference(&held).cloned().collect();
