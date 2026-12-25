@@ -169,6 +169,7 @@ impl LiveDb {
             (_, None) if path.extension().is_some_and(|extension| extension == "rs") => {
                 engine.loaded_dirs.retain(|dir| !canon.starts_with(dir));
                 let is_around = |root: &Path| canon.starts_with(canonicalize_cached(root));
+                engine.aside.clear();
                 engine.dirty_crates.retain(|&unit, _| !engine.state.metas[unit].source_root.as_deref().is_some_and(is_around));
             }
             _ => {}

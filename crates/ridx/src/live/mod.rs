@@ -14,6 +14,7 @@ mod asked;
 mod changed_texts;
 mod disk_text;
 mod kept;
+mod left_out;
 mod macros_by_place;
 pub mod meta;
 mod new_files;

@@ -342,21 +342,26 @@ fn a_file_without_a_mod_line_is_a_module_of_its_folder() {
             if file == "src/new.rs" {
                 "mod deep;\nmod inline {}\n"
             } else if file == "src/off.rs" {
-                "#![cfg(windows)]"
+                "#![cfg(windows)]\n#![no_implicit_prelude]"
             } else {
                 ""
             },
         )
     });
-    texts.set_strays(strays.to_vec());
+    texts.set_strays(strays.to_vec(), Vec::new());
     let tree = ModuleTree::build(&db, &texts, CrateId(0), root);
     let modules = strays.map(|file| tree.modules_for_file(file).map(|module| tree.crate_path(module)).collect::<Vec<_>>().join(" "));
     // The last two: a name that the crate has already, and a file for another platform.
     assert_eq!(modules, ["crate::new::beside", "crate::new crate::new::inline", "crate::a::b", "crate::c", "crate::d", "crate::a::known", "crate::taken_2", ""]);
     let deep = tree.module(tree.find_by_path("crate::new::deep").unwrap());
     assert_eq!(texts.file_path(deep.file), "src/new/deep.rs");
+    // The questions about that file find it as a module.
+    texts.set_strays(strays.to_vec(), vec![strays[7]]);
+    let tree = ModuleTree::build(&db, &texts, CrateId(0), root);
+    // With what its other attributes say.
+    assert!(tree.module(tree.find_by_path("crate::off").unwrap()).has_no_implicit_prelude());
     // Without them the crate has what its text declares.
-    texts.set_strays(Vec::new());
+    texts.set_strays(Vec::new(), Vec::new());
     assert_eq!(ModuleTree::build(&db, &texts, CrateId(0), root).modules.len(), 4);
 }
 

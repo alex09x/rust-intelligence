@@ -153,6 +153,12 @@ pub trait SourceDb {
     fn strays(&self) -> &[FileId] {
         &[]
     }
+
+    /// The one that is asked about and those around it. They are modules also when a line of their own, such as `#![cfg(windows)]`, leaves them
+    /// out.
+    fn asked_files(&self) -> &[FileId] {
+        &[]
+    }
 }
 
 /// Compiler-index query boundary (`v5` `.ridx` adapter or in-memory test database).

@@ -70,6 +70,13 @@ fn check_node_cfg_at(st: &SyntaxTree<'_>, nid: NodeId, b: usize, db: &RidxV5Item
     true
 }
 
+/// Whether a file with the text `st` leaves itself out of `krate`: `#![cfg(windows)]`.
+pub(super) fn leaves_itself_out(st: &SyntaxTree<'_>, db: &RidxV5ItemDb<'_>, krate: CrateId) -> bool {
+    let mut own = EffectiveAttrs::default();
+    eval_inner_attrs(st, st.root(), db, krate, &mut own);
+    !own.enabled
+}
+
 #[inline]
 pub(super) fn is_enabled_in(st: &SyntaxTree<'_>, off: u32, db: &RidxV5ItemDb<'_>, krate: CrateId) -> bool {
     check_node_cfg_at(st, st.root(), off as usize, db, krate)

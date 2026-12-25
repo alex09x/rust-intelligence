@@ -79,7 +79,7 @@ pub fn eval_attr_bracket_tokens<'s>(src: &'s str, bracket_inner: &[Token], db: &
 #[inline]
 pub fn eval_outer_attrs<'s>(tree: &SyntaxTree<'s>, item_node: NodeId, db: &dyn ItemDb, krate: CrateId) -> EffectiveAttrs<'s> {
     let mut out = EffectiveAttrs::default();
-    eval_attrs_on_container(tree, item_node, false, db, krate, &mut out);
+    eval_attrs_on_container(tree, item_node, (false, false), db, krate, &mut out);
     out
 }
 
@@ -87,10 +87,17 @@ pub fn eval_outer_attrs<'s>(tree: &SyntaxTree<'s>, item_node: NodeId, db: &dyn I
 /// (`SourceFile` for file modules, or `ItemList` for inline `mod foo { #![...] }`).
 #[inline]
 pub fn eval_inner_attrs<'s>(tree: &SyntaxTree<'s>, container_node: NodeId, db: &dyn ItemDb, krate: CrateId, out: &mut EffectiveAttrs<'s>) {
-    eval_attrs_on_container(tree, container_node, true, db, krate, out);
+    eval_attrs_on_container(tree, container_node, (true, false), db, krate, out);
 }
 
-fn eval_attrs_on_container<'s>(tree: &SyntaxTree<'s>, container: NodeId, want_inner: bool, db: &dyn ItemDb, krate: CrateId, out: &mut EffectiveAttrs<'s>) {
+/// What the inner attributes of a file say besides a `#![cfg(…)]` that leaves it out: for a file that is taken in all the same.
+pub(super) fn eval_inner_attrs_past_cfg<'s>(tree: &SyntaxTree<'s>, file: NodeId, db: &dyn ItemDb, krate: CrateId) -> EffectiveAttrs<'s> {
+    let mut out = EffectiveAttrs::default();
+    eval_attrs_on_container(tree, file, (true, true), db, krate, &mut out);
+    out
+}
+
+fn eval_attrs_on_container<'s>(tree: &SyntaxTree<'s>, container: NodeId, (want_inner, is_past_cfg): (bool, bool), db: &dyn ItemDb, krate: CrateId, out: &mut EffectiveAttrs<'s>) {
     for child in tree.children(container) {
         if tree.kind(child) != K::Attr {
             if want_inner {
@@ -106,7 +113,9 @@ fn eval_attrs_on_container<'s>(tree: &SyntaxTree<'s>, container: NodeId, want_in
         }
         if let Some(inner_slice) = bracket_inner_tokens(toks) {
             eval_attr_bracket_tokens(tree.src, inner_slice, db, krate, out);
-            if !out.enabled {
+            if !out.enabled && is_past_cfg {
+                (out.enabled, out.is_off) = (true, [false; 2]);
+            } else if !out.enabled {
                 // Short-circuit once disabled by `cfg(...)`.
                 return;
             }

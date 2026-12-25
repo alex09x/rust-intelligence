@@ -49,6 +49,7 @@ impl LiveEngine {
     /// was not read yet without names.
     pub(super) fn renew_snapshot(&mut self, ws: &WorkspaceIndex, r_idx: usize, fallback_fid: FileId) {
         self.snapshots.remove(&r_idx);
+        self.aside.remove(&r_idx);
         self.ensure_snapshot(ws, r_idx, fallback_fid);
     }
 
@@ -229,7 +230,8 @@ impl LiveEngine {
     /// Whether the map of unit `r_idx` has the items of `changed`. Those that an edit in the body of a function moved are taken
     /// to their places.
     pub(super) fn keeps_map(&mut self, r_idx: usize, changed: &[Arc<CachedParsed>]) -> bool {
-        let Some(krate) = self.dirty_crates.get_mut(&r_idx) else { return false };
+        let asked = self.asked_left_out();
+        let Some(krate) = self.dirty_crates.get_mut(&r_idx).filter(|krate| krate.left_out == asked) else { return false };
         if !krate.def_map.dirty_files.iter().copied().eq(changed.iter().map(|text| text.file)) {
             return false;
         }

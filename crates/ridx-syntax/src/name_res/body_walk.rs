@@ -65,7 +65,8 @@ impl<'a, 's> FileResolver<'a, 's> {
     pub fn walk_file(&mut self) {
         let mut inner = EffectiveAttrs::default();
         eval_inner_attrs(self.st, self.st.root(), self.db, self.map.krate, &mut inner);
-        if !inner.enabled {
+        // One that leaves itself out is a module for the questions about it (see `SourceDb::asked_files`).
+        if !inner.enabled && self.mod_tree.modules_for_file(self.file).next().is_none() {
             return;
         }
         self.out.prelude_traits = std::sync::Arc::clone(&self.map.prelude_traits);
