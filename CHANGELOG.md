@@ -21,6 +21,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - A run of `ridx index` that a server started ends with the server, on Windows only when that is not killed. It went on for minutes after the editor was closed (#119).
 - `ridx index` fails when Cargo cannot read a manifest, and `ridx/status` has the error with its file and line. The run said that the workspace was indexed, and published the index of before as a new one.
 - With `CARGO_TERM_COLOR=always` in its environment the server shows how far an index run is and why one failed. It could not read either of them from a log with colors.
+- Hover shows the right path of an item in unsaved text when the project is in a folder `src`: `app::shapes::Round`. It was `app::app::src::shapes::Round`.
 - The check of saved files does not run a program `bin/cargo` in the folder around the workspace any more (#119).
 - After the shared cache (`~/.cache/ridx`) was deleted, `ridx index` called the index up to date, and definitions and references in dependencies and in the standard library were gone until the dependencies changed. The next run makes the missing files again (#110).
 - The index of the standard library is the same whatever is compiled first. It serves all workspaces, and took the names of types from the crate that was compiled when it was made: hover showed `test::ExitCode` in place of `std::process::ExitCode` when that was a test (#111).
