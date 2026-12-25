@@ -17,6 +17,8 @@ use super::hover::{format_hover_full, HoverCursor};
 use super::hover_binding::binding_hover;
 use super::inlay::binding_type_complete;
 use crate::live::LiveLocation;
+use crate::lsp::navigation::doc_link::Linked;
+use crate::lsp::navigation::primitive;
 use crate::lsp::navigation::unsaved_name::UnsavedName;
 use crate::lsp::protocol::PositionConverter;
 use crate::overlay::{DocumentOverlay, OverlayDefinition, OverlayManager};
@@ -48,17 +50,29 @@ pub(super) fn hover_unindexed(
     } else {
         UnsavedName::at(ws, overlay_mgr, conv, file, line, start)
     };
+    let by_spelling = || {
+        let in_comment = super::hover::in_comment(overlay, line_text, line, col);
+        let def = path_def(ws, file, before, token, edited, in_comment).filter(|d| !after.starts_with("::") || ridx_format::is_type_or_module(d.kind))?;
+        Some(UnsavedName { def: Some(def), place: None })
+    };
+    hover_of(ws, file, found.or_else(by_spelling)?, overlay_mgr, conv)
+}
+
+/// The hover of what the link of a doc comment in `file` leads to.
+pub(super) fn linked_hover(ws: &WorkspaceIndex, file: &str, linked: Linked<'_>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Option<Value> {
+    match linked {
+        Linked::Item(name) => hover_of(ws, file, name, overlay_mgr, conv),
+        Linked::Primitive(name) => Some(primitive::hover_of(&name)),
+    }
+}
+
+fn hover_of(ws: &WorkspaceIndex, file: &str, found: UnsavedName<'_>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Option<Value> {
     let is_edited =
         |at: &LiveLocation| at.live && at.file.to_str().and_then(|file| overlay_mgr.get(file)).is_some_and(|open| open.is_dirty() && open.map_line_to_compiled(at.line).is_none());
-    let def = match found {
-        Some(UnsavedName { place: Some(at), def }) if def.is_none() || is_edited(&at) => return new_declaration_hover(ws, overlay_mgr, conv, at.file.to_str()?, at.line, at.col),
-        Some(UnsavedName { def: Some(def), .. }) => def,
-        _ => {
-            let in_comment = super::hover::in_comment(overlay, line_text, line, col);
-            path_def(ws, file, before, token, edited, in_comment).filter(|d| !after.starts_with("::") || ridx_format::is_type_or_module(d.kind))?
-        }
-    };
-    let hover = WorkspaceHover { definition: Some(def), inferred_type: None };
+    if let Some(at) = found.place.as_ref().filter(|at| found.def.is_none() || is_edited(at)) {
+        return new_declaration_hover(ws, overlay_mgr, conv, at.file.to_str()?, at.line, at.col);
+    }
+    let hover = WorkspaceHover { definition: Some(found.def?), inferred_type: None };
     Some(format_hover_full(&hover, Some(ws), Some(overlay_mgr), Some(conv), Some(file), HoverCursor::default()))
 }
 

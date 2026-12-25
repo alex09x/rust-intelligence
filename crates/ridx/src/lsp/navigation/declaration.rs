@@ -12,6 +12,8 @@
 //! trait declaration and modules to their `mod name;`, delegates standard definitions to `handle_definition`, and supports
 //! declaration tokens inside multi-line raw string test fixtures.
 
+use super::doc_link::Linked;
+use super::unsaved_name::UnsavedName;
 use super::{handle_definition, place};
 use crate::lsp::protocol::{path_to_uri, uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
@@ -34,6 +36,13 @@ pub fn handle_declaration(msg: &Value, workspace: Option<&WorkspaceIndex>, overl
         conv.utf16_col_to_char_col(&file, line_1based, utf16_col_0based)
     };
 
+    let linked = workspace.and_then(|ws| super::doc_link::at(ws, overlay_mgr, conv, (&file, line_1based, col_1based)));
+    if let (Some(ws), Some(linked)) = (workspace, linked) {
+        let Some(linked) = linked else { return Value::Null };
+        let declared = if let Linked::Item(UnsavedName { def: Some(def), .. }) = &linked { declaration_of(ws, def, overlay_mgr, conv) } else { None };
+        return declared.or_else(|| linked.location(ws, overlay_mgr, conv)).unwrap_or(Value::Null);
+    }
+
     if let Some(ws) = workspace {
         let (query_line, query_col) = if let Some(overlay) = overlay_opt.filter(|o| o.is_dirty()) {
             if overlay.imports_changed_at(line_1based, col_1based) {
@@ -46,18 +55,8 @@ pub fn handle_declaration(msg: &Value, workspace: Option<&WorkspaceIndex>, overl
         };
 
         if query_line > 0 {
-            if let Some(def) = ws.find_definition_at(&file, query_line, query_col) {
-                // A module is declared by its `mod name;`, and defined by the file that names.
-                let declared = ws
-                    .find_trait_item_declaration(&def)
-                    .or_else(|| (def.kind == DefKind::Mod && !ws.is_crate_root(&def) && is_named_there(&def, overlay_mgr, conv)).then_some(def));
-                if let Some(d) = declared {
-                    let path = super::type_definition_parse::on_disk(d.resolved_path());
-                    let path = path.to_str().unwrap_or(d.file);
-                    if let Some(v) = place::of_name(ws, path, d.name, (d.start_line, d.start_col), (d.end_line, d.end_col), overlay_mgr, conv) {
-                        return v;
-                    }
-                }
+            if let Some(v) = ws.find_definition_at(&file, query_line, query_col).and_then(|def| declaration_of(ws, &def, overlay_mgr, conv)) {
+                return v;
             }
         }
     }
@@ -84,6 +83,15 @@ pub fn handle_declaration(msg: &Value, workspace: Option<&WorkspaceIndex>, overl
         });
     }
     Value::Null
+}
+
+/// Where `def` is declared, when that is another place than where it is defined: in a trait, or the `mod name;` of a module.
+fn declaration_of(ws: &WorkspaceIndex, def: &ResolvedDefinition<'_>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> Option<Value> {
+    let is_module = def.kind == DefKind::Mod && !ws.is_crate_root(def) && is_named_there(def, overlay_mgr, conv);
+    let d = ws.find_trait_item_declaration(def).or_else(|| is_module.then(|| def.clone()))?;
+    let path = super::type_definition_parse::on_disk(d.resolved_path());
+    let path = path.to_str().unwrap_or(d.file);
+    place::of_name(ws, path, d.name, (d.start_line, d.start_col), (d.end_line, d.end_col), overlay_mgr, conv)
 }
 
 /// Whether the source has the module's name at its place: the root of a crate, whose place is its whole file, has none.

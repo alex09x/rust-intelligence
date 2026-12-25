@@ -13,10 +13,10 @@
 
 use super::{declared, module_file, type_definition_parse};
 use crate::live::LiveLocation;
-use crate::lsp::position_converter::OnDisk;
+use crate::lsp::position_converter::{Moved, OnDisk};
 use crate::lsp::protocol::{path_to_uri, uri_to_path, PositionConverter};
 use crate::overlay::{DocumentOverlay, OverlayManager};
-use ridx_format::{DefKind, ResolvedDefinition, WorkspaceIndex};
+use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
 use serde_json::{json, Value};
 
 /// A 1-based line, and in it a character column (from 1) of the index or a UTF-16 one (from 0) of the protocol.
@@ -67,6 +67,25 @@ pub(super) fn of_name(ws: &WorkspaceIndex, file: &str, name: &str, start: Positi
     let start = (on_disk(start.0).filter(|&l| l > 0)?, start.1);
     let end = on_disk(end.0).map_or(start, |l| (l, end.1));
     Some(location(file, (start.0, conv.char_col_to_utf16_col(file, start.0, start.1)), (end.0, conv.char_col_to_utf16_col(file, end.0, end.1))))
+}
+
+/// The place of the name of `def` on a line that was edited since the index was made: `size` of `pub size: u16`, which was `pub size: u8`.
+pub(super) fn on_edited_line(ws: &WorkspaceIndex, def: &ResolvedDefinition<'_>, overlays: &OverlayManager, conv: &mut PositionConverter) -> Option<Value> {
+    let path = type_definition_parse::on_disk(def.resolved_path());
+    let file = path.to_str()?;
+    let moved = match overlays.get(file) {
+        Some(open) => std::sync::Arc::new(Moved::new(open.compiled_text.clone()?, open.text.clone())),
+        None => match conv.on_disk(ws, file) {
+            OnDisk::Moved(moved) => moved,
+            _ => return None,
+        },
+    };
+    let line = def.start_line.checked_sub(1)?;
+    let text = moved.indexed.lines().nth(line as usize)?;
+    let (before, name) = text.split_at(text.char_indices().nth(def.start_col.checked_sub(1)? as usize)?.0);
+    let is_it = raw_names::token_at(name, 0).is_some_and(|token| raw_names::is_token_of(&name[token], def.name.rsplit("::").next().unwrap_or(def.name)));
+    let ((line, start), (end_line, end)) = moved.name_now((line, before.encode_utf16().count() as u32)).filter(|_| is_it)?;
+    Some(location(file, (line + 1, start), (end_line + 1, end)))
 }
 
 /// `def` with the lines it has in its file as it is now: the open buffer, or the file on disk. For reading its declaration

@@ -70,6 +70,9 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - In unsaved text, a field is found and renamed in a struct literal or a pattern behind another name of its type: `type Small = Config<u8>`, `Self::Output`. The old name stayed there, and the code did not compile. Go to Definition and hover work on such a name in the call of a macro too.
 - A rename that would leave the very name it was asked at is refused.
 - `_` cannot be renamed (#149).
+- Go to Definition, Go to Declaration and hover work on each name of a link in a doc comment: `` [`tools::make`] ``, `[the tools](crate::tools::make)`, `[made][Made]`, `struct@Made`, `make()`. The link is read in the scope of the item that the comment is about, with its module, its imports and `Self`. Before, they looked for an item of the file that is spelled like the name, so most links led nowhere and some to another item (#120).
+- The links to `Self::…` in the docs of a type lead to the documentation in a hover.
+- Go to Definition leads to a field or a method whose own line was edited since the last index.
 - Renaming an item changes its name in the bodies of `macro_rules!` too, in every file of the workspace, and leaves a name there that stands for something else. The index records what each name in a body stands for in the calls of the macro. So far such a name was compared by its spelling, or stayed as it was (#148).
 - Find References lists the uses of an item in the bodies of macros. Highlights, Go to Definition and hover work there, and what a body declares can be renamed: a function, a type, a field, a variable (#148).
 - A rename is refused when a name in the body of a macro stands for the item in one call and for another item in the next one, and when a macro of a dependency has the name in its body. The message names the file and the line (#148).

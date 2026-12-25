@@ -81,6 +81,17 @@ impl Places {
         self.0.extend(run);
     }
 
+    /// The same for the text with `len` bytes more at the byte `at`.
+    pub fn with_more(&self, at: u32, len: u32) -> Self {
+        let parts = |run: &Run| {
+            let cut = at.clamp(run.start, run.end);
+            [Run { start: run.start, end: cut, there: run.there }, Run { start: cut + len, end: run.end + len, there: run.there + (cut - run.start) }]
+        };
+        let is_before = |run: &Run| run.end <= at;
+        let moved = |run: &Run| if is_before(run) { vec![Run { ..*run }] } else { parts(run).into_iter().filter(|run| run.start < run.end).collect() };
+        Self(self.0.iter().flat_map(moved).collect())
+    }
+
     /// The place in the other text of the bytes `start..end`, a token or a part of one.
     pub fn of(&self, start: u32, end: u32) -> Option<(u32, u32)> {
         let run = self.0.get(self.0.partition_point(|run| run.end < end))?;
@@ -209,6 +220,21 @@ mod tests {
         // Code moved from one body to another leaves the function between them where it is.
         let moved = disk.replace("let a = 1;", "").replace("six() {}", "six() { let a = 1; }");
         assert_eq!(found(&moved, disk, "two"), format!("{two} two"));
+    }
+
+    #[test]
+    fn what_is_written_in_a_text_moves_what_comes_behind_it() {
+        let text = "struct A;\nfn one() { 1 }\nfn two() {}\n";
+        for at in [0, text.find("one").unwrap(), text.find("fn two").unwrap(), text.len()] {
+            let more = " mod more {} ";
+            let places = Places::same(text.len()).with_more(at as u32, more.len() as u32);
+            let written = [&text[..at], more, &text[at..]].concat();
+            for name in ["A", "one", "two"] {
+                let (here, there) = (written.find(name).unwrap() as u32, text.find(name).unwrap() as u32);
+                assert_eq!(places.of(here, here + name.len() as u32), Some((there, there + name.len() as u32)), "{name} {at}");
+            }
+            assert_eq!(places.of(written.find("more").unwrap() as u32, written.find("more").unwrap() as u32 + 4), None);
+        }
     }
 
     #[test]

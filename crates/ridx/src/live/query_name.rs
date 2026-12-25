@@ -121,8 +121,7 @@ impl LiveDb {
         let (r_idx, fid, canon) = self.activate(ws, file.as_ref(), byte_offset, overlays)?;
         let engine = self.engine.as_mut()?;
         let parsed = engine.parsed.clone()?;
-        let (before, after) = parsed.src.split_at_checked(byte_offset as usize)?;
-        let edited = engine.another_text(&parsed, [before, new, after].concat());
+        let edited = parsed.with_more(byte_offset as usize, new)?;
         let names: Vec<u32> = names.iter().map(|at| byte_offset + at).collect();
         Some(query_names_at(ws, engine, &(r_idx, fid, canon), &edited, (&names, false)))
     }

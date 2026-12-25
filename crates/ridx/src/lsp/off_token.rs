@@ -70,7 +70,12 @@ pub(crate) fn is_off_token(msg: &Value, ov: &OverlayManager, conv: &mut Position
         }
         None => conv.get_line(&file, line0 + 1).map(str::to_string),
     };
-    text.is_some_and(|t| off_token_in(&t, col16))
+    if !text.is_some_and(|text| off_token_in(&text, col16)) {
+        return false;
+    }
+    // The path behind the text of a link: `[the tools](crate::tools::make)`.
+    let col = ov.get(&file).map_or_else(|| conv.utf16_col_to_char_col(&file, line0 + 1, col16), |open| open.utf16_col_to_char_col(line0 + 1, col16));
+    !super::navigation::doc_link::is_at(ov, conv, (&file, line0 + 1, col))
 }
 
 /// Moves a request's position from just past a name onto the name's last character when nothing of a name lies under
