@@ -20,6 +20,8 @@ use std::ffi::{OsStr, OsString};
 pub const KEEP_DIR_ENV: &str = "RIDX_KEEP_DIR";
 /// The name of the run: its units share what one of them kept.
 pub const KEEP_RUN_ENV: &str = "RIDX_KEEP_RUN";
+/// Which of the builds of the run it is: each has libraries of its own, some under the names of another one.
+pub const KEEP_BUILD_ENV: &str = "RIDX_KEEP_BUILD";
 /// The variables the builder was started with, as [`describe_env`] has them.
 pub const GIVEN_ENV: &str = "RIDX_GIVEN_ENV";
 

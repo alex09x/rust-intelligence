@@ -52,6 +52,7 @@ impl Libraries {
     pub(super) fn of(records: &[Value], beside: &[Value]) -> Self {
         let mut links: BTreeMap<String, usize> = BTreeMap::new();
         let mut libraries = Self::default();
+        let is_library_now = |of: &Value, like: &Value| of["target_kind"] == "lib" && of["name"] == like["name"] && package_of(of) == package_of(like) && !kept_from_elsewhere(of);
         libraries.beside.extend(beside.iter().filter_map(|record| Some((record["unit_key"].as_str()?.to_string(), externs_of(record)))));
         for record in records.iter().filter(|record| record["is_dependency"] == false) {
             let Some(unit) = record["unit_key"].as_str() else { continue };
@@ -60,7 +61,9 @@ impl Libraries {
                 *links.entry(linked.clone()).or_default() += 1;
             }
             libraries.externs.insert(unit.to_string(), externs);
-            if let Some(name) = record["name"].as_str().filter(|_| record["target_kind"] == "lib") {
+            // One kept from before goes, now that it was compiled again: the library of a program of another version of its package.
+            let is_superseded = kept_from_elsewhere(record) && records.iter().any(|of| is_library_now(of, record));
+            if let Some(name) = record["name"].as_str().filter(|_| record["target_kind"] == "lib" && !is_superseded) {
                 libraries.units.entry(name.to_string()).or_default().push(Library { unit: unit.to_string(), package: package_of(record) });
             }
         }
@@ -255,6 +258,26 @@ mod tests {
         assert_eq!(read("mid-2")["extern_units"], json!({ "low": "l2", "low-2": "l2" }));
         assert_eq!(read("low-2")["object_path"], variant.join("low-2.ridx").display().to_string());
         assert!(variant.join("mid-2.ridx").is_file() && !scratch.join("mid-2.ridx").exists());
+    }
+
+    /// The library of a program is there as it was before until its new one joined. Another target named it, and it went.
+    #[test]
+    fn test_a_library_that_was_compiled_again_is_named_as_it_is_now() {
+        let record = |unit: &str, kind: &str, externs: Value| json!({ "unit_key": unit, "name": unit, "target_kind": kind, "is_dependency": false, "source_root": "app", "enabled_features": ["cli"], "extern_units": externs });
+        let library = |unit: &str, before: &[(&str, Value)]| {
+            let mut library = record(unit, "lib", json!({}));
+            library["name"] = "app".into();
+            before.iter().for_each(|(field, value)| library[*field] = value.clone());
+            library
+        };
+        let kept = [("kept_from", json!("dev-1"))];
+        let mut before = record("t1", "bin", json!({ "app": "a1" }));
+        before["kept_from"] = "dev-1".into();
+        for (index, named) in [(vec![library("a1", &kept), library("a2", &[]), before.clone()], "a2"), (vec![library("a1", &kept), before], "a1")] {
+            let mut it = record("d2", "example", json!({ "app": "beside" }));
+            Libraries::of(&index, &[]).join(&mut it);
+            assert_eq!(it["extern_units"]["app"], named);
+        }
     }
 
     #[test]

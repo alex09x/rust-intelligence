@@ -14,6 +14,7 @@
 //! a package's lib and bin, or two versions of one dependency, never stand in for each other.
 
 use super::cargo_units::Units;
+use super::extra_dependencies::{is_guest, is_guest_no_more};
 use super::extra_libraries::{args_of, is_on_disk};
 use super::replace_file::{is_sidecar, write_replacing};
 use super::required_features::SkippedTargets;
@@ -139,6 +140,9 @@ impl Checked {
                 j.as_object_mut().map(|j| j.remove("kept_from"));
                 rewrite(path, j);
             }
+            if is_guest_no_more(j) {
+                rewrite(path, j);
+            }
             *is_current = true;
         }
         sidecars
@@ -171,7 +175,8 @@ pub(super) fn settle_after_check(dir: &Path, check: &Checked, left_out: &Skipped
     // among the dependents of a shared crate, sent each edit of that crate to Cargo, which left it again.
     for (path, j, fresh) in &current {
         let (Some(unit), Some(obj)) = (left_out.unit_of(j), object_of(j)) else { continue };
-        if *fresh && !kept_from_elsewhere(j) {
+        // Which dependencies of targets behind features stay is known when these are compiled.
+        if (*fresh && !kept_from_elsewhere(j)) || (is_guest(j) && !left_out.targets.is_empty()) {
             continue;
         }
         if rebuilt.get(&unit).is_some_and(|now| *now != obj) || (!fresh && is_gone(&unit)) {

@@ -10,6 +10,7 @@
 
 //! Taking over from earlier variants what a new one shares with them, and having Cargo check the rest again.
 
+use super::extra_dependencies::is_guest;
 use super::extra_libraries::Behind;
 use super::feature_graph::{ResolvedFeatureGraph, ResolvedPackageNode};
 use super::feature_seed::{copy_seeded_group, propagate_invalidation, prune_invalidated_artifacts};
@@ -109,7 +110,8 @@ pub fn seed_unaffected_and_prune_invalidated(
             }
             let Ok(bytes) = fs::read(&sp) else { continue };
             let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else { continue };
-            if half_done.has(&val) {
+            // Those of targets behind features are taken over with these.
+            if half_done.has(&val) || is_guest(&val) {
                 continue;
             }
             let Some(sr) = val.get("source_root").and_then(|v| v.as_str()) else { continue };

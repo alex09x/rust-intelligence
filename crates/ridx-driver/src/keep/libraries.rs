@@ -66,11 +66,13 @@ pub(super) fn library_paths(args: &[String]) -> Vec<(usize, usize, bool)> {
     found
 }
 
-/// Puts the files `wanted` of `from` into `to`, as far as they are not there.
+/// Puts the files `wanted` of `from` into `to`, as far as they are not there. One of the build before is replaced: that build left it in
+/// `from`, and a unit that started early took it.
 fn take(from: &Path, to: &Path, wanted: &Wanted) -> io::Result<()> {
     let names = |dir: &Path| fs::read_dir(dir).map(|entries| entries.flatten().map(|entry| entry.file_name()).collect::<HashSet<_>>());
     let (all, kept) = (names(from)?, names(to).unwrap_or_default());
-    let missing = all.iter().filter(|name| !kept.contains(*name) && (wanted.named.contains(*name) || (wanted.searched && is_library(name, &all))));
+    let is_kept = |name: &OsString| kept.contains(name) && is_same(&from.join(name), &to.join(name));
+    let missing = all.iter().filter(|name| (wanted.named.contains(*name) || (wanted.searched && is_library(name, &all))) && !is_kept(name));
     let missing: Vec<&OsString> = missing.collect();
     // For a unit that uses no crate too: `ridx index` takes a directory that is not there for libraries that are gone.
     fs::create_dir_all(to)?;
@@ -79,7 +81,7 @@ fn take(from: &Path, to: &Path, wanted: &Wanted) -> io::Result<()> {
     }
     // The units of a run start side by side, and one of them takes a library for all.
     let _lock = super::lock(to)?;
-    missing.into_iter().map(|name| (from.join(name), to.join(name))).filter(|(_, place)| !place.exists()).try_for_each(|(library, place)| link(&library, &place))
+    missing.into_iter().map(|name| (from.join(name), to.join(name))).filter(|(library, place)| !is_same(library, place)).try_for_each(|(library, place)| link(&library, &place))
 }
 
 /// A library rustc can load. An `.rlib` holds the code of the crate too, which a check does not need where the metadata is
@@ -95,6 +97,12 @@ fn is_library(name: &OsStr, all: &HashSet<OsString>) -> bool {
     }
 }
 
+/// Whether `place` is the file `library` as it is now, or was made of it.
+fn is_same(library: &Path, place: &Path) -> bool {
+    let state = |file: &Path| fs::metadata(file).and_then(|meta| Ok((meta.len(), meta.modified()?))).ok();
+    state(library).is_some_and(|library| state(place) == Some(library))
+}
+
 /// Has `place` be the file `library`, which takes no room for as long as both are there.
 pub(super) fn link(library: &Path, place: &Path) -> io::Result<()> {
     // The library of a procedural macro is a link itself, into the store of the run.
@@ -102,9 +110,14 @@ pub(super) fn link(library: &Path, place: &Path) -> io::Result<()> {
     if fs::hard_link(&library, place).is_ok() {
         return Ok(());
     }
-    // On another disk.
+    // Another file is there, or it is on another disk.
     let beside = place.with_file_name(format!(".ridx-{}-{}", std::process::id(), place.file_name().unwrap_or_default().to_string_lossy()));
-    fs::copy(&library, &beside)?;
+    let _ = fs::remove_file(&beside);
+    if fs::hard_link(&library, &beside).is_err() {
+        fs::copy(&library, &beside)?;
+        let modified = fs::metadata(&library)?.modified()?;
+        fs::File::options().write(true).open(&beside)?.set_times(fs::FileTimes::new().set_modified(modified))?;
+    }
     fs::rename(&beside, place)
 }
 
@@ -159,12 +172,15 @@ mod tests {
             assert_eq!(args[i], given[i], "{i}");
         }
 
-        // A unit that starts later finds one more; the store goes, and what was kept stays.
+        // A unit that starts later finds one more, and one that was compiled since; the store goes, and what was kept stays.
         fs::write(store.join("libe.rmeta"), "libe.rmeta").unwrap();
+        fs::remove_file(store.join("libb.rmeta")).unwrap();
+        fs::write(store.join("libb.rmeta"), "libb.rmeta as it is now").unwrap();
         keep(&mut given.clone());
         fs::remove_dir_all(dir.join("store")).unwrap();
         assert_eq!(fs::read_to_string(kept.join("libe.rmeta")).unwrap(), "libe.rmeta");
         assert_eq!(fs::read_to_string(kept.join("liba.rmeta")).unwrap(), "liba.rmeta");
+        assert_eq!(fs::read_to_string(kept.join("libb.rmeta")).unwrap(), "libb.rmeta as it is now");
         let _ = fs::remove_dir_all(&dir);
     }
 

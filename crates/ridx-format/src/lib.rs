@@ -31,7 +31,7 @@ pub mod workspace;
 pub mod writer;
 
 pub use format::*;
-pub use kept::{added_env, describe_env, env_name, GIVEN_ENV, KEEP_DIR_ENV, KEEP_DIR_NAME, KEEP_RUN_ENV};
+pub use kept::{added_env, describe_env, env_name, GIVEN_ENV, KEEP_BUILD_ENV, KEEP_DIR_ENV, KEEP_DIR_NAME, KEEP_RUN_ENV};
 pub use paths::{canonicalize_best_effort, canonicalize_cached, normalize_path};
 pub use reader::{IndexReader, MacroDefView, ResolvedDefinition};
 pub use source_caches::{in_source_cache, source_caches};

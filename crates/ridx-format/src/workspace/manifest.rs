@@ -169,6 +169,10 @@ pub struct DependencyShardInfo {
     pub target: Option<String>,
     #[serde(default)]
     pub cargo_lock_hash: Option<String>,
+    /// The unit keys of other builds of the crate, with its features or fewer, that this one stands for: no shard is of them. Targets behind
+    /// features use such builds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stands_for: Vec<String>,
 }
 
 pub(crate) fn default_format_version() -> u32 {

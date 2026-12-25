@@ -23,7 +23,7 @@ use crate::stand_in::{codegen_values, value_of, values_of};
 use crate::DriverEnv;
 use moved_path::MovedPath;
 use names::Names;
-use ridx_format::{added_env, fnv1a_64, GIVEN_ENV, KEEP_DIR_ENV, KEEP_RUN_ENV, STAND_IN_PREFIX, UNIT_ENV};
+use ridx_format::{added_env, fnv1a_64, GIVEN_ENV, KEEP_BUILD_ENV, KEEP_DIR_ENV, KEEP_RUN_ENV, STAND_IN_PREFIX, UNIT_ENV};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
@@ -54,6 +54,8 @@ pub struct Keep {
     dir: PathBuf,
     /// The run: its units share the files a build script wrote.
     run: String,
+    /// The build of the run: its units share the libraries.
+    build: String,
     /// The variables the builder was started with (`ridx_format::describe_env`).
     given: String,
     /// What is in here stays, apart from a store of Mitts in it.
@@ -73,6 +75,7 @@ impl Keep {
         Some(Self {
             dir: var(KEEP_DIR_ENV)?.into(),
             run: var(KEEP_RUN_ENV)?,
+            build: var(KEEP_BUILD_ENV).unwrap_or_default(),
             given: var(GIVEN_ENV)?,
             target_dir: var("CARGO_TARGET_DIR")?.into(),
             workspace: var("RIDX_WORKSPACE_ROOT").map(PathBuf::from),
@@ -120,8 +123,9 @@ impl Keep {
         set.push((UNIT_ENV.to_string(), std::iter::once(named).filter(|named| !named.is_empty()).chain(added).collect::<Vec<_>>().join(",")));
 
         let mut recorded = args.clone();
-        // One directory for each of a run: another run has other libraries under the same names.
-        let place = |dir: &Path| self.dir.join("libs").join(format!("{:016x}", fnv1a_64(format!("{}\0{}", self.run, dir.display()).as_bytes())));
+        // One directory for each of a build: another run has other libraries under the same names, and so has the check of targets behind
+        // features in this one.
+        let place = |dir: &Path| self.dir.join("libs").join(format!("{:016x}", fnv1a_64(format!("{}\0{}\0{}", self.run, self.build, dir.display()).as_bytes())));
         if let Err(e) = libraries::keep(&mut recorded, place, |dir| self.goes(dir) && !is_shared_store(dir)) {
             eprintln!("warning: ridx: could not keep the libraries of this crate: {e}");
             recorded = args.clone();
@@ -199,9 +203,10 @@ fn is_shared_store(dir: &Path) -> bool {
 }
 
 /// Mitts compiles a crate of the workspace whose results it caches in a store inside the target directory, and leaves
-/// neither the unit's directory there nor an earlier version of a library.
+/// neither the unit's directory there nor an earlier version of a library. Beside it are the libraries of the last build alone, and
+/// targets behind features have builds of their own.
 fn is_in_own_store(path: &Path) -> bool {
-    path.components().any(|part| part.as_os_str() == ".mitts-store")
+    path.components().any(|part| part.as_os_str() == ".mitts-store" || part.as_os_str() == ".mitts-deps")
 }
 
 fn is_within(path: &Path, dir: &Path) -> bool {

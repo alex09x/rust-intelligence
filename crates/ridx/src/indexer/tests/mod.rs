@@ -127,6 +127,7 @@ pub mod feature_invalidation_tests;
 pub mod feature_seed_own_sources_tests;
 pub mod feature_seed_targets_tests;
 pub mod feature_seed_unindexed_tests;
+pub mod gated_dependency_tests;
 pub mod gated_tests;
 pub mod inlay_shift_tests;
 pub mod inline_receiver_tests;

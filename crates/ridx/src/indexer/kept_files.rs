@@ -15,7 +15,7 @@
 
 use super::builder::IndexBuilder;
 use super::last_good::{pick_sidecars, run_of, set_aside};
-use ridx_format::{describe_env, env_name, GIVEN_ENV, KEEP_DIR_ENV, KEEP_DIR_NAME, KEEP_RUN_ENV, STAND_IN_PREFIX};
+use ridx_format::{describe_env, env_name, GIVEN_ENV, KEEP_BUILD_ENV, KEEP_DIR_ENV, KEEP_DIR_NAME, KEEP_RUN_ENV, STAND_IN_PREFIX};
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -145,13 +145,16 @@ fn files(dir: &Path) -> impl Iterator<Item = PathBuf> {
     fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path())
 }
 
-/// Tells the driver which variables `cmd` starts the builder with, when it keeps files for a run of it. Called when `cmd` has
-/// them all.
+/// Tells the driver which build of the run `cmd` is, and which variables it starts the builder with, when it keeps files for the run.
+/// Called when `cmd` has them all.
 pub(super) fn tell_given(cmd: &mut Command) {
-    let set: Vec<(OsString, Option<OsString>)> = cmd.get_envs().map(|(name, value)| (name.to_os_string(), value.map(OsString::from))).collect();
-    if set.iter().any(|(name, _)| name == KEEP_DIR_ENV) {
-        cmd.env(GIVEN_ENV, describe_env(overlaid(std::env::vars_os().collect(), set)));
+    if !cmd.get_envs().any(|(name, _)| name == KEEP_DIR_ENV) {
+        return;
     }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+    cmd.env(KEEP_BUILD_ENV, now.to_string());
+    let set: Vec<(OsString, Option<OsString>)> = cmd.get_envs().map(|(name, value)| (name.to_os_string(), value.map(OsString::from))).collect();
+    cmd.env(GIVEN_ENV, describe_env(overlaid(std::env::vars_os().collect(), set)));
 }
 
 /// The environment of a process started from `own` with `set`: a value, or that the variable is not passed on.

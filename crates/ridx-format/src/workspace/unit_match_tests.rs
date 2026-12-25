@@ -173,6 +173,32 @@ fn test_unit_match_same_version_multi_unit_with_older_dep_version() {
     assert!(!idx.matches_unit(2, "u_pkg_lib", "u_pkg_old_dep", "pkg", &reader_extern_units));
 }
 
+/// A target behind features names a build of a crate that no shard is of, and the index has one that stands for it.
+#[test]
+fn test_a_build_stands_for_another_of_its_crate() {
+    let temp = TempDir::new().unwrap();
+    let specs = [("dep", "1.0.0", "dep-full"), ("dep", "2.0.0", "dep-two"), ("app", "0.1.0", "app")];
+    let mut readers = Vec::new();
+    for (name, version, unit) in specs {
+        let path = temp.path().join(format!("{unit}.ridx"));
+        IndexWriter::new(name, version).write_to(&mut File::create(&path).unwrap()).unwrap();
+        readers.push(IndexReader::open(&path).unwrap());
+    }
+    let units = specs.map(|(.., unit)| Some(unit.to_string()));
+    let externs = vec![HashMap::new(), HashMap::new(), HashMap::from([("dep".to_string(), "dep-less".to_string())])];
+    let same_as = HashMap::from([("dep-less".to_string(), "dep-full".to_string()), ("dep-two".to_string(), "dep-full".to_string()), ("gone".to_string(), "no-shard".to_string())]);
+    let of = |same_as: HashMap<String, String>| UnitMatchIndex::build_with(&readers, &units, &externs, same_as);
+
+    let with = of(same_as);
+    assert_eq!(with.readers_for_unit("dep-less"), Some(&[0][..]));
+    assert!(with.matches_unit(2, "dep-less", "dep-full", "dep", &externs) && !with.matches_unit(2, "dep-less", "dep-two", "dep", &externs));
+    assert!(with.is_crate_defined_unit("dep", "dep-less") && with.is_unit_in_crate("dep", "dep-less"));
+    assert_eq!((with.readers_for_unit("dep-two"), with.readers_for_unit("gone")), (Some(&[1][..]), None), "one with a shard of its own is itself");
+    let without = of(HashMap::new());
+    assert_eq!(without.readers_for_unit("dep-less"), None);
+    assert!(!without.matches_unit(2, "dep-less", "dep-full", "dep", &externs));
+}
+
 #[test]
 fn test_warm_background_caches_populates_reachability_and_assoc_ty() {
     let temp = TempDir::new().unwrap();

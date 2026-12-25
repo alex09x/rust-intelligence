@@ -26,7 +26,7 @@ impl Build {
         fs::create_dir_all(root.join("w/gen/src")).unwrap();
         fs::create_dir_all(root.join("store/deps-1")).unwrap();
         let (workspace, target_dir) = (root.join("w"), root.join("w/target"));
-        let keep = Keep { dir: target_dir.join("kept"), run: "1".into(), given: String::new(), target_dir, workspace: Some(workspace) };
+        let keep = Keep { dir: target_dir.join("kept"), run: "1".into(), build: "1".into(), given: String::new(), target_dir, workspace: Some(workspace) };
         Self { root, keep }
     }
 
@@ -70,19 +70,21 @@ impl Drop for Build {
 }
 
 /// Mitts has the units it caches of the workspace's crates, those of `ridx index`'s pass over targets behind a feature, in
-/// a store inside the target directory.
+/// a store inside the target directory, and since 0.6 the libraries of the last build beside it.
 #[test]
 fn test_what_goes_from_the_target_directory_is_kept_too() {
-    let build = Build::new("own_store");
-    let (stage, libraries) = ("w/target/debug/.mitts-store/cas/tmp/stage-1", build.path("w/target/debug/.mitts-store/cas/artifacts-meta"));
-    fs::create_dir_all(&libraries).unwrap();
-    fs::write(libraries.join("liba-1.rmeta"), "a").unwrap();
-    let (mut args, mut env, vars) = build.unit(stage, "fn made() {}\n", &["--extern", &format!("a={}", libraries.join("liba-1.rmeta").display())]);
-    let kept = build.keep.prepare(&mut args, &mut env, vars);
-    fs::remove_dir_all(build.path("w/target/debug")).unwrap();
+    for (name, libraries) in [("own_store", ".mitts-store/cas/artifacts-meta"), ("own_libraries", ".mitts-deps")] {
+        let build = Build::new(name);
+        let (stage, libraries) = ("w/target/debug/.mitts-store/cas/tmp/stage-1", build.path(&format!("w/target/debug/{libraries}")));
+        fs::create_dir_all(&libraries).unwrap();
+        fs::write(libraries.join("liba-1.rmeta"), "a").unwrap();
+        let (mut args, mut env, vars) = build.unit(stage, "fn made() {}\n", &["--extern", &format!("a={}", libraries.join("liba-1.rmeta").display())]);
+        let kept = build.keep.prepare(&mut args, &mut env, vars);
+        fs::remove_dir_all(build.path("w/target/debug")).unwrap();
 
-    assert_eq!(fs::read_to_string(env.build_out_dir.unwrap().join("made.rs")).unwrap(), "fn made() {}\n");
-    assert_eq!(fs::read_to_string(kept.recorded.last().unwrap().strip_prefix("a=").unwrap()).unwrap(), "a");
+        assert_eq!(fs::read_to_string(env.build_out_dir.unwrap().join("made.rs")).unwrap(), "fn made() {}\n");
+        assert_eq!(fs::read_to_string(kept.recorded.last().unwrap().strip_prefix("a=").unwrap()).unwrap(), "a");
+    }
 }
 
 #[test]

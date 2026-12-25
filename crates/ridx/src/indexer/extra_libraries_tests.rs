@@ -68,7 +68,8 @@ impl Ws {
     }
 
     fn collect(&self, users: &[&Value], made: &Records, is_incomplete: bool, run: Option<&str>) -> Vec<String> {
-        let mut older = Vec::from_iter(collect(&self.variant("dev-2"), Left { users, made, is_incomplete, run }));
+        let left = Left { users, made, dependencies: &Records::new(), recorded: &[], indexed: &[], is_incomplete, run };
+        let mut older = Vec::from_iter(collect(&self.variant("dev-2"), left));
         older.sort();
         older
     }
@@ -103,7 +104,8 @@ fn test_the_libraries_a_check_compiled() {
     add("low-1", ws.variant("dev-2"), &[]);
     add("it-1", scratch.clone(), &[("target_kind", "test".into())]);
     add("either-1", scratch.clone(), &[("is_dependency", true.into())]);
-    assert_eq!(Vec::from_iter(made_in(&scratch).into_keys()), ["mid-2"]);
+    let (libraries, dependencies) = made_in(&scratch);
+    assert_eq!((Vec::from_iter(libraries.into_keys()), Vec::from_iter(dependencies.into_keys())), (vec!["mid-2".to_string()], vec!["either-1".to_string()]));
 }
 
 #[test]
