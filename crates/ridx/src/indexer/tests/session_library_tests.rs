@@ -16,11 +16,17 @@ use super::*;
 use crate::indexer::driver::find_driver_binary;
 use crate::indexer::session::build_session_index;
 
+/// Without incremental compilation, as in CI, the check of the target behind a feature has builds of its own with Mitts: `base` lies beside
+/// the index, too.
 fn samples(test: impl Fn(&Sample, &dyn Fn(&[(&str, &str)]) -> Vec<String>) + Sync) {
     let _lock = lock_indexer_test();
+    ["0", "1"].into_iter().for_each(|incremental| samples_with(incremental, &test));
+}
+
+fn samples_with(incremental: &str, test: impl Fn(&Sample, &dyn Fn(&[(&str, &str)]) -> Vec<String>) + Sync) {
     let Some(driver) = find_driver_binary() else { return };
     let dir = new_test_dir("ridx_session_libraries");
-    let _cas = EnvGuard::set("RIDX_CACHE_DIR", dir.0.canonicalize().unwrap().join("cas"));
+    let _env = [EnvGuard::set("RIDX_CACHE_DIR", dir.0.canonicalize().unwrap().join("cas")), EnvGuard::set("CARGO_INCREMENTAL", incremental)];
     with_each_builder(|builder| {
         let sample = Sample::behind_features(&dir, &driver, builder);
         assert!(sample.save(&[]));

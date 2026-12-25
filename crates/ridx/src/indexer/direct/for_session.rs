@@ -18,8 +18,10 @@ use super::libraries::{file_stem, is_lib, is_proc_macro};
 use super::states::States;
 use super::units;
 use super::views::Records;
+use crate::indexer::extra_libraries;
+use crate::indexer::session::canonical;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The libraries for the units of a session.
 #[derive(Default)]
@@ -34,8 +36,8 @@ pub(crate) struct Libraries {
 }
 
 /// Those for the units of the index in `variant_out_dir` that hold a buffer, `held` by the names of their records, and for units without
-/// a record that use the libraries with the files `named`. `None` when the records cannot be read.
-pub(crate) fn libraries(variant_out_dir: &Path, work_dir: &Path, held: &HashSet<String>, named: &HashSet<String>) -> Option<Libraries> {
+/// a record that use the libraries with the files `named`. `edited` are the files of the buffers. `None` when the records cannot be read.
+pub(crate) fn libraries(variant_out_dir: &Path, work_dir: &Path, held: &HashSet<String>, named: &HashSet<String>, edited: &HashSet<PathBuf>) -> Option<Libraries> {
     let (_, crates, _) = units::read_all(variant_out_dir, work_dir)?;
     let (dependencies_of, _) = build_workspace_dependency_graphs(&crates);
     let units: HashMap<String, UnitEntry> = crates.into_iter().map(|(unit, name, args, env, hashes, record)| (unit, (name, args, env, hashes, record))).collect();
@@ -43,6 +45,11 @@ pub(crate) fn libraries(variant_out_dir: &Path, work_dir: &Path, held: &HashSet<
     let direct_dir = work_dir.join("target/ridx-direct");
     let states = States::read(&units, upstream.clone(), &Records::new(&direct_dir), &direct_dir.join("deps"));
     let file = |unit: &String| units.get(unit).filter(|(_, args, ..)| is_lib(args)).map(|(name, args, ..)| file_stem(name, args));
+    // A library beside the index, for targets behind features, can be of the crate of a buffer: only what uses it says something.
+    let is_edited = |unit: &String| {
+        let (.., hashes, record) = &units[unit];
+        extra_libraries::is_one(record) && hashes.keys().any(|file| edited.contains(&canonical(&work_dir.join(file))))
+    };
 
     let mut found = Libraries { here: states.libraries_here(), ..Libraries::default() };
     // The files of the libraries that are other ones for the session, by their units.
@@ -55,7 +62,8 @@ pub(crate) fn libraries(variant_out_dir: &Path, work_dir: &Path, held: &HashSet<
         let file = file(unit);
         // The units that use a macro crate load the code of the macros, and nothing of what that was compiled against.
         let is_macro = is_proc_macro(&units[unit].1);
-        let is_compiled = !held.contains(unit) && !is_macro && file.is_some() && !states.is_broken(unit) && (states.needs_compile(unit) || !changed.is_empty());
+        let is_behind = || !states.is_broken(unit) && (states.needs_compile(unit) || !changed.is_empty());
+        let is_compiled = !held.contains(unit) && !is_macro && file.is_some() && (is_edited(unit) || is_behind());
         if is_compiled {
             found.compile.push((unit.clone(), units[unit].clone()));
         }

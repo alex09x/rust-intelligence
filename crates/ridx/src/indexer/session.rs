@@ -99,7 +99,7 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
     // What they are compiled against, by the records that the lock keeps as they are.
     let held_by: HashSet<String> = units.iter().map(Unit::record).collect();
     let named = units.iter().filter(|u| u.synthetic.is_some()).flat_map(|u| u.extern_edges()).map(|(_, file, _)| file).collect();
-    let libraries = for_session::libraries(&variant, root, &held_by, &named).unwrap_or_default();
+    let libraries = for_session::libraries(&variant, root, &held_by, &named, &sources).unwrap_or_default();
     units.extend(libraries.compile.into_iter().map(|(_, library)| Unit::library(library)));
     drop(lock);
     if let Some(why) = units.iter().find_map(|u| libraries::gone(&u.name, &u.args, root)) {
