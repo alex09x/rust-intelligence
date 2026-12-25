@@ -90,6 +90,7 @@ mod assist_locals;
 pub mod atomic_write;
 pub(crate) mod cargo_meta;
 pub mod commands;
+pub(in crate::lsp) mod declared_files;
 pub mod detached_rename;
 mod extract_binding;
 mod extract_effect;

@@ -239,13 +239,20 @@ pub(crate) enum Coverage {
 /// mentions are no use.
 pub(crate) fn uses_covered(ws: &WorkspaceIndex, ov: &OverlayManager, names: &[&str], context: &[&str], own: (&Path, std::ops::Range<usize>)) -> Coverage {
     let crates: Vec<&str> = ws.reader_indices_for_file(&own.0.to_string_lossy()).into_iter().map(|reader| ws.readers()[reader].crate_name()).collect();
-    let without = ws.without_index(&crates);
+    let without = ws.without_index(&crates, |root| super::declared_files::declared_files(root, |file| text_of(file, ov)));
     let (mut unread, mut targets) = (Vec::new(), Vec::new());
     let Some(indexed) = indexed_sources(ws, ov) else { return Coverage::Stale };
     let Some(mut files) = inventory(&indexed).and_then(|inv| rust_files(&inv)) else { return Coverage::Stale };
     // A buffer of a file not saved yet is a source too, and so is every source the index read (its gated mentions).
     files.extend(ov.open_file_paths().into_iter().map(PathBuf::from).filter(|p| p.extension().is_some_and(|e| e == "rs")));
     files.extend(indexed.iter().cloned());
+    if !without.is_empty() {
+        let (sources, are_all) = without.files();
+        if !are_all {
+            return Coverage::Stale;
+        }
+        files.extend(sources);
+    }
     let mut seen = HashSet::new();
     // Macros called from a file the index did not read, and those called under `cfg` from one it did.
     let mut unseen_calls: Vec<String> = Vec::new();
@@ -263,6 +270,8 @@ pub(crate) fn uses_covered(ws: &WorkspaceIndex, ov: &OverlayManager, names: &[&s
         let is_indexed = indexed.contains(&canonical);
         let own_bytes = (canonical == own.0).then_some(&own.1);
         let s = super::safe_delete_scan::scan(&text, names, context, is_indexed, own_bytes);
+        // What it includes is read as a source of its own.
+        files.extend(s.includes.iter().filter_map(|inc| f.parent().map(|d| d.join(inc))));
         let of = if s.mentions.is_empty() || without.is_empty() { Vec::new() } else { without.targets_of(&canonical, is_indexed) };
         if !of.is_empty() {
             let tree = ridx_syntax::parse(&text);
@@ -274,12 +283,10 @@ pub(crate) fn uses_covered(ws: &WorkspaceIndex, ov: &OverlayManager, names: &[&s
                 continue;
             }
         }
-        // What it includes is read as a source of its own; an include whose path is not known is a source not known
-        // (review of 53031a6e).
+        // An include whose path is not known is a source not known (review of 53031a6e).
         if s.unresolved_include {
             return Coverage::Stale;
         }
-        files.extend(s.includes.iter().filter_map(|inc| f.parent().map(|d| d.join(inc))));
         if (is_indexed && s.gated_mention) || (!is_indexed && s.names_one) {
             return Coverage::Stale;
         }

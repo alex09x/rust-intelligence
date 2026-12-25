@@ -11,11 +11,13 @@
 //! A rename in code that has no index although a target of the workspace compiles it: unit tests that need a crate with errors, say
 //! (issue #162). The text tells what a name is there. Where it does not, the name stays, and the client shows where.
 
+use super::closed::add_changed;
 use super::given::only_by;
 use super::givers::Givers;
 use super::typed::{Same, Target, Texts, Told, Uses};
 use super::uses::{is_keyword, starts, text_of, uri_of, Found};
 use super::{byte_at, edited, kept, of_index, Asked, Handler, IndexView, Place, World};
+use crate::lsp::editing::declared_files::declared_files;
 use crate::lsp::editing::test_code::is_for_tests;
 use crate::lsp::error::LspResult;
 use crate::lsp::position_converter::Moved;
@@ -35,17 +37,26 @@ impl IndexView {
         let asked = Asked::of(msg);
         let ws = world.mr.find_workspace_for_path(Path::new(&asked.file)).filter(|ws| ws.not_indexed().is_some_and(|missing| !missing.is_empty()));
         let Some((ws, at)) = ws.zip(asked.at) else { return Ok(answer) };
-        let (text, files) = (text_of(&asked, &mut world), edited(world.mr, world.ov));
+        let (text, mut files) = (text_of(&asked, &mut world), edited(world.mr, world.ov));
         let Some(word) = raw_names::token_at(&text, byte_at(&text, at)) else { return Ok(answer) };
-        let name = raw_names::of_token(&text[word.clone()]).to_string();
+        let place = (at, &*text, word.start);
+        let name = match raw_names::of_token(&text[word]) {
+            // The type is renamed at one, too.
+            "Self" => item_at(&asked, place, &Texts { ws, now: world.ov, files: &files }).map(|item| own_name(&item).to_string()),
+            name => Some(name.to_string()),
+        };
+        let Some(name) = name.filter(|name| !is_keyword(name)) else { return Ok(answer) };
+        add_changed(&mut files, (ws, &self.sources.of(ws)), &name, &mut world);
         let texts = Texts { ws, now: world.ov, files: &files };
-        let Some(item) = item_at(&asked, (at, &text, word.start), &texts).filter(|item| !is_keyword(&name) && is_seen_elsewhere(item.kind)) else { return Ok(answer) };
-        let without = ws.without_index(&item.reader_idx.map(|reader| ws.readers()[reader].crate_name()).into_iter().collect::<Vec<_>>());
+        let Some(item) = item_at(&asked, place, &texts).filter(|item| is_seen_elsewhere(item.kind)) else { return Ok(answer) };
+        let open_or_saved = |file: &Path| world.ov.get(&file.to_string_lossy()).map(|open| open.text.clone()).or_else(|| std::fs::read_to_string(file).ok());
+        let krate = item.reader_idx.map(|reader| ws.readers()[reader].crate_name());
+        let without = ws.without_index(&Vec::from_iter(krate), |root| declared_files(root, open_or_saved));
         if without.is_empty() {
             return Ok(answer);
         }
 
-        let (kind, is_given) = (item.kind, !raw_names::is_token_of(&name, item.name.rsplit("::").next().unwrap_or(item.name)));
+        let (kind, is_given) = (item.kind, !raw_names::is_token_of(&name, own_name(&item)));
         let target = Target::Indexed(item, HashSet::new());
         let uses = Uses { texts, name: &name, target: &target };
         let mut conv = of_index(&files);
@@ -55,18 +66,19 @@ impl IndexView {
         starts(&found.value, &asked.uri, &mut edits);
         let renamed = edits.clone();
         let (mut left, mut missing): (Vec<(String, u32)>, Vec<&NotIndexed>) = (Vec::new(), Vec::new());
-        for path in without.files() {
+        let (sources, are_all) = without.files();
+        for path in sources {
             let file = name_of(ws, &world, &path);
             let known_in = ws.resolved_reader_file_ids(&file);
             let of = without.targets_of(&path, !known_in.is_empty());
-            let now = world.ov.get(&file).map(|open| open.text.clone()).or_else(|| std::fs::read_to_string(&path).ok());
-            let Some(now) = now.filter(|now| !of.is_empty() && raw_names::places(now, &name).next().is_some()) else { continue };
+            let Some(now) = open_or_saved(Path::new(&file)).filter(|now| !of.is_empty() && raw_names::places(now, &name).next().is_some()) else { continue };
             let moved = files.get(&file).cloned().unwrap_or_else(|| Arc::new(Moved::new(now.clone(), now)));
-            let tree = ridx_syntax::parse(&moved.now);
-            // What is new in a file that has an index was looked at with the rest.
+            let (tree, indexed) = (ridx_syntax::parse(&moved.now), ridx_syntax::parse(&moved.indexed));
+            // What is new in a file that has an index was looked at with the rest. A line of the tests can stand in other code now.
             let is_unread = |line: u32, col: u32| {
                 let Some(before) = moved.line_before(line) else { return known_in.is_empty() };
-                known_in.is_empty() || (!ws.is_known_at(&known_in, (before + 1, col), &name) && is_for_tests(&tree, byte_of(&moved.now, line, col)))
+                let is_of_tests = || is_for_tests(&tree, byte_of(&moved.now, line, col)) || is_for_tests(&indexed, byte_of(&moved.indexed, before, col));
+                known_in.is_empty() || (!ws.is_known_at(&known_in, (before + 1, col), &name) && is_of_tests())
             };
             let mut names: Told = uses.told(&file, &moved, is_unread, &mut conv);
             names.retain(|((start, _), _)| !edits.contains(&(file.clone(), *start)));
@@ -82,6 +94,9 @@ impl IndexView {
         }
         if !left.is_empty() {
             self.messages.push(message(&name, ws, &left, &missing));
+        }
+        if !are_all {
+            self.messages.push(format!("Not every file was looked at for `{name}`: there are too many beside the code that has no index."));
         }
         Ok(found.value)
     }
@@ -103,6 +118,10 @@ fn item_at<'a>(asked: &Asked, (at, text, byte): (Place, &str, usize), texts: &Te
     let col = |(_, character): Place| line[..super::places::byte_of(line, character)].chars().count() as u32 + 1;
     let known = before.and_then(|before| texts.ws.find_definition_at(&asked.file, before.0 + 1, col(before)));
     known.or_else(|| texts.target_at(&asked.file, text, byte)?.ok())
+}
+
+fn own_name<'a>(item: &ResolvedDefinition<'a>) -> &'a str {
+    item.name.rsplit("::").next().unwrap_or(item.name)
 }
 
 fn is_seen_elsewhere(kind: DefKind) -> bool {

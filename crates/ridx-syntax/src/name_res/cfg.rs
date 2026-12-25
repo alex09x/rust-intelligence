@@ -24,33 +24,36 @@ use crate::token::{Token, TokenKind as T};
 /// - Trailing tokens after a valid predicate evaluate strictly (`false` if unexpected garbage follows).
 #[inline]
 pub fn eval_cfg_tokens(src: &str, tokens: &[Token], db: &dyn ItemDb, krate: CrateId) -> bool {
-    let holds = |test: Option<bool>| {
+    Flags::of(db, krate).any(|flags| flags.hold(src, tokens))
+}
+
+/// What the names in a predicate are told by.
+#[derive(Clone, Copy)]
+pub(super) struct Flags<'d> {
+    db: &'d dyn ItemDb,
+    krate: CrateId,
+    /// What `test` is, when that is not for the crate to tell.
+    pub(super) test: Option<bool>,
+}
+
+impl<'d> Flags<'d> {
+    /// Those of the crate: twice when its tests have no index, for the code of the tests and for what stands for it without them.
+    pub(super) fn of(db: &'d dyn ItemDb, krate: CrateId) -> impl Iterator<Item = Self> {
+        let tests: &[Option<bool>] = if db.lacks_tests(krate) { &[Some(false), Some(true)] } else { &[None] };
+        tests.iter().map(move |&test| Self { db, krate, test })
+    }
+
+    pub(super) fn hold(&self, src: &str, tokens: &[Token]) -> bool {
         let mut cur = SigCursor::new(src, tokens);
         if cur.peek().is_none() {
             return true;
         }
-        let val = eval_pred(&mut cur, &Flags { db, krate, test }, 0);
+        let val = eval_pred(&mut cur, self, 0);
         // Allow optional trailing comma at top-level `#[cfg(unix,)]`.
         cur.eat(T::Comma);
         val && cur.peek().is_none()
-    };
-    if db.lacks_tests(krate) {
-        // The code of the tests, and what stands for it in the crate without them.
-        holds(Some(false)) || holds(Some(true))
-    } else {
-        holds(None)
     }
-}
 
-/// What the names in a predicate are told by.
-struct Flags<'d> {
-    db: &'d dyn ItemDb,
-    krate: CrateId,
-    /// What `test` is, when that is not for the crate to tell.
-    test: Option<bool>,
-}
-
-impl Flags<'_> {
     fn is_set(&self, name: &str) -> bool {
         self.test.filter(|_| name == "test").unwrap_or_else(|| self.db.cfg_flag(self.krate, name))
     }

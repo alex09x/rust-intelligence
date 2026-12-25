@@ -28,12 +28,36 @@ struct Member {
     uses: Vec<String>,
 }
 
+/// How many files and folders are looked at below the roots of targets, for what no text names.
+const MAX_BELOW: usize = 50_000;
+
 /// The code of targets without an index.
 pub struct WithoutIndex<'w> {
     /// The packages of the workspace: a file is of the innermost.
     dirs: Vec<PathBuf>,
-    /// The targets, each with the directory of its package and its root file.
-    targets: Vec<(&'w NotIndexed, PathBuf, PathBuf)>,
+    targets: Vec<Target<'w>>,
+}
+
+/// A target without an index.
+struct Target<'w> {
+    of: &'w NotIndexed,
+    /// The directory of its package.
+    package: PathBuf,
+    root: PathBuf,
+    /// The files that its texts name, without links.
+    declared: BTreeSet<PathBuf>,
+}
+
+impl Target<'_> {
+    /// Whether it may have `file`, a path without links that is in `package`. The folder of its root tells of a module that its texts do
+    /// not name, as one from a macro is. Beside a build script is the whole package: only the files next to it count.
+    fn may_have(&self, file: &Path, package: Option<&PathBuf>) -> bool {
+        let is_beside = || match self.of.kind == "custom-build" {
+            true => file.parent() == self.root.parent(),
+            false => self.root.parent().is_some_and(|dir| file.starts_with(dir)),
+        };
+        self.declared.contains(file) || (package == Some(&self.package) && is_beside())
+    }
 }
 
 fn members(meta: &Value) -> Vec<Member> {
@@ -65,8 +89,9 @@ fn used_by<'m>(members: &'m [Member], package: &'m Member) -> BTreeSet<&'m str> 
 }
 
 impl WorkspaceIndex {
-    /// The targets without an index that can use an item of one of `crates`, by the names that paths have for them.
-    pub fn without_index(&self, crates: &[&str]) -> WithoutIndex<'_> {
+    /// The targets without an index that can use an item of one of `crates`, by the names that paths have for them. `declared` answers
+    /// which files the texts of a crate name, by its root.
+    pub fn without_index(&self, crates: &[&str], declared: impl Fn(&Path) -> BTreeSet<PathBuf>) -> WithoutIndex<'_> {
         let missing = self.not_indexed().unwrap_or_default();
         let meta = (!missing.is_empty()).then(|| cached_cargo_metadata(&find_manifest_path(self)?)).flatten();
         let members = meta.as_ref().map(members).unwrap_or_default();
@@ -77,7 +102,7 @@ impl WorkspaceIndex {
             for of in missing.iter().filter(|of| of.package == member.name) {
                 let is_it = |kinds: &[String]| kinds.contains(&of.kind) || (of.kind == "lib" && kinds.iter().any(|kind| kind.contains("lib") || kind == "proc-macro"));
                 let root = member.targets.iter().find(|(name, kinds, _)| *name == of.target && is_it(kinds)).map(|(.., root)| root.clone());
-                targets.extend(root.map(|root| (of, member.dir.clone(), root)));
+                targets.extend(root.map(|root| Target { of, package: member.dir.clone(), declared: declared(&root), root }));
             }
         }
         WithoutIndex { dirs: members.into_iter().map(|member| member.dir).collect(), targets }
@@ -93,47 +118,41 @@ impl<'w> WithoutIndex<'w> {
     pub fn targets_of(&self, file: &Path, is_indexed: bool) -> Vec<&'w NotIndexed> {
         let file = canonicalize_best_effort(file);
         let package = self.dirs.iter().filter(|dir| file.starts_with(dir)).max_by_key(|dir| dir.as_os_str().len());
-        let is_of = |(of, dir, root): &&(&NotIndexed, PathBuf, PathBuf)| Some(dir) == package && (of.tests || !is_indexed) && may_have(of, root, &file);
-        self.targets.iter().filter(is_of).map(|(of, ..)| *of).collect()
+        self.targets.iter().filter(|target| (target.of.tests || !is_indexed) && target.may_have(&file, package)).map(|target| target.of).collect()
     }
 
-    /// Every source that one of them may have.
-    pub fn files(&self) -> BTreeSet<PathBuf> {
+    /// The sources that they may have, each once and without links: and whether these are all, or there is too much below their roots.
+    pub fn files(&self) -> (BTreeSet<PathBuf>, bool) {
         let sources = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).collect::<Vec<_>>();
-        let is_source = |path: &PathBuf| path.extension().is_some_and(|extension| extension == "rs");
+        let is_source = |path: &Path| path.extension().is_some_and(|extension| extension == "rs");
         let mut files = BTreeSet::new();
         let mut dirs: Vec<PathBuf> = Vec::new();
-        for (of, _, root) in &self.targets {
-            let Some(dir) = root.parent() else { continue };
-            match of.kind == "custom-build" {
-                true => files.extend(sources(dir).into_iter().filter(is_source)),
+        for target in &self.targets {
+            files.extend(target.declared.iter().cloned());
+            let Some(dir) = target.root.parent() else { continue };
+            match target.of.kind == "custom-build" {
+                true => files.extend(sources(dir).iter().filter(|path| is_source(path)).map(|path| canonicalize_best_effort(path))),
                 false => dirs.push(dir.to_path_buf()),
             }
         }
         let mut seen = BTreeSet::new();
-        while let Some(dir) = dirs.pop().filter(|_| files.len() < 20_000) {
+        while let Some(dir) = dirs.pop() {
             if !seen.insert(dir.clone()) {
                 continue;
+            }
+            if seen.len() + files.len() > MAX_BELOW {
+                return (files, false);
             }
             for path in sources(&dir) {
                 let is_hidden = path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.') || name == "target");
                 if path.is_dir() && !is_hidden && !path.join("Cargo.toml").is_file() && !path.join("CACHEDIR.TAG").is_file() {
-                    dirs.push(path);
+                    dirs.push(canonicalize_best_effort(&path));
                 } else if is_source(&path) {
-                    files.insert(path);
+                    files.insert(canonicalize_best_effort(&path));
                 }
             }
         }
-        files
-    }
-}
-
-/// Whether the target `of`, whose root file is `root`, may have `file` for a module. Beside a build script is the whole package: only the
-/// files next to it count.
-fn may_have(of: &NotIndexed, root: &Path, file: &Path) -> bool {
-    match of.kind == "custom-build" {
-        true => file.parent() == root.parent(),
-        false => root.parent().is_some_and(|dir| file.starts_with(dir)),
+        (files, true)
     }
 }
 
@@ -155,12 +174,15 @@ mod tests {
         let (unit_tests, all, script) = (of("b", "lib", true), of("all", "test", false), of("build", "custom-build", false));
         // On Windows it gets a drive.
         let dir = canonicalize_best_effort(Path::new("/no/ws/b"));
-        let targets = [(&unit_tests, "src/lib.rs"), (&all, "tests/all.rs"), (&script, "build.rs")].map(|(of, root)| (of, dir.clone(), dir.join(root))).to_vec();
+        let target = |of, root: &str, declared: &str| Target { of, package: dir.clone(), root: dir.join(root), declared: BTreeSet::from([dir.join(declared)]) };
+        let targets = [(&unit_tests, "src/lib.rs", "src/lib.rs"), (&all, "tests/all.rs", "shared/all.rs"), (&script, "build.rs", "parts/mod.rs")];
+        let targets = targets.map(|(of, root, declared)| target(of, root, declared)).into();
         let without = WithoutIndex { dirs: vec![dir.parent().unwrap().into(), dir.clone(), dir.join("src/nested")], targets };
         let names = |file: &str, is_indexed: bool| without.targets_of(&dir.join(file), is_indexed).iter().map(|of| of.target.as_str()).collect::<Vec<_>>();
         assert_eq!((names("src/more.rs", false), names("src/lib.rs", true)), (vec!["b"], vec!["b"]));
         assert_eq!((names("tests/common/mod.rs", false), names("tests/all.rs", true)), (vec!["all"], vec![]));
         assert_eq!((names("build.rs", false), names("helper.rs", false), names("benches/speed.rs", false)), (vec!["build"], vec!["build"], vec![]));
+        assert_eq!((names("shared/all.rs", false), names("parts/mod.rs", false), names("parts/other.rs", false)), (vec!["all"], vec!["build"], vec![]));
         assert_eq!(names("src/nested/src/lib.rs", false), Vec::<&str>::new());
     }
 
