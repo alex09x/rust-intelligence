@@ -101,6 +101,37 @@ impl LiveDb {
         declared(&db, dm, &canon, &parsed, parsed.tree(), def, local)
     }
 
+    /// Where the text of now has the name that the indexed text of `file` has at `line` and `col`, from 1. In an item that was not edited its
+    /// tokens tell that. The name of one that was is found by its number, `def`: a unit and the definition there.
+    pub fn place_now(
+        &mut self,
+        ws: &WorkspaceIndex,
+        file: impl AsRef<Path>,
+        (line, col): (u32, u32),
+        def: Option<(usize, u32)>,
+        overlays: Option<&OverlayManager>,
+    ) -> Option<LiveLocation> {
+        self.sync_engine(ws);
+        let engine = self.engine.as_mut()?;
+        let (unit, fid, canon) = engine.locate_and_parse_file(ws, file.as_ref(), &self.manual_overlays, overlays)?;
+        for (r_idx, number) in [Some((unit, None)), def.map(|(unit, number)| (unit, Some(number)))].into_iter().flatten() {
+            engine.activate_unit_and_def_map(ws, r_idx, fid, &canon, &self.manual_overlays, overlays)?;
+            let Some(now) = engine.active_def_map(r_idx) else { continue };
+            let db = RidxV5ItemDb::view(ws, &engine.src, &engine.state).within(now);
+            let krate = CrateId(r_idx as u32);
+            let kept = || {
+                let text = &engine.src.files[fid.0 as usize];
+                let name = ridx_format::raw_names::token_at(&text.text, text.lines.to_byte(&text.text, line, col)? as usize)?;
+                place_in_file(&db, now.2, fid, db.kept_of(krate, fid)?.here(name.start as u32, name.end as u32)?)
+            };
+            let found = number.map_or_else(kept, |number| place_of_number(&db, now.2, GlobalDefId::new(krate, number)));
+            if let Some(found) = found.filter(|place| place.live) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
     /// The unit that compiles each of the bytes `names` of `file`.
     fn units_of_names(&mut self, ws: &WorkspaceIndex, file: &Path, names: &[u32], overlays: Option<&OverlayManager>) -> Option<Vec<usize>> {
         let engine = self.engine.as_mut()?;

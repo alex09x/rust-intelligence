@@ -15,6 +15,8 @@ use ridx_format::raw_names;
 use serde_json::{json, Map, Value};
 
 pub(super) type Place = (u32, u32);
+/// Where something starts and ends.
+pub(super) type Span = (Place, Place);
 
 pub(super) fn place(value: &Value) -> Option<Place> {
     let number = |key: &str| value.get(key)?.as_u64().and_then(|n| u32::try_from(n).ok());
@@ -68,7 +70,7 @@ impl Moved {
     }
 
     /// Where a span of the indexed text is now, when its lines did not change.
-    fn kept(&self, (start, end): (Place, Place)) -> Option<(Place, Place)> {
+    pub fn kept(&self, (start, end): (Place, Place)) -> Option<(Place, Place)> {
         Some(((self.line_now(start.0)?, start.1), (self.line_now(end.0)?, end.1)))
     }
 
@@ -141,6 +143,14 @@ pub(super) struct Walk<'a> {
     pub moved: &'a dyn Fn(&str) -> Option<&'a Moved>,
     /// Whether what stands on a line that was changed is left out.
     pub is_strict: bool,
+    /// Where the text of now has the name that starts at a place of the indexed text of a document: see
+    /// [`Texts::item_now`](super::typed::Texts::item_now), for an answer with items.
+    pub declared: &'a dyn Fn(&str, Place) -> Option<Span>,
+}
+
+/// For a [`Walk`] over places that are no items.
+pub(super) fn nowhere(_: &str, _: Place) -> Option<Span> {
+    None
 }
 
 impl Walk<'_> {
@@ -169,6 +179,9 @@ impl Walk<'_> {
             return Some(position((moved.line_now(line).unwrap_or_else(|| moved.near(line)), character)));
         }
         let own = object.get("uri").and_then(Value::as_str);
+        if let Some(item) = own.and_then(|uri| self.item(object, uri)) {
+            return Some(item);
+        }
         let uri = own.or_else(|| ["textDocument", "from", "data"].iter().find_map(|key| object.get(*key)?.get("uri")?.as_str())).unwrap_or(uri);
         let mut all = Map::with_capacity(object.len());
         for (key, value) in object {
@@ -182,6 +195,12 @@ impl Walk<'_> {
         }
         Some(Value::Object(all))
     }
+}
+
+/// The place of byte `at` in `text`.
+pub(super) fn place_at(text: &str, at: usize) -> Place {
+    let start = text[..at].rfind('\n').map_or(0, |end| end + 1);
+    (text[..start].matches('\n').count() as u32, character_of(&text[start..], at - start))
 }
 
 /// Every document that a message names.

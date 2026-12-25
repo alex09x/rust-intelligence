@@ -18,6 +18,7 @@ mod given;
 mod givers;
 mod in_macros;
 mod macro_bodies;
+mod moved_items;
 mod places;
 mod requests;
 mod typed;
@@ -72,6 +73,14 @@ fn about(msg: &Value, uri: &str, at: Place) -> Value {
     msg["params"]["textDocument"]["uri"] = json!(uri);
     msg["params"]["position"] = position(at);
     msg
+}
+
+/// The answer of a handler about an item, with the places of now.
+struct Items {
+    value: LspResult<Value>,
+    files: Files,
+    /// Whether the index does not have the item.
+    is_new: bool,
 }
 
 /// The answer of a handler for the indexed texts.
@@ -182,11 +191,11 @@ impl IndexView {
 
     /// The answer of `handler`, a list of items or an item: implementations, a hierarchy, symbols, a code lens.
     pub(super) fn items(&mut self, msg: &Value, world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
-        self.items_and_files(msg, world, handler).0
+        self.items_and_files(msg, world, handler).value
     }
 
     /// The same, with the files known to have another text now: the ones that are edited, and those the answer leads into.
-    fn items_and_files(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>) -> (LspResult<Value>, Files) {
+    fn items_and_files(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>) -> Items {
         let (asked, files) = (Asked::of(msg), edited(world.mr, world.ov));
         let question = match files.get(&asked.file) {
             None => Some(msg.clone()),
@@ -194,23 +203,27 @@ impl IndexView {
         };
         let Some(question) = question else {
             // The index has nothing of an item that is new.
-            let known = if msg["params"]["item"].is_object() { Ok(json!([])) } else { handler(msg, world.mr, world.ov, world.conv) };
-            return (known, files);
+            let value = if msg["params"]["item"].is_object() { Ok(json!([])) } else { handler(msg, world.mr, world.ov, world.conv) };
+            return Items { value, files, is_new: true };
         };
         let Answer { value, files, .. } = self.ask(&question, files, &mut world, handler);
         let value = match value {
             Ok(value) if !files.is_empty() => value,
-            known => return (known, files),
+            value => return Items { value, files, is_new: false },
         };
         let uri = Asked::of(&question).uri;
         let moved = |uri: &str| files.get(&uri_to_path(uri)).map(|moved| &**moved);
-        let mut value = Walk { uri: &uri, moved: &moved, is_strict: false }.walk(&value).unwrap_or(Value::Null);
+        let declared = |uri: &str, at: Place| {
+            let ws = world.mr.find_workspace_for_path(Path::new(&uri_to_path(uri)))?;
+            Texts { ws, now: world.ov, files: &files }.item_now(uri, at)
+        };
+        let mut value = Walk { uri: &uri, moved: &moved, is_strict: false, declared: &declared }.walk(&value).unwrap_or(Value::Null);
         if msg["method"] == "codeLens/resolve" {
             for key in ["range", "data"] {
                 value[key] = msg["params"][key].clone();
             }
         }
-        (Ok(value), files)
+        Items { value: Ok(value), files, is_new: false }
     }
 }
 
@@ -224,15 +237,7 @@ fn in_index(msg: &Value, asked: &Asked, files: &Files, world: &World<'_>) -> Opt
             Some(about(msg, &path_to_uri(&file), at))
         });
     }
-    let back = Moved::new(moved.now.clone(), moved.indexed.clone());
-    let texts = |uri: &str| (uri_to_path(uri) == asked.file).then_some(&back);
-    let mut msg = msg.clone();
-    msg["params"] = Walk { uri: &asked.uri, moved: &texts, is_strict: false }.walk(&msg["params"])?;
-    // A code lens has the line of its item, from 1.
-    if let Some(line) = msg["params"]["data"]["line"].as_u64() {
-        msg["params"]["data"]["line"] = json!(moved.line_before((line as u32).checked_sub(1)?)? + 1);
-    }
-    Some(msg)
+    moved_items::about_item(msg, asked, moved, files, world)
 }
 
 /// The place of the indexed text that the one asked about was: its line did not change, nor what its name stands for by an import.

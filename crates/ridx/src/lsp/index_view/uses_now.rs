@@ -13,7 +13,7 @@
 use super::given::{given_now, item_before, only_by, target_of, Item};
 use super::givers::{other_names, Givers};
 use super::macro_bodies::NamesInMacros;
-use super::places::{position, range, Place, Walk};
+use super::places::{nowhere, position, range, Place, Walk};
 use super::typed::{can_be_hidden, Same, Target, Texts, Uses};
 use super::uses::{is_keyword, starts, uri_of, Found};
 use super::{byte_at, Answer, Asked, World};
@@ -40,7 +40,7 @@ pub(super) fn now(
     let value = value?;
     let moved = |uri: &str| files.get(&uri_to_path(uri)).map(|moved| &**moved);
     // The highlights are in the document asked about.
-    let mut found = Found::new(msg, Walk { uri: &asked.uri, moved: &moved, is_strict: true }.walk(&value).unwrap_or(Value::Null));
+    let mut found = Found::new(msg, Walk { uri: &asked.uri, moved: &moved, is_strict: true, declared: &nowhere }.walk(&value).unwrap_or(Value::Null));
     let of = Asked::of(question);
     let (place, indexed) = (of.at.unwrap_or_default(), conv.text_of(&of.file).unwrap_or_default());
     let place = item_before(&indexed, place).unwrap_or(place);
