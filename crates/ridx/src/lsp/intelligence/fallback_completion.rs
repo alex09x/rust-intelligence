@@ -136,7 +136,7 @@ pub fn try_fallback_completion(ws: &WorkspaceIndex, ctx: &OwnerCompletionContext
     };
 
     let needle_lower = needle.to_ascii_lowercase();
-    let syntax_pos = if ctx.is_colon { super::syntax_pos::classify_colon_position(ctx.trimmed_before) } else { super::syntax_pos::SyntaxPosition::Any };
+    let syntax_pos = ctx.position;
 
     let mut collector = |reader: &ridx_format::IndexReader<memmap2::Mmap>, def: &ridx_format::DefEntry| -> bool {
         scanned_count += 1;

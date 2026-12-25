@@ -50,3 +50,13 @@ fn a_use_that_ends_with_colons_names_a_module() {
     assert_eq!(kinds_at(&format!("{PARTS}use $parts::$inner::;\n")), [ItemKind::Mod, ItemKind::Mod]);
     assert_eq!(kinds_at(&format!("{PARTS}use $parts::{{all, $inner::}};\n")), [ItemKind::Mod, ItemKind::Mod]);
 }
+
+#[test]
+fn what_follows_a_path_that_ends_with_colons_is_read_as_before() {
+    // The rest of a signature, the bounds in it, and the items behind it.
+    for typed in ["-> Option<$parts::> where T: Of { $parts() }", "-> Result<$parts::, T> { $parts() }", "(_: $parts::, _: T) { $parts() }", "{ let made: $parts:: = 1; $parts() }"]
+    {
+        let signature = if typed.starts_with('(') { String::new() } else { "() ".to_string() };
+        assert_eq!(kinds_at(&format!("{PARTS}trait Of {{}}\nfn typed<T>{signature}{typed}\nfn done() {{ $parts() }}\n")), [ItemKind::Mod, ItemKind::Fn, ItemKind::Fn], "{typed}");
+    }
+}

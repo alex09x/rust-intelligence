@@ -10,12 +10,13 @@
 
 use crate::lsp::error::INVALID_PARAMS;
 use crate::lsp::intelligence::handle_completion_resolve;
+use crate::overlay::OverlayManager;
 use serde_json::json;
 
 #[test]
 fn test_completion_resolve_missing_params() {
     let req = json!({});
-    let err = handle_completion_resolve(&req).unwrap_err();
+    let err = handle_completion_resolve(&req, &OverlayManager::new()).unwrap_err();
     assert_eq!(err.code, INVALID_PARAMS);
 }
 
@@ -24,7 +25,7 @@ fn test_completion_resolve_null_params() {
     let req = json!({
         "params": null
     });
-    let err = handle_completion_resolve(&req).unwrap_err();
+    let err = handle_completion_resolve(&req, &OverlayManager::new()).unwrap_err();
     assert_eq!(err.code, INVALID_PARAMS);
 }
 
@@ -36,7 +37,7 @@ fn test_completion_resolve_missing_label() {
             "detail": "fn test()"
         }
     });
-    let err = handle_completion_resolve(&req).unwrap_err();
+    let err = handle_completion_resolve(&req, &OverlayManager::new()).unwrap_err();
     assert_eq!(err.code, INVALID_PARAMS);
 }
 
@@ -49,7 +50,7 @@ fn test_completion_resolve_basic_enrichment() {
             "detail": "fn calculate(a: i32, b: i32) -> i32"
         }
     });
-    let res = handle_completion_resolve(&req).unwrap();
+    let res = handle_completion_resolve(&req, &OverlayManager::new()).unwrap();
     assert_eq!(res["label"], "calculate");
     assert_eq!(res["kind"], 3);
     assert_eq!(res["detail"], "fn calculate(a: i32, b: i32) -> i32");
@@ -70,7 +71,7 @@ fn test_completion_resolve_preserves_existing_documentation() {
             }
         }
     });
-    let res = handle_completion_resolve(&req).unwrap();
+    let res = handle_completion_resolve(&req, &OverlayManager::new()).unwrap();
     assert_eq!(res["documentation"]["value"].as_str().unwrap(), "Existing documentation for User struct");
 }
 
@@ -87,7 +88,7 @@ fn test_completion_resolve_preserves_custom_data_and_insert_text() {
             }
         }
     });
-    let res = handle_completion_resolve(&req).unwrap();
+    let res = handle_completion_resolve(&req, &OverlayManager::new()).unwrap();
     assert_eq!(res["insertText"], "my_function($1)");
     assert_eq!(res["insertTextFormat"], 2);
     assert_eq!(res["data"]["custom_id"], 999);
@@ -101,7 +102,7 @@ fn test_completion_resolve_enrich_from_detail() {
             "detail": "pub fn do_work<T: Send>(val: T)"
         }
     });
-    let res = handle_completion_resolve(&req).unwrap();
+    let res = handle_completion_resolve(&req, &OverlayManager::new()).unwrap();
     let doc = res["documentation"]["value"].as_str().unwrap();
     assert!(doc.contains("pub fn do_work<T: Send>(val: T)"));
 }
@@ -114,7 +115,7 @@ fn test_completion_resolve_enrich_from_data() {
             "data": "Extra info about helper function"
         }
     });
-    let res = handle_completion_resolve(&req).unwrap();
+    let res = handle_completion_resolve(&req, &OverlayManager::new()).unwrap();
     let doc = res["documentation"]["value"].as_str().unwrap();
     assert!(doc.contains("Extra info about helper function"));
 }
@@ -128,7 +129,7 @@ fn test_completion_resolve_kind_preservation() {
                 "kind": kind
             }
         });
-        let res = handle_completion_resolve(&req).unwrap();
+        let res = handle_completion_resolve(&req, &OverlayManager::new()).unwrap();
         assert_eq!(res["kind"], kind);
     }
 }

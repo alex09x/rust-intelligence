@@ -24,7 +24,7 @@ use crate::overlay::OverlayManager;
 use super::query_dot::query_dot_candidates;
 use super::query_level::{query_items_beside, query_module_level, query_use_start, ModuleLevel};
 use super::query_name::NameTarget;
-use super::query_path::query_path_candidates;
+use super::query_path::{query_names_behind, BehindPath};
 use super::query_scope::{query_names_in_scope, NameAt, ScopeName};
 use super::query_state::LiveEngine;
 use super::query_ty_fmt::query_type_at;
@@ -77,7 +77,7 @@ pub struct DotCompletion {
     pub postfix: Option<super::query_postfix::PostfixFacts>,
 }
 
-/// Completion candidate returned by [`LiveDb::dot_candidates`] and [`LiveDb::path_candidates`].
+/// Completion candidate returned by [`LiveDb::dot_candidates`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cand {
     pub label: String,
@@ -227,17 +227,10 @@ impl LiveDb {
         result
     }
 
-    /// Returns associated items, enum variants, or module items for a `Type::` or `module::` path at `byte_offset`.
-    pub fn path_candidates(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, byte_offset: u32, overlays: Option<&OverlayManager>) -> Vec<Cand> {
-        self.sync_engine(ws);
-        let Some(engine) = self.engine.as_mut() else { return Vec::new() };
-        let Some((r_idx, fid, canon)) = engine.locate_and_parse_file(ws, file.as_ref(), &self.manual_overlays, overlays) else {
-            return Vec::new();
-        };
-        let Some(env_salt) = engine.activate_unit_and_def_map(ws, r_idx, fid, &canon, &self.manual_overlays, overlays) else {
-            return Vec::new();
-        };
-        query_path_candidates(ws, engine, r_idx, fid, &canon, env_salt, byte_offset)
+    /// What the path before `byte_offset` can go on with behind its `::`: variants and members of a type or a trait, items of a module.
+    pub fn names_behind(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, byte_offset: u32, overlays: Option<&OverlayManager>) -> BehindPath {
+        let unit = self.activate(ws, file.as_ref(), byte_offset, overlays);
+        unit.zip(self.engine.as_mut()).map_or_else(BehindPath::default, |(unit, engine)| query_names_behind(ws, engine, &unit, byte_offset))
     }
 
     /// The names that the module around `byte_offset` has already, for a `use` to be written there.

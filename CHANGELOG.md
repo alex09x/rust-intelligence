@@ -131,6 +131,13 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - With Mitts 0.6, a save runs without Mitts in a workspace that has targets with `required-features`. Mitts keeps the libraries of its last build only, and these targets have builds of their own, so a save of a library or of such a target ran the full check.
 - An example or a test with `required-features` leads to the library of its package after that got a new version. Find References left out its uses until the next full check.
 - A server that is running keeps the standard library, and gets new dependencies, when another process publishes the index: `ridx index` in a terminal, or a second editor. After a change of `Cargo.lock` or the features, hover, inlay hints and completion knew no type of the standard library until the server was started again.
+- After `::`, completion goes by the text as it is now. Behind a type, an enum, a trait or a module that is new or edited it offers the variants, functions, constants and types that the text gives it. It had nothing there, or what the index knew by that name. A type alias has what its type has: nothing was offered after `AtomicUsize::` or after `Small::` with `type Small = Config<u8>;` (#175).
+- After `I::` and `Self::`, completion offers what the bounds give, with those of the traits above and of a `where` clause further down. In `fn first<I>(items: I) -> Option<I::>` with `where I: Iterator` below it offered nothing (#157).
+- After a type, completion offers what the traits in scope give it: the methods that an `impl` leaves to the trait, and those of an `impl` for all types, such as `Config::from`. Methods that are private to another module, those of traits that are not in scope and those of a second version of the same crate are no longer offered.
+- Where only a type can stand, nothing else is offered after a path, also in a signature that goes over several lines.
+- In unsaved text, a path without its last name (`Option<I::>`) leaves the rest of the function as it is. The function was cut off there, so hover, hints and completion were gone from its body while such a path was typed.
+- The docs of a completion item are those of the open text of its file. New items had none.
+- A method that was renamed or deleted in one open file is gone from the others too. When the file was opened after the first request, completion still offered it there, and hover showed it.
 
 The index writes names differently than before, so the first run after the update builds it anew.
 

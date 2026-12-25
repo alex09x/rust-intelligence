@@ -381,7 +381,7 @@ pub(super) fn find_assoc_fn(st: &SyntaxTree<'_>, container: NodeId, name: &str, 
     None
 }
 
-fn probe_impl_self_compat(table: &mut InferenceTable, impl_gc: u16, impl_self_ty: InferTyId, step_ty: InferTyId) -> bool {
+pub(super) fn probe_impl_self_compat(table: &mut InferenceTable, impl_gc: u16, impl_self_ty: InferTyId, step_ty: InferTyId) -> bool {
     let snap = table.start_snapshot();
     let mut subst = InlineTyBuf::new();
     for _ in 0..impl_gc {

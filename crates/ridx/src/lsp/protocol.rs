@@ -42,14 +42,14 @@ pub fn lsp_completion_kind(kind: DefKind) -> u32 {
         DefKind::Fn => 3,      // Function
         DefKind::AssocFn => 2, // Method
         DefKind::Struct | DefKind::StructCtor => 22,
-        DefKind::Enum => 13,                           // Enum
-        DefKind::Variant | DefKind::VariantCtor => 20, // EnumMember
-        DefKind::Trait => 8,                           // Interface
-        DefKind::Mod => 9,                             // Module
-        DefKind::Const | DefKind::AssocConst => 21,    // Constant
-        DefKind::Static | DefKind::Local => 6,         // Variable
-        DefKind::Field => 5,                           // Field
-        DefKind::TyAlias => 25,                        // TypeParameter
+        DefKind::Enum => 13,                                          // Enum
+        DefKind::Variant | DefKind::VariantCtor => 20,                // EnumMember
+        DefKind::Trait => 8,                                          // Interface
+        DefKind::Mod => 9,                                            // Module
+        DefKind::Const | DefKind::AssocConst => 21,                   // Constant
+        DefKind::Static | DefKind::Local => 6,                        // Variable
+        DefKind::Field => 5,                                          // Field
+        DefKind::TyAlias | DefKind::AssocTy | DefKind::TyParam => 25, // TypeParameter
         _ => 6,
     }
 }

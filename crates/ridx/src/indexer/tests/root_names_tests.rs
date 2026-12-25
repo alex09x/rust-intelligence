@@ -87,8 +87,8 @@ fn the_names_at_the_root_of_a_crate() {
     // What a private glob brings in is there for the crate alone.
     assert_eq!(names("base", "fn a() {\n    crate::Sec\n}\n", "crate::Sec|\n"), ["Secret"]);
     assert!(names("app", "fn a() {\n    core_base::Sec\n}\n", "core_base::Sec|\n").is_empty());
-    // A module typed since the last index has the name now.
-    assert!(names("app", "mod core_base {\n    pub fn local() {}\n}\nfn a() {\n    core_base::\n}\n", "core_base::|\n}\n").is_empty(), "nothing of the crate `base`");
+    // A module typed since the last index has the name now, and nothing of the crate `base` is behind it.
+    assert_eq!(names("app", "mod core_base {\n    pub fn local() {}\n}\nfn a() {\n    core_base::\n}\n", "core_base::|\n}\n"), ["local"]);
 
     // The crate is found under each of its names, from each of them.
     let places = |answer: &Value| {

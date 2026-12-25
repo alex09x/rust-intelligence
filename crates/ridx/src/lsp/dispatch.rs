@@ -300,7 +300,7 @@ pub fn dispatch_lsp_message<W: Write>(
         "workspaceSymbol/resolve" | "workspace/symbol/resolve" => Ok(handle_workspace_symbol_resolve(&msg, mr.all_workspaces(), conv)),
         "textDocument/hover" => handle_hover(&msg, mr.doc_ws(&msg), ov, conv),
         "textDocument/completion" => completion_response::with_live_members(&msg, mr.doc_ws(&msg), ov, conv, Some(&mr.moves)),
-        "completionItem/resolve" => handle_completion_resolve(&msg),
+        "completionItem/resolve" => handle_completion_resolve(&msg, ov),
         "textDocument/inlayHint" => handle_inlay_hint(&msg, mr.doc_ws(&msg), ov),
         "inlayHint/resolve" => handle_inlay_hint_resolve(&msg),
         "textDocument/inlineValue" => Ok(handle_inline_value(&msg, Some(ov))),

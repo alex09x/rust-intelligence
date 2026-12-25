@@ -100,7 +100,7 @@ impl<'a> NamesInScope<'a> {
 }
 
 /// The name and the signature of what the open text at `place` declares.
-fn declared_at<'o>(place: &LiveLocation, overlays: &'o OverlayManager) -> Option<(&'o str, Option<&'o str>)> {
+pub(super) fn declared_at<'o>(place: &LiveLocation, overlays: &'o OverlayManager) -> Option<(&'o str, Option<&'o str>)> {
     let symbols = &overlays.get(place.file.to_str()?)?.symbols;
     let found = symbols.iter().find(|s| (s.start_line, s.start_col) == (place.line, place.col))?;
     Some((&found.name, found.signature.as_deref()))

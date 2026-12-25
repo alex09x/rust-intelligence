@@ -14,7 +14,7 @@
 use super::autoderef::{impl_target_key_of_ty, NormOwner};
 use super::db::{CtorShapeKind, MethodCand, TraitAssocFnMeta, TyDefDb, TyLangItem, WhereObligation};
 use super::local_defs::{count_cst_generics, LocalCstDefs};
-use super::local_defs_impl::find_assoc_fn;
+use super::local_defs_impl::{find_assoc_fn, probe_impl_self_compat};
 use super::lower_ty::effective_target_def;
 use super::trait_solve::{collect_cst_fn_obligations, collect_cst_impl_obligations, SolveEnv};
 use super::ty::InferTyId;
@@ -241,6 +241,15 @@ impl TextItems<'_> {
     /// Whether `self_ty` has the trait `of` by an `impl` of the text.
     pub fn solves(&self, of: GlobalDefId, self_ty: InferTyId, args: &[InferTyId], arena: &mut InferTyArena, vars: &mut UnionFindTable) -> bool {
         !self.defs.impls.is_empty() && in_table(arena, vars, |table| super::trait_solve::try_solve_local_cst_impls(self.env(), of, self_ty, args, table, 1))
+    }
+
+    /// Whether the `impl` that starts at byte `start` is one for `ty`: of `Of<bool>` there can be others than of `Of<u8>`. Its bounds are not asked.
+    pub fn is_impl_for(&self, start: u32, ty: InferTyId, arena: &mut InferTyArena, vars: &mut UnionFindTable) -> bool {
+        let Some(known) = self.defs.impls.iter().find(|item| self.tree.range(item.node).start == start as usize) else { return true };
+        in_table(arena, vars, |table| {
+            let (count, own) = self.defs.lower_impl_self_ty(known.node, self.tree, self.names, self.db, table);
+            probe_impl_self_compat(table, count, own, ty)
+        })
     }
 
     /// Whether an `impl` of the text gives a type with the head `head` the trait `of`.

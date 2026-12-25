@@ -76,15 +76,22 @@ pub(crate) fn def_signature_detail(db: &RidxV5ItemDb<'_>, parsed: &CachedParsed,
     let here = || local_defs.map(|defs| defs.fn_node_for_def(raw_def)).filter(|&node| node != u32::MAX).map(|node| (parsed, NodeId(node)));
     let in_text = if raw_def.krate == CrateId::LOCAL_OVERLAY { here() } else { None };
     if let Some((text, item)) = in_text.or_else(|| db.item_in_text(raw_def)) {
-        let (st, whole) = (text.tree(), text.tree().range(item));
-        let end = st.child(item, K::BlockExpr).map_or(whole.end, |body| st.range(body).start);
-        return text.src.get(whole.start..end).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        return written_in(text, item);
     }
     let def = db.canonical_def(raw_def);
     let rdr = db.ws.readers().get(def.krate.0 as usize)?;
     let d = rdr.definitions().get(def.index as usize)?;
     let sig = rdr.get_str(d.sig_offset());
     (!sig.is_empty()).then(|| sig.to_string())
+}
+
+/// How `text` declares `item`, without attributes and the body: `pub fn first(&self) -> u8`.
+pub(crate) fn written_in(text: &CachedParsed, item: NodeId) -> Option<String> {
+    let (st, whole) = (text.tree(), text.tree().range(item));
+    let start = st.children(item).filter(|&part| st.kind(part) == K::Attr).last().map_or(whole.start, |attr| st.range(attr).end);
+    let end = st.child(item, K::BlockExpr).map_or(whole.end, |body| st.range(body).start);
+    let lines: Vec<&str> = text.src.get(start..end)?.trim().trim_end_matches(';').lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    Some(lines.join(" ")).filter(|written| !written.is_empty())
 }
 
 /// The name of the parameter `idx` of `item`: a function or type of an `impl` or a trait has those of that in front of its own.

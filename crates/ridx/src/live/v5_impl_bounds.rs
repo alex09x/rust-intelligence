@@ -13,13 +13,33 @@
 //! type parameters.
 
 use ridx_format::WherePredKind;
+use ridx_syntax::name_res::GlobalDefId;
 use ridx_syntax::ty_infer::uf_table::InlineTyBuf;
-use ridx_syntax::ty_infer::{InferTyArena, MethodCand, TyLangItem, WhereObligation};
+use ridx_syntax::ty_infer::{InferTyArena, InferTyId, InferenceTable, MethodCand, TyLangItem, WhereObligation};
 
-use super::v5_db::RidxV5ItemDb;
+use super::v5_db::{RidxV5ItemDb, IMPL_SYNTH_BIT};
+use super::v5_ty_inst::instantiate_v5;
 use super::v5_ty_lower::{lower_generic_args, lower_v5_ty, ParamRemap};
 
 impl<'w> RidxV5ItemDb<'w> {
+    /// Whether the `impl` `of` of the index is one for `ty`: of `Atomic<bool>` there are others than of `Atomic<u8>`. Its bounds are not asked.
+    pub(super) fn is_impl_for(&self, of: GlobalDefId, ty: InferTyId, table: &mut InferenceTable) -> bool {
+        let r_idx = of.krate.0 as usize;
+        let Some((reader, shard)) = self.ws.readers().get(r_idx).zip(self.shards.get(r_idx)) else { return true };
+        let number = if of.index & IMPL_SYNTH_BIT == 0 { shard.lookup_impl_idx(of.index) } else { Some(of.index & !IMPL_SYNTH_BIT) };
+        let Some((number, known)) = number.and_then(|number| Some((number, reader.impl_view(number)?))) else { return true };
+        let params = ParamRemap::for_impl(self, r_idx, number, &mut table.arena);
+        let own = lower_v5_ty(self, r_idx, reader.ty_arena(), known.self_ty(), &params, &mut table.arena);
+        if table.arena.flags(own).has_alias() {
+            return true;
+        }
+        let args: Vec<InferTyId> = (0..params.non_lt_count).map(|_| table.new_ty_var()).collect();
+        let (own, before) = (instantiate_v5(&mut table.arena, own, &args, 0), table.start_snapshot());
+        let is_same = table.equate(own, ty).is_ok();
+        table.rollback_to(before);
+        is_same
+    }
+
     pub fn v5_impl_trait_bounds(&self, cand: &MethodCand, arena: &mut InferTyArena, out: &mut Vec<WhereObligation>) {
         let (r_idx, impl_idx) = if cand.impl_owner.is_some() && !cand.impl_owner.is_overlay() {
             (cand.impl_owner.krate.0 as usize, cand.impl_owner.index)

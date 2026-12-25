@@ -12,17 +12,21 @@
 //! group of a `use` that the path stands before.
 
 use super::completion::CompletionList;
+use super::completion_edits::{mark_decl, DECL_KEY};
 use super::completion_keywords::keyword_items;
-use super::completion_scope::NamesInScope;
+use super::completion_scope::{declared_at, NamesInScope};
+use super::completion_spelling::starts_with;
 use super::completion_use::InUse;
 use super::fallback_completion::try_fallback_completion;
 use super::live_completion::live_dot_items;
-use super::owner_completion::{crate_root_items, named_before_colons, try_owner_completion, BeforeColons, OwnerCompletionContext};
-use crate::live::NameAt;
+use super::owner_completion::{crate_root_items, item, named_before_colons, try_owner_completion, BeforeColons, OwnerCompletionContext};
+use super::syntax_pos::{classify_colon_position, is_def_allowed_in_position, SyntaxPosition};
+use crate::live::{NameAt, PathName};
 use crate::lsp::navigation::{byte_offset_from_conv_or_overlay, live_db_for};
-use crate::lsp::protocol::PositionConverter;
+use crate::lsp::protocol::{lsp_completion_kind, PositionConverter};
 use crate::overlay::{DocumentOverlay, OverlayManager};
 use ridx_format::{DefKind, WorkspaceIndex};
+use ridx_syntax::sema_fn::norm_ident;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -57,6 +61,7 @@ fn context<'a>(typed: &TypedAt<'a>, trimmed_before: &'a str, (line_1based, line_
         is_dirty: typed.overlay.is_some_and(|o| o.is_dirty()),
         named,
         module: None,
+        position: SyntaxPosition::Any,
     }
 }
 
@@ -81,6 +86,25 @@ pub(super) fn after_dot(ws: &WorkspaceIndex, typed: &TypedAt<'_>, receiver: &str
     }
 }
 
+/// The item for `found`, a name behind a path in code of the crate `here`.
+fn item_behind(ws: &WorkspaceIndex, here: Option<&str>, found: &PathName, overlays: &OverlayManager) -> Value {
+    let (name, target, of_trait) = (&found.name.name, &found.name.target, found.of_trait.as_deref());
+    let def = target.indexed.filter(|_| target.place.is_none()).and_then(|(reader, number)| ws.definition_by_number(reader, number));
+    if let Some(def) = def {
+        return item::behind_path(ws, here, (name, of_trait), &def);
+    }
+    let note = of_trait.map(item::trait_note);
+    let mut item = item::item(name, note.as_deref(), lsp_completion_kind(found.name.kind), found.written.as_deref().unwrap_or(name));
+    if let Some(place) = &target.place {
+        mark_decl(&mut item, &place.file, place.line);
+        let declared_as = declared_at(place, overlays).map(|(own, _)| norm_ident(own)).filter(|own| own != name);
+        if let Some(own) = declared_as.filter(|_| item["data"].is_object()) {
+            item["data"][DECL_KEY]["name"] = json!(own);
+        }
+    }
+    item
+}
+
 /// What the path before the name goes on with: that of the line up to it, `path`, or the one of the `use` that the name is in.
 pub(super) fn after_path(ws: &WorkspaceIndex, typed: &TypedAt<'_>, path: &str, in_use: Option<&InUse>, overlays: &OverlayManager, conv: &mut PositionConverter) -> CompletionList {
     let spelled;
@@ -98,14 +122,33 @@ pub(super) fn after_path(ws: &WorkspaceIndex, typed: &TypedAt<'_>, path: &str, i
         let scope = NamesInScope::at(ws, typed.file, (typed.cursor_byte, NameAt::AfterColons), overlays, typed.prefix);
         return list(scope.map_or_else(Vec::new, |scope| scope.items(false, overlays, &mut HashSet::new())), false);
     }
-    let named = named_before_colons(ws, overlays, conv, typed.file, line, up_to_path);
-    let in_line = if in_use.is_some() { up_to_path } else { typed.line_slice };
-    // What the items of a module are to the code depends on where that is.
-    let is_type = matches!(&named, BeforeColons::Indexed(def) if def.kind != DefKind::Mod);
-    let module = || live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).module_path(ws, typed.file, typed.cursor_byte as u32, Some(overlays));
-    let ctx = OwnerCompletionContext { module: (!is_type).then(module).flatten(), ..context(typed, path, (line, in_line), named) };
-    let known = crate_root_items(ws, &ctx).or_else(|| Some((try_owner_completion(ws, &ctx)?, false)));
-    let (mut items, is_capped) = known.unwrap_or_else(|| try_fallback_completion(ws, &ctx, typed.overlay));
+    let end = if let Some(InUse::After { end, .. }) = in_use { *end } else { typed.cursor_byte };
+    let behind = live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).names_behind(ws, typed.file, end as u32, Some(overlays));
+    let position = match behind.is_type {
+        Some(true) => SyntaxPosition::Type,
+        Some(false) => SyntaxPosition::ExprOrPat,
+        None => classify_colon_position(path),
+    };
+    let here = ws.crate_name_for_file(typed.file);
+    let is_offered = |found: &&PathName| starts_with(&found.name.name, typed.prefix) && is_def_allowed_in_position(found.name.kind, position);
+    let mut items: Vec<Value> = behind.names.iter().filter(is_offered).map(|found| item_behind(ws, here, found, overlays)).collect();
+    let mut is_capped = false;
+    if !behind.is_complete {
+        // The index knows all of other crates, and code that no crate compiles by its spelling.
+        let named = named_before_colons(ws, overlays, conv, typed.file, line, up_to_path);
+        let in_line = if in_use.is_some() { up_to_path } else { typed.line_slice };
+        // What the items of a module are to the code depends on where that is.
+        let is_type = matches!(&named, BeforeColons::Indexed(def) if def.kind != DefKind::Mod);
+        let module = || live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).module_path(ws, typed.file, typed.cursor_byte as u32, Some(overlays));
+        let ctx = OwnerCompletionContext { module: (!is_type).then(module).flatten(), position, ..context(typed, path, (line, in_line), named) };
+        let known = crate_root_items(ws, &ctx).or_else(|| Some((try_owner_completion(ws, &ctx)?, false)));
+        let (mut known, is_cut) = known.unwrap_or_else(|| try_fallback_completion(ws, &ctx, typed.overlay));
+        // `str` is the module first, and then the type.
+        items.retain(|item| known.iter().all(|first| first["label"] != item["label"]));
+        known.append(&mut items);
+        (items, is_capped) = (known, is_cut);
+    }
+    item::number_sort_text(&mut items);
     // In `use std::{se` the module of the path itself can be named.
     if let Some(text) = typed.text.filter(|_| in_use.is_some() && typed.code.trim_end().ends_with(['{', ','])) {
         items.extend(keyword_items(text, typed.cursor_byte, false, || false));
