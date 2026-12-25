@@ -37,7 +37,7 @@ pub(super) struct Giver {
     pub now: Place,
     /// The one that the indexed text has, if it has the name.
     pub before: Option<Place>,
-    /// The paths of the module it is in.
+    /// The paths of the module it is in. None of one in a block, whose name is only there.
     modules: Vec<String>,
 }
 
@@ -66,7 +66,7 @@ impl<'a> Givers<'a> {
             for import in &parsed.imports {
                 let Some((alias, item)) = import.leaf.alias.as_ref().filter(|alias| text.plain(alias) == name).zip(import.leaf.path.last()) else { continue };
                 if texts.target_at(file, &text.text, item.start).is_some_and(|item| uses.is_target(item, conv) == Same::Yes) {
-                    let modules = parsed.modules_around(texts.ws, file, alias.start);
+                    let modules = modules_of(texts.ws, &parsed, file, alias.start);
                     all.push(Giver { file: file.clone(), now: place_in(&text.text, alias.start), before: before(moved, &text, import), modules });
                 }
             }
@@ -135,6 +135,16 @@ impl<'a> Givers<'a> {
     }
 }
 
+/// The paths of the module that has a name by the `use` at `byte` of `file`.
+fn modules_of(ws: &WorkspaceIndex, parsed: &Parsed<'_>, file: &str, byte: usize) -> Vec<String> {
+    let is_in_block = parsed.scopes_around(byte).first().is_some_and(|(_, is_module)| !is_module);
+    if is_in_block {
+        Vec::new()
+    } else {
+        parsed.modules_around(ws, file, byte)
+    }
+}
+
 /// The other names by which the item `target` is used: at `places` of the indexed texts, and by a `use … as` in a file that has another text
 /// now and that `is_about` takes.
 pub(super) fn other_names(texts: Texts<'_>, target: &Target<'_>, is_about: impl Fn(&str) -> bool, conv: &mut PositionConverter) -> BTreeSet<String> {
@@ -182,7 +192,7 @@ fn in_index(ws: &WorkspaceIndex, item: &ResolvedDefinition<'_>, name: &str, conv
         let given = |import: &Import| {
             let alias = import.leaf.alias.as_ref().filter(|alias| text.plain(alias) == name)?;
             let place = place_in(&text.text, alias.start);
-            let giver = || Giver { file: file.clone(), now: place, before: Some(place), modules: parsed.modules_around(ws, &file, alias.start) };
+            let giver = || Giver { file: file.clone(), now: place, before: Some(place), modules: modules_of(ws, &parsed, &file, alias.start) };
             uses.contains(&text.place_of(import.leaf.path.last()?.start)).then(giver)
         };
         found.extend(parsed.imports.iter().filter_map(given));

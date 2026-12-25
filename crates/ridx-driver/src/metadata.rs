@@ -146,13 +146,17 @@ pub(crate) fn write_extra_record(dir: &Path, crate_name: &str, suffix: &str, dep
 }
 
 pub(crate) fn write_sidecar_metadata(deps_dir: &Path, crate_name: &str, suffix: &str, stable_crate_id: u64, dep_info: serde_json::Value) {
+    let bare = format!("{crate_name}.json");
+    // Another driver gave the crate another shard. The index had it twice where that record stayed.
+    let known = fs::read(deps_dir.join(&bare)).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let is_own = known.is_some_and(|known| known["stable_crate_id"].is_string() && known["stable_crate_id"] == dep_info["stable_crate_id"]);
     let content = text_of(dep_info);
     // 1. By crate name + suffix (e.g. syn-3d995041387dd824.json or serde.json)
     write_json_atomic(deps_dir, &format!("{crate_name}{suffix}.json"), &content, true);
     // 2. By crate name + stable crate id (e.g. syn_a1b2c3d4e5f60718.json)
     write_json_atomic(deps_dir, &format!("{crate_name}_{stable_crate_id:016x}.json"), &content, true);
-    // 3. By bare crate name (only if it does not exist yet — atomic link avoids torn concurrent writes)
-    write_json_atomic(deps_dir, &format!("{crate_name}.json"), &content, false);
+    // 3. By bare crate name (only if no other crate has it yet — atomic link avoids torn concurrent writes)
+    write_json_atomic(deps_dir, &bare, &content, is_own);
 }
 
 fn load_target_kind_from_env(entry_path: &Path) -> Option<String> {
@@ -183,4 +187,29 @@ pub(crate) fn determine_target_kind(compiler_args: &[String]) -> ridx_format::Ta
     });
 
     ridx_format::classify_target(base_kind.as_deref(), compiler_args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_records_of_a_crate_name_its_last_shard() {
+        let dir = std::env::temp_dir().join(format!("ridx_records_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let record = |suffix: &str, id: u64, shard: &str| {
+            let of = serde_json::json!({ "name": "either", "stable_crate_id": format!("{id:016x}"), "object_path": shard });
+            write_sidecar_metadata(&dir, "either", suffix, id, of);
+        };
+        record("-1", 1, "by-the-driver-before");
+        record("-1", 1, "now");
+        // One of the workspace can have the name of a dependency.
+        record("-2", 2, "of-the-workspace");
+        let shard = |file: &str| serde_json::from_slice::<serde_json::Value>(&fs::read(dir.join(file)).unwrap()).unwrap()["object_path"].clone();
+        for file in ["either-1.json", "either_0000000000000001.json", "either.json"] {
+            assert_eq!(shard(file), "now", "{file}");
+        }
+        assert_eq!((shard("either-2.json"), shard("either_0000000000000002.json")), ("of-the-workspace".into(), "of-the-workspace".into()));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

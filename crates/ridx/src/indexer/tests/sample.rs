@@ -24,9 +24,9 @@ use std::time::SystemTime;
 
 pub(super) struct Sample {
     pub(super) ws: PathBuf,
-    cas: PathBuf,
-    driver: PathBuf,
-    builder: IndexBuilder,
+    pub(super) cas: PathBuf,
+    pub(super) driver: PathBuf,
+    pub(super) builder: IndexBuilder,
     /// The files whose text no unit of the index has.
     pub(super) hidden: &'static [&'static str],
     /// Whether it is indexed with `--all-features`.
@@ -100,7 +100,16 @@ impl Sample {
 
     pub(super) fn new(dir: &TestDir, driver: &Path, builder: IndexBuilder, hidden: &'static [&'static str]) -> Self {
         let root = dir.0.canonicalize().unwrap();
-        Self { ws: root.join(builder.to_string()), cas: root.join("cas"), driver: driver.to_path_buf(), builder, hidden, all_features: false }
+        Self { hidden, ..Self::at(root.join(builder.to_string()), root.join("cas"), driver.to_path_buf(), builder) }
+    }
+
+    /// The one that is there.
+    pub(super) fn at(ws: PathBuf, cas: PathBuf, driver: PathBuf, builder: IndexBuilder) -> Self {
+        Self { ws, cas, driver, builder, hidden: &[], all_features: false }
+    }
+
+    pub(super) fn options(&self) -> IndexOptions {
+        IndexOptions { builder: Some(self.builder), all_features: self.all_features, ..index_opts(&self.ws, &self.cas, &self.driver) }
     }
 
     /// Indexes the workspace with `edits` in it, and says whether that took the builder.
@@ -109,8 +118,7 @@ impl Sample {
             write(&self.ws, file, text);
         }
         let before = self.checked();
-        let options = IndexOptions { builder: Some(self.builder), all_features: self.all_features, ..index_opts(&self.ws, &self.cas, &self.driver) };
-        try_run_indexing(options).expect("index");
+        try_run_indexing(self.options()).expect("index");
         self.checked() != before
     }
 

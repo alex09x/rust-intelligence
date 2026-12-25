@@ -228,8 +228,9 @@ fn test_a_fallback_after_a_unit_was_compiled_leaves_the_index_incomplete() {
     fs::write(root.join("target/ridx").join(VARIANT).join(".deps/t-1.json"), serde_json::to_vec(&t).unwrap()).unwrap();
     fs::write(root.join("src/lib.rs"), "pub fn a() { let _x = 1; }\n").unwrap();
     assert!(!reindex_with(&root, &driver), "t leaves no index: Cargo");
-    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(root.join("target/ridx/ridx_manifest.json")).unwrap()).unwrap();
-    assert_eq!(manifest["complete"], false, "the next run goes to Cargo too");
+    assert!(!reindex_with(&root, &driver), "the next run goes to Cargo too");
+    let left = crate::indexer::unfinished::Unfinished::of(&root.join("target/ridx").join(VARIANT)).unwrap();
+    assert_eq!((left.by_builder, left.units.len()), (true, 2));
 }
 
 /// Found by the live probe of the change above: `mod missing;` indexed with errors, its integration test left out,

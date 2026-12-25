@@ -99,6 +99,8 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - A target with `required-features` is in the index also when another one with the same features does not compile. The check of these targets stopped at the first failure, and the rest was left out or not, as the jobs came.
 - Renaming a name that a `use … as` gives changes its uses in all files, and nothing else that is called so. It changed every such name in the file, other items too, and most other files kept the old one. At a use of the name in another file, it changed the item behind the name. Two modules that each give an item the same name are told apart (#116).
 - Find References has the uses of an item under a name from a `use … as`, and those of an ordinary name that is written with `r#`. A rename changes the second kind too. `r#made()` stayed as it was after a rename of `made`, and the code did not compile (#116).
+- A run of `ridx index` that is stopped (Ctrl-C, a process that is killed) is completed by the next one. Crates that were still to be compiled dropped out of the index and did not come back, and the next run said that all was up to date. After a stop between two crates on the fast path, those above the edited one kept what they had from before. `ridx scip --no-index` warns when the last run was stopped (#135).
+- After an update of ridx that keeps the format of the index, a dependency that was compiled again was in the index twice.
 
 The index writes names differently than before, so the first run after the update builds it anew.
 

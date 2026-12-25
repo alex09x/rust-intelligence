@@ -31,6 +31,7 @@ pub(crate) mod waiting;
 
 use super::manifest::{publish_manifest, ManifestParams};
 use super::types::{IndexOptions, PublishedVariant};
+use super::unfinished::{ended, Unfinished};
 use colored::*;
 use config::verify_build_config_unchanged;
 use graph::{build_workspace_dependency_graphs, topo_sort_crates, UnitOutcome};
@@ -83,6 +84,11 @@ pub fn try_direct_crate_indexing(
     let (active_variant, complete) = published_variant(base_out_dir)?;
     if !complete {
         eprintln!("[ridx-direct] fallback to Cargo: the last check left a target without an index");
+        return None;
+    }
+    let left = Unfinished::of(variant_out_dir).unwrap_or_default();
+    if left.by_builder {
+        eprintln!("[ridx-direct] fallback to Cargo: the last run was stopped before it ended");
         return None;
     }
     if let Some(why) = libraries::asked_for_cargo(base_out_dir) {
@@ -166,7 +172,7 @@ pub fn try_direct_crate_indexing(
     // Nothing to do when no source, no build configuration and no option changed since the published index: Zed reports
     // the whole tree changed after a rescan, and each such report cost a full `cargo check` (~70 s, rustc and ridx-driver
     // at 1.5–3 GB) that rebuilt the same index.
-    if modified_files.is_empty() && taken_back.is_empty() && active_variant == variant_rel_dir {
+    if modified_files.is_empty() && taken_back.is_empty() && left.units.is_empty() && active_variant == variant_rel_dir {
         super::shared_cache::restore_library(base_out_dir, driver_bin, cache_dir);
         eprintln!("  {} index is up to date in {:.1} ms: no source or build configuration changed", "RIDX Success:".green().bold(), start.elapsed().as_secs_f64() * 1000.0);
         return Some(PublishedVariant { base_out_dir: base_out_dir.to_path_buf(), variant_out_dir: variant_out_dir.to_path_buf(), variant_id: variant_id.to_string() });
@@ -181,6 +187,9 @@ pub fn try_direct_crate_indexing(
 
     // Expand with reverse dependencies
     let mut affected_target_ids: HashSet<String> = changed_units.union(&taken_back).cloned().collect();
+    // What the last run did not come to is compared again with the crates it uses.
+    let is_left = !left.units.is_empty();
+    affected_target_ids.extend(left.units.into_iter().filter(|unit| crate_map.contains_key(unit)));
     if affected_target_ids.is_empty() {
         eprintln!("[ridx-direct] fallback to Cargo: no workspace crate files modified");
         return None;
@@ -259,6 +268,8 @@ pub fn try_direct_crate_indexing(
         variant: variant_id,
         not_built_here: &not_built_here,
     });
+    let mut at = Unfinished { by_builder: false, units: sorted_target_ids.clone() };
+    at.note(variant_out_dir);
     // Each affected target once its dependencies are done, several at once.
     let ran = graph::run_in_parallel(&sorted_target_ids, &dependencies_of, graph::direct_jobs(), |unit| cutoff.visit(unit, &|unit, here| compiler.compile(unit, here)));
     // Also of a run that ends here: the builder's may take such a unit over as it is.
@@ -267,9 +278,12 @@ pub fn try_direct_crate_indexing(
     drop(turn);
     // Units compiled before a fallback have their new hashes: a run stopped before Cargo is done would find them up to
     // date and never come back to the unit refused here (review of PR #24). The next run goes to Cargo.
-    let fall_back = || {
-        if compiled > 0 {
-            mark_incomplete(base_out_dir);
+    let mut fall_back = || {
+        if compiled > 0 || is_left {
+            at.by_builder = true;
+            at.note(variant_out_dir);
+        } else {
+            ended(variant_out_dir);
         }
     };
     if !ran {
@@ -324,21 +338,12 @@ pub fn try_direct_crate_indexing(
         fall_back();
         return None;
     }
+    ended(variant_out_dir);
 
     let dur = start.elapsed().as_secs_f64() * 1000.0;
     eprintln!("  {} Direct fast-path indexing finished in {:.1} ms ({compiled} of {} affected units compiled)", "RIDX Success:".green().bold(), dur, sorted_target_ids.len());
 
     Some(PublishedVariant { base_out_dir: base_out_dir.to_path_buf(), variant_out_dir: variant_out_dir.to_path_buf(), variant_id: variant_id.to_string() })
-}
-
-/// Marks the published manifest as not complete, so the next run goes to Cargo.
-fn mark_incomplete(base_out_dir: &Path) {
-    let path = base_out_dir.join("ridx_manifest.json");
-    let Some(mut m) = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else { return };
-    m["complete"] = serde_json::Value::Bool(false);
-    if let Ok(bytes) = serde_json::to_vec_pretty(&m) {
-        let _ = super::replace_file::write_replacing(&path, &bytes);
-    }
 }
 
 /// The variant the published manifest names (`variants/<id>`), the index a server reads, and whether its check left
