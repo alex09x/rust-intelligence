@@ -11,7 +11,8 @@
 //! Pre-indexed `WorkspaceIndex` (`v5` `.ridx`) adapter state (`RidxV5ItemDb`) mapping
 //! compiler shards, `TyArena` definitions/types, and `ImplEntry` tables onto `ItemDb`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Mutex;
 
 use ridx_format::{DefKind, TyArenaView, TyDefId, TyKindView, UseOwner, WherePredKind, WorkspaceIndex};
 use ridx_syntax::name_res::{eval_outer_attrs, CrateId, FileId, GlobalDefId, ImplTargetKey, IndexedImpl};
@@ -57,6 +58,8 @@ pub struct LiveState {
     pub active_owner_def: AtomicDefCell,
     /// The unit whose code can name its crate as another one can.
     pub names_itself: Option<usize>,
+    /// The crates that a question led to and that were not read yet (see [`super::asked`]).
+    pub(super) asked: Mutex<BTreeSet<usize>>,
     /// The texts of files with new items that the map of their crate has the places of.
     pub(crate) changed_texts: BTreeMap<(CrateId, FileId), ChangedText>,
 }
@@ -324,7 +327,7 @@ impl<'a> RidxV5ItemDb<'a> {
             return self.crate_root_gid(r_idx);
         }
         let follow_reexport = |didx: u32| -> GlobalDefId {
-            if self.metas[r_idx].is_sysroot {
+            if self.metas[r_idx].is_library {
                 if let Some(d) = reader.definitions().get(didx as usize) {
                     if d.is_reexport() {
                         let sig = reader.get_str(d.sig_offset());

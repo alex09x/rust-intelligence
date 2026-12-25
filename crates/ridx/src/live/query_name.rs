@@ -187,7 +187,16 @@ pub(super) fn place(file: &Path, text: &str, lines: &LineIndex, (start, end): (u
 
 /// What the names at the bytes `at` of the file `fid`, with the text of `parsed`, stand for in unit `r_idx`. `of_fields`: see
 /// [`LiveDb::name_targets_in`].
-fn query_names_at(
+fn query_names_at(ws: &WorkspaceIndex, engine: &mut LiveEngine, unit: &(usize, FileId, PathBuf), parsed: &CachedParsed, asked: (&[u32], bool)) -> Vec<Option<NameTarget>> {
+    loop {
+        let found = names_at(ws, engine, unit, parsed, asked);
+        if !engine.read_asked(ws) {
+            return found;
+        }
+    }
+}
+
+fn names_at(
     ws: &WorkspaceIndex,
     engine: &mut LiveEngine,
     (r_idx, fid, canon): &(usize, FileId, PathBuf),

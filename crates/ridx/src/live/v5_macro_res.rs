@@ -278,7 +278,7 @@ fn dollar_crate_for_target<'w>(db: &'w RidxV5ItemDb<'w>, caller_r_idx: usize, ta
         }
     }
     if let Some(tmeta) = db.metas.get(target_r_idx) {
-        if tmeta.is_sysroot {
+        if tmeta.is_library {
             return tmeta.crate_name.as_str();
         }
     }

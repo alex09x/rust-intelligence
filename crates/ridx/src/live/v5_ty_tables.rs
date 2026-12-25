@@ -118,6 +118,7 @@ impl RidxV5ItemDb<'_> {
         }
         if let Some(supers) = self.trait_supertraits.get(&trait_gid) {
             for &sup in supers {
+                self.asks(sup);
                 if let Some(&(agid, _)) = self.ty_tables.trait_assoc_tys.get(&(sup, h)).filter(|&&(_, s)| s.as_str(self.ws) == name) {
                     return agid;
                 }
@@ -186,7 +187,7 @@ impl RidxV5ItemDb<'_> {
         }
 
         let mut order: Vec<usize> = active.to_vec();
-        order.sort_by_key(|&idx| (!self.metas[idx].is_sysroot, self.metas[idx].is_test_harness, idx));
+        order.sort_by_key(|&idx| (!self.metas[idx].is_library, self.metas[idx].is_test_harness, idx));
 
         for &r_idx in &order {
             let reader = &ws.readers()[r_idx];

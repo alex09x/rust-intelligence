@@ -112,7 +112,7 @@ impl LiveState {
                 sysroot_by_name.entry(meta.crate_name.clone()).or_insert(idx);
                 units_complete &= !may_lie_inside(meta);
             } else if meta.is_dependency && !meta.source_root.as_deref().is_some_and(|sr| sr.starts_with(&ws_root)) {
-                units_complete &= meta.is_sysroot || !may_lie_inside(meta);
+                units_complete &= meta.is_library || !may_lie_inside(meta);
             } else if !meta.is_sysroot && (!meta.is_dependency || meta.source_root.as_deref().is_some_and(|sr| sr.starts_with(&ws_root))) {
                 let rdr = &ws.readers()[idx];
                 let sr = meta.source_root.as_deref().unwrap_or(ws_root.as_path());
@@ -148,6 +148,7 @@ impl LiveState {
             ty_tables,
             active_owner_def: AtomicDefCell::new(GlobalDefId::NONE),
             names_itself: None,
+            asked: Default::default(),
             changed_texts: Default::default(),
         };
         (CorpusSourceDb::empty(&ws_root), state)
@@ -242,7 +243,7 @@ impl RidxV5ItemDb<'_> {
         self.ensure_meta_at(root_r_idx);
         let root_needs_cst = self.ws.readers()[root_r_idx].fn_sigs().is_empty()
             || self.metas[root_r_idx].target_kind.contains("proc-macro")
-            || (self.metas[root_r_idx].target_kind.is_empty() && self.ws.meta_path_at(root_r_idx).is_none() && !self.metas[root_r_idx].is_sysroot);
+            || (self.metas[root_r_idx].target_kind.is_empty() && self.ws.meta_path_at(root_r_idx).is_none() && !self.metas[root_r_idx].is_library);
         if root_needs_cst {
             self.ensure_crate_sources(root_r_idx, loaded_dirs, src_loaded);
         }
@@ -266,7 +267,12 @@ impl RidxV5ItemDb<'_> {
             if !self.shard_loaded[u] {
                 newly.push(u);
             }
-            if self.metas[u].is_sysroot || depth >= 6 || (u != root_r_idx && self.shard_loaded[u] && depth >= self.shard_expanded_depth[u]) {
+            // What another library leads to is read when a question gets there ([`LiveState::asks`]).
+            if self.metas[u].is_sysroot
+                || (self.metas[u].is_library && u != root_r_idx)
+                || depth >= 6
+                || (u != root_r_idx && self.shard_loaded[u] && depth >= self.shard_expanded_depth[u])
+            {
                 continue;
             }
             self.ensure_meta_at(u);
@@ -342,7 +348,7 @@ impl RidxV5ItemDb<'_> {
         newly
     }
 
-    fn materialize_shard_batch(&mut self, mut newly: Vec<usize>, loaded_dirs: &mut HashSet<PathBuf>, src_loaded: &mut [bool]) -> Vec<usize> {
+    pub(crate) fn materialize_shard_batch(&mut self, mut newly: Vec<usize>, loaded_dirs: &mut HashSet<PathBuf>, src_loaded: &mut [bool]) -> Vec<usize> {
         if newly.is_empty() {
             return newly;
         }

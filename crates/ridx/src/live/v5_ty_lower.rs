@@ -231,6 +231,7 @@ fn lower_v5_ty_rec(db: &RidxV5ItemDb<'_>, r_idx: usize, va: TyArenaView<'_>, ty_
             if !g.is_some() {
                 return InferTyId::UNKNOWN;
             }
+            db.asks(g);
             let mut abuf = InlineTyBuf::new();
             lower_generic_args(db, r_idx, va, args, remap, arena, &mut abuf, depth + 1);
             arena.mk_adt(g, abuf.as_slice())
@@ -268,6 +269,7 @@ fn lower_v5_ty_rec(db: &RidxV5ItemDb<'_>, r_idx: usize, va: TyArenaView<'_>, ty_
         TyKindView::Param { index, .. } => remap.resolve(index),
         TyKindView::Assoc { trait_def, name, self_ty, trait_args } => {
             let tgid = db.ty_def_gid(r_idx, trait_def);
+            db.asks(tgid);
             let agid = db.lookup_trait_assoc_ty_def(tgid, name);
             let sty = lower_v5_ty_rec(db, r_idx, va, self_ty, remap, arena, depth + 1);
             let mut abuf = InlineTyBuf::new();

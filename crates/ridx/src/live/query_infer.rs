@@ -69,6 +69,15 @@ impl LiveEngine {
     /// Works out the types in the function around the byte `at` of the file asked about, as the unit `r_idx` compiles it with
     /// the map number `items`. See [`enclosing_fn`].
     pub fn ensure_fn_inferred(&mut self, ws: &WorkspaceIndex, r_idx: usize, fid: FileId, items: u64, at: u32) -> Option<FnKey> {
+        loop {
+            let key = self.infer_fn_at(ws, r_idx, fid, items, at)?;
+            if !self.read_asked(ws) {
+                return Some(key);
+            }
+        }
+    }
+
+    fn infer_fn_at(&mut self, ws: &WorkspaceIndex, r_idx: usize, fid: FileId, items: u64, at: u32) -> Option<FnKey> {
         let parsed = Arc::clone(self.parsed.as_ref()?);
         let st = parsed.tree();
         let file = FnKey { unit: r_idx, file: fid, text: parsed.text_hash, items, node: st.root() };

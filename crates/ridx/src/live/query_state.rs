@@ -248,7 +248,12 @@ impl LiveEngine {
         byte_offset: Option<u32>,
     ) -> Option<u64> {
         self.ensure_unit_shards(ws, r_idx);
+        self.read_asked(ws);
         self.ensure_snapshot(ws, r_idx, fid);
+        // The names of its root can come from a crate that another one hands on.
+        while self.read_asked(ws) {
+            self.renew_snapshot(ws, r_idx, fid);
+        }
         let mut changed = self.files_with_other_items(ws, r_idx, manual, overlays);
         // One that is asked about without being open, or one with tests that the index does not have.
         let has_unread_tests = |text: &CachedParsed| self.state.metas[r_idx].lacks_tests && text.src.contains("test");
@@ -256,7 +261,7 @@ impl LiveEngine {
         if let Some(at) = asked.and_then(|text| changed.binary_search_by_key(&text.file, |known| known.file).err()) {
             changed.splice(at..at, asked.cloned());
         }
-        let strays = changed.iter().map(|text| text.file).filter(|file| self.new_files.contains(file)).collect();
+        let strays: Vec<FileId> = changed.iter().map(|text| text.file).filter(|file| self.new_files.contains(file)).collect();
         if changed.is_empty() {
             if self.dirty_crates.remove(&r_idx).is_some() {
                 self.state.changed_texts.retain(|(krate, _), _| krate.0 as usize != r_idx);
@@ -266,7 +271,11 @@ impl LiveEngine {
         }
         self.add_reached(r_idx, &mut changed);
         if !self.keeps_map(r_idx, &changed) {
-            self.make_map(ws, r_idx, fid, changed, strays)?;
+            self.make_map(ws, r_idx, fid, changed.clone(), strays.clone())?;
+            while self.read_asked(ws) {
+                self.renew_snapshot(ws, r_idx, fid);
+                self.make_map(ws, r_idx, fid, changed.clone(), strays.clone())?;
+            }
         }
         self.dirty_crates.get(&r_idx).map(|krate| krate.number)
     }

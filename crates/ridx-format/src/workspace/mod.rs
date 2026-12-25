@@ -204,6 +204,11 @@ impl WorkspaceIndex {
         self.source_roots.get(idx).and_then(|p| p.as_deref())
     }
 
+    /// The units of the crates that the one of reader `idx` is linked with, by the names it has for them.
+    pub fn extern_units_at(&self, idx: usize) -> Option<&HashMap<String, String>> {
+        self.reader_extern_units.get(idx)
+    }
+
     /// Aggregated statistics across all crates in the workspace.
     pub fn stats(&self) -> WorkspaceStats {
         let mut stats = WorkspaceStats { total_crates: self.readers.len(), active_variant: self.active_variant_id.clone(), ..Default::default() };
