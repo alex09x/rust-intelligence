@@ -117,12 +117,14 @@ impl Text<'_, '_> {
         let is = |found: Option<T>, kind: T| found == Some(kind);
         let mut before = self.before(token);
         let (first, second) = (before.next(), before.next());
-        // Behind a dot or a path.
-        if is(first, T::Dot) || (is(first, T::Colon) && is(second, T::Colon)) {
+        // Behind a dot or a path, and not in `0..N`.
+        if (is(first, T::Dot) && !is(second, T::Dot)) || (is(first, T::Colon) && is(second, T::Colon)) {
             return false;
         }
         match self.tree.kind(node) {
             K::Name => self.tree.parent(node).is_some_and(|parameter| matches!(self.tree.kind(parameter), K::TypeParam | K::ConstParam)),
+            // What a constant is when it is not given: `const M: usize = N`.
+            K::ConstParam => kind == Kind::Const,
             K::PathSegment => {
                 let path = self.tree.parent(node);
                 let is_alone = path.is_some_and(|path| self.tree.children(path).filter(|&segment| self.tree.kind(segment) == K::PathSegment).count() == 1);
@@ -254,7 +256,9 @@ mod tests {
             // A const parameter is a value, and stands in strings too.
             "fn f<const «N»: usize>(a: [u8; «N»]) -> [u8; «N»] { println!(\"{«N»} {:«N»$} N {{N}}\", 1); let b = «N» + 1; [0; «N»] }",
             "fn f<const «N»: usize>() { println!(\"{N}\", N = 1); g::<«N»>(); g::<{ «N» + 1 }>() }",
+            "fn f<const «N»: usize>() { for i in 0..«N» { a[..=«N»]; m!(..«N», a.N) } }",
             "fn f<const «N»: usize>(a: Of<«N»>, b: &N) -> [N; «N»] { let _: N; let _: Vec<Of<«N»>>; m!(«N») }",
+            "struct Of<const «N»: usize, const M: usize = «N», const L: usize = { «N» + 1 }>([u8; «N»]);",
             // A field of its name in a macro call.
             "fn f<const «N»: usize>() { vec![Of { N: «N», of: [«N»; 2] }]; m!(«N»: usize, «N») }",
         ] {

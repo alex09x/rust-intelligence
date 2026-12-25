@@ -15,7 +15,7 @@
 
 use super::super::mapping::strip_trailing_whitespace_and_comments;
 use super::extent::{arm_end, block_end, body_brace, expr_end, find_code, header_body_brace, skip_trivia, word_at};
-use super::{is_rust_ident_continue, is_rust_ident_start, skip_string_or_char_literal, OverlayParser, OverlaySymbol, Scope};
+use super::{is_ident, is_rust_ident_continue, is_rust_ident_start, skip_string_or_char_literal, OverlayParser, OverlaySymbol, Scope};
 use ridx_format::raw_names::of_token;
 use ridx_format::DefKind;
 use std::cmp::Reverse;
@@ -24,7 +24,7 @@ use std::cmp::Reverse;
 const NOT_BINDINGS: &[&str] = &["mut", "ref", "box", "_", "true", "false", "in", "if", "let", "self", "Self", "crate", "super"];
 
 /// The byte ranges of the names `text[start..end]` binds as a pattern: `x`, `mut x`, `(a, b)`, `Some(v)`, `Point { x, y: py }`.
-fn pattern_bindings(text: &str, start: usize, end: usize) -> Vec<(usize, usize)> {
+pub(super) fn pattern_bindings(text: &str, start: usize, end: usize) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut pos = start;
     while pos < end {
@@ -63,28 +63,42 @@ fn pattern_bindings(text: &str, start: usize, end: usize) -> Vec<(usize, usize)>
     out
 }
 
-/// The byte ranges of the closure parameters between `start` and `end`, split at depth-0 commas (`<…>` counts).
-fn closure_params(text: &str, start: usize, end: usize) -> Vec<(usize, usize)> {
+/// The byte ranges of the parameters between `start` and `end`, split at depth-0 commas (`<…>` counts). One in a comment is none.
+pub(super) fn parameters(text: &str, start: usize, end: usize) -> Vec<(usize, usize)> {
     let b = text.as_bytes();
-    let (mut out, mut depth, mut from) = (Vec::new(), 0i32, start);
-    for p in start..end {
+    let (mut out, mut angles, mut from) = (Vec::new(), 0i32, start);
+    find_code(text, start, |p, depth| {
         match b[p] {
-            b'(' | b'[' | b'{' | b'<' => depth += 1,
-            b'>' if p > 0 && b[p - 1] == b'-' => {}
-            b')' | b']' | b'}' | b'>' => depth -= 1,
-            b',' if depth == 0 => {
+            _ if p >= end => return true,
+            b'<' if depth == 0 => angles += 1,
+            b'>' if depth == 0 && p > 0 && b[p - 1] != b'-' => angles -= 1,
+            b',' if depth == 0 && angles == 0 => {
                 out.push((from, p));
                 from = p + 1;
             }
             _ => {}
         }
-    }
+        false
+    });
     out.push((from, end));
     out
 }
 
+/// The name that the pattern `text[start..end]` is, if it is no more than that and a `mut` before it. It declares a variable, whatever it is
+/// called: `Msg`.
+pub(super) fn only_name(text: &str, start: usize, end: usize) -> Option<(usize, usize)> {
+    let pattern = strip_trailing_whitespace_and_comments(&text[start..end]);
+    let mut at = start;
+    if pattern.strip_prefix("mut").is_some_and(|rest| !rest.starts_with(is_rust_ident_continue)) {
+        at += 3;
+        skip_trivia(text, &mut at);
+    }
+    let name = text.get(at..start + pattern.len())?;
+    (is_ident(name) && name != "_").then_some((at, start + pattern.len()))
+}
+
 /// Where the pattern of a parameter `text[start..end]` ends: its depth-0 `:` before the type.
-fn before_type(text: &str, start: usize, end: usize) -> usize {
+pub(super) fn before_type(text: &str, start: usize, end: usize) -> usize {
     let b = text.as_bytes();
     find_code(text, start, |p, d| p >= end || d == 0 && b[p] == b':' && b.get(p + 1) != Some(&b':') && (p == 0 || b[p - 1] != b':')).map_or(end, |p| p.min(end))
 }
@@ -173,7 +187,7 @@ impl<'a> OverlayParser<'a> {
         let mut body = close + 1;
         skip_trivia(text, &mut body);
         let end = if text[body..].starts_with("->") { body_brace(text, body).map_or(text.len(), |p| block_end(text, p)) } else { expr_end(text, body) };
-        let names = closure_params(text, open + 1, close).into_iter().flat_map(|(s, e)| pattern_bindings(text, s, before_type(text, s, e))).collect();
+        let names = parameters(text, open + 1, close).into_iter().flat_map(|(s, e)| pattern_bindings(text, s, before_type(text, s, e))).collect();
         self.add_pattern_scope(open, end, open, names);
         Some(close + 1)
     }
