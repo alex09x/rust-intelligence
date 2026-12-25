@@ -322,7 +322,7 @@ pub fn dispatch_lsp_message<W: Write>(
         "moniker/resolve" => Ok(handle_moniker_resolve(&msg)),
         "textDocument/content" | "workspace/textDocumentContent" => Ok(handle_text_document_content(&msg, ov)),
         m if m.starts_with("ridx/") => super::ridx_methods::dispatch(m, &msg, mr.doc_ws(&msg), ov, conv),
-        "textDocument/linkedEditingRange" => Ok(handle_linked_editing_range(&msg, ov, conv)),
+        "textDocument/linkedEditingRange" => Ok(handle_linked_editing_range(&msg, mr.doc_ws(&msg), ov, conv)),
         "textDocument/formatting" => Ok(handle_formatting(&msg, ov)),
         "textDocument/rangeFormatting" => Ok(handle_range_formatting(&msg, ov)),
         "textDocument/onTypeFormatting" => Ok(handle_on_type_formatting(&msg, ov)),

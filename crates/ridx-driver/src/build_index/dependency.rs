@@ -92,6 +92,7 @@ pub(super) fn build_immutable_dependency_index(tcx: TyCtxt<'_>, ctx: CrateIndexB
         writer: IndexWriter::new(&crate_name, &crate_version),
         krate_to_unit: krate_to_unit.clone(),
         seen_refs: std::collections::HashSet::new(),
+        typed_names: std::collections::HashSet::new(),
         in_derived_impl: false,
     };
     visitor.writer.set_unit_key(&unit_key);

@@ -35,6 +35,7 @@ mod type_definition_self;
 mod type_definition_walk;
 pub(crate) mod unbuilt;
 pub(crate) mod unsaved_name;
+pub(in crate::lsp) mod variable;
 
 #[cfg(test)]
 pub mod tests;

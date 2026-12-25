@@ -130,6 +130,11 @@ impl WorkspaceIndex {
         !self.named_at(files, place, name).is_empty()
     }
 
+    /// Whether the index has a local variable under the name `name` at this place.
+    pub fn is_variable_at(&self, files: &[(usize, u32)], place: (u32, u32), name: &str) -> bool {
+        self.named_at(files, place, name).iter().any(|(kind, _)| *kind == DefKind::Local)
+    }
+
     /// The kinds and full paths of what the index has under the name `name` at this place.
     fn named_at(&self, files: &[(usize, u32)], (line, col): (u32, u32), name: &str) -> Vec<(DefKind, Cow<'_, str>)> {
         let mut all = Vec::new();

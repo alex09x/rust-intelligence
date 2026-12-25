@@ -63,6 +63,11 @@ fn starts_name(c: char) -> bool {
     c.is_alphabetic() || c == '_'
 }
 
+/// Whether the `0` of `{:0width$}` ends what is before a name that ends before `rest`: it says to fill with zeros, and is no part of it.
+fn is_zero_fill(before: &str, rest: &str) -> bool {
+    rest.starts_with('$') && before.strip_suffix('0').is_some_and(|before| !before.ends_with(in_name))
+}
+
 /// The identifiers of `text`, each with the `r#` it is written with; numbers and lifetimes are none.
 pub fn tokens(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut from = 0;
@@ -120,7 +125,8 @@ pub fn places<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = Range<us
     text.match_indices(word).filter_map(move |(at, _)| {
         let start = if is_raw_at(text, at) { at - "r#".len() } else { at };
         let end = at + word.len();
-        let whole = !word.is_empty() && !text[..start].ends_with(|c| in_name(c) || c == '\'') && !text[end..].starts_with(in_name);
+        let is_start = !text[..start].ends_with(|c| in_name(c) || c == '\'') || is_zero_fill(&text[..start], &text[end..]);
+        let whole = !word.is_empty() && is_start && !text[end..].starts_with(in_name);
         (whole && is_token_of(&text[start..end], name)).then_some(start..end)
     })
 }
@@ -191,6 +197,8 @@ pub fn token_at(text: &str, at: usize) -> Option<Range<usize>> {
         return Some(start..text.len() - text[end + 1..].trim_start_matches(in_name).len());
     }
     let start = if is_raw_at(text, start) { start - "r#".len() } else { start };
+    let is_filled = text[start..end].starts_with('0') && is_zero_fill(&text[..start + 1], &text[end..]);
+    let start = start + usize::from(is_filled);
     (start < end && text[start..].starts_with(starts_name)).then_some(start..end)
 }
 
@@ -249,6 +257,14 @@ mod tests {
         for (link, held) in [("gen::make", "gen::make"), ("old::type::Made", "old::r#type::Made"), ("Self::match", "Self::r#match"), ("crate::r#gen::r#fn", "crate::gen::r#fn")] {
             assert_eq!(of_bare(link), held);
         }
+    }
+
+    #[test]
+    fn test_a_width_that_is_filled_with_zeros() {
+        let text = "{:0width$} {:#0width$x} {:width$} 0width 10width$";
+        assert_eq!(places(text, "width").map(|place| place.start).collect::<Vec<_>>(), [3, 15, 26]);
+        assert_eq!([2, 3, 7].map(|at| token_at(text, at).map(|name| &text[name])), [Some("width"); 3]);
+        assert!([35, 42].into_iter().all(|at| token_at(text, at).is_none()));
     }
 
     #[test]

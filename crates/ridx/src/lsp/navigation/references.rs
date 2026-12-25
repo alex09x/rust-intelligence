@@ -10,6 +10,7 @@
 
 //! LSP reference tracking and document highlight handlers.
 
+use super::variable::variable_places;
 use crate::lsp::protocol::{path_to_uri, uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
 use ridx_format::WorkspaceIndex;
@@ -40,9 +41,10 @@ pub fn handle_references(msg: &Value, workspace: Option<&WorkspaceIndex>, overla
 
     // 1. Overlay local references
     if let Some(overlay) = overlay_opt {
-        let local_refs = overlay.find_local_binding_references(line_1based, col_1based);
+        let local_refs = variable_places(workspace, overlay, line_1based, col_1based);
         if !local_refs.is_empty() {
-            let decl_pos = overlay.find_definition_at(line_1based, col_1based).map(|d| (d.start_line, d.start_col));
+            // Each of them leads to it, but one that only the macro knows for a use.
+            let decl_pos = local_refs.iter().find_map(|&(line, col, ..)| overlay.find_definition_at(line, col)).map(|d| (d.start_line, d.start_col));
             for (sl, sc, el, ec) in local_refs {
                 if !include_decl && decl_pos == Some((sl, sc)) {
                     continue;
@@ -187,7 +189,7 @@ pub fn handle_document_highlight(msg: &Value, workspace: Option<&WorkspaceIndex>
 
     // 1. Overlay local references
     if let Some(overlay) = overlay_opt {
-        let local_refs = overlay.find_local_binding_references(line_1based, col_1based);
+        let local_refs = variable_places(workspace, overlay, line_1based, col_1based);
         if !local_refs.is_empty() {
             for (idx, (sl, sc, el, ec)) in local_refs.into_iter().enumerate() {
                 let start_char = overlay.char_col_to_utf16_col(sl, sc);

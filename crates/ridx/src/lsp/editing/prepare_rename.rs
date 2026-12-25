@@ -13,6 +13,7 @@
 use super::detached_rename::{try_prepare_detached_rename, DetachedPrepareOutcome};
 use super::ident::*;
 use crate::lsp::error::{LspError, LspResult};
+use crate::lsp::navigation::variable::variable_places;
 use crate::lsp::protocol::{uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
 use ridx_format::raw_names::is_token_of;
@@ -124,7 +125,7 @@ pub fn handle_prepare_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
     }
 
     if let Some(overlay) = overlay_opt {
-        let refs = overlay.find_local_binding_references(line_1based, col_1based);
+        let refs = variable_places(workspace, overlay, line_1based, col_1based);
         if let Some((sl, sc, el, ec)) = refs.iter().find(|(sl, sc, el, ec)| line_1based >= *sl && line_1based <= *el && col_1based >= *sc && col_1based <= *ec) {
             let start_char = overlay.char_col_to_utf16_col(*sl, *sc);
             let end_char = overlay.char_col_to_utf16_col(*el, *ec);
@@ -202,7 +203,8 @@ pub fn handle_prepare_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, ov
                 // The word under the cursor: the line may have the item's name earlier with another meaning.
                 let marked = cur_line.and_then(|s| {
                     let declared = || find_declaration_ident_col(s, target_name, def.kind).and_then(|c| Some((c, extract_ident_at_col(s, c)?)));
-                    super::rename_special::extract_full_ident_around_col(s, col_1based).or_else(declared)
+                    let named = || super::rename_special::word_around_col(s, col_1based).filter(|(_, word)| is_token_of(word, target_name));
+                    super::rename_special::extract_full_ident_around_col(s, col_1based).or_else(named).or_else(declared)
                 });
                 let (ident_col, written) = marked.unwrap_or((col_1based, target_name));
                 // Behind another name of the item (`other()` after `pub use made as other`) the item itself is renamed.

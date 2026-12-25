@@ -124,7 +124,7 @@ fn test_rename_and_prepare_rename() {
     assert_eq!(err_res.unwrap_err().code, -32803);
 
     // 5. Linked editing range
-    let linked_res = handle_linked_editing_range(&prep_req, &overlay_mgr, &mut conv);
+    let linked_res = handle_linked_editing_range(&prep_req, None, &overlay_mgr, &mut conv);
     assert!(!linked_res.is_null());
 
     let caller_file = temp_dir.join("src/caller.rs");
@@ -159,7 +159,7 @@ fn test_rename_and_prepare_rename() {
     assert_eq!(res_unmapped.unwrap_err().code, -32803);
 
     // 10. Linked editing range with overlay None (lines 345, 362)
-    assert_eq!(handle_linked_editing_range(&prep_req, &empty_mgr, &mut conv), Value::Null);
+    assert_eq!(handle_linked_editing_range(&prep_req, None, &empty_mgr, &mut conv), Value::Null);
 
     let rename_from_def = json!({
         "params": {

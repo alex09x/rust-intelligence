@@ -10,13 +10,57 @@
 
 //! Symbol resolution, definition lookup, and identifier inspection for document overlays.
 
+use super::macro_args::{is_label, Argument, MacroArgs};
 use super::mapping::strip_leading_whitespace_and_comments;
 use super::parser::is_rust_ident_continue;
 use super::{DocumentOverlay, OverlayDefinition, OverlaySymbol};
 use ridx_format::raw_names::{of_bare, path_before, plain, token_at};
 use ridx_format::DefKind;
 
+/// Whether what is of `kind` can stand before a `:`: a type with its bounds. A variable or a function there is the name of a field.
+fn is_type(kind: DefKind) -> bool {
+    matches!(kind, DefKind::TyParam | DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::TyAlias | DefKind::AssocTy)
+}
+
 impl DocumentOverlay {
+    /// What the macro calls of the text have between their brackets.
+    pub fn macro_args(&self) -> &MacroArgs {
+        self.macro_args.get_or_init(|| MacroArgs::of(&self.text))
+    }
+
+    /// What the name at the bytes `name` is in a macro call. Another word in a string, or one in a comment, is no argument.
+    fn argument(&self, name: &std::ops::Range<usize>) -> Option<Argument> {
+        self.macro_args().at(name).filter(|argument| argument.literal.is_some() == self.is_opaque(name.start))
+    }
+
+    /// Whether the name at the bytes `name` can stand for a variable or an item: not as the name of an argument, or of a field in a macro
+    /// call, nor as a word in a string. The link of a doc comment names items.
+    pub fn can_be_use(&self, name: &std::ops::Range<usize>) -> bool {
+        let is_in_comment = || self.opaque.iter().any(|&(start, end)| (start..end).contains(&name.start) && self.text[start..].starts_with('/'));
+        match self.argument(name) {
+            Some(argument) => argument.can_be_use(&self.text),
+            None => !self.is_opaque(name.start) || is_in_comment(),
+        }
+    }
+
+    /// Whether the name before `suffix`, whose bytes are `name`, can be a use of something of `kind`. It is none as the name of a field
+    /// (`User { name: given }`) or of an argument (`format!("{name}", name = given)`), and in a string that no macro formats. `is_use`
+    /// decides on what only the macro knows.
+    fn can_name(&self, kind: DefKind, name: std::ops::Range<usize>, suffix: &str, is_use: &dyn Fn(&Argument) -> bool) -> bool {
+        let is_opaque = self.is_opaque(name.start);
+        let is_label = !is_opaque && is_label(suffix);
+        match self.argument(&name) {
+            _ if is_label && is_type(kind) => true,
+            Some(mut argument) => {
+                argument.is_use &= !is_label;
+                is_use(&argument)
+            }
+            None if is_label => false,
+            // The link of a doc comment names items.
+            None => !is_opaque || kind != DefKind::Local,
+        }
+    }
+
     /// What the index calls the name or path `written` at byte `at`. The link of a doc comment and a format string name an
     /// item called `r#type` by `type`.
     pub fn index_form(&self, written: &str, at: usize) -> String {
@@ -34,6 +78,11 @@ impl DocumentOverlay {
 
     /// Finds a symbol definition at a cursor location within the active buffer.
     pub fn find_definition_at(&self, line: u32, col: u32) -> Option<OverlayDefinition> {
+        self.definition_at(line, col, &|argument| argument.is_use)
+    }
+
+    /// The same. `is_use` decides on a name in a macro call that only the macro knows.
+    fn definition_at(&self, line: u32, col: u32, is_use: &dyn Fn(&Argument) -> bool) -> Option<OverlayDefinition> {
         // 1. Direct hit on an existing overlay definition span
         for sym in &self.symbols {
             if line < sym.start_line || line > sym.end_line {
@@ -77,12 +126,14 @@ impl DocumentOverlay {
         // If the token is part of a qualified path (e.g. `foo::bar` or `foo.bar` or `bar::baz`),
         // across newlines or comments, the single-file lexical overlay lacks path/type semantics:
         // abstain (return None) so the compiled index can resolve it accurately.
+        // In a string these belong to the format.
+        let is_captured = self.argument(&(ident_start..ident_end)).is_some_and(|argument| argument.literal.is_some());
         let prefix = self.code_before(ident_start);
-        if prefix.ends_with("::") || (prefix.ends_with('.') && !prefix.ends_with("..")) {
+        if !is_captured && (prefix.ends_with("::") || (prefix.ends_with('.') && !prefix.ends_with(".."))) {
             return None;
         }
         let suffix = strip_leading_whitespace_and_comments(&self.text[ident_end..]);
-        if suffix.starts_with("::") {
+        if !is_captured && suffix.starts_with("::") {
             return None;
         }
 
@@ -122,6 +173,9 @@ impl DocumentOverlay {
                 }
             }
             if let Some(sym) = best_match {
+                if !self.can_name(sym.kind, ident_start..ident_end, suffix, is_use) {
+                    return None;
+                }
                 return Some(OverlayDefinition {
                     name: sym.name.clone(),
                     kind: sym.kind,
@@ -199,9 +253,16 @@ impl DocumentOverlay {
         &self.symbols
     }
 
-    /// Finds all references (including declaration) that resolve to the same local definition as (line, col).
+    /// Finds all references (including declaration) that resolve to the same local definition as (line, col), in the order of the text.
+    #[cfg(test)]
     pub fn find_local_binding_references(&self, line: u32, col: u32) -> Vec<(u32, u32, u32, u32)> {
-        let Some(target_def) = self.find_definition_at(line, col) else {
+        self.local_binding_references(line, col, &|argument| argument.is_use)
+    }
+
+    /// The places that resolve to the same local definition as (line, col), with its declaration, in the order of the text. `is_use`
+    /// decides on the names in macro calls that only the macro knows.
+    pub fn local_binding_references(&self, line: u32, col: u32, is_use: &dyn Fn(&Argument) -> bool) -> Vec<(u32, u32, u32, u32)> {
+        let Some(target_def) = self.definition_at(line, col, is_use) else {
             return Vec::new();
         };
 
@@ -210,20 +271,22 @@ impl DocumentOverlay {
             return Vec::new();
         }
 
-        let mut results = Vec::new();
         let target_name = &target_def.name;
-
-        // Iterate through all real code identifier tokens across the document
-        for (line_1based, char_col, end_col) in find_document_matching_identifiers(&self.text, target_name) {
-            if let Some(resolved) = self.find_definition_at(line_1based, char_col) {
-                if resolved.start_line == target_def.start_line && resolved.start_col == target_def.start_col && resolved.file == target_def.file {
-                    let span = (line_1based, char_col, line_1based, end_col);
-                    if !results.contains(&span) {
-                        results.push(span);
-                    }
-                }
-            }
-        }
+        let is_it = |line: u32, col: u32| {
+            let resolved = self.definition_at(line, col, is_use);
+            resolved.is_some_and(|it| it.start_line == target_def.start_line && it.start_col == target_def.start_col && it.file == target_def.file)
+        };
+        // All real code identifier tokens across the document, and the names in strings.
+        let in_code = find_document_matching_identifiers(&self.text, target_name);
+        let is_named = |argument: &&Argument| of_bare(&self.text[argument.name.clone()]) == *target_name;
+        let in_strings = self.macro_args().in_strings().filter(is_named).map(|argument| {
+            let (line, start) = self.byte_to_char_line_col(argument.name.start);
+            (line, start, start + self.text[argument.name.clone()].chars().count() as u32)
+        });
+        let all = in_code.into_iter().chain(in_strings).filter(|&(line, start, _)| is_it(line, start));
+        let mut results: Vec<(u32, u32, u32, u32)> = all.map(|(line, start, end)| (line, start, line, end)).collect();
+        results.sort_unstable();
+        results.dedup();
         results
     }
 }
