@@ -8,282 +8,76 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-use super::super::cache_resolver::CacheObjectResolver;
-use super::super::collect_ridx_files;
 use super::super::manifest::VariantManifest;
-use super::super::WorkspaceIndex;
-use crate::reader::IndexReader;
-use std::collections::HashMap;
+use super::super::unit_match::same_as;
+use super::super::{DependencyShardInfo, WorkspaceIndex};
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 impl WorkspaceIndex {
+    /// Loads what the manifest names now when that is another variant, or has more dependencies than were there: a target behind
+    /// features can need one that did not compile before.
     pub(super) fn reload_active_variant_if_switched(&mut self, cache_dir: PathBuf) -> io::Result<bool> {
-        // 0. Check if active variant manifest was updated or switched
         if self.manifest_path.is_none() {
-            if let Some(ref dir) = self.root_dir {
-                let cand = dir.join("ridx_manifest.json");
-                if cand.is_file() {
-                    self.manifest_path = Some(cand);
-                }
-            }
+            self.manifest_path = self.root_dir.as_ref().map(|dir| dir.join("ridx_manifest.json")).filter(|manifest| manifest.is_file());
+        }
+        let Some(mf) = self.manifest_path.clone() else { return Ok(false) };
+        let meta = fs::metadata(&mf).ok();
+        let (mtime, len) = (meta.as_ref().and_then(|m| m.modified().ok()), meta.as_ref().map(|m| m.len()));
+        #[cfg(unix)]
+        let ino = meta.as_ref().map(std::os::unix::fs::MetadataExt::ino);
+        #[cfg(not(unix))]
+        let ino: Option<u64> = None;
+        let Ok(content) = fs::read(&mf) else { return Ok(false) };
+        let hash = Some(crate::format::normalized_source_hash(&content));
+        if mtime == self.manifest_mtime && len == self.manifest_len && (self.manifest_ino.is_none() || ino == self.manifest_ino) && hash == self.manifest_hash {
+            return Ok(false);
+        }
+        (self.manifest_mtime, self.manifest_len, self.manifest_ino, self.manifest_hash) = (mtime, len, ino, hash);
+        let Ok(manifest) = serde_json::from_slice::<VariantManifest>(&content) else { return Ok(false) };
+        self.manifest_generation = Some(manifest.generation);
+        let refused = |why: String| Err(io::Error::new(io::ErrorKind::InvalidData, why));
+        if !crate::format::is_readable_format_version(manifest.format_version) {
+            let current = crate::format::CURRENT_FORMAT_VERSION;
+            return refused(format!("Format version mismatch in reloaded manifest {mf:?}: format_version {} != current {current}", manifest.format_version));
+        }
+        if manifest.extractor_version.as_deref() != Some(crate::format::EXTRACTOR_VERSION) {
+            let (theirs, current) = (&manifest.extractor_version, crate::format::EXTRACTOR_VERSION);
+            return refused(format!("Extractor version mismatch in reloaded manifest {mf:?}: extractor_version {theirs:?} != current {current:?}"));
         }
 
-        if let Some(ref mf) = self.manifest_path {
-            let meta = fs::metadata(mf).ok();
-            let current_manifest_mtime = meta.as_ref().and_then(|m| m.modified().ok());
-            let current_manifest_len = meta.as_ref().map(|m| m.len());
-            #[cfg(unix)]
-            let current_manifest_ino = meta.as_ref().map(|m| {
-                use std::os::unix::fs::MetadataExt;
-                m.ino()
-            });
-            #[cfg(not(unix))]
-            let current_manifest_ino: Option<u64> = None;
-
-            if let Ok(content) = fs::read(mf) {
-                let content_hash = crate::format::normalized_source_hash(&content);
-                let manifest_unchanged = current_manifest_mtime == self.manifest_mtime
-                    && current_manifest_len == self.manifest_len
-                    && (self.manifest_ino.is_none() || current_manifest_ino == self.manifest_ino)
-                    && Some(content_hash) == self.manifest_hash;
-
-                if !manifest_unchanged {
-                    self.manifest_mtime = current_manifest_mtime;
-                    self.manifest_len = current_manifest_len;
-                    self.manifest_ino = current_manifest_ino;
-                    self.manifest_hash = Some(content_hash);
-                    if let Ok(manifest) = serde_json::from_slice::<VariantManifest>(&content) {
-                        self.manifest_generation = Some(manifest.generation);
-                        if !crate::format::is_readable_format_version(manifest.format_version) {
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                format!(
-                                    "Format version mismatch in reloaded manifest {:?}: format_version {} != current {}",
-                                    mf,
-                                    manifest.format_version,
-                                    crate::format::CURRENT_FORMAT_VERSION
-                                ),
-                            ));
-                        }
-                        if manifest.extractor_version.as_deref() != Some(crate::format::EXTRACTOR_VERSION) {
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                format!(
-                                    "Extractor version mismatch in reloaded manifest {:?}: extractor_version {:?} != current {:?}",
-                                    mf,
-                                    manifest.extractor_version,
-                                    crate::format::EXTRACTOR_VERSION
-                                ),
-                            ));
-                        }
-
-                        let base_dir = mf.parent().unwrap_or_else(|| Path::new("."));
-                        if Some(&manifest.active_variant_id) == self.active_variant_id.as_ref() {
-                            self.not_indexed = manifest.not_indexed;
-                        } else {
-                            let expected_variant_dir = format!("variants/{}", manifest.active_variant_id);
-                            let vdir_str = manifest.variant_dir.trim();
-                            if !manifest.active_variant_id.is_empty() && vdir_str == expected_variant_dir {
-                                let new_vdir = base_dir.join(&expected_variant_dir);
-                                if new_vdir != base_dir && new_vdir.is_dir() {
-                                    // Active variant changed! Atomically switch reader set
-                                    let mut new_files = Vec::new();
-                                    collect_ridx_files(&new_vdir, &mut new_files)?;
-                                    new_files.sort();
-
-                                    let mut new_readers = Vec::with_capacity(new_files.len());
-                                    let mut new_paths = Vec::with_capacity(new_files.len());
-                                    let mut new_mtimes = Vec::with_capacity(new_files.len());
-                                    let mut new_source_roots = Vec::with_capacity(new_files.len());
-                                    let mut new_unit_keys = Vec::with_capacity(new_files.len());
-                                    let mut new_target_kinds = Vec::with_capacity(new_files.len());
-                                    let mut new_reader_generations = Vec::with_capacity(new_files.len());
-                                    let mut new_reader_dependencies = Vec::with_capacity(new_files.len());
-                                    let mut new_reader_extern_units = Vec::with_capacity(new_files.len());
-                                    let mut new_reader_file_hashes = Vec::with_capacity(new_files.len());
-                                    let mut new_reader_is_dependency = Vec::with_capacity(new_files.len());
-                                    let mut new_meta_paths = Vec::with_capacity(new_files.len());
-                                    let mut new_meta_mtimes = Vec::with_capacity(new_files.len());
-                                    let mut new_own_sources = HashMap::new();
-
-                                    for fp in new_files {
-                                        if let Ok(r) = IndexReader::open(&fp) {
-                                            let mt = fs::metadata(&fp).and_then(|m| m.modified()).ok();
-                                            let embedded = r.embedded_file_hashes();
-                                            let meta = Self::load_file_metadata(&fp, &new_vdir, r.crate_name(), r.unit_key(), r.generation(), &embedded);
-                                            // As `open` reads it: a workspace crate's sidecar names its source root too.
-                                            let is_dep = meta.is_dependency;
-                                            if let Some(own) = meta.own_sources {
-                                                new_own_sources.insert(fp.clone(), own);
-                                            }
-                                            new_readers.push(r);
-                                            new_paths.push(fp);
-                                            new_mtimes.push(mt);
-                                            new_source_roots.push(meta.source_root);
-                                            new_unit_keys.push(meta.unit_key);
-                                            new_target_kinds.push(meta.target_kind);
-                                            new_reader_generations.push(meta.generation);
-                                            new_reader_dependencies.push(meta.dependencies);
-                                            new_reader_extern_units.push(meta.extern_units);
-                                            new_reader_file_hashes.push(meta.file_hashes);
-                                            new_reader_is_dependency.push(is_dep);
-                                            new_meta_paths.push(meta.meta_path);
-                                            new_meta_mtimes.push(meta.meta_mtime);
-                                        }
-                                    }
-
-                                    // Load dependency shards for new variant if any
-                                    let mut cache_resolver = CacheObjectResolver::new(cache_dir);
-                                    let mut canon_path_to_idx: HashMap<PathBuf, usize> = HashMap::with_capacity(new_paths.len() + manifest.dependency_shards.len());
-                                    for (i, existing) in new_paths.iter().enumerate() {
-                                        let canon = fs::canonicalize(existing).unwrap_or_else(|_| existing.clone());
-                                        canon_path_to_idx.entry(canon).or_insert(i);
-                                    }
-                                    let mut unit_key_to_idx: HashMap<String, usize> = HashMap::with_capacity(new_unit_keys.len() + manifest.dependency_shards.len());
-                                    for (i, uk_opt) in new_unit_keys.iter().enumerate() {
-                                        if let Some(ref uk) = uk_opt {
-                                            unit_key_to_idx.entry(uk.clone()).or_insert(i);
-                                        }
-                                    }
-                                    for dep in &manifest.dependency_shards {
-                                        let cand = cache_resolver.resolve(dep);
-                                        if let Some(dep_file) = cand {
-                                            let canon_cand = fs::canonicalize(&dep_file).unwrap_or_else(|_| dep_file.clone());
-                                            let existing_pos = canon_path_to_idx.get(&canon_cand).copied().or_else(|| unit_key_to_idx.get(&dep.unit_key).copied());
-                                            if let Some(idx) = existing_pos {
-                                                new_reader_is_dependency[idx] = true;
-                                                if new_source_roots[idx].is_none() {
-                                                    new_source_roots[idx] = dep.source_root.as_ref().map(PathBuf::from);
-                                                }
-                                                if new_target_kinds[idx].is_none() && dep.target_kind.is_some() {
-                                                    new_target_kinds[idx] = dep.target_kind;
-                                                }
-                                                if new_reader_generations[idx].is_none() {
-                                                    new_reader_generations[idx] = dep.generation.clone();
-                                                }
-                                                if new_reader_dependencies[idx].is_empty() && !dep.dependencies.is_empty() {
-                                                    new_reader_dependencies[idx] = dep.dependencies.clone();
-                                                }
-                                                if new_reader_extern_units[idx].is_empty() && !dep.extern_units.is_empty() {
-                                                    new_reader_extern_units[idx] = dep.extern_units.clone();
-                                                }
-                                                if !dep.file_hashes.is_empty() {
-                                                    let embedded = new_readers[idx].embedded_file_hashes();
-                                                    let mut combined = dep.file_hashes.clone();
-                                                    let sroot_path = dep.source_root.as_deref().map(Path::new);
-                                                    crate::format::merge_embedded_hashes_authoritative(&mut combined, &embedded, sroot_path);
-                                                    new_reader_file_hashes[idx] = combined;
-                                                }
-                                                continue;
-                                            }
-
-                                            if let Ok(r) = IndexReader::open(&dep_file) {
-                                                if !dep.name.is_empty() && r.crate_name() != dep.name {
-                                                    continue;
-                                                }
-                                                if !dep.version.is_empty() && !r.crate_version().is_empty() && r.crate_version() != dep.version {
-                                                    continue;
-                                                }
-                                                if !dep.unit_key.is_empty() && !r.unit_key().is_empty() && dep.unit_key != r.unit_key() {
-                                                    let dep_gen = dep.generation.as_deref().unwrap_or("");
-                                                    let gen_matches = if !dep_gen.is_empty() {
-                                                        dep_gen == r.generation()
-                                                    } else if !dep.file_hashes.is_empty() && !r.generation().is_empty() {
-                                                        let computed_digest = crate::format::compute_source_snapshot_digest(&dep.file_hashes);
-                                                        let computed_gen = format!("{:016x}", computed_digest);
-                                                        computed_gen == r.generation()
-                                                    } else {
-                                                        false
-                                                    };
-                                                    if !gen_matches {
-                                                        continue;
-                                                    }
-                                                }
-                                                let mt = fs::metadata(&dep_file).and_then(|m| m.modified()).ok();
-                                                let embedded = r.embedded_file_hashes();
-                                                let reader_gen = r.generation();
-                                                let mut gen_valid = true;
-                                                if !reader_gen.is_empty() {
-                                                    let dep_gen = dep.generation.as_deref().unwrap_or("");
-                                                    if !dep_gen.is_empty() {
-                                                        if dep_gen != reader_gen {
-                                                            gen_valid = false;
-                                                        }
-                                                    } else if !dep.file_hashes.is_empty() {
-                                                        let computed_digest = crate::format::compute_source_snapshot_digest(&dep.file_hashes);
-                                                        let computed_gen = format!("{:016x}", computed_digest);
-                                                        if computed_gen != reader_gen {
-                                                            gen_valid = false;
-                                                        }
-                                                    }
-                                                }
-                                                let gen = if !reader_gen.is_empty() {
-                                                    Some(reader_gen.to_string())
-                                                } else if gen_valid {
-                                                    dep.generation.clone()
-                                                } else {
-                                                    None
-                                                };
-                                                let new_idx = new_paths.len();
-                                                canon_path_to_idx.entry(canon_cand).or_insert(new_idx);
-                                                unit_key_to_idx.entry(dep.unit_key.clone()).or_insert(new_idx);
-                                                new_readers.push(r);
-                                                new_paths.push(dep_file);
-                                                new_mtimes.push(mt);
-                                                new_source_roots.push(dep.source_root.as_ref().map(PathBuf::from));
-                                                new_unit_keys.push(Some(dep.unit_key.clone()));
-                                                new_target_kinds.push(dep.target_kind);
-                                                new_reader_generations.push(gen);
-                                                let deps = if gen_valid { dep.dependencies.clone() } else { Vec::new() };
-                                                let ext_units = if gen_valid { dep.extern_units.clone() } else { HashMap::new() };
-                                                new_reader_dependencies.push(deps);
-                                                new_reader_extern_units.push(ext_units);
-                                                let mut combined_hashes = if gen_valid { dep.file_hashes.clone() } else { HashMap::new() };
-                                                let sroot_path = dep.source_root.as_deref().map(Path::new);
-                                                crate::format::merge_embedded_hashes_authoritative(&mut combined_hashes, &embedded, sroot_path);
-                                                new_reader_file_hashes.push(combined_hashes);
-                                                new_reader_is_dependency.push(true);
-                                                new_meta_paths.push(None);
-                                                new_meta_mtimes.push(None);
-                                            }
-                                        }
-                                    }
-
-                                    if !new_readers.is_empty() {
-                                        self.readers = new_readers;
-                                        self.paths = new_paths;
-                                        self.mtimes = new_mtimes;
-                                        self.source_roots = new_source_roots;
-                                        self.unit_keys = new_unit_keys;
-                                        self.target_kinds = new_target_kinds;
-                                        self.reader_generations = new_reader_generations;
-                                        self.reader_dependencies = new_reader_dependencies;
-                                        self.reader_extern_units = new_reader_extern_units;
-                                        self.reader_file_hashes = new_reader_file_hashes;
-                                        self.own_sources = new_own_sources;
-                                        self.reader_is_dependency = new_reader_is_dependency;
-                                        self.meta_paths = new_meta_paths;
-                                        self.meta_mtimes = new_meta_mtimes;
-                                        self.root_dir = Some(new_vdir);
-                                        self.active_variant_id = Some(manifest.active_variant_id);
-                                        self.not_indexed = manifest.not_indexed;
-                                        for idx in 0..self.readers.len() {
-                                            self.record_reloaded_reader_files(idx);
-                                        }
-                                        self.rebuild_unit_match();
-                                        self.rebuild_path_index();
-                                        return Ok(true);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+        let base_dir = mf.parent().unwrap_or_else(|| Path::new("."));
+        if Some(&manifest.active_variant_id) == self.active_variant_id.as_ref() {
+            if !self.lacks_one_of(&manifest.dependency_shards, &cache_dir) {
+                self.not_indexed = manifest.not_indexed;
+                return Ok(false);
+            }
+        } else {
+            let expected = format!("variants/{}", manifest.active_variant_id);
+            if manifest.active_variant_id.is_empty() || manifest.variant_dir.trim() != expected || !base_dir.join(&expected).is_dir() {
+                return Ok(false);
             }
         }
+        let Ok(opened) = Self::open_with_cache_dir(base_dir, cache_dir) else {
+            // The next call tries again.
+            (self.manifest_mtime, self.manifest_hash) = (None, None);
+            return Ok(false);
+        };
+        *self = Self { instance_id: self.instance_id, generation: self.generation.wrapping_add(1), ..opened };
+        // The shards of the standard library have no source root, and no file of the workspace is of one.
+        for idx in (0..self.readers.len()).filter(|&idx| !self.reader_is_dependency[idx] || self.source_roots[idx].is_some()).collect::<Vec<_>>() {
+            self.record_reloaded_reader_files(idx);
+        }
+        Ok(true)
+    }
 
-        Ok(false)
+    /// Whether one of `dependencies` is there and was not when this index was loaded, or stands for other builds of its crate now.
+    fn lacks_one_of(&self, dependencies: &[DependencyShardInfo], cache_dir: &Path) -> bool {
+        let known: HashSet<&str> = self.unit_keys.iter().flatten().map(String::as_str).collect();
+        let is_there = |of: &DependencyShardInfo| Path::new(&of.object_path).is_file() || crate::format::cache_object_path(cache_dir, &of.unit_key).is_file();
+        let is_new = |of: &DependencyShardInfo| !known.contains(of.unit_key.as_str()) && is_there(of);
+        dependencies.iter().any(is_new) || same_as(dependencies) != self.unit_match.same_as
     }
 }

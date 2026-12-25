@@ -17,6 +17,7 @@ mod cargo_units;
 mod check;
 pub mod direct;
 pub mod driver;
+mod extra_dependencies;
 mod extra_libraries;
 pub mod feature_graph;
 mod feature_seed;

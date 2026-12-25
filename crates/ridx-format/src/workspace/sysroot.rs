@@ -68,18 +68,14 @@ impl super::WorkspaceIndex {
 
     /// Attaches cached sysroot shards for the given `cas_key` to the workspace if not already present.
     pub fn attach_sysroot_shards_for_key(&mut self, cas_key: &str) {
-        if self.push_sysroot_shards_for_key(cas_key) {
+        if self.push_sysroot_shards_in(&crate::resolve_cache_dir().join("sysroot"), cas_key) {
             self.rebuild_path_index();
         }
     }
 
-    /// Adds the cached sysroot shards of `cas_key` as readers, without rebuilding the path index: for an open, which
+    /// Adds the sysroot shards of `cas_key` in `base_cache` as readers, without rebuilding the path index: for an open, which
     /// builds it once with every shard in (or not at all, for `stats_at`). Whether any shard was added.
-    pub(crate) fn push_sysroot_shards_for_key(&mut self, cas_key: &str) -> bool {
-        self.push_sysroot_shards_in(&crate::resolve_cache_dir().join("sysroot"), cas_key)
-    }
-
-    fn push_sysroot_shards_in(&mut self, base_cache: &Path, cas_key: &str) -> bool {
+    pub(crate) fn push_sysroot_shards_in(&mut self, base_cache: &Path, cas_key: &str) -> bool {
         if self.has_sysroot() {
             return false;
         }

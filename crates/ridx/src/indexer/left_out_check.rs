@@ -17,7 +17,8 @@ use super::builder::{without_keep_going, IndexBuilder};
 use super::cargo_units::{hash_of, is_of, Units, NAME_UNITS};
 use super::check::Check;
 use super::direct::{after_cargo::Told, units::read_record, waiting::Waiting};
-use super::extra_libraries::{self, is_on_disk, Left, Records};
+use super::extra_dependencies::{self, is_guest};
+use super::extra_libraries::{self, is_on_disk, used_by, Left, Records};
 use super::last_good::{delete, kept_from_elsewhere, object_of, pick_sidecars, rebuilt, rewrite, settle_after_check, sidecars, unit_of, Checked, STALE_DIR};
 use super::not_indexed::Notes;
 use super::required_features::{check_args, SkippedTargets};
@@ -40,6 +41,8 @@ struct Compiled {
     missing: SkippedTargets,
     /// The libraries compiled for them.
     libraries: Records,
+    /// The dependencies of all targets.
+    dependencies: Records,
     /// The names of the units that Cargo found compiled.
     found: HashSet<String>,
     /// What the builder said of the ones that did not compile, when it tried them last.
@@ -66,10 +69,11 @@ impl SkippedTargets {
         }
         // One that check compiled after all (another package enabled its features) keeps that shard.
         let left_out = self.missing_in(variant_out_dir, started);
+        let recorded = extra_libraries::dirs_of_dependencies(variant_out_dir);
         let done = if left_out.targets.is_empty() {
-            Compiled { missing: left_out, libraries: Records::new(), found: HashSet::new(), messages: String::new(), began: started }
+            Compiled { missing: left_out, libraries: Records::new(), dependencies: Records::new(), found: HashSet::new(), messages: String::new(), began: started }
         } else {
-            left_out.compile(check, manifest_path, variant_out_dir, &checked.taken)
+            left_out.compile(check, manifest_path, variant_out_dir, &checked.taken, &recorded)
         };
         let missing = &done.missing;
         // With other features than before, a library compiled now is not the unit that was kept for its program.
@@ -78,23 +82,27 @@ impl SkippedTargets {
         // Such a target got its last index back after the check, and may be here under another name now.
         settle_after_check(variant_out_dir, &Checked::since(started, true), self, &variant_out_dir.join(STALE_DIR), None);
 
-        let records_in = |dir: &Path| sidecars(dir, started).into_iter().map(|(_, record, _)| record).collect::<Vec<Value>>();
-        let mut records = records_in(&variant_out_dir.join(".deps"));
-        let users: Vec<&Value> = records.iter().filter(|record| self.have_one(record)).collect();
+        let records_in = |dir: &Path| sidecars(dir, started).into_iter().map(|(path, record, _)| (path, record)).collect::<Vec<_>>();
+        let indexed = records_in(&variant_out_dir.join(".deps"));
+        let users: Vec<&Value> = indexed.iter().map(|(_, record)| record).filter(|record| self.have_one(record)).collect();
         let run = check.envs.iter().find(|(name, _)| name == KEEP_RUN_ENV).map(|(_, run)| run.as_str());
-        older.extend(extra_libraries::collect(variant_out_dir, Left { users: &users, made: &done.libraries, is_incomplete: !missing.targets.is_empty(), run }));
+        let is_incomplete = !missing.targets.is_empty();
+        let left = Left { users: &users, made: &done.libraries, dependencies: &done.dependencies, recorded: &recorded, indexed: &indexed, is_incomplete, run };
+        older.extend(extra_libraries::collect(variant_out_dir, left));
         older.extend(users.iter().filter(|user| self.have_library(user)).filter_map(|user| extra_libraries::name_of(user)).filter(|name| !done.libraries.contains_key(name)));
         older.retain(|name| !done.found.contains(name));
         if !missing.targets.is_empty() && !done.messages.is_empty() {
-            records.extend(records_in(&extra_libraries::dir(variant_out_dir)));
+            let beside = records_in(&extra_libraries::dir(variant_out_dir));
+            let records: Vec<Value> = indexed.into_iter().chain(beside).map(|(_, record)| record).collect();
             Waiting::new(&missing.targets, &missing.failed(&done.messages), &records, done.began).write(variant_out_dir);
         }
         Told { older, found: done.found }
     }
 
     /// Checks them with their features, and puts their own shards into `variant_out_dir`. Those that do not compile are
-    /// reported, and keep the index they have there. `taken` are the records this run took over from other variants.
-    fn compile(&self, check: &Check, manifest_path: &Path, variant_out_dir: &Path, taken: &HashMap<PathBuf, PathBuf>) -> Compiled {
+    /// reported, and keep the index they have there. `taken` are the records this run took over from other variants, and `recorded` has
+    /// the directories with those of dependencies.
+    fn compile(&self, check: &Check, manifest_path: &Path, variant_out_dir: &Path, taken: &HashMap<PathBuf, PathBuf>, recorded: &[PathBuf]) -> Compiled {
         eprintln!("  Extra targets  : {} with required features", self.targets.len());
         let scratch = variant_out_dir.with_file_name(format!(".required_features-{}", variant_out_dir.file_name().unwrap_or_default().to_string_lossy()));
         // The driver knows the crates of a unit by their records, and what the main check compiled is not compiled again.
@@ -104,6 +112,7 @@ impl SkippedTargets {
             let _ = fs::create_dir_all(scratch.join(records));
             let _ = super::session::link_files(&variant_out_dir.join(records), &scratch.join(records));
         }
+        extra_libraries::link_others(recorded, &scratch);
         let is_own = |record: &Value| unit_of(record).is_some_and(|unit| self.have(&unit));
         for record in pick_sidecars(&scratch, is_own) {
             let _ = fs::remove_file(record);
@@ -169,17 +178,22 @@ impl SkippedTargets {
             (messages, units)
         };
         let (mut messages, mut units) = run_all();
-        let lost = self.lost(&units, &scratch, variant_out_dir, taken);
+        let mut lost = self.lost(&units, &scratch, variant_out_dir, taken);
+        let dependencies = self.lost_dependencies(&units, &scratch, variant_out_dir);
+        lost.extend(dependencies.values().cloned());
         if !lost.is_empty() {
             units.forget(&lost);
             (messages, units) = run_all();
+            // Those that were compiled again, and have none. Another one may not have come to it.
+            let is_unrecorded = |(name, hash): &(String, String)| units.has(hash) && !scratch.join(".deps").join(format!("{name}.json")).is_file();
+            extra_dependencies::note_unrecorded(variant_out_dir, dependencies.into_iter().filter(is_unrecorded).map(|(name, _)| name));
         }
         self.take_back(&units, &scratch, taken);
 
         // Of the workspace libraries compiled again with the extra features only a program's own joins the variant: all of
         // them would duplicate every library per feature set. What the feature adds to that library is in no other unit. A
         // program that asks for a feature of another package has a library with the features the index has it with.
-        let libraries = extra_libraries::made_in(&scratch);
+        let (libraries, dependencies) = extra_libraries::made_in(&scratch);
         let beside = extra_libraries::all(variant_out_dir, &libraries);
         adopt(&pick_sidecars(&scratch, |record| is_new(record) && self.have_library(record)), variant_out_dir, &beside);
         adopt(&pick_sidecars(&scratch, is_own), variant_out_dir, &beside);
@@ -189,7 +203,43 @@ impl SkippedTargets {
         let missing = self.missing_in(&scratch, SystemTime::UNIX_EPOCH);
         let _ = fs::remove_dir_all(&scratch);
         let found = units.found_compiled().map(|(hash, record)| name_of(hash, record)).collect();
-        Compiled { missing, libraries, found, messages, began }
+        Compiled { missing, libraries, dependencies, found, messages, began }
+    }
+
+    /// The dependencies among `units` that Cargo found compiled, by name, when these targets use one that no record tells of: the variant
+    /// that had it went, or it was compiled for a ridx that kept none. All that no record tells of, as only a record says what a crate uses.
+    fn lost_dependencies(&self, units: &Units, scratch: &Path, variant_out_dir: &Path) -> HashMap<String, String> {
+        if std::env::var_os("RIDX_NO_DEPS").is_some() {
+            return HashMap::new();
+        }
+        let is_one = |record: &Value| !is_of(record, &self.members) && record["target_kind"] != "custom-build";
+        let mut lost: HashMap<String, String> =
+            units.found_compiled().filter(|(_, record)| is_one(record)).map(|(hash, record)| (name_of(hash, record), hash.to_string())).collect();
+        let unrecorded = extra_dependencies::unrecorded(&extra_libraries::variants(variant_out_dir));
+        lost.retain(|name, _| !unrecorded.contains(name));
+        if lost.is_empty() {
+            return lost;
+        }
+        // The records of the other variants were linked here.
+        let dirs = [scratch.join(".deps"), scratch.join(EXTRA_DIR).join(".deps")];
+        let library = |name: &str| dirs.iter().find_map(|dir| read_record(&dir.join(format!("{name}.json")))).filter(|record| record["is_dependency"] != true);
+        let recorded = |name: &str| extra_dependencies::recorded(&dirs, name).or_else(|| library(name));
+        let records = [scratch, variant_out_dir].into_iter().flat_map(|dir| sidecars(&dir.join(".deps"), SystemTime::UNIX_EPOCH)).map(|(_, record, _)| record);
+        let mut queue: Vec<String> = records.filter(|record| self.have_one(record)).flat_map(|user| used_by(&user)).collect();
+        let (mut seen, mut is_one_lost) = (HashSet::new(), false);
+        while let Some(name) = queue.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            match recorded(&name) {
+                // What the index has for all has there what it uses.
+                Some(record) if !is_guest(&record) && variant_out_dir.join(".deps").join(format!("{name}.json")).is_file() => {}
+                Some(record) => queue.extend(used_by(&record)),
+                None => is_one_lost |= lost.contains_key(&name),
+            }
+        }
+        lost.retain(|name, _| is_one_lost && recorded(name).is_none());
+        lost
     }
 
     /// Those of `units` that Cargo found compiled and that no record tells of: one of these targets, the library of a program

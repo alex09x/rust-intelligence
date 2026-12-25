@@ -183,6 +183,61 @@ fn test_reload_active_variant_switch() {
     assert_eq!(ws.readers.len(), 2);
 }
 
+/// Another process publishes an index: with other features, or in the same variant with a dependency more, which a target behind features
+/// needs that did not compile before. A server that was running lost the standard library, and did not see the dependency.
+#[test]
+fn test_reload_has_the_library_and_the_dependencies_of_the_index_as_it_is_now() {
+    let dir = new_test_dir("ridx_reload_whole");
+    let cache = dir.0.join("cache");
+    for path in ["variants/v1/app.ridx", "variants/v2/app.ridx", "cache/sysroot/k/core.ridx", "cache/one.ridx", "cache/two.ridx"] {
+        let path = dir.0.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        write_test_index(&path, path.file_stem().unwrap().to_str().unwrap());
+    }
+    let publish = |variant: &str, dependencies: &[(&str, &[&str])]| {
+        let shard = |(name, others): &(&str, &[&str])| {
+            let file = cache.join(format!("{name}.ridx"));
+            serde_json::json!({ "name": name, "version": "0.1.0", "unit_key": format!("{name}-1"), "object_path": file, "is_dependency": true, "stands_for": others })
+        };
+        let manifest = serde_json::json!({
+            "version": "2.0", "format_version": crate::format::CURRENT_FORMAT_VERSION, "extractor_version": crate::format::EXTRACTOR_VERSION,
+            "active_variant_id": variant, "variant_dir": format!("variants/{variant}"), "workspace_root": dir.0, "sysroot_cas_key": "k",
+            "dependency_shards": dependencies.iter().map(shard).collect::<Vec<_>>()
+        });
+        fs::write(dir.0.join("ridx_manifest.json"), manifest.to_string()).unwrap();
+    };
+    publish("v1", &[("one", &[])]);
+    let mut ws = WorkspaceIndex::open_with_cache_dir(&dir.0, &cache).unwrap();
+    let (instance, mut generation) = (ws.instance_id(), ws.generation());
+    for (variant, dependencies, reloads) in [
+        ("v1", &[("one", &[][..])][..], false),
+        ("v1", &[("one", &[]), ("two", &[])], true),
+        ("v1", &[("one", &["one-2"]), ("two", &[])], true),
+        ("v2", &[("one", &["one-2"])], true),
+    ] {
+        publish(variant, dependencies);
+        assert_eq!(ws.reload_if_modified_with_cache_dir(&cache).unwrap(), reloads, "{variant} {dependencies:?}");
+        let mut names: Vec<&str> = ws.readers().iter().map(|reader| reader.crate_name()).collect();
+        names.sort();
+        let mut expected: Vec<&str> = dependencies.iter().map(|(name, _)| *name).chain(["app", "core"]).collect();
+        expected.sort();
+        assert_eq!(names, expected);
+        let has = |unit: &str| ws.unit_match().readers_for_unit(unit).map(|readers| ws.readers()[readers[0]].crate_name());
+        assert_eq!((has("one-1"), has("one-2")), (Some("one"), dependencies[0].1.first().map(|_| "one")));
+        assert_eq!((ws.instance_id(), ws.generation() > generation), (instance, reloads));
+        generation = ws.generation();
+    }
+
+    // What cannot be opened is not taken, and is looked at again.
+    let shard = dir.0.join("variants/v1/app.ridx");
+    let aside = dir.0.join("app.ridx.aside");
+    fs::rename(&shard, &aside).unwrap();
+    publish("v1", &[]);
+    assert!(!ws.reload_if_modified_with_cache_dir(&cache).unwrap() && ws.crate_count() == 3);
+    fs::rename(&aside, &shard).unwrap();
+    assert!(ws.reload_if_modified_with_cache_dir(&cache).unwrap() && ws.crate_count() == 2);
+}
+
 #[test]
 fn test_reload_with_metadata_sidecar() {
     let test_dir = new_test_dir("ridx_reload_sidecar");

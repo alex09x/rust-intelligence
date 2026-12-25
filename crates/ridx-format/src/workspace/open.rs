@@ -38,8 +38,6 @@ impl WorkspaceIndex {
 
     /// `lookups` false leaves the path index empty: such an index answers no query, so only `stats_at` makes one.
     fn open_inner(p: &Path, cache_dir: &Path, lookups: bool) -> io::Result<Self> {
-        let cache_dir = cache_dir.to_path_buf();
-
         if p.is_file() {
             let mtime = fs::metadata(p).and_then(|m| m.modified()).ok();
             let reader = IndexReader::open(p)?;
@@ -63,7 +61,7 @@ impl WorkspaceIndex {
             let meta_paths = vec![meta.meta_path];
             let meta_mtimes = vec![meta.meta_mtime];
 
-            let unit_match = UnitMatchIndex::build_with_deps(&readers, &unit_keys, &reader_extern_units, &reader_dependencies);
+            let unit_match = UnitMatchIndex::build(&readers, &unit_keys, &reader_extern_units);
             let mut ws = Self {
                 readers,
                 paths,
@@ -167,7 +165,7 @@ impl WorkspaceIndex {
 
         // Load external dependency shards from global cache if specified in manifest
         if let Some(ref info) = manifest_info {
-            let mut cache_resolver = cache_resolver::CacheObjectResolver::new(cache_dir);
+            let mut cache_resolver = cache_resolver::CacheObjectResolver::new(cache_dir.to_path_buf());
             let mut canon_path_to_idx: HashMap<PathBuf, usize> = HashMap::with_capacity(paths.len() + info.dependency_shards.len());
             for (i, existing) in paths.iter().enumerate() {
                 let canon = fs::canonicalize(existing).unwrap_or_else(|_| existing.clone());
@@ -285,6 +283,7 @@ impl WorkspaceIndex {
         }
 
         let not_indexed = manifest_info.as_mut().and_then(|info| info.not_indexed.take());
+        let same_as = manifest_info.as_ref().map(|info| super::unit_match::same_as(&info.dependency_shards)).unwrap_or_default();
         let (manifest_path, manifest_mtime, manifest_len, manifest_hash, manifest_generation, manifest_ino, active_variant_id, manifest_ws_root, sysroot_cas_key) =
             match manifest_info {
                 Some(info) => {
@@ -303,7 +302,7 @@ impl WorkspaceIndex {
                 },
             );
 
-        let unit_match = UnitMatchIndex::build_with_deps(&readers, &unit_keys, &reader_extern_units, &reader_dependencies);
+        let unit_match = UnitMatchIndex::build_with(&readers, &unit_keys, &reader_extern_units, same_as);
         let mut ws = Self {
             readers,
             paths,
@@ -338,7 +337,7 @@ impl WorkspaceIndex {
         };
         // The sysroot shards go in before the one build of the path index below; attaching them built it once more.
         if let Some(cas_key) = sysroot_cas_key {
-            ws.push_sysroot_shards_for_key(&cas_key);
+            ws.push_sysroot_shards_in(&cache_dir.join("sysroot"), &cas_key);
         }
         ws.generation = 1;
         if lookups {

@@ -105,6 +105,10 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - `ridx/safeDelete` refuses an item whose name stands in code of a target without an index, with the reason `notIndexed`, the places and the targets. The item was deleted when a `#[test]` function beside it was all that used it, and in other cases the reason was `staleIndex` (#162).
 - Completion works in unit tests of a crate whose tests have no index.
 - With `RIDX_SESSION_INDEX=1`, unsaved edits show no errors that the code does not have when they are in two crates with a third one between them, or come after saves in two crates by turns. rustc said `found crates … with colliding StableCrateId values` or `found possibly newer version of crate …`, and in the second case a full check followed. The libraries between the open crates, and those that a save left behind, are compiled for the edit (#136).
+- A dependency that only targets with `required-features` use is in the index. Go to Definition, hover and completion gave nothing for its items in such a target after a save, or in unsaved text. The same went for a dependency that has other features there: in a workspace of several crates that can be most of them, as the check of such a target asks for the features of its package alone (#137).
+- With Mitts 0.6, a save runs without Mitts in a workspace that has targets with `required-features`. Mitts keeps the libraries of its last build only, and these targets have builds of their own, so a save of a library or of such a target ran the full check.
+- An example or a test with `required-features` leads to the library of its package after that got a new version. Find References left out its uses until the next full check.
+- A server that is running keeps the standard library, and gets new dependencies, when another process publishes the index: `ridx index` in a terminal, or a second editor. After a change of `Cargo.lock` or the features, hover, inlay hints and completion knew no type of the standard library until the server was started again.
 
 The index writes names differently than before, so the first run after the update builds it anew.
 

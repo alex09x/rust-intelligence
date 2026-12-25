@@ -36,7 +36,8 @@ pub(super) fn read_all(variant_out_dir: &Path, work_dir: &Path) -> Option<Units>
 /// The dependency shards and the workspace units the sidecars of `deps_dir` describe (see [`group_by_unit`]); `None`
 /// when one cannot be read, or a workspace sidecar records no compiler arguments.
 pub(super) fn read_units(deps_dir: &Path, work_dir: &Path) -> Option<Units> {
-    let mut dep_shards = Vec::new();
+    // Each under its names has one entry in the manifest.
+    let mut dep_shards = BTreeMap::new();
     let mut sidecars: Vec<(WorkspaceCrateEntry, Option<String>)> = Vec::new();
     let mut without_own_sources = HashSet::new();
     for entry in fs::read_dir(deps_dir).ok()?.flatten() {
@@ -47,7 +48,7 @@ pub(super) fn read_units(deps_dir: &Path, work_dir: &Path) -> Option<Units> {
         let val: serde_json::Value = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
         if val.get("is_dependency").and_then(|v| v.as_bool()).unwrap_or(false) {
             if let Ok(info) = serde_json::from_value::<ridx_format::DependencyShardInfo>(val) {
-                dep_shards.push(info);
+                dep_shards.insert((info.name.clone(), info.unit_key.clone()), info);
             }
             continue;
         }
@@ -74,6 +75,7 @@ pub(super) fn read_units(deps_dir: &Path, work_dir: &Path) -> Option<Units> {
     }
     // On BTCR an edit of one file compiled 53 sidecars, each of the ~20 units two or three times over.
     let (units, aliases) = group_by_unit(sidecars);
+    let dep_shards = dep_shards.into_values().collect();
     // A unit an older driver indexed listed none of the crate's sources: what it read is not known, and Cargo indexes it
     // again (see `feature_seed::sidecar_matches_node`). A bare `name.json` such a driver left beside a current unit's
     // sidecar is only an alias of it (review of PR #24).

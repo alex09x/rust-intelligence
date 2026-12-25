@@ -13,6 +13,7 @@
 //! Provides O(1) unit matching across workspace crates, avoiding quadratic scans
 //! over readers and extern unit mappings.
 
+use super::DependencyShardInfo;
 use crate::format::{DefEntry, DefKind};
 use crate::reader::{IndexReader, ResolvedDefinition};
 use std::collections::{HashMap, HashSet};
@@ -23,6 +24,11 @@ pub(crate) type FieldVariantDeclRefs = Vec<(u32, u32, u32, u32)>;
 /// Per item name, the string offsets of a reader's reference targets that name an implementation's item
 /// (`<T as Trait>::item`, `m::<impl Trait for T>::item`).
 pub(crate) type QualifiedItemTargets = HashMap<Box<str>, Vec<u32>>;
+
+/// The builds that `dependencies` stand for, each with the one that does: the unit keys of both.
+pub(crate) fn same_as(dependencies: &[DependencyShardInfo]) -> HashMap<String, String> {
+    dependencies.iter().flat_map(|of| of.stands_for.iter().map(|other| (other.clone(), of.unit_key.clone()))).collect()
+}
 
 /// Precomputed lookup index for workspace unit matching and file-scoped definition positions.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -43,6 +49,8 @@ pub struct UnitMatchIndex {
     pub(crate) field_variant_decl_refs: Arc<Vec<OnceLock<FieldVariantDeclRefs>>>,
     pub(crate) qualified_item_targets: Arc<Vec<OnceLock<QualifiedItemTargets>>>,
     pub(crate) resolved_uks: Vec<Option<String>>,
+    /// See [`same_as`].
+    pub(crate) same_as: HashMap<String, String>,
     pub(crate) reachable_reader_bits: Arc<OnceLock<ReachableCache>>,
 }
 
@@ -55,15 +63,16 @@ fn reader_fingerprint<B: AsRef<[u8]>>(r: &IndexReader<B>) -> (u32, u32, u64, u32
 impl UnitMatchIndex {
     /// Builds a precomputed `UnitMatchIndex` from the workspace readers and metadata.
     pub fn build<B: AsRef<[u8]>>(readers: &[IndexReader<B>], unit_keys: &[Option<String>], reader_extern_units: &[HashMap<String, String>]) -> Self {
-        Self::build_with_deps(readers, unit_keys, reader_extern_units, &[])
+        Self::build_with(readers, unit_keys, reader_extern_units, HashMap::new())
     }
 
     /// Builds a precomputed `UnitMatchIndex`; which shards a shard reaches is worked out when it is asked for (see `reachability`).
-    pub fn build_with_deps<B: AsRef<[u8]>>(
+    /// `same_as` has the units that a shard of another one stands for.
+    pub fn build_with<B: AsRef<[u8]>>(
         readers: &[IndexReader<B>],
         unit_keys: &[Option<String>],
         reader_extern_units: &[HashMap<String, String>],
-        _reader_dependencies: &[Vec<String>],
+        same_as: HashMap<String, String>,
     ) -> Self {
         let mut reader_fingerprints = Vec::with_capacity(readers.len());
         let mut versions_by_crate: HashMap<String, HashSet<String>> = HashMap::new();
@@ -123,6 +132,18 @@ impl UnitMatchIndex {
             pos_entries.sort_by_key(|&(fid, sl, _)| (fid, sl));
             defs_by_pos.push(pos_entries);
         }
+        for (unit, held) in &same_as {
+            let Some(held_by) = unit_to_readers.get(held).cloned().filter(|_| !unit_to_readers.contains_key(unit)) else { continue };
+            for reader in held_by.iter().map(|&j| &readers[j]) {
+                let krate = reader.crate_name().to_string();
+                crate_defined_units.entry(krate.clone()).or_default().insert(unit.clone());
+                crate_all_units.entry(krate.clone()).or_default().insert(unit.clone());
+                if !reader.crate_version().is_empty() {
+                    unit_to_version.insert((krate, unit.clone()), reader.crate_version().to_string());
+                }
+            }
+            unit_to_readers.insert(unit.clone(), held_by);
+        }
         for m in reader_extern_units {
             for (crate_name, uk) in m {
                 crate_all_units.entry(crate_name.clone()).or_default().insert(uk.clone());
@@ -145,6 +166,7 @@ impl UnitMatchIndex {
             field_variant_decl_refs,
             qualified_item_targets: Arc::new((0..readers.len()).map(|_| OnceLock::new()).collect()),
             resolved_uks,
+            same_as,
             reachable_reader_bits: Arc::new(OnceLock::new()),
         }
     }
@@ -281,7 +303,8 @@ impl super::WorkspaceIndex {
     pub(crate) fn readers_for_unit_fast(&self, unit_key: &str) -> std::borrow::Cow<'_, [usize]> {
         if self.unit_match.is_valid_for_readers(&self.readers) && self.unit_keys.len() == self.readers.len() {
             if let Some(indices) = self.unit_match.readers_for_unit(unit_key) {
-                if indices.iter().all(|&j| self.unit_keys.get(j).and_then(|u| u.as_deref()) == Some(unit_key)) {
+                let held = self.unit_match.same_as.get(unit_key).map_or(unit_key, String::as_str);
+                if indices.iter().all(|&j| self.unit_keys.get(j).and_then(|u| u.as_deref()) == Some(held)) {
                     return std::borrow::Cow::Borrowed(indices);
                 }
             } else {

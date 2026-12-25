@@ -91,6 +91,11 @@ impl Units {
         }
     }
 
+    /// Whether Cargo named the unit with `hash`: it found it compiled, or compiled it.
+    pub(super) fn has(&self, hash: &str) -> bool {
+        self.named.contains_key(hash)
+    }
+
     /// Those that Cargo found compiled: the hash of each, and what its record would say of it.
     pub(super) fn found_compiled(&self) -> impl Iterator<Item = (&str, &Value)> {
         self.named.iter().filter(|(_, named)| named.is_fresh).map(|(hash, named)| (hash.as_str(), &named.record))

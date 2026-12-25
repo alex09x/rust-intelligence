@@ -158,7 +158,8 @@ impl WorkspaceIndex {
 
     /// Rebuilds the internal unit matching index after readers or extern units change.
     pub(crate) fn rebuild_unit_match(&mut self) {
-        self.unit_match = UnitMatchIndex::build_with_deps(&self.readers, &self.unit_keys, &self.reader_extern_units, &self.reader_dependencies);
+        let same_as = std::mem::take(&mut self.unit_match.same_as);
+        self.unit_match = UnitMatchIndex::build_with(&self.readers, &self.unit_keys, &self.reader_extern_units, same_as);
     }
 
     /// Bumps generation and rebuilds the internal file path provenance lookup index.

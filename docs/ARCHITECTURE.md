@@ -73,6 +73,12 @@ A target with `required-features` that the build leaves out is checked by itself
 the index. The libraries compiled for it have other features than those the index holds, and get a record without a
 shard (`.extra/.deps/`), so that a save can compile them again.
 
+Such a check has builds of its own of the dependencies too: of a crate that no other target uses, of one with more
+features, and, as it is a check of one package alone, of many with fewer features than the workspace gives them. The
+first two join the index. For the others a build that the index has stands: it has every feature, and is compiled
+against the same of those that joined. The manifest lists their keys in `stands_for` of its entry in
+`dependency_shards`, and a reference to one of them leads there.
+
 ### A failed build keeps the last good index
 
 When `cargo check` fails, the crates it did rebuild replace their shards and every crate it could not

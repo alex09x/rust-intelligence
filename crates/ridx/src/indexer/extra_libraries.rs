@@ -16,7 +16,8 @@
 
 use super::direct::libraries::{externs, file_stem};
 use super::direct::units::{hash_matches, read_record, source_hashes};
-use super::last_good::{kept_from_elsewhere, object_of, run_of, sidecars};
+use super::extra_dependencies;
+use super::last_good::{kept_from_elsewhere, object_of, rewrite, run_of, sidecars};
 use super::replace_file::{is_sidecar, write_replacing};
 use ridx_format::EXTRA_DIR;
 use serde_json::Value;
@@ -33,12 +34,53 @@ pub(super) fn dir(variant_out_dir: &Path) -> PathBuf {
     variant_out_dir.join(EXTRA_DIR).join(".deps")
 }
 
+/// The directories of the variants, that of `variant_out_dir` first.
+pub(super) fn variants(variant_out_dir: &Path) -> Vec<PathBuf> {
+    let all = fs::read_dir(variant_out_dir.parent().unwrap_or(variant_out_dir)).into_iter().flatten().flatten().map(|variant| variant.path());
+    std::iter::once(variant_out_dir.to_path_buf()).chain(all.filter(|other| other != variant_out_dir)).collect()
+}
+
 /// Where such records are: beside the index in `variant_out_dir`, and beside the other variants.
 fn dirs(variant_out_dir: &Path) -> Vec<PathBuf> {
     let own = dir(variant_out_dir);
-    let variants = fs::read_dir(variant_out_dir.parent().unwrap_or(variant_out_dir)).into_iter().flatten().flatten();
-    let others: Vec<PathBuf> = variants.map(|variant| dir(&variant.path())).filter(|other| *other != own && other.is_dir()).collect();
-    std::iter::once(own).chain(others).collect()
+    let others = variants(variant_out_dir).into_iter().skip(1).map(|variant| dir(&variant)).filter(|other| other.is_dir());
+    std::iter::once(own.clone()).chain(others).collect()
+}
+
+/// Whether the index in `variant` was made as one is now: a shard of another extractor has other things in it.
+fn is_of_now(variant: &Path) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Made {
+        format_version: u32,
+        #[serde(default)]
+        extractor_revision: u32,
+        driver_toolchain: Option<String>,
+    }
+    let made = fs::read(variant.join("variant_manifest.json")).ok().and_then(|manifest| serde_json::from_slice::<Made>(&manifest).ok());
+    let now = (ridx_format::CURRENT_FORMAT_VERSION, ridx_format::EXTRACTOR_REVISION, super::cargo::driver_toolchain());
+    made.is_some_and(|made| (made.format_version, made.extractor_revision, made.driver_toolchain) == now)
+}
+
+/// Where the records of dependencies are that targets behind features use, those of `variant_out_dir` first: some are in an index, some
+/// beside one.
+pub(super) fn dirs_of_dependencies(variant_out_dir: &Path) -> Vec<PathBuf> {
+    let variants = variants(variant_out_dir).into_iter().filter(|variant| variant == variant_out_dir || is_of_now(variant));
+    variants.flat_map(|variant| [variant.join(".deps"), dir(&variant)]).filter(|dir| dir.is_dir()).collect()
+}
+
+/// Puts the records in `dirs` beside the index in `scratch`, which has those of its variant: what is compiled there can use a crate that
+/// Cargo finds compiled, and the driver names that by its record. Each has the name of its file in one record.
+pub(super) fn link_others(dirs: &[PathBuf], scratch: &Path) {
+    let to = dir(scratch);
+    for dir in dirs {
+        for (name, path) in recorded_in(dir).filter(|(name, _)| name.contains('-')) {
+            let link = to.join(format!("{name}.json"));
+            let is_there = link.exists() || scratch.join(".deps").join(format!("{name}.json")).exists();
+            if !is_there && fs::hard_link(&path, &link).is_err() {
+                let _ = fs::copy(&path, &link);
+            }
+        }
+    }
 }
 
 /// Whether the library `name` is recorded beside a variant as it is on disk.
@@ -49,7 +91,7 @@ pub(super) fn is_recorded(variant_out_dir: &Path, name: &str) -> bool {
 /// The records of all libraries beside the index in `variant_out_dir` and the other variants, and `made`.
 pub(super) fn all(variant_out_dir: &Path, made: &Records) -> Vec<Value> {
     let recorded = dirs(variant_out_dir).into_iter().flat_map(|dir| recorded_in(&dir)).filter_map(|(_, path)| read_record(&path));
-    recorded.chain(made.values().cloned()).collect()
+    recorded.filter(|record| record["is_dependency"] != true).chain(made.values().cloned()).collect()
 }
 
 /// Whether the record at `sidecar` is of a library beside the index.
@@ -57,11 +99,14 @@ pub(super) fn is_one(sidecar: &Path) -> bool {
     sidecar.parent().and_then(Path::parent).and_then(Path::file_name).is_some_and(|name| name == EXTRA_DIR)
 }
 
-/// The libraries of the workspace that a check compiled into the directory `scratch`.
-pub(super) fn made_in(scratch: &Path) -> Records {
+/// What a check compiled into the directory `scratch`: the libraries of the workspace, and all dependencies that it has.
+pub(super) fn made_in(scratch: &Path) -> (Records, Records) {
     let is_made = |record: &Value| record["is_dependency"] == false && record["target_kind"] == "lib" && object_of(record).is_some_and(|shard| shard.starts_with(scratch));
     let records = sidecars(&scratch.join(".deps"), SystemTime::UNIX_EPOCH).into_iter().map(|(_, record, _)| record);
-    records.filter(is_made).filter_map(|record| Some((name_of(&record)?, record))).collect()
+    let named = records.filter(|record| record["is_dependency"] == true || is_made(record)).filter_map(|record| Some((name_of(&record)?, record)));
+    let (mut libraries, mut dependencies) = (Records::new(), Records::new());
+    named.for_each(|(name, record)| _ = if record["is_dependency"] == true { &mut dependencies } else { &mut libraries }.insert(name, record));
+    (libraries, dependencies)
 }
 
 pub(super) fn args_of(record: &Value) -> Vec<String> {
@@ -76,7 +121,7 @@ pub(super) fn name_of(record: &Value) -> Option<String> {
 }
 
 /// The names that the records of the libraries have which the unit of `record` was compiled against.
-fn used_by(record: &Value) -> Vec<String> {
+pub(super) fn used_by(record: &Value) -> Vec<String> {
     let args = args_of(record);
     let files = externs(&args).into_iter().filter_map(|(_, file)| file?.file_stem()?.to_str());
     // On Windows the library of a macro has no `lib` before its name.
@@ -101,6 +146,12 @@ pub(super) struct Left<'a> {
     pub users: &'a [&'a Value],
     /// The libraries the check compiled.
     pub made: &'a Records,
+    /// The dependencies it had.
+    pub dependencies: &'a Records,
+    /// Where the others are recorded that it could have found compiled.
+    pub recorded: &'a [PathBuf],
+    /// All records of the index, with their files.
+    pub indexed: &'a [(PathBuf, Value)],
     /// Whether one of the targets did not compile.
     pub is_incomplete: bool,
     /// The run of Mitts, which names the units otherwise than the run before.
@@ -109,7 +160,8 @@ pub(super) struct Left<'a> {
 
 /// Records beside the index in `variant_out_dir` the libraries its targets behind features use: as they were compiled now,
 /// else as they were recorded before, here or beside another variant. While a target does not compile, all that were
-/// compiled for one stay: the edit that mends one of them is a change then. Returns those that were not compiled now.
+/// compiled for one stay: the edit that mends one of them is a change then. Returns those that were not compiled now. The
+/// dependencies they use get a place in the index, or beside it.
 pub(super) fn collect(variant_out_dir: &Path, left: Left) -> HashSet<String> {
     let (dir, dirs) = (dir(variant_out_dir), dirs(variant_out_dir));
     let _ = fs::create_dir_all(&dir);
@@ -130,14 +182,21 @@ pub(super) fn collect(variant_out_dir: &Path, left: Left) -> HashSet<String> {
     let mut queue: Vec<(String, bool)> = Vec::new();
     if left.is_incomplete {
         let kept = left.users.iter().filter(|user| kept_from_elsewhere(user)).flat_map(|user| used_by(user));
-        queue.extend(left.made.keys().cloned().chain(recorded_in(&dir).map(|(name, _)| name)).chain(kept).map(|name| (name, true)));
+        let made = left.made.keys().chain(left.dependencies.keys()).cloned();
+        queue.extend(made.chain(recorded_in(&dir).map(|(name, _)| name)).chain(kept).map(|name| (name, true)));
     }
     queue.extend(left.users.iter().filter(|user| !kept_from_elsewhere(user)).flat_map(|user| used_by(user)).map(|name| (name, false)));
 
-    let (mut names, mut older) = (HashSet::new(), HashSet::new());
+    let guests: HashSet<String> = left.indexed.iter().filter(|(_, record)| extra_dependencies::is_guest(record)).filter_map(|(_, record)| name_of(record)).collect();
+    let (mut names, mut older, mut dependencies) = (HashSet::new(), HashSet::new(), Records::new());
     while let Some((name, of_this_run)) = queue.pop() {
         let file = format!("{name}.json");
-        if names.contains(&name) || variant_out_dir.join(".deps").join(&file).is_file() {
+        if names.contains(&name) || dependencies.contains_key(&name) || (!guests.contains(&name) && variant_out_dir.join(".deps").join(&file).is_file()) {
+            continue;
+        }
+        if let Some(record) = left.dependencies.get(&name).cloned().or_else(|| extra_dependencies::recorded(left.recorded, &name)) {
+            queue.extend(used_by(&record).into_iter().map(|name| (name, of_this_run)));
+            dependencies.insert(name, record);
             continue;
         }
         let record = if let Some(made) = left.made.get(&name) {
@@ -159,6 +218,13 @@ pub(super) fn collect(variant_out_dir: &Path, left: Left) -> HashSet<String> {
         };
         queue.extend(used_by(&record).into_iter().map(|name| (name, of_this_run)));
         names.insert(name);
+    }
+    for name in extra_dependencies::settle(variant_out_dir, left.indexed, &dependencies) {
+        let (path, record) = (dir.join(format!("{name}.json")), &dependencies[name]);
+        if read_record(&path).as_ref() != Some(record) {
+            rewrite(&path, record);
+        }
+        names.insert(name.to_string());
     }
     for (_, path) in recorded_in(&dir).filter(|(name, _)| !names.contains(name)) {
         let _ = fs::remove_file(path);
