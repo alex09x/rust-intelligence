@@ -43,12 +43,22 @@ normally, so the `cargo check` result is unchanged.
 
 A dependency does not change once Cargo has downloaded it. Its shard goes to a content-addressed store,
 `~/.cache/ridx/v5/objects/`, under a unit key built from the crate's name and version, Cargo's disambiguator
-(`-C extra-filename`), its manifest directory, the target triple, its `--cfg` flags, the **content digests**
-of the `--extern` artifacts it was compiled against, the contents of its build-script output directory, the
-format and extractor versions and the driver's own hash. If a valid shard with that key exists, the driver
-skips extraction (rustc itself still runs whenever Cargo rebuilds the crate; on later checks Cargo skips
+(`-C extra-filename`), its manifest directory, the target triple, its `--cfg` flags, the **unit keys** of the
+dependencies it was compiled against, what its build script decides (the files it wrote, and the variables that
+the code reads), the format and extractor versions and the driver's own hash. If a valid shard with that key
+exists, the driver skips extraction (rustc itself still runs whenever Cargo rebuilds the crate; on later checks Cargo skips
 unchanged dependencies anyway). Two projects that use the same `serde` from the same Cargo home with the
 same features share one shard; a second worktree of the same project indexes only its own crates.
+
+Nothing in the key tells the directory of the build. The library of a dependency does: that of a proc macro has
+its own path in it, and one that includes a file which its build script wrote has the path of that. So a library
+counts by the key of its crate, and by its contents only when the key is not known, as for a `path` dependency in
+`[patch]`. A file of a build script that the compiler read counts as it is. Of the others the directories of the
+build are taken out first, and what a linker takes does not count: a macro can read a file without telling the
+compiler, so none of the rest is left out. Mitts names a crate after the contents of its libraries, so under Mitts the options of the compiler
+(`opt-level`, `debug-assertions`, `panic`, the edition) stand for the disambiguator. The files a build script
+wrote are copied to `<key>.out/` beside the shard, and the shards name the copies, which stay when the worktree
+that made them is deleted.
 
 The standard library (`core`, `alloc`, `std`) is indexed from its metadata into
 `~/.cache/ridx/v5/sysroot/<key>/`, once per toolchain and target, so navigation and hover reach into `std`

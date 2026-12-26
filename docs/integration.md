@@ -362,7 +362,10 @@ does the same. The variable works for every command.
 - The index of a workspace is `target/ridx/` under the workspace root; the check it runs uses
   `target/ridx_cargo/`. Shards of registry dependencies and the standard library are shared by every
   workspace through the cache directory (`$RIDX_CACHE_DIR`, default the platform cache directory).
-  **available**
+  **available**. A second git worktree adds no shard of a dependency to it, and a definition in a file that the
+  build script of a dependency wrote is found in a copy there. **next release**; up to 0.6.0 each worktree added
+  those of the crates above a proc macro or above a crate that includes such a file, and with Mitts those of all
+  dependencies
 - `target/ridx_cargo/` holds the libraries the workspace's crates are compiled against and the files its build
   scripts wrote, `target/ridx-direct/` the libraries compiled without Cargo after a change. Both can be deleted to
   free the disk, and the index goes on answering. The next run after a change builds what it needs again through
@@ -406,7 +409,7 @@ these set or replaced by ridx:
 - the index build (`cargo check`): `RIDX_OUT_DIR`, `RIDX_CACHE_DIR`, `RIDX_WORKSPACE_ROOT`,
   `RIDX_TARGET_KINDS_FILE`, `RIDX_CARGO_LOCK_HASH` (when there is a `Cargo.lock`), `RIDX_UNIT_ENV` (the names
   in the `[env]` table of Cargo's configuration), `RUSTC_BOOTSTRAP=1`,
-  `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` (both `target/ridx_cargo/<id>`, replacing the caller's),
+  `CARGO_TARGET_DIR` and, for Cargo, `CARGO_BUILD_BUILD_DIR` (both `target/ridx_cargo/<id>`, replacing the caller's),
   `RUSTC_WRAPPER` = `ridx-driver` and
   `RUSTC_WORKSPACE_WRAPPER` empty (the other way round when `RIDX_NO_DEPS` is set: only workspace crates go
   through the driver), `LD_LIBRARY_PATH` and `DYLD_FALLBACK_LIBRARY_PATH` (replaced by the toolchain's library

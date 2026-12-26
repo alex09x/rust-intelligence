@@ -48,6 +48,7 @@ pub(crate) mod expr_ty_dump;
 mod expr_types;
 mod failed;
 mod format_refs;
+mod generated;
 mod given_names;
 mod hir_visitor;
 mod in_macros;

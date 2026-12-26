@@ -26,12 +26,21 @@ pub(super) fn build_immutable_dependency_index(tcx: TyCtxt<'_>, ctx: CrateIndexB
         dep_keys_or_names,
         extern_units,
         krate_to_unit,
+        generated,
         out_dir: _,
         cache_dir,
         driver_hash,
         compiler_args,
     } = ctx;
     let obj_path = ridx_format::cache_object_path(cache_dir, &unit_key);
+    if let Some(made) = &generated {
+        if let Err(e) = generated::copy(made.dir, &ridx_format::cache_generated_dir(cache_dir, &unit_key), made.files.keys()) {
+            // The index would lead to files that are not there. The next compile of the crate tries again.
+            eprintln!("ridx-driver: no index of {crate_name}, the files that its build script wrote could not be copied: {e}");
+            return;
+        }
+    }
+    let build_dir = generated.map(|made| made.dir.display().to_string());
 
     let is_valid = |reader: &ridx_format::IndexReader<_>| reader.header().version == ridx_format::CURRENT_FORMAT_VERSION && reader.unit_key() == unit_key;
     if let Some(reader) = ridx_format::IndexReader::open(&obj_path).ok().filter(is_valid) {
@@ -57,6 +66,7 @@ pub(super) fn build_immutable_dependency_index(tcx: TyCtxt<'_>, ctx: CrateIndexB
             "source_root": manifest_dir.as_ref().map(|p| p.display().to_string()),
             "target_kind": "lib",
             "is_dependency": true,
+            "out_dir": build_dir,
             "dependencies": dep_keys_or_names,
             "extern_units": extern_units,
             "file_hashes": file_hashes,
@@ -145,6 +155,7 @@ pub(super) fn build_immutable_dependency_index(tcx: TyCtxt<'_>, ctx: CrateIndexB
                         "source_root": manifest_dir.as_ref().map(|p| p.display().to_string()),
                         "target_kind": "lib",
                         "is_dependency": true,
+                        "out_dir": build_dir,
                         "dependencies": dep_keys_or_names,
                         "extern_units": extern_units,
                         "file_hashes": file_hashes,

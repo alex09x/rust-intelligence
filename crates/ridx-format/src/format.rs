@@ -24,7 +24,7 @@ pub const EXTRACTOR_VERSION: &str = "0.1.0";
 /// crate, with everything in it, under its complete path (issue #106). 5: a name that is a keyword in some editions only
 /// without `r#` (issue #108). 6: whether a reference has the name of its target, or one that a `use … as` gives it
 /// (issue #116), and the names in the bodies of `macro_rules!` with what they stand for (issue #148).
-pub const EXTRACTOR_REVISION: u32 = 6;
+pub const EXTRACTOR_REVISION: u32 = 7;
 
 /// Whether a manifest of `format_version` can be opened: versions 3 and 4 read with empty newer tables.
 pub fn is_readable_format_version(format_version: u32) -> bool {
@@ -114,6 +114,11 @@ pub fn resolve_cache_dir_with(ridx_cache_dir: Option<&str>, xdg_cache_home: Opti
 pub fn cache_object_path(cache_dir: &std::path::Path, unit_key: &str) -> std::path::PathBuf {
     let prefix = if unit_key.len() >= 2 { &unit_key[..2] } else { "00" };
     cache_dir.join("objects").join(prefix).join(format!("{}.ridx", unit_key))
+}
+
+/// The directory in the global cache with the files that the build script of the dependency `unit_key` wrote and its code includes, beside its shard.
+pub fn cache_generated_dir(cache_dir: &std::path::Path, unit_key: &str) -> std::path::PathBuf {
+    cache_object_path(cache_dir, unit_key).with_extension("out")
 }
 
 /// Notes that `file` of the shared cache is used now, as the time it was last read. A file not used for long is deleted, and

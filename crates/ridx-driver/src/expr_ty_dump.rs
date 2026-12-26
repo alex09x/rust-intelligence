@@ -164,7 +164,7 @@ impl<'tcx> BodyExprCollector<'tcx, '_, '_> {
         if !Arc::ptr_eq(&lo.sf, &hi.sf) || lo.pos.0 >= hi.pos.0 {
             return None;
         }
-        let full = sm.filename_for_diagnostics(&lo.sf.name).to_string();
+        let full = crate::generated::stored_name(&lo.sf, sm.filename_for_diagnostics(&lo.sf.name).to_string());
         let rel = match self.package_root.and_then(|r| Path::new(&full).strip_prefix(r).ok()) {
             Some(p) => p.to_string_lossy().into_owned(),
             None => full,

@@ -18,6 +18,7 @@ mod cfg_and_features;
 mod extra_library;
 mod fields;
 mod fn_sigs;
+mod generated;
 mod generics;
 mod impls;
 mod import_groups;
@@ -128,38 +129,46 @@ fn test_hash_helpers() {
     let _ = fs::remove_dir_all(&temp_dir);
 }
 
+/// The key of a dependency that is compiled against none and has no build script.
+fn dependency_key(krate: (&str, &str), disambiguator: Option<&str>, manifest_dir: &Path, compiler_args: &[String], driver_hash: u64) -> String {
+    let inputs = DependencyInputs { compiler_args, driver_hash, key_of: &|_| None, decided: &Default::default() };
+    dependency_unit_key(krate.0, krate.1, disambiguator, Some(manifest_dir), &inputs)
+}
+
 #[test]
-fn test_compute_dependency_unit_key() {
-    let key1 = compute_dependency_unit_key("my_crate", "0.1.0", Some("abc"), Some(Path::new("/path")), &["--target".to_string(), "x86_64-unknown-linux-gnu".to_string()]);
-    let key2 = compute_dependency_unit_key("my_crate", "0.2.0", Some("abc"), Some(Path::new("/path")), &["--target".to_string(), "x86_64-unknown-linux-gnu".to_string()]);
-    assert_eq!(key1.len(), 16);
-    assert_eq!(key2.len(), 16);
-    assert_ne!(key1, key2);
-
+fn the_key_of_a_dependency_tells_what_it_was_compiled_from() {
     let temp_dir = std::env::temp_dir().join(format!("ridx_key_test_{}", std::process::id()));
-    let _ = fs::create_dir_all(&temp_dir);
-    let ext_file = temp_dir.join("dep.rmeta");
-    fs::write(&ext_file, b"rmeta_bytes").unwrap();
-
-    let key3 = compute_dependency_unit_key_with_out_dir(
-        "my_crate",
-        "0.1.0",
-        None,
-        None,
-        &[
-            "--target=aarch64-apple-darwin".to_string(),
-            "--cfg".to_string(),
-            "feat_a".to_string(),
-            "--cfg=feat_b".to_string(),
-            "--extern".to_string(),
-            format!("dep={}", ext_file.display()),
-            "--extern=plain_dep".to_string(),
-            "--extern=missing_dep=/nonexistent/path.rmeta".to_string(),
-        ],
-        Some(&temp_dir),
-    );
-    assert_eq!(key3.len(), 16);
+    let args = |build: &str, name: &str| {
+        let library = temp_dir.join(build).join(format!("lib{name}.rmeta"));
+        vec!["--target=aarch64-apple-darwin".to_string(), "--cfg=feat_a".to_string(), "--extern".to_string(), format!("dep={}", library.display()), "--extern=plain".to_string()]
+    };
+    // The library has the path of its build in it.
+    for build in ["one", "two"] {
+        fs::create_dir_all(temp_dir.join(build)).unwrap();
+        ["dep", "unknown"].iter().for_each(|name| fs::write(temp_dir.join(build).join(format!("lib{name}.rmeta")), build).unwrap());
+    }
+    let key = |version: &str, args: &[String], unit: &str, made: &[(&str, u64)]| {
+        let key_of = |library: &Path| library.file_stem().is_some_and(|stem| stem == "libdep").then(|| unit.to_string());
+        let decided = made.iter().map(|(file, hash)| (file.to_string(), *hash)).collect();
+        dependency_unit_key("krate", version, Some("-abc"), Some(Path::new("/path")), &DependencyInputs { compiler_args: args, driver_hash: 1, key_of: &key_of, decided: &decided })
+    };
+    let made = [("made.rs", 7)];
+    let first = key("0.1.0", &args("one", "dep"), "unit", &made);
+    assert_eq!(first.len(), 16);
+    assert_eq!(first, key("0.1.0", &args("two", "dep"), "unit", &made), "the same in another directory");
+    assert_ne!(first, key("0.2.0", &args("one", "dep"), "unit", &made), "another version");
+    assert_ne!(first, key("0.1.0", &args("one", "dep"), "other", &made), "against another build of the dependency");
+    assert_ne!(first, key("0.1.0", &args("one", "dep"), "unit", &[("made.rs", 8)]), "with another text of its build script");
+    assert_ne!(first, key("0.1.0", &args("one", "dep"), "unit", &[]), "with none");
+    // A library whose key is not known counts by its contents.
+    assert_ne!(key("0.1.0", &args("one", "unknown"), "unit", &made), key("0.1.0", &args("two", "unknown"), "unit", &made));
     let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn the_options_of_a_unit_keep_their_order() {
+    let options = |features: [&str; 2]| options_of(&features.map(|feature| format!("-Ctarget-feature={feature}")));
+    assert_ne!(options(["+sse3", "-sse3"]), options(["-sse3", "+sse3"]));
 }
 
 /// One driver test at a time. A test that fails holding it does not fail the rest: on the first Windows run one

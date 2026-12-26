@@ -58,7 +58,7 @@ fn test_driver_cas_rebuild_on_driver_version_change() {
     assert!(res1.is_ok());
 
     let disam = extract_target_disambiguator(&args);
-    let unit1 = compute_dependency_unit_key_with_env("dep_crate", "1.0.0", disam.as_deref(), Some(&reg_dir), &args, None, env.driver_hash);
+    let unit1 = dependency_key(("dep_crate", "1.0.0"), disam.as_deref(), &reg_dir, &args, env.driver_hash);
     let shard1_path = ridx_format::cache_object_path(&cache_dir, &unit1);
     assert!(shard1_path.is_file(), "expected shard 1 at {:?}", shard1_path);
     let reader1 = ridx_format::IndexReader::open(&shard1_path).unwrap();
@@ -66,7 +66,7 @@ fn test_driver_cas_rebuild_on_driver_version_change() {
 
     // 2. Change driver hash to v2 -> must NOT hit shard 1, must build shard 2
     env.driver_hash = 0xbbbb_2222;
-    let unit2 = compute_dependency_unit_key_with_env("dep_crate", "1.0.0", disam.as_deref(), Some(&reg_dir), &args, None, env.driver_hash);
+    let unit2 = dependency_key(("dep_crate", "1.0.0"), disam.as_deref(), &reg_dir, &args, env.driver_hash);
     assert_ne!(unit1, unit2, "unit keys must differ between driver versions");
 
     let shard2_path = ridx_format::cache_object_path(&cache_dir, &unit2);

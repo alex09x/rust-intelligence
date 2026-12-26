@@ -87,7 +87,11 @@ pub(crate) fn collect_file_hashes<'tcx>(tcx: TyCtxt<'tcx>, package_root: Option<
             hash_file_contents(p).or_else(|| manifest_dir.and_then(|m| hash_file_contents(&m.join(p))))
         };
 
-        if let Some(h) = hash_opt {
+        let stored = crate::generated::stored_name(file, name_str.clone());
+        if let Some(h) = hash_opt.filter(|_| stored != name_str) {
+            // The path in the directory of this build is none for the others.
+            hashes.insert(stored, h);
+        } else if let Some(h) = hash_opt {
             let p = Path::new(&name_str);
             hashes.insert(name_str.clone(), h);
 

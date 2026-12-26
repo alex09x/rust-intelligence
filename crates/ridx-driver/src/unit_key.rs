@@ -9,6 +9,8 @@
  */
 
 use super::*;
+use crate::stand_in::{codegen_values, value_of, values_of};
+use std::collections::BTreeMap;
 
 pub(crate) fn extract_target_disambiguator(args: &[String]) -> Option<String> {
     for i in 0..args.len() {
@@ -38,6 +40,16 @@ pub(crate) fn extract_target_disambiguator(args: &[String]) -> Option<String> {
         }
     }
     None
+}
+
+/// What tells the units of one dependency apart where the names of their files cannot: Mitts names a crate after the contents of the libraries that it is
+/// compiled against, and those have paths of the build in them.
+pub(crate) fn options_of(args: &[String]) -> String {
+    const TOLD: [&str; 6] = ["opt-level=", "debug-assertions=", "overflow-checks=", "panic=", "target-cpu=", "target-feature="];
+    let mut options: Vec<&str> = codegen_values(args).filter(|option| TOLD.iter().any(|name| option.starts_with(name))).collect();
+    // In their order: of `-Ctarget-feature=+sse3 -Ctarget-feature=-sse3` the last one counts.
+    options.extend(values_of(args, "--crate-type").chain(value_of(args, "--edition")));
+    options.join(",")
 }
 
 pub(crate) fn hash_directory_contents(dir: &Path) -> Option<u64> {
@@ -74,36 +86,24 @@ pub(crate) fn hash_file_contents(path: &Path) -> Option<u64> {
     Some(ridx_format::fnv1a_64(&bytes))
 }
 
-#[cfg(test)]
-pub(crate) fn compute_dependency_unit_key(crate_name: &str, crate_version: &str, disambiguator: Option<&str>, manifest_dir: Option<&Path>, compiler_args: &[String]) -> String {
-    compute_dependency_unit_key_with_out_dir(crate_name, crate_version, disambiguator, manifest_dir, compiler_args, std::env::var("OUT_DIR").ok().as_deref().map(Path::new))
-}
-
-#[cfg(test)]
-pub(crate) fn compute_dependency_unit_key_with_out_dir(
-    crate_name: &str,
-    crate_version: &str,
-    disambiguator: Option<&str>,
-    manifest_dir: Option<&Path>,
-    compiler_args: &[String],
-    out_dir: Option<&Path>,
-) -> String {
-    compute_dependency_unit_key_with_env(crate_name, crate_version, disambiguator, manifest_dir, compiler_args, out_dir, ridx_format::get_driver_hash())
+/// What a crate that is not of the workspace was compiled from besides its own text. Nothing in it tells the directory that the build is in: two worktrees
+/// of a repository have the same.
+pub(crate) struct DependencyInputs<'a> {
+    pub compiler_args: &'a [String],
+    pub driver_hash: u64,
+    /// The key of the crate whose library is at a path, when that is one of them too. The library itself has paths of the build in it: that of a
+    /// file which its build script wrote, or its own when it has macros.
+    pub key_of: &'a dyn Fn(&Path) -> Option<String>,
+    /// See [`decided_by_script`](crate::generated::decided_by_script).
+    pub decided: &'a BTreeMap<String, u64>,
 }
 
 /// The key of a crate that is not of the workspace. The cache that all workspaces share has its index by this key, so all it
 /// was compiled from is in it.
-pub(crate) fn compute_dependency_unit_key_with_env(
-    crate_name: &str,
-    crate_version: &str,
-    disambiguator: Option<&str>,
-    manifest_dir: Option<&Path>,
-    compiler_args: &[String],
-    out_dir: Option<&Path>,
-    driver_hash: u64,
-) -> String {
-    let unit = unit_of(crate_name, crate_version, disambiguator, manifest_dir, compiler_args);
-    digest(&format!("{unit}:{}", inputs_of(compiler_args, out_dir, driver_hash)))
+pub(crate) fn dependency_unit_key(crate_name: &str, crate_version: &str, disambiguator: Option<&str>, manifest_dir: Option<&Path>, inputs: &DependencyInputs<'_>) -> String {
+    let unit = unit_of(crate_name, crate_version, disambiguator, manifest_dir, inputs.compiler_args);
+    let decided: String = inputs.decided.iter().map(|(name, hash)| format!(":script={name}:{hash:016x}")).collect();
+    digest(&format!("{unit}:{}{decided}", inputs_of(inputs.compiler_args, inputs.key_of, inputs.driver_hash)))
 }
 
 /// The key of a crate of the workspace, by which those that use it name it. It says which unit it is, and nothing of what the
@@ -117,7 +117,8 @@ pub(crate) fn workspace_unit_key(crate_name: &str, crate_version: &str, disambig
 /// What a crate of the workspace was compiled from besides its own text. Its index is made again when that changed.
 pub(crate) fn workspace_inputs(manifest_dir: Option<&Path>, compiler_args: &[String], out_dir: Option<&Path>, driver_hash: u64) -> String {
     let lock_hash = manifest_dir.and_then(|dir| crate::cfg_extract::resolve_workspace_cargo_lock_hash(Some(dir))).unwrap_or_default();
-    digest(&format!("{}:lock={lock_hash}", inputs_of(compiler_args, out_dir, driver_hash)))
+    let generated = out_dir.and_then(hash_directory_contents).map(|hash| format!(":outdir={hash:016x}")).unwrap_or_default();
+    digest(&format!("{}{generated}:lock={lock_hash}", inputs_of(compiler_args, &|_| None, driver_hash)))
 }
 
 fn digest(text: &str) -> String {
@@ -163,8 +164,9 @@ fn unit_of(crate_name: &str, crate_version: &str, disambiguator: Option<&str>, m
     key_str
 }
 
-/// What a unit is compiled from besides its own text: the driver, the contents of the libraries, and those of `OUT_DIR`.
-fn inputs_of(compiler_args: &[String], out_dir: Option<&Path>, driver_hash: u64) -> String {
+/// What a unit is compiled from besides its own text and what its build script wrote: the driver, and the libraries, each by its key when `key_of` has one
+/// and by its contents when not.
+fn inputs_of(compiler_args: &[String], key_of: &dyn Fn(&Path) -> Option<String>, driver_hash: u64) -> String {
     let mut key_str = format!("ext{}:drv={driver_hash:016x}", ridx_format::EXTRACTOR_VERSION);
 
     // Extract and sort all `--extern` flags, hashing dependency artifact content instead of physical target paths
@@ -180,7 +182,9 @@ fn inputs_of(compiler_args: &[String], out_dir: Option<&Path>, driver_hash: u64)
     for ext in externs {
         if let Some((name_part, path_str)) = ext.split_once('=') {
             let p = Path::new(path_str);
-            if p.is_file() {
+            if let Some(key) = key_of(p) {
+                key_str.push_str(&format!(":ext={name_part}:unit={key}"));
+            } else if p.is_file() {
                 let digest = hash_file_contents(p).unwrap_or(0);
                 key_str.push_str(&format!(":ext={name_part}:digest={:016x}", digest));
             } else {
@@ -188,13 +192,6 @@ fn inputs_of(compiler_args: &[String], out_dir: Option<&Path>, driver_hash: u64)
             }
         } else {
             key_str.push_str(&format!(":ext={ext}"));
-        }
-    }
-
-    // Hash OUT_DIR contents if present
-    if let Some(out_dir_path) = out_dir {
-        if let Some(out_hash) = hash_directory_contents(out_dir_path) {
-            key_str.push_str(&format!(":outdir={:016x}", out_hash));
         }
     }
     key_str

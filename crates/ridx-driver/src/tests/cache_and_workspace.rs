@@ -105,7 +105,7 @@ fn test_driver_immutable_cache_hit_and_extern() {
 
     let cache_dir = &env.cache_dir;
     let disambiguator = extract_target_disambiguator(&args);
-    let unit_key = compute_dependency_unit_key_with_env("dep_pkg", "0.1.0", disambiguator.as_deref(), Some(&reg_dir), &args, None, env.driver_hash);
+    let unit_key = dependency_key(("dep_pkg", "0.1.0"), disambiguator.as_deref(), &reg_dir, &args, env.driver_hash);
     let obj_path = ridx_format::cache_object_path(cache_dir, &unit_key);
     assert!(obj_path.is_file());
 

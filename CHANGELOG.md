@@ -4,8 +4,15 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- The index writes the names of generated files differently, so the first run after the update builds it anew.
+
 ### Fixed
 
+- A second worktree of a repository takes the indexes of all its dependencies from the shared cache. The ones above a proc macro or a crate that includes what its build script wrote were stored again for each worktree, because the key had the contents of their libraries, and those have the path of the build in them. With Mitts all of them were. A second clone of a workspace with 412 dependencies added 141 MB, and 385 MB with Mitts. It adds 4 MB now (#197).
+- A dependency has an index of its own when its build script sets another value with `cargo:rustc-env`. Two workspaces shared the one that was made first.
+- An index named the files that the build script of a dependency wrote by their paths in the worktree that was indexed first. Go to Definition led nowhere once that was deleted. The files are copied beside the index in the shared cache (#197).
 - Find References and incoming calls know what the standard library declares. Asked in its sources they gave the uses in that file alone. Incoming calls of one of its functions were missing also when the question came from a call in the workspace: 358 functions of a workspace of 2,727 files call `str::strip_prefix`, and the list had none of them.
 - In code that a `#[cfg]` leaves out, Find References for an item of the standard library gave the uses in such code only: 90 of 386 for `PhantomData` in a workspace of twelve libraries.
 - A call behind a string literal of several lines has its caller. The text in the literal was read as code, and a `}` in it ended the function.
