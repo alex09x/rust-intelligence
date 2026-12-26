@@ -11,6 +11,8 @@
 //! Source text scanning helpers for call and type hierarchies.
 
 use ridx_format::{DefEntry, DefKind, WorkspaceIndex, WorkspaceSymbol};
+use ridx_syntax::{SyntaxKind as K, Token, TokenKind as T};
+use std::collections::HashMap;
 use std::path::Path;
 
 /// Whether the name at 1-based `(line, col)` is the one a `fn` declares (`fn get_aabb(&self)`).
@@ -74,161 +76,118 @@ pub(crate) fn is_call_site(file: &str, span_end_line: u32, span_end_col: u32) ->
     is_call_site_in_lines(&lines, span_end_line, span_end_col)
 }
 
-/// True when the quote just consumed opens a char literal: the next character is an escape
-/// (`'\n'`, `'\u{1F980}'`) or the character after the next one is the closing quote (`'x'`,
-/// `'{'`). A lifetime or label (`'a`, `'static`, `'_`) has no closing quote within reach.
-fn opens_char_literal(chars: &std::iter::Peekable<std::str::Chars<'_>>) -> bool {
-    let mut ahead = chars.clone();
-    matches!((ahead.next(), ahead.next()), (Some('\\'), _) | (Some(_), Some('\'')))
+/// The token that the function whose first ones are `tokens` ends with: the brace that closes its body, or its `;`.
+fn end_of_function<'t>(tokens: impl IntoIterator<Item = &'t Token>) -> Option<&'t Token> {
+    let (mut braces, mut brackets) = (0u32, 0u32);
+    tokens.into_iter().find(|token| {
+        match token.kind {
+            T::LParen | T::LBracket if braces == 0 => brackets += 1,
+            T::RParen | T::RBracket if braces == 0 => brackets = brackets.saturating_sub(1),
+            T::LBrace if brackets == 0 => braces += 1,
+            T::RBrace if braces == 1 && brackets == 0 => return true,
+            T::RBrace if brackets == 0 => braces = braces.saturating_sub(1),
+            // That of `[u8; 4]` ends nothing.
+            T::Semi => return braces == 0 && brackets == 0,
+            _ => {}
+        }
+        false
+    })
 }
 
+/// The last line of the function that is declared on the line `start_line_1based`.
 pub(crate) fn find_function_body_end_line(lines: &[&str], start_line_1based: u32) -> u32 {
-    let start_idx = start_line_1based.saturating_sub(1) as usize;
-    let mut depth = 0i32;
-    let mut paren_bracket_depth = 0i32;
-    let mut seen_open = false;
-    let mut in_block_comment = false;
-
-    for (idx, line) in lines.iter().enumerate().skip(start_idx) {
-        let mut chars = line.chars().peekable();
-        let mut in_string = false;
-        let mut in_char = false;
-        let mut escape = false;
-
-        while let Some(ch) = chars.next() {
-            if in_block_comment {
-                if ch == '*' && chars.peek() == Some(&'/') {
-                    chars.next();
-                    in_block_comment = false;
-                }
-                continue;
-            }
-
-            if escape {
-                escape = false;
-                continue;
-            }
-
-            if ch == '\\' && (in_string || in_char) {
-                escape = true;
-                continue;
-            }
-
-            if ch == '"' && !in_char {
-                in_string = !in_string;
-                continue;
-            }
-
-            if ch == '\'' && !in_string {
-                if in_char {
-                    in_char = false;
-                } else if opens_char_literal(&chars) {
-                    in_char = true;
-                }
-                // A lifetime or label (`'a`, `'static`, `'_`, `'outer:`) is neither: the rest of
-                // the line keeps being scanned for braces and terminators.
-                continue;
-            }
-
-            if in_string || in_char {
-                continue;
-            }
-
-            if ch == '/' {
-                if chars.peek() == Some(&'/') {
-                    break;
-                } else if chars.peek() == Some(&'*') {
-                    chars.next();
-                    in_block_comment = true;
-                    continue;
-                }
-            }
-
-            // Track parens and brackets: ';' inside [u8; 4] is not a declaration terminator
-            if !seen_open {
-                if ch == '(' || ch == '[' {
-                    paren_bracket_depth += 1;
-                } else if (ch == ')' || ch == ']') && paren_bracket_depth > 0 {
-                    paren_bracket_depth -= 1;
-                } else if ch == ';' && paren_bracket_depth == 0 {
-                    return (idx + 1) as u32;
-                }
-            }
-
-            if paren_bracket_depth == 0 {
-                if ch == '{' {
-                    depth += 1;
-                    seen_open = true;
-                } else if ch == '}' {
-                    depth -= 1;
-                    if seen_open && depth <= 0 {
-                        return (idx + 1) as u32;
-                    }
-                }
-            }
-        }
-    }
-    lines.len() as u32
+    let start = (start_line_1based.saturating_sub(1) as usize).min(lines.len());
+    let text = lines[start..].join("\n");
+    let end = end_of_function(&ridx_syntax::lex(&text)).map(|token| start + text[..token.range().start].matches('\n').count() + 1);
+    end.unwrap_or(lines.len()) as u32
 }
 
-/// The function whose body contains `call_line` of `file`: of every shard indexing the file, the
-/// latest-starting `Fn` or `AssocFn` definition whose body scanned from the text reaches the line,
-/// and across shards the one starting latest; equal start lines keep the shard that comes first in
-/// `reader_indices_for_file`. The lib target of a crate indexes a file without its `#[cfg(test)]`
-/// functions, which exist only in the test target's shard, so a shard without a containing
-/// function does not end the lookup, and a function nested in one the other shard also holds wins
-/// whichever shard sorts first.
-pub(crate) fn find_enclosing_function<'a>(ws: &'a WorkspaceIndex, file: &str, call_line: u32, file_lines: &[&str]) -> Option<(WorkspaceSymbol<'a>, u32)> {
-    // (start line, reader index, definition, file id, body end) of the best candidate so far
-    let mut best: Option<(u32, usize, &DefEntry, u32, u32)> = None;
-    for reader_idx in ws.reader_indices_for_file(file) {
-        let Some(target) = ws.target_file_for_reader(reader_idx, file) else {
-            continue;
-        };
-        let reader = &ws.readers()[reader_idx];
-        let Some(fid) = reader.find_file_id(target.as_ref()) else {
-            continue;
-        };
-        let mut candidates: Vec<_> = reader
-            .definitions()
-            .iter()
-            .filter(|def| def.span.file_id == fid && matches!(DefKind::from(def.kind), DefKind::Fn | DefKind::AssocFn) && def.span.start_line <= call_line)
-            .collect();
-
-        candidates.sort_by_key(|d| std::cmp::Reverse(d.span.start_line));
-
-        for cand in candidates {
-            // Candidates come latest first: one not starting after the best found so far cannot
-            // win, nor can any after it.
-            if best.is_some_and(|(line, ..)| cand.span.start_line <= line) {
-                break;
-            }
-            let body_end = find_function_body_end_line(file_lines, cand.span.start_line);
-            if call_line <= body_end {
-                best = Some((cand.span.start_line, reader_idx, cand, fid, body_end));
-                break;
-            }
+/// The last line of each function of `text`, by the line and the column that its name starts at.
+fn function_ends(text: &str) -> HashMap<(u32, u32), u32> {
+    let tree = ridx_syntax::parse(text);
+    let starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1)).collect();
+    let line_of = |byte: usize| starts.partition_point(|&start| start <= byte);
+    let place_of = |name: usize| (line_of(name) as u32, text[starts[line_of(name) - 1]..name].chars().count() as u32 + 1);
+    let functions = tree.descendants(tree.root()).filter(|&node| tree.kind(node) == K::Fn);
+    // The node of one that is not written to its end stops before the body.
+    let whole = |function| Some(tree.range(function).end - 1).filter(|&last| matches!(text.as_bytes()[last], b'}' | b';'));
+    let end = |function| Some((place_of(tree.range(tree.child(function, K::Name)?).start), line_of(whole(function)?) as u32));
+    let mut ends: HashMap<_, _> = functions.filter_map(end).collect();
+    // Nor has the tree those in the call of a macro.
+    let tokens = tree.tokens_of(tree.root());
+    for (number, _) in tokens.iter().enumerate().filter(|(_, token)| token.kind == T::Fn) {
+        let mut behind = tokens[number + 1..].iter().filter(|token| !matches!(token.kind, T::Whitespace | T::LineComment | T::BlockComment));
+        if let Some(name) = behind.next().filter(|token| matches!(token.kind, T::Ident | T::RawIdent)) {
+            let end = || end_of_function(behind).map_or(starts.len(), |token| line_of(token.range().start)) as u32;
+            ends.entry(place_of(name.range().start)).or_insert_with(end);
         }
     }
+    ends
+}
 
-    let (_, reader_idx, cand, fid, body_end) = best?;
-    let reader = &ws.readers()[reader_idx];
-    let sig = if cand.sig_offset > 0 { Some(reader.get_str(cand.sig_offset)) } else { None };
-    Some((
-        WorkspaceSymbol {
+/// The functions of a file, as every shard that indexes the file has them.
+pub(crate) struct FunctionsOf<'a> {
+    ws: &'a WorkspaceIndex,
+    /// By shard: its number, that of the file in it, and the functions, the last one first.
+    shards: Vec<(usize, u32, Vec<&'a DefEntry>)>,
+    /// The last line of a function, by the place of its name.
+    ends: HashMap<(u32, u32), u32>,
+}
+
+impl<'a> FunctionsOf<'a> {
+    pub fn new(ws: &'a WorkspaceIndex, file: &str, text: &str) -> Self {
+        let functions = |reader_idx: usize| {
+            let reader = &ws.readers()[reader_idx];
+            let fid = ws.target_file_id_for_reader(reader_idx, file)?;
+            let is_function = |def: &&DefEntry| def.span.file_id == fid && matches!(DefKind::from(def.kind), DefKind::Fn | DefKind::AssocFn);
+            let mut functions: Vec<_> = reader.definitions().iter().filter(is_function).collect();
+            functions.sort_by_key(|def| std::cmp::Reverse(def.span.start_line));
+            Some((reader_idx, fid, functions))
+        };
+        Self { ws, shards: ws.reader_indices_for_file(file).into_iter().filter_map(functions).collect(), ends: function_ends(text) }
+    }
+
+    /// The function whose body contains `line`, and the last line of that body: of every shard the latest-starting one whose body in the text, `lines`,
+    /// reaches the line, and across shards the one starting latest. Of equal start lines the shard that comes first in
+    /// `reader_indices_for_file` is kept. The lib target of a crate indexes a file without its `#[cfg(test)]` functions, which exist only in the test
+    /// target's shard, so a shard without a containing function does not end the lookup, and a function nested in one the other shard also holds wins
+    /// whichever shard sorts first.
+    pub fn around(&mut self, line: u32, lines: &[&str]) -> Option<(WorkspaceSymbol<'a>, u32)> {
+        // (shard, file id, definition, body end) of the best candidate so far
+        let mut best: Option<(usize, u32, &DefEntry, u32)> = None;
+        for (reader_idx, fid, functions) in &self.shards {
+            let first = functions.partition_point(|def| def.span.start_line > line);
+            // Candidates come latest first: one not starting after the best found so far cannot win, nor can any after it.
+            for def in functions[first..].iter().take_while(|def| best.is_none_or(|(_, _, best, _)| def.span.start_line > best.span.start_line)) {
+                let end = *self.ends.entry((def.span.start_line, def.span.start_col)).or_insert_with(|| find_function_body_end_line(lines, def.span.start_line));
+                if line <= end {
+                    best = Some((*reader_idx, *fid, def, end));
+                    break;
+                }
+            }
+        }
+        let (reader_idx, fid, def, end) = best?;
+        let reader = &self.ws.readers()[reader_idx];
+        let symbol = WorkspaceSymbol {
             crate_name: reader.crate_name(),
-            name: reader.get_str(cand.name_offset),
-            path: reader.get_str(cand.path_offset),
-            kind: DefKind::from(cand.kind),
+            name: reader.get_str(def.name_offset),
+            path: reader.get_str(def.path_offset),
+            kind: DefKind::from(def.kind),
             file: reader.get_file(fid),
-            span: cand.span,
-            signature: sig,
-            is_macro_expansion: cand.is_macro_expansion(),
-            source_root: ws.source_root_at(reader_idx),
+            span: def.span,
+            signature: (def.sig_offset > 0).then(|| reader.get_str(def.sig_offset)),
+            is_macro_expansion: def.is_macro_expansion(),
+            source_root: self.ws.source_root_at(reader_idx),
             unit_key: None,
-        },
-        body_end,
-    ))
+        };
+        Some((symbol, end))
+    }
+}
+
+/// The function of `file` whose body contains `call_line`: see [`FunctionsOf::around`].
+#[cfg(test)]
+pub(crate) fn find_enclosing_function<'a>(ws: &'a WorkspaceIndex, file: &str, call_line: u32, file_lines: &[&str]) -> Option<(WorkspaceSymbol<'a>, u32)> {
+    FunctionsOf::new(ws, file, &file_lines.join("\n")).around(call_line, file_lines)
 }
 
 pub(crate) fn strip_leading_generics(s: &str) -> &str {

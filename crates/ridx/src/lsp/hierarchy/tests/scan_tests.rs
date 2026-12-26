@@ -47,6 +47,13 @@ fn char_literals_with_braces_and_escapes_still_do_not_count() {
     assert_eq!(find_function_body_end_line(&lines, 1), 6);
 }
 
+/// A text of several lines went on to the end of its first line only, and the function ended at a brace in it.
+#[test]
+fn braces_in_a_text_of_several_lines_do_not_count() {
+    let lines = ["fn f() {", "    let code = r#\"fn add() {", "    1", "}\"#;", "    let other = \"{", "\\\"}}\";", "    /* } /* } */ } */ run(code, other)", "}", "fn g() {}"];
+    assert_eq!(find_function_body_end_line(&lines, 1), 8);
+}
+
 #[test]
 fn a_declaration_without_a_body_still_ends_at_its_semicolon() {
     let lines = ["fn declared<'a>(x: &'a str) -> &'a str;", "fn other() {}"];
