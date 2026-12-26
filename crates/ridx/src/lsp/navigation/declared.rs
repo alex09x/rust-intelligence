@@ -12,6 +12,7 @@
 //! was edited.
 
 use ridx_format::{raw_names, DefKind, ResolvedDefinition};
+use ridx_syntax::name_res::parts_with_attributes;
 use ridx_syntax::{parse, NodeId, SyntaxKind as K, SyntaxTree, TokenKind as T};
 use std::ops::Range;
 
@@ -224,6 +225,18 @@ fn parts_of(tree: &SyntaxTree<'_>, item: NodeId) -> Vec<Part> {
         }
     }
     found
+}
+
+/// The fields and variants of the type `item` that are there under a condition, or in a variant that is: the name of the variant that a field is in, and
+/// the bytes of its own.
+pub(crate) fn conditional_parts<'s>(tree: &SyntaxTree<'s>, item: NodeId) -> Vec<(&'s str, Range<usize>)> {
+    let conditional: Vec<usize> = parts_with_attributes(tree, item).iter().filter(|part| part.has_cfg(tree.src)).map(|part| part.name()).collect();
+    if conditional.is_empty() {
+        return Vec::new();
+    }
+    let named = |at: usize| raw_names::token_at(tree.src, at).map_or("", |name| raw_names::of_token(&tree.src[name]));
+    let parts = parts_of(tree, item).into_iter().filter(|part| [Some(part.name.start), part.variant].into_iter().flatten().any(|at| conditional.contains(&at)));
+    parts.map(|part| (part.variant.map_or("", named), part.name)).collect()
 }
 
 /// The type around the byte `at`.

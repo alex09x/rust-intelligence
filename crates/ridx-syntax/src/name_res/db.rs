@@ -247,6 +247,12 @@ pub trait ItemDb {
         FileId::NONE
     }
 
+    /// Whether the items of the indexed module `module` are those of `file`, where its `mod` line leads now. In another configuration that can be a file
+    /// for another platform, with other items of the same names.
+    fn is_module_of(&self, _module: GlobalDefId, _file: FileId) -> bool {
+        true
+    }
+
     /// Underlying [`ImplTargetKey`] of an indexed `type Alias = Target;` (`None` if not an alias or unknown).
     fn type_alias_target(&self, _alias_def: GlobalDefId) -> Option<ImplTargetKey> {
         None

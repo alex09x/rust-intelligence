@@ -136,3 +136,10 @@ fn test_broken_input_is_covered() {
         assert_eq!(text, src);
     }
 }
+
+#[test]
+fn test_attributes_of_the_first_arm_are_its_own() {
+    let t = clean("fn f() { match x { #![allow(a)] #[b] A => 1, #[c] B => 2 } }");
+    let arms = "MatchArmList(Attr(TokenTree\"[allow(a)]\") MatchArm(Attr(TokenTree\"[b]\") IdentPat(Name\"A\") Literal\"1\") MatchArm(Attr(TokenTree\"[c]\") IdentPat(Name\"B\") Literal\"2\"))";
+    assert_eq!(first(&t, K::MatchArmList), arms);
+}

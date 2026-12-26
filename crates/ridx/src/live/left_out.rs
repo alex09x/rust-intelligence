@@ -12,7 +12,7 @@
 //! `#![cfg(…)]` in it. To the rest of the crate they are not there. For the questions about such a file it is a module, and its names stand for
 //! what its own text declares. So the crate has two maps in turn, for one request can ask about both.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -22,9 +22,11 @@ use ridx_syntax::name_res::{CrateId, FileId, ModuleId};
 use super::changed_texts::ChangedText;
 use super::new_files::{place_of, Open, MAX_DEPTH};
 use super::parsed::CachedParsed;
+use super::query::LiveDb;
 use super::query_cfg::leaves_itself_out;
 use super::query_state::{CachedDirtyCrate, LiveEngine, Strays};
 use super::v5_db::RidxV5ItemDb;
+use crate::overlay::OverlayManager;
 
 /// The map of a unit that the last question did not take, with the texts that it was made from.
 pub(super) struct Aside {
@@ -32,7 +34,63 @@ pub(super) struct Aside {
     texts: BTreeMap<(CrateId, FileId), ChangedText>,
 }
 
+/// New files that are in the map of their unit together, whichever is asked about (see [`LiveDb::ask_together`]).
+#[derive(Default)]
+pub(super) struct Together {
+    /// The files with their texts, by the unit of each.
+    texts: Vec<(usize, Arc<CachedParsed>)>,
+    /// The files of each unit that have other items than the index. No text changes meanwhile.
+    other_items: Option<HashMap<usize, Vec<Arc<CachedParsed>>>>,
+}
+
+impl Together {
+    pub(super) fn known(&self, unit: usize) -> Option<Vec<Arc<CachedParsed>>> {
+        self.other_items.as_ref()?.get(&unit).cloned()
+    }
+
+    pub(super) fn keep(&mut self, unit: usize, changed: &[Arc<CachedParsed>]) {
+        if let Some(known) = self.other_items.as_mut() {
+            known.entry(unit).or_insert_with(|| changed.to_vec());
+        }
+    }
+}
+
+impl LiveDb {
+    /// Takes those of `files` that the index does not have into the map of their crate together, until this is called with none. Asked about one
+    /// after the other each would need a map of its own.
+    pub fn ask_together(&mut self, ws: &WorkspaceIndex, files: &[&str], overlays: Option<&OverlayManager>) {
+        self.sync_engine(ws);
+        let Some(engine) = self.engine.as_mut() else { return };
+        engine.together = Together::default();
+        let (mut together, open) = (Vec::new(), (&self.manual_overlays, overlays));
+        for file in files {
+            let Some((unit, id, canon)) = engine.locate_and_parse_file(ws, Path::new(file), open.0, open.1) else { continue };
+            let own = engine.parsed.clone().filter(|text| engine.new_files.contains(&id) && !text.has_indexed_items);
+            let Some(own) = own else { continue };
+            let around = engine.unindexed_around(ws, &canonicalize_cached(&canon), open);
+            for text in around.into_iter().chain([own]) {
+                if !together.iter().any(|(_, known): &(usize, Arc<CachedParsed>)| known.file == text.file) {
+                    together.push((unit, text));
+                }
+            }
+        }
+        engine.together = Together { texts: together, other_items: (!files.is_empty()).then(HashMap::new) };
+    }
+}
+
 impl LiveEngine {
+    /// The new files that the map of `unit` has for a question about `asked`, a new file at `path`: that one with the modules around it, and those that
+    /// are asked about with it.
+    pub(super) fn asked_texts(&mut self, ws: &WorkspaceIndex, unit: usize, (asked, path): (Option<Arc<CachedParsed>>, &Path), open: Open<'_>) -> Vec<Arc<CachedParsed>> {
+        let mut texts: Vec<_> = self.together.texts.iter().filter(|(of, _)| *of == unit).map(|(_, text)| Arc::clone(text)).collect();
+        let Some(asked) = asked else { return texts };
+        if self.new_files.contains(&asked.file) {
+            texts.extend(self.unindexed_around(ws, &canonicalize_cached(path), open));
+        }
+        texts.push(asked);
+        texts
+    }
+
     /// Whether a line of `file` itself, such as `#![cfg(windows)]`, leaves it out of `unit`.
     pub(super) fn leaves_itself_out(&self, ws: &WorkspaceIndex, file: &Path, open: Open<'_>, unit: usize) -> bool {
         let text = self.text_now(file, open).filter(|text| text.contains("#!") && text.contains("cfg"));
@@ -52,6 +110,9 @@ impl LiveEngine {
 
     /// The file that is left out and that the question is about, if it is about one.
     pub(super) fn asked_left_out(&self) -> Option<FileId> {
+        if let Some((_, first)) = self.together.texts.first() {
+            return Some(first.file);
+        }
         self.parsed.as_ref().map(|asked| asked.file).filter(|file| self.left_out.contains(file))
     }
 
@@ -92,7 +153,7 @@ impl LiveEngine {
         files.sort_unstable();
         files.dedup();
         files.retain(|file| !changed.iter().any(|text| text.file == *file));
-        changed.extend(files.into_iter().filter_map(|file| self.new_text_on_disk(file)).collect::<Vec<_>>());
+        changed.extend(files.into_iter().filter_map(|file| self.new_text(file, (&HashMap::new(), None))).collect::<Vec<_>>());
         changed.sort_by_key(|text| text.file);
     }
 

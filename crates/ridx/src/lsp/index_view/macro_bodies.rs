@@ -161,13 +161,14 @@ impl Uses<'_> {
     }
 
     /// Whether the target is an item of a trait, as the trait or an implementation has it.
-    fn is_of_trait(&self) -> bool {
+    pub(super) fn is_of_trait(&self) -> bool {
         let target = match self.target {
             Target::Indexed(target, ..) => target,
             Target::New(new) => return new.is_of_trait,
         };
         let ws = self.texts.ws;
-        let is_trait = |of: &str| ws.find_definition_by_path(of).is_some_and(|of| of.kind == DefKind::Trait);
+        // A macro can have the name of the trait that it makes.
+        let is_trait = |of: &str| ws.find_definition_by_path(of).is_some_and(|of| ws.trait_over_derive(of).kind == DefKind::Trait);
         ws.find_trait_item_declaration(target).is_some() || ws.full_path(target).rsplit_once("::").is_some_and(|(of, _)| is_trait(of))
     }
 

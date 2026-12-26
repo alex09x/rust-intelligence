@@ -27,7 +27,7 @@ use crate::overlay::OverlayManager;
 use super::meta::LineIndex;
 use super::parsed::CachedParsed;
 use super::query::{LiveDb, LiveLocation};
-use super::query_cfg::is_inside_inactive_target_cfg;
+use super::query_cfg::{is_inside_inactive_target_cfg, left_out_parts};
 use super::query_loc::resolve_def_location;
 use super::query_state::LiveEngine;
 use super::v5_db::{RidxV5ItemDb, IMPL_SYNTH_BIT, PROC_MACRO_SYNTH_BIT, TY_DEF_SYNTH_BIT};
@@ -108,6 +108,17 @@ impl LiveDb {
         let Some((r_idx, _, canon)) = self.activate(ws, file.as_ref(), byte_offset, overlays) else { return false };
         let Some((engine, parsed)) = self.engine.as_ref().and_then(|engine| Some((engine, engine.parsed.as_ref()?))) else { return false };
         is_inside_inactive_target_cfg(parsed.tree(), byte_offset, &RidxV5ItemDb::view(ws, &engine.src, &engine.state), r_idx, &canon)
+    }
+
+    /// The code of `file` that a `#[cfg(…)]` in its text leaves out, in all crates: the bytes of each item or statement.
+    pub fn left_out_code(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, overlays: Option<&OverlayManager>) -> Vec<std::ops::Range<usize>> {
+        self.sync_engine(ws);
+        let Some(engine) = self.engine.as_mut() else { return Vec::new() };
+        let Some((unit, _, canon)) = engine.locate_and_parse_file(ws, file.as_ref(), &self.manual_overlays, overlays) else { return Vec::new() };
+        // That gets the conditions of the units ready that have the file.
+        let unit = engine.unit_for_cursor(ws, unit, &canon, 0);
+        let Some(parsed) = engine.parsed.as_ref().filter(|parsed| parsed.src.contains("cfg")) else { return Vec::new() };
+        left_out_parts(parsed.tree(), &RidxV5ItemDb::view(ws, &engine.src, &engine.state), unit, &canon)
     }
 
     /// The item of a trait that the member of an `impl` at the byte `byte_offset` of `file` is the implementation of, in text that the index

@@ -301,7 +301,7 @@ fn match_(p: &mut Parser<'_>) {
     }
     let l = p.start();
     p.bump();
-    super::items::attrs(p);
+    super::items::inner_attrs(p);
     while !p.at_eof() && !p.at(T::RBrace) {
         let before = p.mark_pos();
         let arm = p.start();

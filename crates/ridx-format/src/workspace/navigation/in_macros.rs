@@ -276,7 +276,12 @@ impl WorkspaceIndex {
     pub fn place_of_made<'a>(&'a self, def: &ResolvedDefinition<'a>) -> Option<WorkspaceReference<'a>> {
         let explicit = Some((def.file, def.start_line, def.kind, def.name));
         let uses = self.find_references_for_unit_with_target(def.path, def.unit_key, explicit);
-        uses.into_iter().find(|r| !r.is_macro_expansion).or_else(|| {
+        // What a macro is called with can name other items too: `$name` and `other::$name` of its body.
+        let is_alone = |r: &WorkspaceReference<'a>| {
+            let there = self.find_definition_at(&r.resolved_path().to_string_lossy(), r.span.start_line(), r.span.start_col());
+            !r.is_macro_expansion && there.is_some_and(|there| (there.path, there.kind) == (def.path, def.kind))
+        };
+        uses.into_iter().find(is_alone).or_else(|| {
             let (item, places) = (self.meaning_of(def), self.names_in_macros(def.name));
             let declared = places.values().flatten().find(|of| of.entry.is_declared_in_macro() && item.is_same(&of.meaning));
             declared.map(|of| self.reference_in_macro(of))

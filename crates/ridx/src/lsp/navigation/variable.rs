@@ -11,7 +11,7 @@
 //! The names whose places are all in the text of one document: variables, with those in the strings that macros format, and the parameters
 //! of items (see [`generic_params`](super::generic_params)).
 
-use super::generic_params;
+use super::{conditional_lets, generic_params};
 use crate::overlay::macro_args::Argument;
 use crate::overlay::query::Known;
 use crate::overlay::{DocumentOverlay, OverlaySymbol};
@@ -29,6 +29,14 @@ pub(in crate::lsp) struct InText {
     pub all: Vec<Span>,
     /// Where the one starts that declares it.
     pub declared: Option<(u32, u32)>,
+    /// The same of those that other configurations have in its place.
+    also_declared: Vec<(u32, u32)>,
+}
+
+impl InText {
+    pub fn is_declared_at(&self, place: (u32, u32)) -> bool {
+        self.declared == Some(place) || self.also_declared.contains(&place)
+    }
 }
 
 /// The places of the variable, the type parameter, the lifetime or the label at `line` and `col` of `document`.
@@ -36,8 +44,9 @@ pub(in crate::lsp) fn places_in_text(ws: Option<&WorkspaceIndex>, document: &Doc
     let all = variable_places(ws, document, line, col);
     if !all.is_empty() {
         // Each of them leads to the declaration, but one that only the macro knows for a use.
-        let declared = all.iter().find_map(|&(line, col, ..)| document.find_definition_at(line, col));
-        return InText { declared: declared.map(|found| (found.start_line, found.start_col)), all };
+        let declared = all.iter().find_map(|&(line, col, ..)| document.find_definition_at(line, col)).map(|found| (found.start_line, found.start_col));
+        let (all, also_declared) = with_others(ws, document, all, declared);
+        return InText { all, declared, also_declared };
     }
     let Some(found) = generic_params::places(&document.text, document.line_char_col_to_byte(line, col)) else { return InText::default() };
     let start = |place: &Range<usize>| document.byte_to_char_line_col(place.start);
@@ -45,7 +54,32 @@ pub(in crate::lsp) fn places_in_text(ws: Option<&WorkspaceIndex>, document: &Doc
         let (line, col) = start(place);
         (line, col, line, col + document.text[place.clone()].chars().count() as u32)
     };
-    InText { all: found.all.iter().map(span).collect(), declared: Some(start(&found.declared)) }
+    InText { all: found.all.iter().map(span).collect(), declared: Some(start(&found.declared)), also_declared: Vec::new() }
+}
+
+/// `all`, the places of the variable that is `declared` there, with those of the ones that other configurations have in its place, and where these are
+/// declared.
+fn with_others(ws: Option<&WorkspaceIndex>, document: &DocumentOverlay, mut all: Vec<Span>, declared: Option<(u32, u32)>) -> (Vec<Span>, Vec<(u32, u32)>) {
+    let byte = |(line, col): (u32, u32)| document.line_char_col_to_byte(line, col);
+    let bytes = |places: &[Span]| -> Vec<usize> { places.iter().map(|&(line, col, ..)| byte((line, col))).collect() };
+    let mut also_declared = Vec::new();
+    let mut next: Vec<(usize, Vec<usize>)> = declared.map(|declared| (byte(declared), bytes(&all))).into_iter().collect();
+    while let Some((declared, places)) = next.pop() {
+        for other in conditional_lets::others(&document.text, declared, &places) {
+            let (line, col) = document.byte_to_char_line_col(other.at);
+            let more = variable_places(ws, document, line, col);
+            let declared = more.iter().find_map(|&(line, col, ..)| document.find_definition_at(line, col)).map(|found| (found.start_line, found.start_col));
+            let Some(declared) = declared.filter(|&at| !other.value.is_some_and(|value| value.contains(&byte(at)))) else { continue };
+            if !more.iter().all(|place| all.contains(place)) {
+                also_declared.push(declared);
+                next.push((byte(declared), bytes(&more)));
+                all.extend(more);
+            }
+        }
+    }
+    all.sort_unstable();
+    all.dedup();
+    (all, also_declared)
 }
 
 /// What the index knows of the names in macro calls, where these were compiled. In new text a name is taken for what it looks like.

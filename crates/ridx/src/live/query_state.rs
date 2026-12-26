@@ -22,9 +22,9 @@ use ridx_syntax::ty_infer::{BodyInferCtx, LocalCstDefs};
 use crate::overlay::OverlayManager;
 
 use super::changed_texts::{ChangedText, CrateNow};
-use super::left_out::Aside;
+use super::left_out::{Aside, Together};
 use super::meta::CorpusSourceDb;
-use super::new_files::{NewFile, MAX_DEPTH};
+use super::new_files::{NewFile, Open, MAX_DEPTH};
 pub(crate) use super::parsed::CachedParsed;
 use super::query_infer::{CachedFnInfer, FnKey};
 use super::query_loc::lookup_live_text;
@@ -67,6 +67,7 @@ pub(crate) struct LiveEngine {
     /// The files that the index does not have yet, and those of them that are left out.
     pub(super) new_files: HashSet<FileId>,
     pub(super) left_out: HashSet<FileId>,
+    pub(super) together: Together,
     pub(super) snapshots: HashMap<usize, CrateSnapshot>,
     pub(crate) shared_ext_cache: ExtScopeCache,
     pub(super) dirty_crates: HashMap<usize, CachedDirtyCrate>,
@@ -111,6 +112,7 @@ impl LiveEngine {
             outside: HashSet::new(),
             new_files: HashSet::new(),
             left_out: HashSet::new(),
+            together: Together::default(),
             snapshots: HashMap::new(),
             shared_ext_cache: ExtScopeCache::new(),
             dirty_crates: HashMap::new(),
@@ -277,19 +279,19 @@ impl LiveEngine {
         while self.read_asked(ws) {
             self.renew_snapshot(ws, r_idx, fid);
         }
-        let mut changed = self.files_with_other_items(ws, r_idx, manual, overlays);
+        let mut changed = self.together.known(r_idx).unwrap_or_else(|| self.files_with_other_items(ws, r_idx, manual, overlays));
+        self.together.keep(r_idx, &changed);
         // One that is asked about without being open, or one with tests that the index does not have.
         let has_unread_tests = |text: &CachedParsed| self.state.metas[r_idx].lacks_tests && text.src.contains("test");
-        let asked = self.parsed.as_ref().filter(|text| (self.new_files.contains(&text.file) && !text.has_indexed_items) || has_unread_tests(text));
+        // A new file that a line leads to is in the map already, when that was made for another one.
+        let is_reached = |file: FileId| !self.left_out.contains(&file) && self.dirty_crates.get(&r_idx).is_some_and(|krate| krate.reached.contains(&file));
+        let is_new = |text: &CachedParsed| self.new_files.contains(&text.file) && !text.has_indexed_items && !is_reached(text.file);
+        let asked = self.parsed.as_ref().filter(|text| is_new(text) || has_unread_tests(text));
         let mut asked_files = Vec::new();
-        if let Some(asked) = asked.cloned() {
-            let is_new = self.new_files.contains(&asked.file);
-            let around = if is_new { self.unindexed_around(ws, &canonicalize_cached(canon), (manual, overlays)) } else { Vec::new() };
-            for text in around.into_iter().chain([asked]) {
-                asked_files.push(text.file);
-                if let Err(at) = changed.binary_search_by_key(&text.file, |known| known.file) {
-                    changed.insert(at, text);
-                }
+        for text in self.asked_texts(ws, r_idx, (asked.cloned(), canon), (manual, overlays)) {
+            asked_files.push(text.file);
+            if let Err(at) = changed.binary_search_by_key(&text.file, |known| known.file) {
+                changed.insert(at, text);
             }
         }
         let strays = Strays { all: changed.iter().map(|text| text.file).filter(|file| self.new_files.contains(file)).collect(), asked: asked_files };
@@ -301,19 +303,19 @@ impl LiveEngine {
             self.bind_clean_file_if_indexed(ws, r_idx, fid, canon, byte_offset);
             return Some(0);
         }
-        self.add_reached(r_idx, &mut changed);
+        self.add_reached(r_idx, &mut changed, (manual, overlays));
         if !self.keeps_map(r_idx, &changed) {
-            self.make_map(ws, r_idx, fid, changed.clone(), strays.clone())?;
+            self.make_map(ws, (r_idx, fid), changed.clone(), strays.clone(), (manual, overlays))?;
             while self.read_asked(ws) {
                 self.renew_snapshot(ws, r_idx, fid);
-                self.make_map(ws, r_idx, fid, changed.clone(), strays.clone())?;
+                self.make_map(ws, (r_idx, fid), changed.clone(), strays.clone(), (manual, overlays))?;
             }
         }
         self.dirty_crates.get(&r_idx).map(|krate| krate.number)
     }
 
     /// Makes the map of unit `r_idx` with the items of `changed`, and of the new files that they lead to.
-    fn make_map(&mut self, ws: &WorkspaceIndex, r_idx: usize, fid: FileId, mut changed: Vec<Arc<CachedParsed>>, strays: Strays) -> Option<()> {
+    fn make_map(&mut self, ws: &WorkspaceIndex, (r_idx, fid): (usize, FileId), mut changed: Vec<Arc<CachedParsed>>, strays: Strays, open: Open<'_>) -> Option<()> {
         if self.snapshots.get(&r_idx).is_some_and(CrateSnapshot::is_indexed_only) {
             RidxV5ItemDb::view_mut(ws, &mut self.src, &mut self.state).load_crate_sources(r_idx, &mut self.loaded_dirs, &mut self.src_loaded);
             let root_fid = self.resolve_root_fid(r_idx, fid);
@@ -324,7 +326,7 @@ impl LiveEngine {
         self.add_named_in_std(r_idx, &mut changed, &strays);
         let mut krate = self.map_with(ws, r_idx, &changed, &strays)?;
         for _ in 0..MAX_DEPTH {
-            let Some(found) = krate.new_mod_tree.as_ref().map(|tree| self.find_reached(ws, tree, &changed)).filter(|found| !found.is_empty()) else { break };
+            let Some(found) = krate.new_mod_tree.as_ref().map(|tree| self.find_reached(ws, tree, &changed, open)).filter(|found| !found.is_empty()) else { break };
             changed.extend(found);
             changed.sort_by_key(|text| text.file);
             krate = self.map_with(ws, r_idx, &changed, &strays)?;

@@ -10,6 +10,7 @@
 
 //! The requests that are answered by way of the [`IndexView`].
 
+use super::uses_left_out::Left;
 use super::{IndexView, World};
 use crate::lsp::editing::{handle_prepare_rename, handle_rename};
 use crate::lsp::error::LspResult;
@@ -37,12 +38,16 @@ impl IndexView {
                 let ws = uri.and_then(|uri| mr.find_workspace_for_path(Path::new(&uri_to_path(uri))));
                 Ok(handle_code_lens_resolve_for_client(msg, ws, ov, conv, shows_references))
             }),
-            "textDocument/documentHighlight" => self.uses(msg, world, &|msg, mr, ov, conv| Ok(handle_document_highlight(msg, mr.doc_ws(msg), ov, conv))),
+            "textDocument/documentHighlight" => self.all_uses(msg, world, &|msg, mr, ov, conv| Ok(handle_document_highlight(msg, mr.doc_ws(msg), ov, conv)), &mut Left::default()),
             "textDocument/implementation" => self.items(msg, world, &|msg, mr, ov, conv| Ok(handle_implementation(msg, mr.doc_ws(msg), ov, conv))),
             "textDocument/prepareCallHierarchy" => self.items(msg, world, &|msg, mr, ov, conv| handle_prepare_call_hierarchy(msg, mr.doc_ws(msg), ov, conv)),
             "textDocument/prepareRename" => self.prepare_rename(msg, world, &|msg, mr, ov, conv| handle_prepare_rename(msg, mr.doc_ws(msg), ov, conv)),
             "textDocument/prepareTypeHierarchy" => self.items(msg, world, &|msg, mr, ov, conv| handle_prepare_type_hierarchy(msg, mr.doc_ws(msg), ov, conv)),
-            "textDocument/references" => self.uses(msg, world, &|msg, mr, ov, conv| Ok(handle_references(msg, mr.doc_ws(msg), ov, conv))),
+            "textDocument/references" => {
+                let there = World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv };
+                let answer = self.all_uses(msg, there, &|msg, mr, ov, conv| Ok(handle_references(msg, mr.doc_ws(msg), ov, conv)), &mut Left::default());
+                answer.and_then(|answer| self.with_visibilities(msg, answer, world))
+            }
             "textDocument/rename" => self.rename(msg, world, &|msg, mr, ov, conv| handle_rename(msg, mr.doc_ws(msg), ov, conv)),
             "textDocument/signatureHelp" => self.now_or_indexed(msg, world, &|msg, mr, ov, conv| handle_signature_help(msg, mr.doc_ws(msg), ov, conv)),
             "textDocument/typeDefinition" => self.now_or_indexed(msg, world, &|msg, mr, ov, conv| Ok(handle_type_definition(msg, mr.doc_ws(msg), ov, conv))),

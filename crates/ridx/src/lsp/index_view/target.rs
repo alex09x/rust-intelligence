@@ -86,14 +86,21 @@ impl<'a> Texts<'a> {
 
     /// The same for a rename: of an implementation it is about the item of the trait.
     pub fn renamed_at(&self, file: &str, text: &str, at: usize) -> Option<Item<'a>> {
-        let item = self.named_at(file, text, at)?;
+        let renamed = || Some(self.or_of_trait(self.declaration(file, at).or_else(|| self.target_at(file, text, at))?));
+        renamed().or_else(|| self.if_compiled((file, text, at), renamed))
+    }
+
+    /// The item of the trait that `item` is the implementation of, or `item`.
+    fn or_of_trait(&self, item: Item<'a>) -> Item<'a> {
         let of_trait = match &item {
             Err(place) => self.of_trait(place),
             // The trait can have the item since the implementation was indexed.
-            Ok(def) if matches!(def.kind, DefKind::AssocFn | DefKind::AssocConst | DefKind::AssocTy) => self.of_trait(&self.place_now(def)?).filter(Result::is_err),
+            Ok(def) if matches!(def.kind, DefKind::AssocFn | DefKind::AssocConst | DefKind::AssocTy) => {
+                self.place_now(def).and_then(|place| self.of_trait(&place)).filter(Result::is_err)
+            }
             Ok(_) => None,
         };
-        Some(of_trait.unwrap_or(item))
+        of_trait.unwrap_or(item)
     }
 
     /// The field that only new text has whose name before a `:` is at the byte `at` of `text`, the file `file`, in the call of a macro.
@@ -136,7 +143,7 @@ impl<'a> Texts<'a> {
     }
 
     /// The text that `file` has now.
-    fn text_now(&self, file: &str) -> Option<Cow<'a, str>> {
+    pub fn text_now(&self, file: &str) -> Option<Cow<'a, str>> {
         self.text_of(file).map(Cow::Borrowed).or_else(|| std::fs::read_to_string(file).ok().map(Cow::Owned))
     }
 

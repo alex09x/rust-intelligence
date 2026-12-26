@@ -139,6 +139,7 @@ impl RibStack {
                 FlatUseKind::Named if !pns.is_empty() => {
                     rib.entries.entry(IdentKey::new(use_arena.bind_name(u))).or_insert(PerNs::EMPTY).merge_explicit(pns);
                 }
+                FlatUseKind::Named => rib.lost.push(IdentKey::new(use_arena.bind_name(u))),
                 FlatUseKind::Underscore => {
                     if let Some(tb) = pns.types.filter(|b| b.kind == ItemKind::Trait) {
                         rib.unnamed_traits.push(tb);
@@ -147,7 +148,6 @@ impl RibStack {
                 FlatUseKind::Glob => {
                     apply_glob_to_entries(map, db, mod_tree, ext_cache, u.module, pns.types, &mut rib);
                 }
-                _ => {}
             }
         }
         resolve_block_aliases(&mut rib, &block_aliases, map, db, mod_tree, ext_cache, module, st);

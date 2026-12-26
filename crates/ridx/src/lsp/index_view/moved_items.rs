@@ -28,7 +28,14 @@ impl Texts<'_> {
         self.name_now(&def.resolved_path(), (def.start_line, def.start_col), self.ws.number_of(def))
     }
 
-    /// The same for an item of any file.
+    /// Where the text of now has the name of `def` that starts at `start` of the indexed text of `file`.
+    pub fn now_of(&self, def: &ResolvedDefinition<'_>, (file, start): (String, Place)) -> Option<(String, Place)> {
+        let Some(moved) = self.files.get(&file) else { return Some((file, start)) };
+        let (start, _) = moved.kept((start, start)).or_else(|| self.declared_now(def)).or_else(|| moved.name_now(start))?;
+        Some((file, start))
+    }
+
+    /// The same as [`Self::declared_now`] for an item of any file.
     pub fn place_now(&self, def: &ResolvedDefinition<'_>) -> Option<LiveLocation> {
         let (file, at) = (def.resolved_path(), (def.start_line, def.start_col));
         if self.files.contains_key(&file_of(def)) {

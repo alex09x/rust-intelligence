@@ -23,11 +23,16 @@ use std::ops::Range;
 
 /// What the bodies of the macro `item` have between their brackets: `(matcher) => { body };`, one for each arm.
 pub fn macro_bodies<'t>(tree: &'t SyntaxTree<'_>, item: NodeId) -> Vec<&'t [Token]> {
+    macro_arms(tree, item).into_iter().map(|(_, body)| body).collect()
+}
+
+/// The arms of the macro `item`: what a call has to be, and the body.
+pub fn macro_arms<'t>(tree: &'t SyntaxTree<'_>, item: NodeId) -> Vec<(&'t [Token], &'t [Token])> {
     let parts: Vec<&[Token]> = tree.children(item).filter(|&part| tree.kind(part) == K::TokenTree).map(|part| tree.tokens_of(part)).collect();
     match parts[..] {
-        [arms] => groups(inner(arms)).into_iter().skip(1).step_by(2).collect(),
+        [arms] => groups(inner(arms)).as_chunks::<2>().0.iter().map(|&[wanted, body]| (wanted, body)).collect(),
         // `macro made($x:expr) { body }`
-        [_, body] => vec![inner(body)],
+        [args, body] => vec![(inner(args), inner(body))],
         _ => Vec::new(),
     }
 }

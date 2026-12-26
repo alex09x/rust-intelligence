@@ -25,6 +25,7 @@
 //! - [`path_res`]: expression, type, pattern, and `use`-tree path resolution (`FileNameRes`, `ResolvedRef`, `ResTarget`).
 //! - [`mem_db`]: fast in-memory [`MemSourceDb`] and [`MemItemDb`] implementations.
 
+mod adt_parts;
 mod adt_tok_walk;
 mod assoc_cache;
 mod assoc_resolve;
@@ -84,6 +85,7 @@ mod type_head_eval;
 mod use_lower;
 pub mod use_tree;
 
+pub use adt_parts::{can_leave_out, parts_with_attributes, WithAttributes};
 pub use attr::{eval_attr_bracket_tokens, eval_inner_attrs, eval_outer_attrs, extract_visibility, EffectiveAttrs};
 pub use cfg::{decode_str_literal, eval_cfg_tokens};
 pub use crate_snapshot::CrateSnapshot;
@@ -95,7 +97,7 @@ pub use dirty_overlay::{MergedImplRef, ResolvedAssoc};
 pub use ext_scope::{ExtModuleScope, ExtScopeCache};
 pub use ident_key::IdentKey;
 pub use impl_collect::{LocalAssocItem, LocalImplArena, LocalImplData};
-pub use macro_rules_walk::{is_variable_in_macro, macro_bodies};
+pub use macro_rules_walk::{is_variable_in_macro, macro_arms, macro_bodies};
 pub use mbe_parse::MacroRulesDef;
 pub use mem_db::{MemItemDb, MemSourceDb, OwnedDef, OwnedUse};
 pub use mod_tree::{join_norm_into, join_norm_path, ModChild, ModDiag, ModuleData, ModuleTree};

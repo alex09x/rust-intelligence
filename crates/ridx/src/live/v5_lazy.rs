@@ -149,6 +149,7 @@ impl LiveState {
             ty_tables,
             active_owner_def: AtomicDefCell::new(GlobalDefId::NONE),
             names_itself: None,
+            library_of: HashMap::new(),
             asked: Default::default(),
             changed_texts: Default::default(),
         };

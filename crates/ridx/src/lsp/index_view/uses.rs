@@ -16,9 +16,10 @@ use super::given::{given, rename_new, Given};
 use super::in_macros::{about_declared, place_to_ask, with_names_in_macros};
 use super::macro_bodies::{in_body, InBody};
 use super::places::{byte_of, nowhere, range, Place, Walk};
-use super::target::Target;
+use super::target::{Item, Target};
 use super::typed::{is_item, Texts, Uses};
 use super::uses_now::now;
+use super::without_index::own_name;
 use super::{about, byte_at, edited, in_index, kept, of_index, Asked, Files, Handler, IndexView, World};
 use crate::live::LiveLocation;
 use crate::lsp::closed_files::is_of_library;
@@ -29,7 +30,7 @@ use crate::lsp::navigation::variable::places_in_text;
 use crate::lsp::position_converter::Moved;
 use crate::lsp::protocol::{path_to_uri, uri_to_path};
 use crate::overlay::OverlayManager;
-use ridx_format::{raw_names, DefKind, WorkspaceIndex};
+use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
 use ridx_syntax::SyntaxKind;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -80,6 +81,13 @@ impl IndexView {
         let named_now = || if is_rename { texts.renamed_at(&asked.file, &text, place.start) } else { texts.named_at(&asked.file, &text, place.start) };
         // A line that has the text which was indexed can name what is new, whatever it named then.
         let is_about_new = || files.values().any(|moved| moved.has_new(name)) && matches!(named_now(), Some(Err(place)) if texts.is_new(&place));
+        // The index has no names of code that is left out. One that a `use … as` gives is told by the text.
+        let is_given = |item: &Item<'_>| item.as_ref().is_ok_and(|def| is_rename && name != "Self" && !raw_names::is_token_of(name, own_name(def)));
+        let is_left_out = in_macro.is_none() && texts.is_unknown_and_left_out(&asked, (at, &text, place.start));
+        let left_out = if is_left_out { named_now().filter(|item| !is_given(item)) } else { None };
+        if left_out.is_some() {
+            self.left_out.files(ws, &mut self.sources, name);
+        }
         let question = match (files.get(&asked.file), given) {
             _ if in_macro.is_some() => match in_macro {
                 Some(InBody::Known(place)) => Some(about(msg, &asked.uri, place)),
@@ -87,6 +95,10 @@ impl IndexView {
             },
             (_, Some(Given::New)) => return rename_new(msg, &asked, (at, &text), &files, world, handler),
             (_, Some(Given::Indexed(question))) => Some(question),
+            _ if left_out.is_some() => left_out.and_then(Result::ok).map(|def| {
+                let (file, place) = self.left_out.place_to_ask(&texts, &def, &mut of_index(&files));
+                about(msg, &uri_of(&file, world.ov), place)
+            }),
             _ if is_about_new() => None,
             (None, _) if files.is_empty() || is_known_at(ws, &asked.file, &text, place.start) => Some(msg.clone()),
             (None, _) => None,
@@ -97,10 +109,7 @@ impl IndexView {
         let is_new = in_macro.is_none() && (is_unindexed || (is_rename && question.is_none()));
         let named = if is_new { named_now() } else { None };
         let question = match named {
-            Some(Ok(def)) => {
-                let (file, place) = place_to_ask(ws, &def, &mut of_index(&files));
-                Some(about(msg, &uri_of(&file, world.ov), place))
-            }
+            Some(Ok(def)) => Some(about_def(msg, &def, &files, &world, ws)),
             Some(Err(_)) => None,
             None if is_rename && is_new && is_unindexed && !texts.is_root_of_target(&asked.file) => {
                 return Err(LspError::request_failed(format!("Cannot rename `{name}`: it is not known what it stands for, and the file is not indexed yet")));
@@ -141,6 +150,8 @@ impl IndexView {
         let found = if method == "textDocument/rename" { texts.renamed_at(&asked.file, text, byte) } else { texts.named_at(&asked.file, text, byte) };
         let Some(Err(place)) = found else { return known };
         let new = texts.new_at(place);
+        // No code that is compiled uses what is declared in code that is left out.
+        let is_seen = is_item(new.kind) && !texts.is_of_left_out(&new.place);
         let mut found = Found::new(msg, if method == "textDocument/rename" { json!({ "changes": {} }) } else { json!([]) });
         if found.is_rename() && !is_valid_rust_ident(found.new_name) {
             // The handler says so.
@@ -153,12 +164,12 @@ impl IndexView {
         let uses = Uses { texts, name, target: &target };
         for (file, moved) in files.iter().filter(|(file, _)| found.is_about(file, asked) && uses.can_be_in(file)).collect::<Vec<_>>() {
             let mut names = uses.in_new_text(file, moved, world.conv);
-            if is_item(kind) && !moved.is_unindexed {
+            if is_seen && !moved.is_unindexed {
                 names.extend(uses.in_indexed_lines(file, moved, world.conv));
             }
             found.add((file, &uri_of(file, world.ov), moved), kind, name, names)?;
         }
-        if is_item(kind) && method != "textDocument/documentHighlight" {
+        if is_seen && method != "textDocument/documentHighlight" {
             for (file, moved, names) in uses.in_indexed_text(&self.sources.of(ws), world.ov, world.conv) {
                 found.add((&file, &uri_of(&file, world.ov), &moved), kind, name, names)?;
             }
@@ -180,11 +191,14 @@ impl IndexView {
         if let Some(declared) = named_in_macro(msg, &asked, &files, &mut world).filter(|_| known.is_err()) {
             return Ok(declared);
         }
-        let Some(at) = asked.at.filter(|_| known.is_err() && !files.is_empty()) else { return known };
+        let Some(at) = asked.at.filter(|_| known.is_err()) else { return known };
         let text = text_of(&asked, &mut world);
         let (line, byte) = (text.lines().nth(at.0 as usize).unwrap_or_default(), byte_at(&text, at));
         let Some(name) = raw_names::token_at(line, byte_of(line, at.1)) else { return known };
-        let moved = files.get(&asked.file).filter(|moved| !moved.is_same()).cloned();
+        let start = byte_at(&text, (at.0, 0)) + name.start;
+        let ws = world.mr.find_workspace_for_path(Path::new(&asked.file));
+        let is_left_out = ws.is_some_and(|ws| Texts { ws, now: world.ov, files: &files }.is_unknown_and_left_out(&asked, (at, &text, start)));
+        let moved = files.get(&asked.file).filter(|moved| !moved.is_same() && !is_left_out).cloned();
         if let Some((question, moved)) = in_index(msg, &asked, &files, &world).zip(moved) {
             let answer = self.ask(&question, files, &mut world, handler).value?;
             if kept(&asked, at, &moved, world.ov).is_some() {
@@ -192,10 +206,18 @@ impl IndexView {
                 return Ok(Walk { uri: &asked.uri, moved: &texts, is_strict: true, declared: &nowhere }.walk(&answer).unwrap_or(answer));
             }
         } else {
-            let Some(ws) = world.mr.find_workspace_for_path(Path::new(&asked.file)) else { return known };
-            let is_indexed = !files.contains_key(&asked.file) && is_known_at(ws, &asked.file, &text, byte_at(&text, (at.0, 0)) + name.start);
-            let is_new = || matches!(Texts { ws, now: world.ov, files: &files }.target_at(&asked.file, &text, byte), Some(Err(_)));
-            if is_keyword(&line[name.clone()]) || is_indexed || !(is_declared_at(&text, byte) || is_new()) {
+            let Some(ws) = ws else { return known };
+            let is_indexed = !files.contains_key(&asked.file) && is_known_at(ws, &asked.file, &text, start);
+            let texts = Texts { ws, now: world.ov, files: &files };
+            let is_new = || !files.is_empty() && (is_declared_at(&text, byte) || matches!(texts.target_at(&asked.file, &text, byte), Some(Err(_))));
+            // In code that is left out also what the index has.
+            let is_unread = is_left_out || files.get(&asked.file).is_some_and(|moved| moved.is_unindexed);
+            let named = if is_unread { texts.named_at(&asked.file, &text, start) } else { None };
+            if named.as_ref().is_some_and(|item| is_external(ws, item)) {
+                return Err(external_symbol(raw_names::of_token(&line[name])));
+            }
+            let can_be = |item: Item<'_>| item.map_or_else(|place| texts.new_at(place).refusal.is_none(), |_| true);
+            if is_keyword(&line[name.clone()]) || is_indexed || !(is_new() || named.is_some_and(can_be)) {
                 return known;
             }
         }
@@ -208,8 +230,16 @@ impl IndexView {
 /// edit, and the index does not know where else the library uses an item.
 fn of_library(asked: &Asked, at: Place, world: &mut World<'_>) -> LspError {
     let text = text_of(asked, world);
-    let name = raw_names::token_at(&text, byte_at(&text, at)).map_or("", |name| raw_names::of_token(&text[name]));
+    external_symbol(raw_names::token_at(&text, byte_at(&text, at)).map_or("", |name| raw_names::of_token(&text[name])))
+}
+
+pub(super) fn external_symbol(name: &str) -> LspError {
     LspError::request_failed(format!("Cannot rename external symbol '{name}'"))
+}
+
+/// Whether `item` is one of a library.
+pub(super) fn is_external(ws: &WorkspaceIndex, item: &Item<'_>) -> bool {
+    item.as_ref().is_ok_and(|def| def.reader_idx.is_some_and(|reader| ws.is_reader_external(reader)))
 }
 
 /// The highlights in the source of a library: what its text names there.
@@ -239,8 +269,13 @@ fn named_in_macro(msg: &Value, asked: &Asked, files: &Files, world: &mut World<'
 /// The question `msg` about the item that the name at byte `at` of `text` stands for by the text.
 fn named_there(msg: &Value, (asked, text, at): (&Asked, &str, usize), files: &Files, world: &World<'_>, ws: &WorkspaceIndex) -> Option<Value> {
     let item = Texts { ws, now: world.ov, files }.target_at(&asked.file, text, at)?.ok()?;
-    let (file, place) = place_to_ask(ws, &item, &mut of_index(files));
-    Some(about(msg, &uri_of(&file, world.ov), place))
+    Some(about_def(msg, &item, files, world, ws))
+}
+
+/// The question `msg` about `def`.
+fn about_def(msg: &Value, def: &ResolvedDefinition<'_>, files: &Files, world: &World<'_>, ws: &WorkspaceIndex) -> Value {
+    let (file, place) = place_to_ask(ws, def, &mut of_index(files));
+    about(msg, &uri_of(&file, world.ov), place)
 }
 
 /// Whether a handler found nothing at the place asked about.

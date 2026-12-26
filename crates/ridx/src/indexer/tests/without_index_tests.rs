@@ -165,6 +165,24 @@ fn a_rename_finds_the_uses_in_code_without_an_index() {
     }
 }
 
+/// This one asks for no index of its tests, and that is no reason to take them for compiled.
+#[test]
+fn a_package_that_has_no_tests_beside_one_whose_tests_have_no_index() {
+    let _lock = lock_indexer_test();
+    let lib = "pub fn ¹limit() {}\n#[cfg(test)]\nmod tests {\n    fn one() {\n        super::¹limit()\n    }\n}\n";
+    let members = "[workspace]\nresolver = \"2\"\nmembers = [\"a\", \"b\", \"e\"]\n".to_string();
+    let manifest = "[package]\nname = \"e\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\ntest = false\n".to_string();
+    let Some(mut ws) = Workspace::with(&[("Cargo.toml", members), ("e/Cargo.toml", manifest), ("e/src/lib.rs", plain(lib))]) else { return };
+    let uri = path_to_uri(ws.root.join("e/src/lib.rs").to_str().unwrap());
+    for mark in ["pub fn |limit", "super::|limit"] {
+        let (line, character) = place(&plain(lib), mark);
+        let params = json!({ "textDocument": { "uri": uri }, "position": { "line": line, "character": character }, "newName": "renamed" });
+        let answer = ws.server.send(json!({ "method": "textDocument/rename", "params": params }));
+        let edits = answer["result"]["changes"].as_object().and_then(|changes| changes.values().next()?.as_array()).cloned().unwrap_or_default();
+        assert_eq!(apply_workspace_text_edits_to_content(&plain(lib), &edits).unwrap(), replace_name(lib, "limit"), "{mark}: {answer}");
+    }
+}
+
 /// `text` with `renamed` for the uses of `name` that are marked.
 fn replace_name(text: &str, name: &str) -> String {
     let mut out = String::new();

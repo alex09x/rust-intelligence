@@ -32,6 +32,15 @@ pub(crate) fn closest_folder<'a>(folders: impl Iterator<Item = Option<&'a Path>>
 
 /// The unit of the library that `file`, a path without links, is a source of.
 pub(super) fn library_with(ws: &WorkspaceIndex, state: &mut LiveState, file: &Path) -> Option<usize> {
+    if let Some(known) = state.library_of.get(file) {
+        return *known;
+    }
+    let found = find_library(ws, state, file);
+    state.library_of.insert(file.to_path_buf(), found);
+    found
+}
+
+fn find_library(ws: &WorkspaceIndex, state: &mut LiveState, file: &Path) -> Option<usize> {
     let is_library = |unit: &usize| state.metas[*unit].is_dependency || state.metas[*unit].is_sysroot;
     let known: Vec<usize> = ws.resolved_reader_file_ids(file.to_str()?).into_iter().map(|(unit, _)| unit).collect();
     if !known.iter().all(is_library) {

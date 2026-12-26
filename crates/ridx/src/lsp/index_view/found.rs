@@ -22,6 +22,30 @@ use ridx_format::DefKind;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
+/// The documents that `answer`, that to a rename, changes, with their edits. One that moves files has no `changes`.
+pub(super) fn documents_of(answer: &Value) -> Vec<(&str, &Value)> {
+    if let Some(changes) = answer["changes"].as_object() {
+        return changes.iter().map(|(uri, edits)| (uri.as_str(), edits)).collect();
+    }
+    let documents = answer["documentChanges"].as_array().into_iter().flatten();
+    documents.filter_map(|document| Some((document["textDocument"]["uri"].as_str()?, &document["edits"]))).collect()
+}
+
+/// `answer`, that to a question about the document `uri`, without what it has in `files`.
+pub(super) fn without(mut answer: Value, uri: &str, files: &[String]) -> Value {
+    let is_in = |uri: &str| files.contains(&uri_to_path(uri));
+    if let Some(all) = answer.as_array_mut() {
+        all.retain(|one| !is_in(one["uri"].as_str().unwrap_or(uri)));
+    }
+    if let Some(changes) = answer.get_mut("changes").and_then(Value::as_object_mut) {
+        changes.retain(|uri, _| !is_in(uri));
+    }
+    if let Some(documents) = answer.get_mut("documentChanges").and_then(Value::as_array_mut) {
+        documents.retain(|document| !document["textDocument"]["uri"].as_str().is_some_and(is_in));
+    }
+    answer
+}
+
 /// The places that start a range of an answer: uses and declarations.
 pub(super) fn starts(value: &Value, uri: &str, all: &mut HashSet<(String, Place)>) {
     if let Some((start, _)) = span(value) {
@@ -88,24 +112,48 @@ impl<'a> Found<'a> {
         Ok(())
     }
 
-    /// A use is a location, a highlight or an edit. The edits of a rename are under their documents.
-    fn add_one(&mut self, file: &str, uri: &str, range: Value, new_text: &str, same: Same) {
-        match self.method {
-            "textDocument/rename" => {
-                let edit = json!({ "range": range, "newText": new_text });
-                let is_file = |uri: &str| uri_to_path(uri) == file;
-                if let Some(changes) = self.value.get_mut("changes").and_then(Value::as_object_mut) {
-                    let key = changes.keys().find(|uri| is_file(uri)).map_or(uri, String::as_str).to_string();
-                    push(changes.entry(key).or_insert_with(|| json!([])), edit.clone());
-                }
-                if let Some(documents) = self.value.get_mut("documentChanges").and_then(Value::as_array_mut) {
-                    match documents.iter_mut().find(|document| document["textDocument"]["uri"].as_str().is_some_and(is_file)) {
-                        Some(document) => push(&mut document["edits"], edit),
-                        // The files that a rename moves come last.
-                        None => documents.insert(0, json!({ "textDocument": { "uri": uri, "version": null }, "edits": [edit] })),
-                    }
+    /// Adds an edit to those of a rename, which are under their documents.
+    pub fn add_edit(&mut self, file: &str, uri: &str, range: Value, new_text: &str) {
+        let edit = json!({ "range": range, "newText": new_text });
+        let is_file = |uri: &str| uri_to_path(uri) == file;
+        if let Some(changes) = self.value.get_mut("changes").and_then(Value::as_object_mut) {
+            let key = changes.keys().find(|uri| is_file(uri)).map_or(uri, String::as_str).to_string();
+            push(changes.entry(key).or_insert_with(|| json!([])), edit.clone());
+        }
+        if let Some(documents) = self.value.get_mut("documentChanges").and_then(Value::as_array_mut) {
+            match documents.iter_mut().find(|document| document["textDocument"]["uri"].as_str().is_some_and(is_file)) {
+                Some(document) => push(&mut document["edits"], edit),
+                // The files that a rename moves come last.
+                None => documents.insert(0, json!({ "textDocument": { "uri": uri, "version": null }, "edits": [edit] })),
+            }
+        }
+    }
+
+    /// Adds the files that `other`, the answer to another rename, moves.
+    pub fn add_moves(&mut self, other: &Value) {
+        let moves: Vec<&Value> = other["documentChanges"].as_array().into_iter().flatten().filter(|change| change["kind"].is_string()).collect();
+        if moves.is_empty() {
+            return;
+        }
+        if !self.value["documentChanges"].is_array() {
+            let edits = documents_of(&self.value).into_iter().map(|(uri, edits)| json!({ "textDocument": { "uri": uri, "version": null }, "edits": edits }));
+            self.value["documentChanges"] = edits.collect();
+        }
+        // The client takes one of the two.
+        self.value.as_object_mut().map(|value| value.remove("changes"));
+        if let Some(changes) = self.value["documentChanges"].as_array_mut() {
+            for change in moves {
+                if !changes.contains(change) {
+                    changes.push(change.clone());
                 }
             }
+        }
+    }
+
+    /// A use is a location, a highlight or an edit.
+    fn add_one(&mut self, file: &str, uri: &str, range: Value, new_text: &str, same: Same) {
+        match self.method {
+            "textDocument/rename" => self.add_edit(file, uri, range, new_text),
             "textDocument/documentHighlight" => push(&mut self.value, json!({ "range": range, "kind": if same == Same::Declared { 3 } else { 1 } })),
             _ => push(&mut self.value, json!({ "uri": uri, "range": range })),
         }

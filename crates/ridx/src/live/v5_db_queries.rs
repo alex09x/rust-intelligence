@@ -176,6 +176,10 @@ impl<'w> ItemDb for RidxV5ItemDb<'w> {
         self.shards.get(r_idx).and_then(|s| s.file_map.get(d.span().file_id() as usize).copied()).unwrap_or(FileId::NONE)
     }
 
+    fn is_module_of(&self, module: GlobalDefId, file: FileId) -> bool {
+        self.is_of_file(module, file)
+    }
+
     fn type_alias_target(&self, alias_def: GlobalDefId) -> Option<ImplTargetKey> {
         let r_idx = alias_def.krate.0 as usize;
         let reader = self.ws.readers().get(r_idx)?;

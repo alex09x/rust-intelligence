@@ -302,24 +302,10 @@ impl<'a, 's> FileResolver<'a, 's> {
     }
 
     pub(super) fn for_each_comma_clause(&mut self, toks: &[Token], mut f: impl FnMut(&mut Self, &[Token])) {
-        let (mut start, mut depth, mut i) = (0usize, 0i32, 0usize);
-        while i < toks.len() {
-            match toks[i].kind {
-                T::Minus if toks[i].is_joint() && toks.get(i + 1).map(|t| t.kind) == Some(T::Gt) => i += 1,
-                T::LParen | T::LBracket | T::LBrace | T::Lt => depth += 1,
-                T::RParen | T::RBracket | T::RBrace | T::Gt => depth = (depth - 1).max(0),
-                T::Comma if depth == 0 => {
-                    f(self, &toks[start..i]);
-                    start = i + 1;
-                }
-                _ => {}
-            }
-            i += 1;
-        }
-        if start < toks.len() {
-            f(self, &toks[start..]);
-        }
+        comma_clauses(toks, false).for_each(|clause| f(self, clause));
     }
 }
 
-pub(super) use super::tok_delim::{colon2_after, find_matching_angle, find_matching_delim, find_top_level_tok, is_colon2, next_sig, next_sig_matching, rfind_sig, skip_vis};
+pub(super) use super::tok_delim::{
+    colon2_after, comma_clauses, find_matching_angle, find_matching_delim, find_top_level_tok, is_colon2, next_sig, next_sig_matching, rfind_sig, skip_vis,
+};
