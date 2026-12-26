@@ -25,12 +25,18 @@ use std::path::Path;
 /// holding its submodules; or the directory alone for a `target_name/mod.rs`. As rust-analyzer moves them: moving the
 /// file alone left `foo/inner.rs` where `mod inner;` of the renamed `bar.rs` no longer looks (issue #40). A name taken
 /// on disk refuses the rename rather than overwrite it or move half of the module. The file of `mod r#type;` is `type.rs`.
+/// `mod target_name { mod inner; }` has no file, and the directory with those of its submodules.
 pub fn detect_module_file_rename(decl_file: &str, decl_lines: &[&str], decl_line_1based: u32, target_name: &str, new_name: &str) -> Result<Vec<(String, String)>, String> {
     let idx = decl_line_1based.saturating_sub(1) as usize;
     let Some(line) = decl_lines.get(idx) else { return Ok(Vec::new()) };
     let code = line.split("//").next().unwrap_or(line);
-    let declared = ident_places(code, target_name).find(|place| code[..place.start].trim_end().ends_with("mod") && code[place.end..].trim_start().starts_with(';'));
-    let Some(declared) = declared.filter(|_| code.trim_end().ends_with(';')) else { return Ok(Vec::new()) };
+    let behind = |place: &std::ops::Range<usize>| code[place.end..].trim_start().chars().next();
+    let declared = ident_places(code, target_name).find(|place| code[..place.start].trim_end().ends_with("mod") && matches!(behind(place), Some(';' | '{')));
+    let Some(declared) = declared else { return Ok(Vec::new()) };
+    let is_inline = behind(&declared) == Some('{');
+    if !is_inline && !code.trim_end().ends_with(';') {
+        return Ok(Vec::new());
+    }
     let [target_name, new_name] = [target_name, new_name].map(|name| name.strip_prefix("r#").unwrap_or(name));
     // The module's own `#[path]` keeps its file where it is: on its line, or on the attribute lines right above it (not
     // an inline module's further up: ocr review of 32e0e526).
@@ -68,7 +74,10 @@ pub fn detect_module_file_rename(decl_file: &str, decl_lines: &[&str], decl_line
     let (new_file, new_folder) = (dir.join(format!("{new_name}.rs")), dir.join(new_name));
     let uri = |p: &Path| path_to_uri(&p.to_string_lossy());
     let mut moves = Vec::new();
-    if file.is_file() {
+    if is_inline {
+        // Without a module that has a file the folder of that name is of another target.
+        moves.extend((folder.is_dir() && has_files(decl_lines, idx, declared.start)).then_some((&folder, &new_folder)));
+    } else if file.is_file() {
         moves.push((&file, &new_file));
         if folder.is_dir() {
             moves.push((&folder, &new_folder));
@@ -83,6 +92,17 @@ pub fn detect_module_file_rename(decl_file: &str, decl_lines: &[&str], decl_line
         return Err(format!("Cannot rename module `{target_name}` to `{new_name}`: {} already exists", taken.display()));
     }
     Ok(moves.into_iter().map(|(old, new)| (uri(old), uri(new))).collect())
+}
+
+/// Whether the module that byte `in_line` of line `idx` of `lines` declares with braces has some with files in it: `mod outer { mod foo; }`.
+fn has_files(lines: &[&str], idx: usize, in_line: usize) -> bool {
+    use ridx_syntax::{SyntaxKind as K, TokenKind as T};
+    let text = lines.join("\n");
+    let at = lines[..idx].iter().map(|l| l.len() + 1).sum::<usize>() + in_line;
+    let tree = ridx_syntax::parse(&text);
+    let own = tree.ancestors(tree.covering(at)).find(|&n| tree.kind(n) == K::Module);
+    let kinds: Vec<T> = own.into_iter().flat_map(|own| tree.tokens_of(own)).filter(|token| !token.is_trivia()).map(|token| token.kind).collect();
+    kinds.windows(3).any(|of| of[0] == T::Mod && of[2] == T::Semi)
 }
 
 /// The inline modules (`mod outer { … }`) around the declaration at byte `in_line` of line `idx` of `lines`, outermost

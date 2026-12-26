@@ -279,6 +279,14 @@ fn test_a_module_rename_moves_its_directory_of_submodules() {
     let inline = ["pub mod outer {", "    pub mod deep;", "}"];
     let moves = detect_module_file_rename(lib.to_str().unwrap(), &inline, 2, "deep", "shallow").unwrap();
     assert!(moves.len() == 1 && moves[0].0.ends_with("/src/outer/deep.rs") && moves[0].1.ends_with("/src/outer/shallow.rs"), "{moves:?}");
+    // The module that is written there has the directory alone, and one without files has nothing to move.
+    let moves = detect_module_file_rename(lib.to_str().unwrap(), &inline, 1, "outer", "around").unwrap();
+    assert!(moves.len() == 1 && moves[0].0.ends_with("/src/outer") && moves[0].1.ends_with("/src/around"), "{moves:?}");
+    for without in [["mod tests {", "}"], ["mod outer {", "    mod more { pub fn a() {} } }"]] {
+        let name = without[0].split(' ').nth(1).unwrap();
+        assert_eq!(detect_module_file_rename(lib.to_str().unwrap(), &without, 1, name, "checks").unwrap(), Vec::new(), "{name}");
+    }
+    assert!(detect_module_file_rename(lib.to_str().unwrap(), &inline, 1, "outer", "other").unwrap_err().contains("already exists"));
     let gated = ["#[path = \"elsewhere\"]", "pub mod outer {", "    pub mod deep;", "}"];
     // ocr review of 32e0e526: below a `#[path]` inline module the file is not known: refused, not renamed in text only;
     // a declaration on the line its inline module opens is inside it.
