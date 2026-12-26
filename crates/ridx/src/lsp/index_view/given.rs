@@ -39,7 +39,8 @@ pub(super) fn item_before(text: &str, at: Place) -> Option<Place> {
 /// What the name at `at` of `text`, the text of now, stands for, or declares. Behind `as` it is the item in front.
 pub(super) fn item_now<'a>(asked: &Asked, (at, text): (Place, &str), texts: &Texts<'a>) -> Option<Item<'a>> {
     let byte = byte_at(text, item_before(text, at).unwrap_or(at));
-    texts.target_at(&asked.file, text, byte).or_else(|| texts.declared(&asked.file, text, byte))
+    let by_text = || texts.target_at(&asked.file, text, byte).or_else(|| texts.declared(&asked.file, text, byte));
+    texts.declared_in_library(&asked.file, text, byte).map(Ok).or_else(by_text)
 }
 
 /// Where the name asked about, in new text, is one that a `use … as` gives.

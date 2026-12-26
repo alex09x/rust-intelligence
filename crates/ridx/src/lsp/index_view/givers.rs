@@ -162,15 +162,22 @@ pub(super) fn other_names(texts: Texts<'_>, target: &Target<'_>, is_about: impl 
             found.extend(raw_names::token_at(of_line, byte_of(of_line, character)).map(|word| raw_names::of_token(&of_line[word]).to_string()));
         }
     }
-    let uses = Uses { texts, name: "", target };
     for (file, moved) in texts.files.iter().filter(|(file, _)| is_about(file)) {
-        let text = text_of(&moved.now);
-        for import in &Parsed::new(&text).imports {
-            let Some((alias, item)) = import.leaf.alias.as_ref().zip(import.leaf.path.last()) else { continue };
-            let named = texts.target_at(file, &text.text, item.start).or_else(|| texts.named_through(file, &text.text, item.start));
-            if named.is_some_and(|item| uses.is_target(item, conv) == Same::Yes) {
-                found.insert(text.plain(alias).to_string());
-            }
+        found.extend(names_given(texts, target, (file, &moved.now), conv));
+    }
+    found.retain(|name| name != "_" && !is_keyword(name));
+    found
+}
+
+/// The names that the `use … as` in `text`, the file `file`, give the item `target`.
+pub(super) fn names_given(texts: Texts<'_>, target: &Target<'_>, (file, text): (&str, &str), conv: &mut PositionConverter) -> Vec<String> {
+    let (uses, text) = (Uses { texts, name: "", target }, text_of(text));
+    let mut found = Vec::new();
+    for import in &Parsed::new(&text).imports {
+        let Some((alias, item)) = import.leaf.alias.as_ref().zip(import.leaf.path.last()) else { continue };
+        let named = texts.target_at(file, &text.text, item.start).or_else(|| texts.named_through(file, &text.text, item.start));
+        if named.is_some_and(|item| uses.is_target(item, conv) == Same::Yes) {
+            found.push(text.plain(alias).to_string());
         }
     }
     found.retain(|name| name != "_" && !is_keyword(name));

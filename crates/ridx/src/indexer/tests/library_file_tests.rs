@@ -20,9 +20,28 @@ use serde_json::{json, Value};
 use std::path::Path;
 
 const LIB: &str = "mod round;\n#[cfg(feature = \"extra\")]\nmod extra;\npub use round::Round;\n\npub struct Square {\n    side: u32,\n}\n\nimpl Square {\n    pub fn new(side: u32) -> Self {\n        Square { side }\n    }\n\n    pub fn area(&self) -> u32 {\n        self.side * self.side + round::corner(self.half())\n    }\n\n    fn half(&self) -> u32 {\n        self.side / 2\n    }\n}\n";
-const ROUND: &str = "use crate::Square;\n\npub struct Round(pub u32);\n\n/// What is cut off.\npub(crate) fn corner(half: u32) -> u32 {\n    half + Round(half).0\n}\n\npub fn of(square: &Square) -> Option<u32> {\n    Some(corner(square.area()))\n}\n";
+const ROUND: &str = "use crate::Square;\n\npub struct Round(pub u32);\n\n/// What is cut off.\npub(crate) fn corner(half: u32) -> u32 {\n    half + Round(half).0\n}\n\npub fn of(square: &Square) -> Option<u32> {\n    Some(corner(square.area()))\n}\n\nuse crate::Square as Shape;\npub fn is_there(shape: Option<&Shape>) -> bool {\n    shape.is_some()\n}\n\nimpl Round {\n    pub fn small() -> Self {\n        Self(1)\n    }\n}\n";
 /// Not compiled: the feature is off.
 const EXTRA: &str = "use crate::round::corner;\nuse crate::Square;\n\npub fn more(square: &Square) -> u32 {\n    corner(square.area())\n}\n";
+
+const APP: &str = "pub fn area() -> u32 {
+    shapes::Square::new(2).area()
+}
+#[cfg(elsewhere)]
+pub fn far(square: &shapes::Square) -> u32 {
+    square.area()
+}
+pub fn known(size: Option<u32>) -> bool {
+    size.is_some_and(|size| size > 1) || area().checked_add(1).is_some_and(|size| size > 2)
+}
+#[cfg(elsewhere)]
+pub fn known_there(size: Option<u32>) -> bool {
+    size.is_some_and(|size| size > 3)
+}
+pub fn written(size: u32) -> String {
+    size.to_string()
+}
+";
 
 /// The folder of the library, one of those where Cargo keeps what it has loaded.
 const SHAPES: &str = "../../.cargo/registry/src/index/shapes";
@@ -32,14 +51,7 @@ fn project() -> Option<Project> {
     let app = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nshapes = { path = \"../.cargo/registry/src/index/shapes\" }\n\n[workspace]\n";
     let shapes = "[package]\nname = \"shapes\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\nextra = []\n";
     let [manifest, lib, round, extra] = ["Cargo.toml", "src/lib.rs", "src/round.rs", "src/extra.rs"].map(|file| format!("{SHAPES}/{file}"));
-    Project::new(&[
-        (&manifest, shapes),
-        (&lib, LIB),
-        (&round, ROUND),
-        (&extra, EXTRA),
-        ("../Cargo.toml", app),
-        ("lib.rs", "pub fn area() -> u32 {\n    shapes::Square::new(2).area()\n}\n#[cfg(elsewhere)]\npub fn far(square: &shapes::Square) -> u32 {\n    square.area()\n}\n"),
-    ])
+    Project::new(&[(&manifest, shapes), (&lib, LIB), (&round, ROUND), (&extra, EXTRA), ("../Cargo.toml", app), ("lib.rs", APP)])
 }
 
 /// What `textDocument/{method}` says of the name at `|` in `mark`, a part of the text of `file`.
@@ -108,6 +120,21 @@ fn names_in_the_sources_of_a_dependency_are_known() {
         assert_eq!((hover, lines), (vec!["shapes::Square".to_string(), "side: u32".to_string()], vec![7, 12, 16, 16, 20]), "{state}");
         let (hover, lines) = hover_and_highlights(&mut project, &round, "Some(|corner(");
         assert_eq!((hover, lines), (vec!["shapes::round".to_string(), "pub(crate) fn corner(half: u32) -> u32".to_string()], vec![6, 11]), "{state}");
+        // By the name that a `use … as` gives and by `Self`, too.
+        let (shape, circle) = (&[1, 10, 14, 15][..], &[3, 7, 19, 20, 21][..]);
+        for (mark, expected) in [("square: &|Square", shape), ("Option<&|Shape>", shape), ("crate::|Square;", shape), ("struct |Round", circle), ("half + |Round(half)", circle)] {
+            assert_eq!(hover_and_highlights(&mut project, &round, mark).1, expected, "{state} {mark}");
+            let found = asked(&mut project, "references", &round, mark);
+            let mut lines: Vec<u64> = found
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|one| one["uri"].as_str().unwrap().ends_with("/round.rs"))
+                .map(|one| one["range"]["start"]["line"].as_u64().unwrap() + 1)
+                .collect();
+            lines.sort();
+            assert_eq!(lines, expected, "{state} {mark}: {found}");
+        }
         let (hover, lines) = hover_and_highlights(&mut project, &extra, "square.|area()");
         assert!(hover.iter().any(|line| line == "pub fn area(&self) -> u32") && lines == [5], "{state} {hover:?} {lines:?}");
 
@@ -170,6 +197,40 @@ fn a_question_in_a_library_hides_nothing_of_it_from_the_workspace() {
             }
             assert!(!hover_and_highlights(&mut project, file, mark).0.is_empty(), "{state} {mark}");
             assert_eq!(told(&mut project), expected, "{state} {mark}");
+        }
+    }
+}
+
+/// Asked where the standard library declares them. Its index does not have the methods that it implements a trait with, as `to_string`.
+#[test]
+fn the_uses_and_the_callers_of_what_the_standard_library_has() {
+    let _lock = lock_indexer_test();
+    let (Some(mut project), Some(library)) = (project(), sysroot_rust_src()) else { return };
+    let [option, string] = ["core/src/option.rs", "alloc/src/string.rs"].map(|file| library.join("library").join(file));
+    let own = |found: &Value, uri: fn(&Value) -> &Value| {
+        let found = found.as_array().cloned().unwrap_or_default();
+        found.into_iter().filter(|one| uri(one).as_str().unwrap().ends_with("/app/src/lib.rs")).collect::<Vec<_>>()
+    };
+    for state in ["closed", "open"] {
+        if state == "open" {
+            [&option, &string].into_iter().for_each(|file| drop(project.server.open(file)));
+        }
+        for (file, mark, uses, callers) in [
+            (&option, "const fn |is_some_and", &[9, 9, 13][..], &["known", "known_there"][..]),
+            (&option, "enum |Option", &[8, 12], &[]),
+            (&option, "struct |Item", &[], &[]),
+            (&string, "fn |to_string(&self) -> String {", &[16], &["written"]),
+            (&string, "fn |to_string(&self) -> String;", &[16], &["written"]),
+        ] {
+            let found = asked(&mut project, "references", file, mark);
+            let mut lines: Vec<u64> = own(&found, |one| &one["uri"]).iter().map(|one| one["range"]["start"]["line"].as_u64().unwrap() + 1).collect();
+            lines.sort();
+            assert_eq!(lines, uses, "{state} {mark}: {found}");
+            let item = asked(&mut project, "prepareCallHierarchy", file, mark)[0].clone();
+            let calls = project.server.send(json!({ "method": "callHierarchy/incomingCalls", "params": { "item": item } }))["result"].clone();
+            let mut found: Vec<String> = own(&calls, |call| &call["from"]["uri"]).iter().map(|call| call["from"]["name"].as_str().unwrap().to_string()).collect();
+            found.sort();
+            assert_eq!(found, callers, "{state} {mark}: {calls}");
         }
     }
 }

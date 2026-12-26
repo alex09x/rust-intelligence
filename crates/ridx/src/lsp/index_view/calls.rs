@@ -17,6 +17,7 @@ use super::uses::{text_of, uri_of};
 use super::uses_left_out::Left;
 use super::{byte_at, byte_of_place, edited, of_index, Asked, Files, Handler, IndexView, Items, World};
 use crate::live::LiveLocation;
+use crate::lsp::closed_files::is_of_library;
 use crate::lsp::error::LspResult;
 use crate::lsp::navigation::handle_references;
 use crate::lsp::position_converter::{Moved, OnDisk, PositionConverter};
@@ -136,18 +137,24 @@ impl IndexView {
         for (file, places) in by_file {
             let Some(ws) = world.mr.find_workspace_for_path(Path::new(&file)) else { continue };
             let (text, known_in, moved) = (now(&file, world), ws.resolved_reader_file_ids(&file), files.get(&file));
-            let (tree, uri, texts) = (ridx_syntax::parse(&text), uri_of(&file, world.ov), Texts { ws, now: world.ov, files: &files });
+            let is_of_library = if known_in.is_empty() { is_of_library(ws, &file) } else { known_in.iter().all(|&(unit, _)| ws.is_reader_external(unit)) };
+            let (uri, texts) = (uri_of(&file, world.ov), Texts { ws, now: world.ov, files: &files });
+            let mut tree = None;
             for (start, end) in places {
                 let bytes = byte_at(&text, start)..byte_at(&text, end);
                 let col = text[super::line_start(&text, start.0)..bytes.start].chars().count() as u32 + 1;
                 let before = moved.map_or(Some(start.0), |moved| moved.line_before(start.0).filter(|_| !moved.is_unindexed));
                 let is_known = before.is_some_and(|line| ws.is_known_at(&known_in, (line + 1, col), raw_names::of_token(&text[bytes.clone()])));
-                // Of a line that it had the index knows the calls, but those of a new function.
-                let is_told = !is_new && (is_known || before.is_some() && !texts.is_off(&file, &text, bytes.start));
-                if is_told || !(is_called(&tree, bytes.start) || is_value(&tree, bytes.start)) {
+                // Of a line that it had the index knows the calls, but those of a new function and those that a library makes.
+                let is_told = !is_new && !is_of_library && (is_known || before.is_some() && !texts.is_off(&file, &text, bytes.start));
+                if is_told {
                     continue;
                 }
-                if let Some(caller) = function_around(&tree, &uri, bytes.start) {
+                let tree = tree.get_or_insert_with(|| ridx_syntax::parse(&text));
+                if !(is_called(tree, bytes.start) || is_value(tree, bytes.start)) {
+                    continue;
+                }
+                if let Some(caller) = function_around(tree, &uri, bytes.start) {
                     add(calls, "from", caller, range(start, end));
                 }
             }

@@ -52,7 +52,8 @@ impl<'a> Texts<'a> {
     /// else has the name.
     pub fn named_at(&self, file: &str, text: &str, at: usize) -> Option<Item<'a>> {
         let named = || self.declaration(file, at).or_else(|| self.target_at(file, text, at));
-        named().or_else(|| self.if_compiled((file, text, at), named)).or_else(|| self.named_through(file, text, at))
+        let by_text = || named().or_else(|| self.if_compiled((file, text, at), named)).or_else(|| self.named_through(file, text, at));
+        self.declared_in_library(file, text, at).map(Ok).or_else(by_text)
     }
 
     /// The item of a trait that the one at `place`, which new text declares in an `impl`, is the implementation of.

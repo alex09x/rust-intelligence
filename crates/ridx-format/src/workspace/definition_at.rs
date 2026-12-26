@@ -17,6 +17,13 @@ use crate::format::{DefEntry, DefKind, RefEntry};
 use crate::raw_names::is_token_of;
 use crate::reader::{is_synthetic_def_name, span_strictly_inside, ResolvedDefinition};
 
+/// The path of a source of the standard library as the compiler was built from it, which its index has: `library/core/src/option.rs`.
+fn in_standard_library(file: &str) -> Option<String> {
+    let file = file.replace('\\', "/");
+    let start = file.rfind("/rustlib/src/rust/library/").map(|at| at + "/rustlib/src/rust/".len());
+    start.map(|start| file[start..].to_string()).or_else(|| file.starts_with("library/").then(|| file.clone()))
+}
+
 impl WorkspaceIndex {
     /// Only a compiled reference can supply argument names. A source-path fallback
     /// would also resolve calls the compiler removed under cfg.
@@ -179,10 +186,38 @@ impl WorkspaceIndex {
         (self.definition_in_macro_at(file, line, col), wide_resolved, fallback_mod)
     }
 
+    /// The item that the source of the standard library declares by the name at a place. Its index has no methods that it implements a trait with, as
+    /// `to_string`: a use of one tells what it is.
+    pub(crate) fn declared_in_standard_library<'a>(&'a self, file: &str, line: u32, col: u32) -> Option<ResolvedDefinition<'a>> {
+        let stored = in_standard_library(file)?;
+        let (name, start, _) = self.cursor_ident_at(file, line, col)?;
+        let is_it = |def: &ResolvedDefinition<'_>| (def.start_line, def.start_col) == (line, start) && is_token_of(&name, def.name.rsplit("::").next().unwrap_or(def.name));
+        let mut units = self.readers.iter().enumerate();
+        let declared = units.clone().filter(|(_, reader)| matches!(reader.crate_name(), "core" | "alloc" | "std")).find_map(|(unit, reader)| {
+            let def = self.smallest_def_at(unit, reader.find_file_id(&stored)?, line, start, None)?;
+            Some(self.finalize_reader_resolution(unit, reader.def_to_resolved(def))).filter(is_it)
+        });
+        let is_function = || {
+            let text = self.read_source_file(file)?;
+            let before: String = text.lines().nth(line as usize - 1)?.chars().take(start as usize - 1).collect();
+            Some(before.trim_end().ends_with("fn"))
+        };
+        if declared.is_some() || is_function() != Some(true) {
+            return declared;
+        }
+        units.find_map(|(unit, reader)| {
+            let is_file = |file: &str| in_standard_library(file).as_ref() == Some(&stored);
+            let is_of = |r: &&RefEntry| r.target_line() == line && r.target_col() == start && is_file(reader.get_str(r.target_file_offset()));
+            let used = reader.references().iter().find(is_of)?;
+            Some(self.finalize_reader_resolution(unit, reader.resolve_ref_definition(used))).filter(is_it)
+        })
+    }
+
     /// Finds a definition at a cursor location, seamlessly resolving cross-crate references.
     pub fn find_definition_at<'a>(&'a self, file: &str, line: u32, col: u32) -> Option<ResolvedDefinition<'a>> {
         let (exact, fallback_wide_ref, fallback_mod) = self.find_indexed_definition_candidates(file, line, col);
-        exact.or_else(|| self.written_definition_at(file, line, col, fallback_wide_ref.as_ref())).or(fallback_wide_ref).or(fallback_mod)
+        let written = || self.written_definition_at(file, line, col, fallback_wide_ref.as_ref());
+        exact.or_else(written).or(fallback_wide_ref).or(fallback_mod).or_else(|| self.declared_in_standard_library(file, line, col))
     }
 
     /// The item that the path written at the cursor names. A module, a function and a macro can have one path (`pub use
