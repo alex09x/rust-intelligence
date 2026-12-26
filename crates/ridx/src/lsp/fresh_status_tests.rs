@@ -38,6 +38,28 @@ fn publish(root: &Path, id: &str, generation: u64, list: &Value) {
     fs::write(&path, manifest.to_string()).unwrap();
 }
 
+/// A file that was reported counts at once. It is read on another thread (prod-code, m=28935).
+#[test]
+fn a_reported_file_is_pending_right_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ridx_format::canonicalize_best_effort(dir.path());
+    package(&root);
+    publish_index(&root);
+    let mut session = Loop::new(&root);
+    let pending = |session: &mut Loop| {
+        let mut out = Vec::new();
+        assert!(session.intercept(json!({ "jsonrpc": "2.0", "id": 7, "method": "ridx/status", "params": {} }), &mut out).is_none());
+        answers(&out).into_iter().find(|answer| answer["id"] == 7).expect("answered")["result"]["roots"][0]["pendingChanges"].clone()
+    };
+    assert_eq!(pending(&mut session), json!(false));
+    fs::write(root.join("src/lib.rs"), "pub fn changed() {}\n").unwrap();
+    let changes = json!([{ "uri": crate::lsp::protocol::path_to_uri(root.join("src/lib.rs").to_str().unwrap()), "type": 2 }]);
+    session.lifecycle.reindex.watched(&json!({ "params": { "changes": changes } }), &session.mr, session.lifecycle.flycheck.clone());
+    // Another root of the session has nothing to wait for.
+    assert!(!session.lifecycle.reindex.receiving_changes(Some(Path::new("/elsewhere"))));
+    assert_eq!(pending(&mut session), json!(true));
+}
+
 /// The list is that of the index which answers (issue #156).
 #[test]
 fn the_status_names_the_targets_the_loaded_index_does_not_have() {

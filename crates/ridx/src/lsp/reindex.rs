@@ -79,7 +79,8 @@ pub struct Reindexer {
     ended: Arc<Mutex<Vec<PathBuf>>>,
     /// Workspace folders from `initialize`, indexed once the client is `initialized` (its progress then shows).
     queued: Arc<Mutex<Vec<PathBuf>>>,
-    batches: Arc<std::sync::atomic::AtomicUsize>,
+    /// The roots of the files that were reported and are being read, once for each report.
+    received: Arc<Mutex<Vec<PathBuf>>>,
     /// The workspace answered by an index `--index-path` chose elsewhere: nothing runs for it on start, since the
     /// run would load the index in its `target/ridx` in place of that one (ocr review of PR #94).
     chosen_elsewhere: Arc<Mutex<Option<PathBuf>>>,

@@ -52,7 +52,7 @@ impl Gate {
             return Ok(());
         }
         let re = &lc.reindex;
-        let mut idle = !mr.is_empty() && !re.receiving_changes() && re.queued_roots().is_empty() && !lc.flycheck.has_pending_checks();
+        let mut idle = !mr.is_empty() && !re.receiving_changes(None) && re.queued_roots().is_empty() && !lc.flycheck.has_pending_checks();
         let mut error = None;
         let mut roots = self.folders.roots();
         roots.extend(re.roots());
@@ -136,8 +136,8 @@ fn stale_source<'a>(file: &str, mr: &'a MultiRootWorkspace, ov: &OverlayManager)
 }
 
 pub(super) fn check_disk(msg: &mut Value, lc: &mut LifecycleManager, mr: &mut MultiRootWorkspace, ov: &OverlayManager) {
-    let Some(method) = msg["method"].as_str() else { return };
-    if !method.starts_with("textDocument/") || fresh::skips_first_index_wait(method) || msg.get(fresh::FIRST_INDEX).is_some() {
+    let Some(method) = msg["method"].as_str().map(str::to_string) else { return };
+    if !method.starts_with("textDocument/") || fresh::skips_first_index_wait(&method) || msg.get(fresh::FIRST_INDEX).is_some() {
         return;
     }
     let Some(uri) = msg["params"]["textDocument"]["uri"].as_str().filter(|uri| uri.starts_with("file:")) else { return };
@@ -150,7 +150,7 @@ pub(super) fn check_disk(msg: &mut Value, lc: &mut LifecycleManager, mr: &mut Mu
             lc.flycheck.trigger_check(root);
         }
         let root = root.to_owned();
-        if crate::lsp::live_move::handles(method) {
+        if crate::lsp::live_move::handles(&method) {
             mr.moves.disk_changed(&path, hash);
             mr.prepare_moves(ov);
         }
@@ -158,7 +158,9 @@ pub(super) fn check_disk(msg: &mut Value, lc: &mut LifecycleManager, mr: &mut Mu
             lc.reindex.flush_file(&root, &path);
         }
     }
-    if fresh::wanted(msg).is_none() && !mr.moves.answers(msg) {
+    // The text alone tells these (prod-code, m=28935).
+    let is_of_text = matches!(method.as_str(), "textDocument/documentSymbol" | "textDocument/foldingRange" | "textDocument/selectionRange");
+    if fresh::wanted(msg).is_none() && !mr.moves.answers(msg) && !is_of_text {
         msg[fresh::FIRST_INDEX] = json!(true);
     }
 }
