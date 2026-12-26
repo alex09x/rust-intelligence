@@ -11,9 +11,12 @@
 //! The texts of files that are not open, for the places in them.
 
 use super::editing::shorthand::Shorthands;
+use super::in_threads::in_threads;
 use crate::overlay::LineMap;
 use ridx_format::{is_source_of, WorkspaceIndex};
 use std::collections::{BTreeSet, HashMap};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
@@ -58,6 +61,9 @@ pub(crate) enum OnDisk {
     Unknown,
 }
 
+/// The hashes of the texts of files that an index has, or that it has none of a file.
+type Recorded = HashMap<String, Option<u64>>;
+
 /// The time and length of a file, and the hash that the index has of its text.
 type Stamp = (SystemTime, u64, u64);
 
@@ -72,9 +78,9 @@ pub struct PositionConverter {
     pub(crate) cache: HashMap<String, (String, Vec<usize>)>,
     canon_to_key: HashMap<std::path::PathBuf, String>,
     on_disk: HashMap<String, (Stamp, OnDisk)>,
-    /// The hashes that a workspace has of the texts of files, by its number and with the generation of its index. To find that it has none of a file of
-    /// a library takes a millisecond.
-    recorded: HashMap<u64, (u64, HashMap<String, Option<u64>>)>,
+    /// The hashes that a workspace has of the texts of files, by its folder, with the number and the generation of the index. To find that it has none of
+    /// a file of a library takes a millisecond.
+    recorded: HashMap<PathBuf, ((u64, u64), Recorded)>,
     /// The files that were read.
     read: BTreeSet<String>,
 }
@@ -103,10 +109,11 @@ impl PositionConverter {
 
     /// The hash that `ws` has of the text of `file`.
     pub(crate) fn recorded(&mut self, ws: &WorkspaceIndex, file: &str) -> Option<u64> {
-        let (generation, known) = self.recorded.entry(ws.instance_id()).or_default();
-        if *generation != ws.generation() {
-            (*generation, *known) = (ws.generation(), HashMap::new());
+        let (root, id) = (ws.workspace_root().unwrap_or(Path::new("")), (ws.instance_id(), ws.generation()));
+        if self.recorded.get(root).is_none_or(|(of, _)| *of != id) {
+            self.recorded.insert(root.to_path_buf(), (id, HashMap::new()));
         }
+        let (_, known) = self.recorded.get_mut(root)?;
         known.get(file).copied().unwrap_or_else(|| {
             let found = ws.source_hash_for_file(file);
             known.insert(file.to_string(), found);
@@ -121,7 +128,12 @@ impl PositionConverter {
 
     /// The same, where the hash is known that the index has of `file`.
     pub(crate) fn on_disk_beside(&mut self, ws: &WorkspaceIndex, file: &str, recorded: u64) -> OnDisk {
-        let meta = std::fs::metadata(file).ok();
+        let meta = match std::fs::metadata(file) {
+            Ok(meta) => Some(meta),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            // It is there, and cannot be read now.
+            Err(_) => return OnDisk::Indexed,
+        };
         // One that is gone has no text.
         let stamp = meta.as_ref().map_or((SystemTime::UNIX_EPOCH, u64::MAX, recorded), |meta| (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len(), recorded));
         if let Some((_, known)) = self.on_disk.get(file).filter(|(known, _)| *known == stamp) {
@@ -148,24 +160,30 @@ impl PositionConverter {
         now
     }
 
-    /// Those of `files`, each with the hash that the index has of it, that are not known to have the text which was indexed: by the time and the length
-    /// of now.
-    pub(crate) fn not_known_as_indexed<'f>(&self, files: &'f [(String, u64)]) -> Vec<&'f (String, u64)> {
-        const WORTH_A_THREAD: usize = 256;
-        let is_known = |(file, recorded): &(String, u64)| match self.on_disk.get(file) {
-            Some((stamp, OnDisk::Indexed)) => std::fs::metadata(file).is_ok_and(|meta| *stamp == (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len(), *recorded)),
-            _ => false,
-        };
-        let not_known = |part: &'f [(String, u64)]| part.iter().filter(|file| !is_known(file)).collect::<Vec<_>>();
-        let threads = std::thread::available_parallelism().map_or(1, usize::from).min(8);
-        let mut parts = files.chunks(files.len().div_ceil(threads).max(WORTH_A_THREAD));
-        let first = parts.next().unwrap_or_default();
-        std::thread::scope(|scope| {
-            let others: Vec<_> = parts.map(|part| scope.spawn(move || not_known(part))).collect();
-            let mut all = not_known(first);
-            others.into_iter().for_each(|part| all.extend(part.join().unwrap_or_default()));
-            all
-        })
+    /// Those of `files`, each with the hash that the index has of it, that do not have the text which was indexed. One that is known to have it by the
+    /// time and the length is not read.
+    pub(crate) fn not_as_indexed<'f>(&mut self, files: &'f [(String, u64)]) -> Vec<&'f (String, u64)> {
+        let (cache, on_disk) = (&self.cache, &self.on_disk);
+        // The stamp of one that has it, and whether that is new.
+        let looks = in_threads(files, |(file, recorded)| {
+            let meta = std::fs::metadata(file).ok()?;
+            let stamp = (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len(), *recorded);
+            match on_disk.get(file).filter(|(known, _)| *known == stamp) {
+                Some((_, known)) => matches!(known, OnDisk::Indexed).then_some((stamp, false)),
+                // What was read of it before can be another text.
+                None if cache.contains_key(file) => None,
+                None => is_source_of(*recorded, &std::fs::read(file).ok()?).then_some((stamp, true)),
+            }
+        });
+        let mut others = Vec::new();
+        for (source, look) in files.iter().zip(looks) {
+            match look {
+                Some((stamp, true)) => _ = self.on_disk.insert(source.0.clone(), (stamp, OnDisk::Indexed)),
+                Some(_) => {}
+                None => others.push(source),
+            }
+        }
+        others
     }
 
     /// The text of `file`, which is not open.

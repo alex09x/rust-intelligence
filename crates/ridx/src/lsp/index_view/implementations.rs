@@ -20,7 +20,7 @@ use super::visibilities::line_and_col;
 use super::without_index::{item_at, own_name};
 use super::{byte_at, byte_of_place, of_index, Asked, Handler, IndexView, Items, World};
 use crate::lsp::error::LspResult;
-use crate::lsp::navigation::declared::{header_of, item_in, trait_of, OfTrait};
+use crate::lsp::navigation::declared::{header_of, item_in, trait_in_header, trait_of, OfTrait};
 use crate::lsp::navigation::impl_line::self_type_of;
 use crate::lsp::navigation::implementations_of;
 use crate::lsp::position_converter::Moved;
@@ -197,10 +197,9 @@ fn new_impls(moved: &Moved, is_trait: bool, member: Option<&(DefKind, String)>) 
     let is_new = |bytes: &Range<usize>| (line(bytes.start)..=line(bytes.end)).any(|line| moved.is_new(line));
     let impls = tree.descendants(tree.root()).filter(|&node| tree.kind(node) == K::Impl);
     let found = impls.filter_map(|node| {
-        let (ty, of_trait) = header_of(&tree, node)?;
         // Not `impl Tr for &One`.
-        let is_plain = tree.children(node).filter(|&part| tree.kind(part).is_type()).last().is_some_and(|ty| tree.kind(ty) == K::PathType);
-        let name = if is_trait { of_trait } else { is_plain.then_some(ty) }?;
+        let is_plain = || tree.children(node).filter(|&part| tree.kind(part).is_type()).last().is_some_and(|ty| tree.kind(ty) == K::PathType);
+        let name = if is_trait { trait_in_header(&tree, node) } else { header_of(&tree, node).filter(|_| is_plain()).map(|(ty, _)| ty) }?;
         let shown = match member {
             Some((kind, name)) => item_in(&tree, node, (*kind, name)),
             None => self_type_of(&tree, node),

@@ -44,7 +44,9 @@ impl IndexView {
             let mut files: Files = edited(world.mr, world.ov).into_iter().filter(|(file, _)| is_of_ws(file)).collect();
             let changed = self.sources.changed(ws, world.conv);
             files.extend(changed.moved.iter().filter(|(file, _)| world.ov.get(file).is_none()).cloned());
-            add_new_files(ws, &changed.targets, &mut files, &world);
+            // Those that a line of an indexed text had named before they were there.
+            let modules = self.left_out.new_files(ws, &mut self.sources);
+            add_new_files(ws, (&changed.targets, modules), &mut files, &world);
             for (number, (file, moved)) in files.iter().enumerate() {
                 new.extend(symbols_in(ws, (file, moved), query, number < FILES, &mut world));
             }
@@ -96,10 +98,10 @@ fn with_new(known: Value, mut new: Vec<Symbol>, query: &str, world: &World<'_>) 
     new(exact).chain(first).chain(new(part)).chain(last).take(WORKSPACE_SYMBOL_LIMIT).collect()
 }
 
-/// Adds the files that the index does not have: the roots of new targets, and those that the texts of `files` name as modules.
-fn add_new_files(ws: &WorkspaceIndex, targets: &BTreeSet<PathBuf>, files: &mut Files, world: &World<'_>) {
-    for path in targets {
-        let name = name_of(ws, world, path);
+/// Adds the files that the index does not have: the roots of new targets, those of `modules`, and the ones that the texts of `files` name as modules.
+fn add_new_files(ws: &WorkspaceIndex, (targets, modules): (&BTreeSet<PathBuf>, Vec<String>), files: &mut Files, world: &World<'_>) {
+    for path in targets.iter().cloned().chain(modules.into_iter().map(PathBuf::from)) {
+        let name = name_of(ws, world, &path);
         if !files.contains_key(&name) && world.ov.get(&name).is_none() {
             files.extend(std::fs::read_to_string(path).ok().map(|text| (name, Arc::new(Moved::unindexed(text)))));
         }
@@ -146,7 +148,8 @@ fn symbols_in(ws: &WorkspaceIndex, (file, moved): (&str, &Moved), query: &str, w
         let own = raw_names::of_token(&text[name.clone()]);
         // The path takes a map of the crate. `tasks::Run` finds `tasks::run`, and `Run` does not.
         let is_left_out = || live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).is_left_out_at(ws, file, name.start as u32, Some(world.ov));
-        if asked == last && symbol_match(last, "", own).is_none() {
+        let how = symbol_match(last, "", own);
+        if asked == last && (how.is_none() || how == Some(SymbolMatch::Part) && is_in_method(&tree, node)) {
             continue;
         }
         let module: &String = module.get_or_insert_with(|| live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).module_of(ws, file, Some(world.ov)).unwrap_or_default());
@@ -160,6 +163,13 @@ fn symbols_in(ws: &WorkspaceIndex, (file, moved): (&str, &Moved), query: &str, w
         }
     }
     found
+}
+
+/// Whether `node`, the name of an item, is right in the body of a method. A search by a part of a name leaves out what is there.
+fn is_in_method(tree: &SyntaxTree<'_>, node: NodeId) -> bool {
+    let of = |node: NodeId| tree.parent(node).filter(|&list| tree.kind(list) == K::ItemList).and_then(|list| tree.parent(list)).map(|of| tree.kind(of));
+    let around = tree.ancestors(node).skip(1).find(|&outer| matches!(tree.kind(outer), K::Fn | K::Module | K::Trait | K::Impl));
+    tree.kind(node) == K::Name && around.is_some_and(|outer| tree.kind(outer) == K::Fn && matches!(of(outer), Some(K::Impl | K::Trait)))
 }
 
 /// The names of what is around the name `node` in its text: modules, functions, a trait, and the type of an `impl` that is declared beside it. For a

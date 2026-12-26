@@ -11,8 +11,9 @@
 //! Which files have a name in code that a `#[cfg(…)]` leaves out: a part of a file that the index has, or a whole module for another platform,
 //! which it does not have.
 
-use super::closed::{Changed, Sources};
+use super::closed::{id_of, root_of, Changed, IndexId, Sources, FRESH, WORKSPACES};
 use super::conditions::{conditions_around, conditions_in, conditions_of_macros, macro_of, Condition, Flag, Macros};
+use super::file_facts::{Facts, FileFacts};
 use super::givers::place_in;
 use super::in_macros::place_to_ask;
 use super::left_out::flags_of;
@@ -20,17 +21,17 @@ use super::places::Place;
 use super::setting::Setting;
 use super::typed::{file_of, name_of, Texts};
 use super::without_index::own_name;
-use crate::lsp::editing::declared_files::{declared_by, Line};
+use crate::lsp::editing::declared_files::{declared_with, named_in, Line};
 use crate::lsp::navigation::live_db_for;
 use crate::lsp::position_converter::PositionConverter;
-use ridx_format::{canonicalize_cached, raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
+use ridx_format::{canonicalize_best_effort, canonicalize_cached, raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
 use ridx_syntax::SyntaxKind;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 /// When a file was written, and its length.
 pub(super) type Stamp = (SystemTime, u64);
@@ -42,6 +43,8 @@ struct Conditional {
     hash: u64,
     /// That of a file that the index does not have.
     stamp: Option<Stamp>,
+    /// Whether the conditions of the lines that lead to such a file leave it out.
+    is_off: bool,
     /// The names in its code that is left out.
     names: HashSet<String>,
     /// Those in the calls of macros that leave out what they are called with.
@@ -55,9 +58,16 @@ struct Conditional {
 /// same configuration.
 #[derive(Default)]
 pub(super) struct NamesLeftOut {
-    of: Option<(u64, u64)>,
-    /// The number of [`Sources`] that this was compared with the files at.
+    of: Option<IndexId>,
+    /// The folder of the workspace.
+    root: PathBuf,
+    /// The same of other workspaces, by their folders.
+    aside: HashMap<PathBuf, NamesLeftOut>,
+    /// What the text of each file tells.
+    facts: FileFacts,
+    /// The number of [`Sources`] that this was compared with the files at, and when that was.
     number: u64,
+    looked: Option<Instant>,
     /// The files that had another text on disk than the one that was indexed.
     seen: Arc<Changed>,
     variant: Option<String>,
@@ -77,8 +87,33 @@ pub(super) struct NamesLeftOut {
 impl NamesLeftOut {
     /// The files of `ws` that have the name `name` in code that is left out.
     pub fn files(&mut self, ws: &WorkspaceIndex, sources: &mut Sources, name: &str) -> Vec<String> {
-        let (key, files) = (Some((ws.instance_id(), ws.generation())), sources.of(ws));
-        if self.of != key || self.number != sources.number {
+        self.update(ws, sources);
+        self.files.iter().filter(|(_, of)| of.names.contains(name) || of.called.contains(name)).map(|(file, _)| file.clone()).collect()
+    }
+
+    /// The files of the crates of `ws` that the index does not have.
+    pub fn new_files(&mut self, ws: &WorkspaceIndex, sources: &mut Sources) -> Vec<String> {
+        self.update(ws, sources);
+        self.files.keys().filter(|file| self.is_new(file)).cloned().collect()
+    }
+
+    /// Whether `file` is one of them.
+    pub fn is_new(&self, file: &str) -> bool {
+        self.files.get(file).is_some_and(|of| of.stamp.is_some() && !of.is_off)
+    }
+
+    fn update(&mut self, ws: &WorkspaceIndex, sources: &mut Sources) {
+        if self.root != root_of(ws) {
+            let mut aside = std::mem::take(&mut self.aside);
+            let last = std::mem::replace(self, aside.remove(root_of(ws)).unwrap_or_default());
+            if aside.len() + 1 >= WORKSPACES {
+                aside.clear();
+            }
+            aside.insert(last.root.clone(), last);
+            (self.aside, self.root) = (aside, root_of(ws).to_path_buf());
+        }
+        let (key, files) = (Some(id_of(ws)), sources.of(ws));
+        if self.of != key || self.number != sources.number || self.looked.is_none_or(|at| at.elapsed() >= FRESH) {
             // No index tells of a change in a file that it does not have. It can declare others, and macros.
             let is_changed = |(file, of): (&String, &Conditional)| of.stamp.is_some() && stamp(file) != of.stamp;
             let seen = sources.seen(ws);
@@ -87,9 +122,8 @@ impl NamesLeftOut {
                 self.read(ws, &files);
                 self.of = key;
             }
-            self.number = sources.number;
+            (self.number, self.looked) = (sources.number, Some(Instant::now()));
         }
-        self.files.iter().filter(|(_, of)| of.names.contains(name) || of.called.contains(name)).map(|(file, _)| file.clone()).collect()
     }
 
     pub fn macros(&self) -> &Macros {
@@ -118,13 +152,8 @@ impl NamesLeftOut {
         self.around.get(file).cloned().unwrap_or_default()
     }
 
-    /// Whether `file` is one of these that the index does not have.
-    pub fn is_unindexed(&self, file: &str) -> bool {
-        self.files.get(file).is_some_and(|of| of.stamp.is_some())
-    }
-
     /// Whether these conditions leave out `file`.
-    pub fn is_left_out(&self, ws: &WorkspaceIndex, file: &str) -> bool {
+    fn is_left_out(&self, ws: &WorkspaceIndex, file: &str) -> bool {
         let is_set = flags_of(ws, file);
         self.around.get(file).is_some_and(|conditions| !conditions.iter().all(|one| Setting::default().holds(one, &is_set)))
     }
@@ -142,12 +171,13 @@ impl NamesLeftOut {
             self.variant = variant;
         }
         let read = |file: &Path| std::fs::read_to_string(file).ok();
-        let changed: HashSet<&String> = self.seen.moved.iter().map(|(file, _)| file).collect();
-        let hash_of = |(file, hash): &(String, u64)| if changed.contains(file) { 0 } else { *hash };
-        for source @ (file, _) in sources {
-            let hash = hash_of(source);
-            let known = before.remove(file).filter(|known| known.hash == hash && hash != 0);
-            let of = known.or_else(|| Some(Conditional { hash, ..conditional(ws, file, &read(Path::new(file))?)? }));
+        let changed: HashSet<&String> = self.seen.files().collect();
+        let sources: Vec<(String, u64)> = sources.iter().map(|(file, hash)| (file.clone(), if changed.contains(file) { 0 } else { *hash })).collect();
+        self.facts.read(&sources);
+        for (file, hash) in &sources {
+            let Some(facts) = self.facts.get(file).filter(|facts| !facts.conditions.is_empty()) else { continue };
+            let known = before.remove(file).filter(|known| known.hash == *hash && *hash != 0);
+            let of = known.or_else(|| Some(Conditional { hash: *hash, ..conditional(ws, file, &read(Path::new(file))?, facts) }));
             self.files.extend(of.map(|of| (file.clone(), of)));
         }
         let live = live_db_for(ws);
@@ -155,14 +185,17 @@ impl NamesLeftOut {
         roots.extend(self.seen.targets.iter().cloned());
         let indexed: HashMap<PathBuf, &String> = sources.iter().map(|(file, _)| (canonicalize_cached(Path::new(file)), file)).collect();
         let missing = RefCell::new(BTreeSet::new());
-        let read_or_miss = |file: &Path| {
+        let named_of = |file: &Path| {
+            if let Some((path, name)) = indexed.get_key_value(file).or_else(|| indexed.get_key_value(&canonicalize_cached(file))) {
+                return Some((path.clone(), Arc::clone(&self.facts.get(name)?.named)));
+            }
             let text = read(file);
             if text.is_none() {
                 missing.borrow_mut().insert(file.to_path_buf());
             }
-            text
+            Some((canonicalize_best_effort(file), Arc::new(named_in(&text?))))
         };
-        let lines: Vec<BTreeMap<PathBuf, Line>> = roots.iter().map(|root| declared_by(root, read_or_miss)).collect();
+        let lines: Vec<BTreeMap<PathBuf, Line>> = roots.iter().map(|root| declared_with(root, true, named_of)).collect();
         // A module has one of `name.rs` and `name/mod.rs`.
         self.missing = missing.into_inner().into_iter().filter(|file| !other_place(file).is_some_and(|other| other.exists())).collect();
         let left_out: BTreeSet<&PathBuf> = lines.iter().flat_map(BTreeMap::keys).filter(|file| !indexed.contains_key(*file)).collect();
@@ -175,21 +208,28 @@ impl NamesLeftOut {
         for (name, conditions) in self.files.values().flat_map(|of| &of.macros) {
             self.macros.entry(name.clone()).or_default().extend(conditions.iter().cloned());
         }
-        for source @ (file, _) in sources {
-            let called = read(Path::new(file)).map(|text| names_in_calls(&text, &self.macros, &flags_of(ws, file))).unwrap_or_default();
+        let (macros, facts) = (&self.macros, &self.facts);
+        let has_call = |file: &str| facts.get(file).is_some_and(|facts| facts.has_call_of(macros));
+        for (file, hash) in &sources {
+            let text = has_call(file).then(|| read(Path::new(file))).flatten();
+            let called = text.map(|text| names_in_calls(&text, macros, &flags_of(ws, file))).unwrap_or_default();
             if self.files.contains_key(file) || !called.is_empty() {
-                let of = self.files.entry(file.clone()).or_insert_with(|| Conditional { hash: hash_of(source), ..Conditional::default() });
-                of.called = called;
+                self.files.entry(file.clone()).or_insert_with(|| Conditional { hash: *hash, ..Conditional::default() }).called = called;
             }
         }
         self.of_one_module.clear();
         self.declared.clear();
         self.around.clear();
+        // Where no `mod` line is behind a condition.
+        let is_plain = |file: &PathBuf| {
+            let known = indexed.get(file).and_then(|file| facts.get(file));
+            known.is_some_and(|facts| facts.conditions.is_empty() && !facts.has_call_of(macros))
+        };
         for lines in &lines {
             let name = |file: &PathBuf| indexed.get(file).map_or_else(|| name_of(file), |name| name.to_string());
             let declared = lines.iter().filter_map(|(file, line)| line.as_ref().map(|(by, at)| (name(file), (name(by), *at))));
             self.declared.extend(declared);
-            for (file, module) in modules_of(lines, &self.macros) {
+            for (file, module) in modules_of(lines, macros, is_plain) {
                 let file = name(file);
                 if !module.others.is_empty() {
                     self.of_one_module.entry(file.clone()).or_default().extend(module.others.into_iter().map(name));
@@ -202,6 +242,8 @@ impl NamesLeftOut {
                 }
             }
         }
+        let off: BTreeSet<String> = self.files.iter().filter(|(file, of)| of.stamp.is_some() && self.is_left_out(ws, file)).map(|(file, _)| file.clone()).collect();
+        self.files.iter_mut().filter(|(file, _)| off.contains(*file)).for_each(|(_, of)| of.is_off = true);
     }
 }
 
@@ -214,15 +256,11 @@ fn other_place(file: &Path) -> Option<PathBuf> {
     Some(file.with_extension("").join("mod.rs"))
 }
 
-/// What is left out of `text`, the file `file`. None for a file that has no condition.
-fn conditional(ws: &WorkspaceIndex, file: &str, text: &str) -> Option<Conditional> {
-    let conditions = conditions_in(text);
-    if conditions.is_empty() {
-        return None;
-    }
+/// What is left out of `text`, the file `file` with the facts `facts`.
+fn conditional(ws: &WorkspaceIndex, file: &str, text: &str, facts: &Facts) -> Conditional {
     let parts = live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).left_out_code(ws, file, None);
     let names = parts.into_iter().filter_map(|part| text.get(part)).flat_map(names_in).collect();
-    Some(Conditional { names, conditions, macros: conditions_of_macros(text), ..Conditional::default() })
+    Conditional { names, conditions: facts.conditions.clone(), macros: facts.macros.clone(), ..Conditional::default() }
 }
 
 /// The same of a file that is left out as a whole.
@@ -261,8 +299,8 @@ struct Module<'l> {
     others: Vec<&'l PathBuf>,
 }
 
-/// The files of a crate with what is known of each. `lines`: the line that declares it.
-fn modules_of<'l>(lines: &'l BTreeMap<PathBuf, Line>, macros: &Macros) -> Vec<(&'l PathBuf, Module<'l>)> {
+/// The files of a crate with what is known of each. `lines`: the line that declares it. `is_plain`: whether a file has no such line behind a condition.
+fn modules_of<'l>(lines: &'l BTreeMap<PathBuf, Line>, macros: &Macros, is_plain: impl Fn(&PathBuf) -> bool) -> Vec<(&'l PathBuf, Module<'l>)> {
     let mut declared: BTreeMap<&PathBuf, Vec<(&PathBuf, usize)>> = BTreeMap::new();
     for (file, line) in lines {
         if let Some((by, at)) = line {
@@ -270,7 +308,7 @@ fn modules_of<'l>(lines: &'l BTreeMap<PathBuf, Line>, macros: &Macros) -> Vec<(&
         }
     }
     let mut own: HashMap<&PathBuf, Module<'l>> = HashMap::new();
-    for (by, files) in declared {
+    for (by, files) in declared.into_iter().filter(|(by, _)| !is_plain(by)) {
         let text = std::fs::read_to_string(by).unwrap_or_default();
         if !text.contains("cfg") && !macros.keys().any(|name| text.contains(name.as_str())) {
             continue;

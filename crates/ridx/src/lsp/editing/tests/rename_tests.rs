@@ -281,7 +281,9 @@ fn test_a_module_rename_moves_its_directory_of_submodules() {
     assert!(moves.len() == 1 && moves[0].0.ends_with("/src/outer/deep.rs") && moves[0].1.ends_with("/src/outer/shallow.rs"), "{moves:?}");
     // The module that is written there has the directory alone, and one without files has nothing to move.
     let called = ["pub mod outer {", "    macro_rules! more { ($name:ident) => { mod $name; } } more!(deep);", "}"];
-    for with in [inline, called] {
+    let by_another = ["pub mod outer {", "    macro_rules! deep { () => { mod deep; } } macro_rules! more { () => { deep!(); } } more!();", "}"];
+    let exported = ["pub mod outer {", "    crate::more!(); }", "mod macros { #[macro_export] macro_rules! more { () => { mod deep; } } }"];
+    for with in [inline, called, by_another, exported] {
         let moves = detect_module_file_rename(lib.to_str().unwrap(), &with, 1, "outer", "around").unwrap();
         assert!(moves.len() == 1 && moves[0].0.ends_with("/src/outer") && moves[0].1.ends_with("/src/around"), "{moves:?}");
     }
@@ -289,6 +291,9 @@ fn test_a_module_rename_moves_its_directory_of_submodules() {
         let name = without[0].split(' ').nth(1).unwrap();
         assert_eq!(detect_module_file_rename(lib.to_str().unwrap(), &without, 1, name, "checks").unwrap(), Vec::new(), "{name}");
     }
+    // The macro of another module is not the one that is called.
+    let unrelated = ["macro_rules! more { () => {} }", "mod unrelated { macro_rules! more { () => { mod deep; } } }", "mod outer { more!(); }"];
+    assert_eq!(detect_module_file_rename(lib.to_str().unwrap(), &unrelated, 3, "outer", "checks").unwrap(), Vec::new());
     assert!(detect_module_file_rename(lib.to_str().unwrap(), &inline, 1, "outer", "other").unwrap_err().contains("already exists"));
     let gated = ["#[path = \"elsewhere\"]", "pub mod outer {", "    pub mod deep;", "}"];
     // ocr review of 32e0e526: below a `#[path]` inline module the file is not known: refused, not renamed in text only;

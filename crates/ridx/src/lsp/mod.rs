@@ -24,6 +24,7 @@ mod fresh;
 mod fresh_loop;
 pub mod handlers;
 pub mod hierarchy;
+mod in_threads;
 mod index_progress;
 mod index_view;
 pub mod intelligence;

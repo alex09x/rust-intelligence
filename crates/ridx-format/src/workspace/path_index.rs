@@ -80,6 +80,20 @@ impl PathIndex {
         (self.generation, self.reader_count) == (ws.generation, ws.readers.len()) && self.generation > 0
     }
 
+    /// The hash of the absolute path `file_path` in the units that have the file by this very path, when it is the same in all of them.
+    pub(crate) fn agreed_hash(&self, ws: &WorkspaceIndex, file_path: &str) -> Option<u64> {
+        let path = Some(Path::new(file_path)).filter(|path| path.is_absolute() && self.is_current(ws))?;
+        let entries: Vec<&UniquePathEntry> = self.by_key.get(path)?.iter().map(|&uid| &self.entries[uid as usize]).collect();
+        // `link/../lib.rs` can be another file than `lib.rs`.
+        if !entries.iter().all(|entry| entry.entry_orig == path) {
+            return None;
+        }
+        let units = entries.iter().flat_map(|entry| entry.phase1.iter().chain(&entry.phase2));
+        let mut hashes = units.map(|&(.., hash)| hash).filter(|&hash| hash != 0);
+        let first = hashes.next()?;
+        hashes.all(|hash| hash == first).then_some(first)
+    }
+
     /// Returns `false` when `file_path` cannot match the fast path.
     pub fn may_match_fast_path(&self, ws: &WorkspaceIndex, file_path: &str) -> bool {
         if (self.generation, self.reader_count) != (ws.generation, ws.readers.len()) {

@@ -184,17 +184,24 @@ pub(crate) fn is_declared_at(tree: &SyntaxTree<'_>, at: usize) -> bool {
     kind_at(tree, name.start).is_some() || part_at(tree, name.start).is_some()
 }
 
-/// Where the header of the `impl` names the type that it is for, and the trait.
+/// The last name of the first path in the type `ty`.
+fn name_in(tree: &SyntaxTree<'_>, ty: NodeId) -> Option<Range<usize>> {
+    let path = std::iter::once(ty).chain(tree.descendants(ty)).find(|&part| tree.kind(part) == K::Path)?;
+    let last = tree.children(path).filter(|&part| tree.kind(part) == K::PathSegment).last()?;
+    let name = tree.own_tokens(last).find(|(_, token)| matches!(token.kind, T::Ident | T::RawIdent))?.1;
+    Some(name.start as usize..name.end as usize)
+}
+
+/// Where the header of the `impl` names the trait.
+pub(crate) fn trait_in_header(tree: &SyntaxTree<'_>, node: NodeId) -> Option<Range<usize>> {
+    tree.own_tokens(node).find(|(_, token)| token.kind == T::For)?;
+    name_in(tree, tree.children(node).find(|&part| tree.kind(part).is_type())?)
+}
+
+/// Where the header of the `impl` names the type that it is for, and the trait. `None` when that is no named type, as in `impl Tr for ()`.
 pub(crate) fn header_of(tree: &SyntaxTree<'_>, node: NodeId) -> Option<(Range<usize>, Option<Range<usize>>)> {
-    let name_in = |ty: NodeId| {
-        let path = std::iter::once(ty).chain(tree.descendants(ty)).find(|&part| tree.kind(part) == K::Path)?;
-        let last = tree.children(path).filter(|&part| tree.kind(part) == K::PathSegment).last()?;
-        let name = tree.own_tokens(last).find(|(_, token)| matches!(token.kind, T::Ident | T::RawIdent))?.1;
-        Some(name.start as usize..name.end as usize)
-    };
-    let types: Vec<NodeId> = tree.children(node).filter(|&part| tree.kind(part).is_type()).collect();
-    let is_of_trait = tree.own_tokens(node).any(|(_, token)| token.kind == T::For);
-    Some((name_in(*types.last()?)?, types.first().filter(|_| is_of_trait).and_then(|&of_trait| name_in(of_trait))))
+    let ty = tree.children(node).filter(|&part| tree.kind(part).is_type()).last()?;
+    Some((name_in(tree, ty)?, trait_in_header(tree, node)))
 }
 
 /// A field or a variant, where a type declares it.
@@ -205,34 +212,45 @@ struct Part {
     variant: Option<usize>,
 }
 
+/// Whether a `<` behind such a token starts the arguments of a path or `<T as Tr>`, and compares nothing.
+fn is_before_type(kind: T) -> bool {
+    !kind.is_literal() && !matches!(kind, T::Ident | T::RawIdent | T::SelfType | T::RParen | T::RBracket | T::RBrace | T::Lt | T::Gt | T::True | T::False)
+}
+
 /// The fields and variants of the type `item`. They are not parsed.
 fn parts_of(tree: &SyntaxTree<'_>, item: NodeId) -> Vec<Part> {
     let tokens = tree.child(item, K::TokenTree).map_or(&[][..], |body| tree.tokens_of(body));
     let tokens: Vec<_> = tokens.iter().filter(|token| !token.is_trivia()).collect();
-    let (mut depth, mut angles, mut variant, mut before, mut found) = (0, 0, None, None, Vec::new());
-    // Whether one of `kind` is right before or behind the token `number`.
-    let is_joint = |number: usize, kind: T| {
-        let is_it =
-            |one: usize, end: usize| tokens.get(one).zip(tokens.get(end)).is_some_and(|(one, other)| one.kind == kind && (one.end == other.start || other.end == one.start));
-        number.checked_sub(1).is_some_and(|before| is_it(before, number)) || is_it(number + 1, number)
+    // `size: u8`, and not `std::io::Error`.
+    let has_type = |number: usize| {
+        let colon = tokens.get(number + 1).filter(|token| token.kind == T::Colon);
+        colon.is_some_and(|colon| tokens.get(number + 2).is_none_or(|next| next.kind != T::Colon || next.start != colon.end))
     };
+    // `open`: how many `<` are, in the braces of the type and in those of a variant.
+    let (mut depth, mut open, mut variant, mut before, mut found) = (0_usize, [0_usize; 3], None, None, Vec::new());
     for (number, token) in tokens.iter().enumerate() {
-        let next = tokens.get(number + 1).map(|next| next.kind);
+        let (last, angles) = (before, open.get(depth).copied());
         // Behind the attributes and the `pub(…)` of it. Not `First` in `Second = First as isize`, nor `u8` in `Second = size_of::<Pair<u16, u8>>() as isize`.
-        let is_start = matches!(before.replace(token.kind), Some(T::LBrace | T::Comma | T::RBracket | T::Pub | T::RParen)) && angles == 0;
+        let is_start = matches!(before.replace(token.kind), Some(T::LBrace | T::Comma | T::RBracket | T::Pub | T::RParen)) && angles == Some(0);
         let name = token.start as usize..token.end as usize;
         match token.kind {
-            // Not `1 << 3`, and not the arrow of `fn() -> u8`.
-            T::Lt if depth == 1 && !is_joint(number, T::Lt) => angles += 1,
-            T::Gt if depth == 1 && angles > 0 && !is_joint(number, T::Minus) => angles -= 1,
-            T::LBrace | T::LParen | T::LBracket => depth += 1,
-            T::RBrace | T::RParen | T::RBracket => depth -= 1,
+            // Of a type, or in the value of a variant, where `A < 3` and `1 << 3` are something else.
+            T::Lt if depth != 1 || tree.kind(item) != K::Enum || angles > Some(0) || last.is_some_and(is_before_type) => {
+                open.iter_mut().skip(depth).take(1).for_each(|open| *open += 1)
+            }
+            // Not the arrow of `fn() -> u8`.
+            T::Gt if last != Some(T::Minus) => open.iter_mut().skip(depth).take(1).for_each(|open| *open = open.saturating_sub(1)),
+            T::LBrace | T::LParen | T::LBracket => {
+                depth += 1;
+                open.iter_mut().skip(depth).for_each(|open| *open = 0);
+            }
+            T::RBrace | T::RParen | T::RBracket => depth = depth.saturating_sub(1),
             T::Ident | T::RawIdent if is_start => match (tree.kind(item), depth) {
                 (K::Enum, 1) => {
                     variant = Some(name.start);
                     found.push(Part { kind: DefKind::Variant, name, variant: None });
                 }
-                (K::Enum, 2) | (K::Struct | K::Union, 1) if next == Some(T::Colon) => found.push(Part { kind: DefKind::Field, name, variant }),
+                (K::Enum, 2) | (K::Struct | K::Union, 1) if has_type(number) => found.push(Part { kind: DefKind::Field, name, variant }),
                 _ => {}
             },
             _ => {}
@@ -320,10 +338,19 @@ mod tests {
 
     #[test]
     fn a_type_in_the_value_of_a_variant_is_no_variant() {
-        let text = "enum Size {\n    A = size_of::<Result<u8, u16>>() as isize,\n    B = 1 << 3,\n    #[cfg(any())]\n    C = of::<fn(u8) -> u8, { 1 < 2 }, D>(8 >> 1),\n    E(Vec<u8>),\n    F = 9 >> 1,\n    G,\n}\n";
+        let text = "enum Size {\n    A = size_of::<Result<u8, u16>>() as isize,\n    Less = if 1 < 2 { 1 } else { 0 },\n    Of = <u8 as Tr<u8, i8>>::N + of::<<u8 as Tr<u8, u16>>::Out, i8>() - <u8>::MIN,\n    B = 1 << 3,\n    #[cfg(any())]\n    C = of::<fn(u8) -> u8, { 1 < 2 }, D>(8 >> 1),\n    E(Vec<u8>),\n    F = 9 >> 1,\n    G,\n}\n";
         let tree = parse(text);
         let item = tree.descendants(tree.root()).find(|&node| tree.kind(node) == K::Enum).unwrap();
-        assert_eq!(variants_of(&tree, item).map(|name| &text[name]).collect::<Vec<_>>(), ["A", "B", "C", "E", "F", "G"]);
+        assert_eq!(variants_of(&tree, item).map(|name| &text[name]).collect::<Vec<_>>(), ["A", "Less", "Of", "B", "C", "E", "F", "G"]);
+    }
+
+    #[test]
+    fn a_type_of_a_field_is_no_field() {
+        let text = "struct One { a: Result<u8, std::io::Error>, b: Box<dyn Fn(u8, u8) -> Vec<u8, core::A>>, c: [u8; { 1 < 2 } as usize], d: ::d::D }\nenum Two { A { a: Result<u8, std::io::Error>, b: u8 }, B(u8, std::io::Error), C { c: <u8 as Tr<u8, e::F>>::Out, d: u8 } }\n";
+        let tree = parse(text);
+        let types = tree.children(tree.root()).filter(|&node| matches!(tree.kind(node), K::Struct | K::Enum));
+        let fields = types.map(|item| parts_of(&tree, item).into_iter().filter(|part| part.kind == DefKind::Field).map(|part| &text[part.name]).collect::<String>());
+        assert_eq!(fields.collect::<Vec<_>>(), ["abcd", "abcd"]);
     }
 
     #[test]

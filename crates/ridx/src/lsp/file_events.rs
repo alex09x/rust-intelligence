@@ -38,7 +38,7 @@ impl RootState {
 
 // Include the handoff from the message loop to the hashing thread in server status.
 // A panic or an early return must also release the reservation.
-struct Batch {
+pub(crate) struct Batch {
     received: Arc<Mutex<Vec<PathBuf>>>,
     /// Those of the files in it.
     roots: Vec<PathBuf>,
@@ -81,6 +81,13 @@ impl Reindexer {
         ended.iter().filter(|path| states.get_mut(*path).is_some_and(|s| s.running_since.is_none() && std::mem::take(&mut s.startup_check))).cloned().collect()
     }
 
+    /// Changes in `roots` are being received until what this gives is dropped.
+    pub(crate) fn receive(&self, roots: BTreeSet<PathBuf>) -> Batch {
+        let batch = Batch { received: Arc::clone(&self.received), roots: roots.into_iter().collect() };
+        self.received.lock().unwrap_or_else(|e| e.into_inner()).extend(batch.roots.iter().cloned());
+        batch
+    }
+
     /// Whether files that were reported are still being read: those of `root`, or any.
     pub(crate) fn receiving_changes(&self, root: Option<&Path>) -> bool {
         self.received.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|one| root.is_none_or(|root| one == root))
@@ -113,9 +120,7 @@ impl Reindexer {
             return;
         }
         let reindex = self.clone();
-        let roots: BTreeSet<&PathBuf> = changes.iter().map(|(root, _)| root).collect();
-        let batch = Batch { received: Arc::clone(&self.received), roots: roots.into_iter().cloned().collect() };
-        self.received.lock().unwrap_or_else(|e| e.into_inner()).extend(batch.roots.iter().cloned());
+        let batch = self.receive(changes.iter().map(|(root, _)| root.clone()).collect());
         // Zed can report a whole tree on rescan. Keep its disk reads off the server loop.
         std::thread::spawn(move || {
             let _batch = batch;

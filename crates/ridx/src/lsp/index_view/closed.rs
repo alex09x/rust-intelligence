@@ -19,13 +19,15 @@ use super::typed::{name_of, Same, Texts, Told, Uses};
 use super::uses::{is_keyword, text_of};
 use super::without_index::name_to_look_for;
 use super::{byte_at, edited, Asked, Files, IndexView, World};
+use crate::lsp::editing::declared_files::has_word;
+use crate::lsp::in_threads::in_threads;
 use crate::lsp::is_new_file;
 use crate::lsp::position_converter::{Moved, OnDisk, PositionConverter};
 use crate::overlay::OverlayManager;
 use ridx_format::{join_resolving_overlap, raw_names, WorkspaceIndex};
 use ridx_syntax::{use_leaves, SyntaxKind};
 use serde_json::Value;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -35,21 +37,32 @@ use std::time::{Duration, Instant};
 type Hashes = Arc<Vec<(String, u64)>>;
 
 /// How long the questions that come are answered from one look at the files, unless the client reports a change. A call tree is hundreds of them.
-const FRESH: Duration = Duration::from_secs(1);
+pub(super) const FRESH: Duration = Duration::from_secs(1);
 
 /// The files of the crates of a workspace. Kept until another index is loaded.
 #[derive(Default)]
 pub(super) struct Sources {
-    /// By the number of the workspace, with the generation of its index.
-    of: HashMap<u64, (u64, Hashes)>,
+    /// By the folder of the workspace, with the index that they are of.
+    of: HashMap<PathBuf, (IndexId, Hashes)>,
     /// What they had on disk when they were looked at, and when that was.
     seen: HashMap<u64, (Instant, Arc<Changed>)>,
     /// Counts the looks, and the times that a change was reported.
     pub number: u64,
 }
 
+/// What tells an index from the one before, which was loaded for the same workspace.
+pub(super) type IndexId = (u64, u64);
+
+pub(super) fn id_of(ws: &WorkspaceIndex) -> IndexId {
+    (ws.instance_id(), ws.generation())
+}
+
+pub(super) fn root_of(ws: &WorkspaceIndex) -> &Path {
+    ws.workspace_root().unwrap_or(Path::new(""))
+}
+
 /// How many workspaces are kept. A server has one, or a few.
-const WORKSPACES: usize = 8;
+pub(super) const WORKSPACES: usize = 8;
 
 /// The files that have another text on disk than the one that was indexed.
 #[derive(Default)]
@@ -62,6 +75,11 @@ pub(super) struct Changed {
 }
 
 impl Changed {
+    /// The files that have another text now.
+    pub fn files(&self) -> impl Iterator<Item = &String> {
+        self.moved.iter().map(|(file, _)| file).chain(self.unknown.iter().map(|(file, _)| file))
+    }
+
     /// Whether the same files have the same texts in `other`.
     pub fn is_same(&self, other: &Self) -> bool {
         let mut pairs = self.moved.iter().zip(&other.moved);
@@ -72,16 +90,16 @@ impl Changed {
 
 impl Sources {
     pub fn of(&mut self, ws: &WorkspaceIndex) -> Hashes {
-        let (number, generation) = (ws.instance_id(), ws.generation());
-        if let Some((_, files)) = self.of.get(&number).filter(|(known, _)| *known == generation) {
+        let (root, id) = (root_of(ws), id_of(ws));
+        if let Some((_, files)) = self.of.get(root).filter(|(known, _)| *known == id) {
             return Arc::clone(files);
         }
         if self.of.len() >= WORKSPACES {
             self.of.clear();
         }
-        self.seen.remove(&number);
+        self.seen.remove(&ws.instance_id());
         let files = Arc::new(sources(ws));
-        self.of.insert(number, (generation, Arc::clone(&files)));
+        self.of.insert(root.to_path_buf(), (id, Arc::clone(&files)));
         files
     }
 
@@ -92,7 +110,7 @@ impl Sources {
             return Arc::clone(seen);
         }
         let mut all = Changed { targets: new_targets(ws, &files, conv), ..Changed::default() };
-        for (file, hash) in conv.not_known_as_indexed(&files) {
+        for (file, hash) in conv.not_as_indexed(&files) {
             match conv.on_disk_beside(ws, file, *hash) {
                 OnDisk::Moved(moved) => all.moved.push((file.clone(), moved)),
                 OnDisk::Unknown => all.unknown.push((file.clone(), stamp(file))),
@@ -122,14 +140,18 @@ impl Sources {
 }
 
 fn sources(ws: &WorkspaceIndex) -> Vec<(String, u64)> {
-    let mut all = BTreeSet::new();
+    // By the folder that a unit has its files in, and as it names them. The units of a package have many in common.
+    let mut files = BTreeSet::new();
     for (idx, reader) in ws.readers().iter().enumerate().filter(|&(idx, _)| !ws.is_reader_external(idx)) {
         if let Some(root) = ws.source_root_at(idx).or(ws.workspace_root()) {
-            all.extend((0..reader.files_count()).map(|file| join_resolving_overlap(root, Path::new(reader.get_file(file)))));
+            files.extend((0..reader.files_count()).map(|file| (root, reader.get_file(file))));
         }
     }
-    let names: BTreeSet<String> = all.iter().map(|path| name_of(path)).collect();
-    names.into_iter().filter_map(|file| ws.source_hash_for_file(&file).map(|hash| (file, hash))).collect()
+    let named = in_threads(&Vec::from_iter(files), |(root, file)| {
+        let name = name_of(&join_resolving_overlap(root, Path::new(file)));
+        ws.source_hash_for_file(&name).map(|hash| (name, hash))
+    });
+    named.into_iter().flatten().collect::<BTreeMap<_, _>>().into_iter().collect()
 }
 
 /// The folders of a package where each file is the root of a target of its own.
@@ -199,7 +221,7 @@ impl IndexView {
         for name in &names {
             let others = self.left_out.files(ws, &mut self.sources, name);
             // Not a module for another platform.
-            let is_new = |file: &String| self.left_out.is_unindexed(file) && !self.left_out.is_left_out(ws, file) && is_new_file(ws, file, world.ov);
+            let is_new = |file: &String| self.left_out.is_new(file) && is_new_file(ws, file, world.ov);
             found.extend(others.into_iter().filter(|file| is_closed(&file) && is_new(file)));
         }
         found.into_iter().collect()
@@ -208,8 +230,7 @@ impl IndexView {
 
 /// The names of the items that a `use … as` in `text` gives one of `names`.
 fn names_behind(text: &str, names: &[String]) -> Vec<String> {
-    let is_apart = |at: usize| ![text[..at].chars().next_back(), text[at + 2..].chars().next()].into_iter().flatten().any(|c| c.is_alphanumeric() || c == '_');
-    if !text.match_indices("as").any(|(at, _)| is_apart(at)) {
+    if !has_word(text, "as") {
         return Vec::new();
     }
     let tree = ridx_syntax::parse(text);
