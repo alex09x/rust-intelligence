@@ -73,7 +73,9 @@ impl IndexView {
         let (asked, files) = (Asked::of(msg), edited(world.mr, world.ov));
         let Some((ws, at)) = world.mr.find_workspace_for_path(Path::new(&asked.file)).zip(asked.at) else { return known };
         let text = text_of(&asked, &mut world);
-        let Some(word) = raw_names::token_at(&text, byte_at(&text, at)).filter(|_| !is_of_library(ws, &asked.file)) else { return known };
+        // A rename is refused there, and highlights are in the file.
+        let is_asked = msg["method"] == "textDocument/references" || !is_of_library(ws, &asked.file);
+        let Some(word) = raw_names::token_at(&text, byte_at(&text, at)).filter(|_| is_asked) else { return known };
         let texts = Texts { ws, now: world.ov, files: &files };
         let place = (at, &*text, word.start);
         let Some(name) = name_to_look_for(&asked, place, &texts, &text[word.clone()]).filter(|name| !is_keyword(name)) else { return known };

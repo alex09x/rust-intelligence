@@ -103,7 +103,7 @@ mod tests {
     #[test]
     fn fields_and_variants_with_attributes() {
         let text = "struct A { #[a] b: Map<u8, u8>, c: u8, /* */ #[d] #[e(f, g)] pub h: (u8, u8) }\nenum B { #[i] C = 1 << 2, D = f:: <(u8, u8), Vec<u8>>() >> 1, D2 = 0 + <u8 as Of<u8, u8>>::MOST << 1, #[j] E { #[k] l: u8, m: u8 }, F(#[n] pub u8, u8), #[o] G }\n\
-                    struct H(#[p] u8, Vec<u8>);\nstruct I;\nfn f() { #[q] g(); }\n";
+                    struct H(#[p] u8, Vec<u8>);\nstruct I { a: [[u8; 1 << 2]; <u8 as Of<u8, u8>>::MOST], #[r] s: [u8; 2 >> 1], #[t] u: Map<u8, u8> }\nfn f() { #[q] g(); }\n";
         let tree = crate::parse(text);
         let parts: Vec<_> = tree.children(tree.root()).flat_map(|item| parts_with_attributes(&tree, item)).collect();
         let shown: Vec<String> =
@@ -117,6 +117,8 @@ mod tests {
             "1 pu: #[n] pub u8",
             "1 GG: #[o] G",
             "1 uu: #[p] u8",
+            "1 ss: #[r] s: [u8; 2 >> 1]",
+            "1 uu: #[t] u: Map<u8, u8>",
         ];
         assert_eq!(shown, expected);
         let with_cfg = "struct A { #[serde(cfg)] a: u8, #[b] #[cfg(c)] d: u8, #[cfg_attr(e, cfg(f))] g: u8, #[cfg_attr(h, i)] j: u8, #[r#cfg(k)] l: u8 }";

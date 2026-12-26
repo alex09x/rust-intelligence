@@ -178,8 +178,10 @@ fn a_package_that_has_no_tests_beside_one_whose_tests_have_no_index() {
         let (line, character) = place(&plain(lib), mark);
         let params = json!({ "textDocument": { "uri": uri }, "position": { "line": line, "character": character }, "newName": "renamed" });
         let answer = ws.server.send(json!({ "method": "textDocument/rename", "params": params }));
-        let edits = answer["result"]["changes"].as_object().and_then(|changes| changes.values().next()?.as_array()).cloned().unwrap_or_default();
-        assert_eq!(apply_workspace_text_edits_to_content(&plain(lib), &edits).unwrap(), replace_name(lib, "limit"), "{mark}: {answer}");
+        let changes = answer["result"]["changes"].as_object().unwrap_or_else(|| panic!("{mark}: {answer}"));
+        assert_eq!(changes.keys().map(|uri| ws.below(uri)).collect::<Vec<_>>(), ["e/src/lib.rs"], "{mark}");
+        let edits = changes.values().next().unwrap().as_array().unwrap();
+        assert_eq!(apply_workspace_text_edits_to_content(&plain(lib), edits).unwrap(), replace_name(lib, "limit"), "{mark}: {answer}");
     }
 }
 

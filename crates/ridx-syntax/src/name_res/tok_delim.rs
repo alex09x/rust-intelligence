@@ -133,23 +133,27 @@ fn starts_arguments(before: &[Token]) -> bool {
 }
 
 /// The parts of `toks` between the commas that are in no brackets. `has_values`: one can end with a value, `Third = 1 << 2`, and there `<` is a bracket
-/// behind `::` only.
+/// behind `::` only. So it is in the length of an array.
 pub(super) fn comma_clauses(toks: &[Token], has_values: bool) -> impl Iterator<Item = &[Token]> {
     let mut rest = toks;
     std::iter::from_fn(move || {
         let toks = Some(rest).filter(|toks| !toks.is_empty())?;
-        // How many brackets are open, and how many of them are `<` in the value.
-        let (mut depth, mut angles, mut is_value, mut i) = (0i32, 0i32, false, 0usize);
+        // How many brackets are open, and how many of them are `<` in a value. How many were when that began.
+        let (mut depth, mut angles, mut value, mut i) = (0i32, 0i32, None, 0usize);
         while i < toks.len() {
             match toks[i].kind {
                 T::Minus if toks[i].is_joint() && toks.get(i + 1).map(|t| t.kind) == Some(T::Gt) => i += 1,
-                T::Eq if has_values && depth == 0 => is_value = true,
-                T::Lt if is_value && angles == 0 && !starts_arguments(&toks[..i]) => {}
-                T::Gt if is_value && angles == 0 => {}
-                T::Lt if is_value => (depth, angles) = (depth + 1, angles + 1),
-                T::Gt if is_value => (depth, angles) = (depth - 1, angles - 1),
+                T::Eq if has_values && depth == 0 => value = Some(0),
+                T::Semi if value.is_none() => value = Some(depth),
+                T::Lt if value.is_some() && angles == 0 && !starts_arguments(&toks[..i]) => {}
+                T::Gt if value.is_some() && angles == 0 => {}
+                T::Lt if value.is_some() => (depth, angles) = (depth + 1, angles + 1),
+                T::Gt if value.is_some() => (depth, angles) = (depth - 1, angles - 1),
                 T::LParen | T::LBracket | T::LBrace | T::Lt => depth += 1,
-                T::RParen | T::RBracket | T::RBrace | T::Gt => depth = (depth - 1).max(0),
+                T::RParen | T::RBracket | T::RBrace | T::Gt => {
+                    depth = (depth - 1).max(0);
+                    value = value.filter(|&around| depth >= around);
+                }
                 T::Comma if depth == 0 => {
                     rest = &toks[i + 1..];
                     return Some(&toks[..i]);

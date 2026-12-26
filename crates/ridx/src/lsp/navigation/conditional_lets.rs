@@ -128,7 +128,8 @@ mod tests {
         let inner = "fn a(y: u8) {\n    #[cfg(unix)]\n    let x = { let x = 1; x };\n    x + y\n}\n";
         assert!(others(inner, at(inner, "{ let |x"), &[at(inner, "{ let |x"), at(inner, "; |x }")]).is_empty());
         let closure = "fn a(x: u8) {\n    #[cfg(unix)]\n    let pair = (|x: u8| x, x);\n}\n";
-        assert!(others(closure, at(closure, "(||x: u8"), &[at(closure, "(||x: u8"), at(closure, "|x, x)")]).is_empty());
+        let parameter = closure.find("|x: u8|").unwrap() + 1;
+        assert!(others(closure, parameter, &[parameter, closure.find(" x, x)").unwrap() + 1]).is_empty());
         let declared = at(text, "|y: u8");
         assert!(others(text, declared, &[declared, at(text, "(|y, z"), at(text, "|y + 2")]).is_empty());
     }
