@@ -17,6 +17,7 @@ use crate::workspace::rename_parse::has_self_receiver;
 use crate::workspace::RenameRefusal;
 use std::path::Path;
 
+/// The lines of the function that `def` is declared in, by the indentation of the lines above it.
 pub(super) fn detect_enclosing_fn_bounds(ws: &WorkspaceIndex, def: &ResolvedDefinition<'_>) -> Option<(u32, u32)> {
     if !matches!(def.kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Fn | DefKind::Trait | DefKind::TyAlias) {
         return None;
@@ -29,21 +30,7 @@ pub(super) fn detect_enclosing_fn_bounds(ws: &WorkspaceIndex, def: &ResolvedDefi
         return None;
     }
     let ls: Vec<&str> = content.lines().collect();
-    let (fn_k, fn_ind) = (0..li)
-        .rev()
-        .filter_map(|k| {
-            let t = ls[k].split("//").next().unwrap_or(ls[k]).trim();
-            let k_ind = ls[k].len() - ls[k].trim_start().len();
-            if t.is_empty() || t.starts_with('#') || k_ind >= ind {
-                return None;
-            }
-            let is_fn = (t.starts_with("fn ") || t.contains(" fn ")) && !t.starts_with("macro_rules!");
-            let is_other =
-                t.starts_with("mod ") || t.contains(" mod ") || t.starts_with("impl") || t.starts_with("trait ") || t.contains(" trait ") || t.starts_with("macro_rules!");
-            (is_fn || is_other).then_some((k, k_ind, is_fn))
-        })
-        .next()
-        .and_then(|(k, k_ind, is_fn)| is_fn.then_some((k, k_ind)))?;
+    let (fn_k, fn_ind) = enclosing_fn(&ls[..li], ind)?;
     let fn_end_idx = ((li + 1)..ls.len())
         .find(|&m| {
             let mt = ls[m].split("//").next().unwrap_or(ls[m]).trim();
@@ -66,6 +53,28 @@ pub(super) fn detect_enclosing_fn_bounds(ws: &WorkspaceIndex, def: &ResolvedDefi
         })
         .unwrap_or(u32::MAX);
     Some(((fn_k + 1) as u32, ((fn_end_idx + 1) as u32).min(next_dup)))
+}
+
+/// The line that starts the function around what follows `lines` with the indentation `indent`, and the indentation of that line.
+fn enclosing_fn(lines: &[&str], mut indent: usize) -> Option<(usize, usize)> {
+    for (at, line) in lines.iter().enumerate().rev() {
+        let text = line.split("//").next().unwrap_or(line).trim();
+        let own = line.len() - line.trim_start().len();
+        if text.is_empty() || text.starts_with('#') || own >= indent {
+            continue;
+        }
+        let is_macro = text.starts_with("macro_rules!");
+        if (text.starts_with("fn ") || text.contains(" fn ")) && !is_macro {
+            return Some((at, own));
+        }
+        if text.starts_with("mod ") || text.contains(" mod ") || text.starts_with("impl") || text.starts_with("trait ") || text.contains(" trait ") || is_macro {
+            return None;
+        }
+        // The first line of a function has the indentation of `) -> u8 {`. What is around `cfg_net! {` has less than that.
+        let is_header = text.starts_with([')', '>', '{']) || text.starts_with("where") || text.starts_with("->");
+        indent = own + usize::from(is_header);
+    }
+    None
 }
 
 /// `path`, written by `reader`, as every crate writes it, without its generic arguments.
@@ -325,5 +334,24 @@ impl WorkspaceIndex {
             is_declared_in_macro,
             references: refs,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::enclosing_fn;
+
+    #[test]
+    fn the_function_around_an_item() {
+        let around = |text: &'static str, item: &str| {
+            let lines: Vec<&str> = text.lines().collect();
+            let at = lines.iter().position(|line| line.contains(item)).unwrap();
+            let (line, indent) = enclosing_fn(&lines[..at], lines[at].len() - lines[at].trim_start().len())?;
+            Some((text.lines().nth(line)?.trim(), indent))
+        };
+        let text = "pub fn before() -> bool {\n    true\n}\ncfg_net! {\n    #[inline]\n    pub fn sent() {}\n}\nmod inner {\n    fn outer(\n        a: u8,\n    ) -> u8 {\n        if a > 1 {\n            struct Deep;\n        }\n        struct Local;\n        1\n    }\n    struct Beside;\n    fn bounded<T>()\n    where\n        T: Copy,\n    {\n        struct Behind;\n    }\n}\n";
+        assert_eq!(["fn sent", "struct Beside", "fn outer"].map(|item| around(text, item)), [None; 3]);
+        assert_eq!(["struct Deep", "struct Local"].map(|item| around(text, item)), [Some(("fn outer(", 4)); 2]);
+        assert_eq!(around(text, "struct Behind"), Some(("fn bounded<T>()", 4)));
     }
 }
