@@ -37,12 +37,23 @@ fn is_type_or_mod_ws_kind(kind: DefKind) -> bool {
     )
 }
 
+impl<'a> WorkspaceSymbol<'a> {
+    /// What tells it from others. The name is a part of that: a crate root is listed under its crate's name and its target's dashed name
+    /// (`search_stdin`, `search-stdin`), both at the root file's first position.
+    fn place(&self) -> (std::path::PathBuf, u32, u32, &'a str) {
+        (self.resolved_path(), self.span.start_line(), self.span.start_col(), self.name)
+    }
+}
+
 impl WorkspaceIndex {
     /// Workspace symbols as rust-analyzer lists them: items and imports whose name contains the query as a smart-case
     /// subsequence, plus crates (dependencies included) whose name does, ordered by lowercased name and cut at
     /// `limit`; types first, every kind only when no type matches; the dependencies' and the standard library's
     /// symbols when nothing of the workspace matches (rust-analyzer's fallback to libraries: `Extend` lists
     /// `core::iter::Extend`, which prod-code reads to keep a generated name off the prelude's, issue #6).
+    ///
+    /// Before them come the items that are called as the query is, of every kind. A crate `rustls_platform_verifier` hid the function
+    /// `platform`, as it has these letters.
     fn search_workspace_symbols_like_ra<'a>(&'a self, query: &str, limit: usize) -> Vec<WorkspaceSymbol<'a>> {
         let has_local = self.reader_is_dependency.iter().any(|&d| !d);
         let found = self.search_ra_defs(&get_or_build_ws_defs(self, has_local), query, limit);
@@ -54,30 +65,45 @@ impl WorkspaceIndex {
 
     /// rust-analyzer searches types first and all symbols only when no type matches.
     fn search_ra_defs<'a>(&'a self, cached: &CachedWsDefs, query: &str, limit: usize) -> Vec<WorkspaceSymbol<'a>> {
-        let types = self.collect_ra_matches(cached, true, query, limit);
-        if !types.is_empty() {
-            return types;
-        }
-        self.collect_ra_matches(cached, false, query, limit)
-    }
-
-    fn collect_ra_matches<'a>(&'a self, cached: &CachedWsDefs, only_types: bool, query: &str, limit: usize) -> Vec<WorkspaceSymbol<'a>> {
-        let (mut out, mut sources) = (Vec::new(), Sources::default());
-        let entries = if only_types { &cached.types_by_name } else { &cached.all_by_name };
-        // One item compiled into several units (lib, lib test, bin) is one symbol: dedupe on the file it resolves to.
-        let mut seen = std::collections::HashSet::new();
         let case_sensitive = query.chars().any(char::is_uppercase);
         // rust-analyzer leaves `__`-prefixed names (macro internals such as `__DeserializeWith`) out unless asked for.
         let skip_dunder = !query.starts_with("__");
-        for &entry in entries {
+        let is_match = |entry: SymEntry| {
             let name = entry_name(self, entry);
-            if (skip_dunder && name.starts_with("__")) || !ra_fuzzy_match(name, query, case_sensitive) {
-                continue;
-            }
+            !entry.is_in_method && !(skip_dunder && name.starts_with("__")) && ra_fuzzy_match(name, query, case_sensitive)
+        };
+        let mut matched = self.collect_symbols(cached, (&cached.types_by_name, true), &is_match, limit);
+        if matched.is_empty() {
+            matched = self.collect_symbols(cached, (&cached.all_by_name, false), &is_match, limit);
+        }
+        // Of those with this name, too, the types come first.
+        let (named, is_named) = (cached.named(self, query), |entry: SymEntry| entry_name(self, entry) == query);
+        let mut found = self.collect_symbols(cached, (named, true), &is_named, limit);
+        let mut known: std::collections::HashSet<_> = found.iter().map(WorkspaceSymbol::place).collect();
+        let others = self.collect_symbols(cached, (named, false), &is_named, limit);
+        found.extend(others.into_iter().filter(|symbol| known.insert(symbol.place())));
+        matched.retain(|symbol| !known.contains(&symbol.place()));
+        // Hundreds of functions `new` leave room for the types that have these letters.
+        found.truncate(limit.saturating_sub(matched.len()).max(limit.div_ceil(2)));
+        found.extend(matched);
+        found.truncate(limit);
+        found
+    }
+
+    /// The symbols of those of `entries` that `is_it`, types alone when `only_types`.
+    fn collect_symbols<'a>(
+        &'a self,
+        cached: &CachedWsDefs,
+        (entries, only_types): (&[SymEntry], bool),
+        is_it: &dyn Fn(SymEntry) -> bool,
+        limit: usize,
+    ) -> Vec<WorkspaceSymbol<'a>> {
+        let (mut out, mut sources) = (Vec::new(), Sources::default());
+        // One item compiled into several units (lib, lib test, bin) is one symbol: dedupe on the file it resolves to.
+        let mut seen = std::collections::HashSet::new();
+        for &entry in entries.iter().filter(|&&entry| is_it(entry)) {
             let mut symbol = self.ws_symbol_at(entry);
-            // The name is part of the key: a crate root is listed under its crate's name and its target's dashed name
-            // (`search_stdin`, `search-stdin`), both at the root file's first position.
-            let key = (symbol.resolved_path(), symbol.span.start_line(), symbol.span.start_col(), symbol.name);
+            let key = symbol.place();
             if seen.contains(&key) {
                 continue;
             }

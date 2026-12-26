@@ -92,6 +92,49 @@ fn test_the_symbols_of_many_crates_are_in_the_order_of_their_names() {
     assert!(all == sorted, "the first that differs: {:?}", all.iter().zip(&sorted).find(|(is, should)| is != should));
 }
 
+/// prod-code, m=28921: `platform` found the crate `rustls_platform_verifier` and not the function `platform`, for types and crates come first.
+#[test]
+fn test_what_is_called_as_the_query_comes_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = [
+        ("Platform", "cluster::Platform", DefKind::Struct, None),
+        ("platform", "cluster::platform", DefKind::Fn, None),
+        ("platform", "cluster::Node::platform", DefKind::AssocFn, None),
+        ("platforms", "platforms", DefKind::Fn, None),
+        ("PlatformInfo", "PlatformInfo", DefKind::Struct, None),
+        ("inner_step", "cluster::Node::platform::inner_step", DefKind::Fn, None),
+        ("Same", "a::Same", DefKind::Fn, None),
+        ("Same", "b::Same", DefKind::Const, None),
+        ("Same", "c::Same", DefKind::Struct, None),
+        ("Same", "d::Same", DefKind::Enum, None),
+        ("ASame", "ASame", DefKind::Struct, None),
+        ("r#type", "r#type", DefKind::Mod, None),
+    ];
+    let new: Vec<(String, String, DefKind)> =
+        (0..200).map(|at| if at % 2 == 0 { ("new".into(), format!("Of{at}::new"), DefKind::AssocFn) } else { (format!("New{at}"), format!("New{at}"), DefKind::Struct) }).collect();
+    let new: Vec<_> = new.iter().map(|(name, path, kind)| (name.as_str(), path.as_str(), *kind, None)).collect();
+    let shards =
+        [shard(dir.path(), "app", 1, &app), shard(dir.path(), "made", 1, &new), shard(dir.path(), "rustls_platform_verifier", 1, &[("verify", "verify", DefKind::Fn, None)])];
+    let mut ws = build_mock_workspace(shards.iter().map(|shard| (shard, None, None, HashMap::new())).collect(), dir.path().to_path_buf());
+    ws.reader_is_dependency[2] = true;
+    let names = |query: &str| found(&ws, query).into_iter().map(|(_, name)| name).collect::<Vec<_>>();
+    assert_eq!(names("platform"), ["platform", "platform", "Platform", "PlatformInfo", "rustls_platform_verifier"]);
+    assert_eq!(names("Platform"), ["Platform", "PlatformInfo"]);
+    assert_eq!(names("platfor"), ["Platform", "PlatformInfo", "rustls_platform_verifier"]);
+    // One in the body of a method is found by its whole name only, as rust-analyzer leaves it out.
+    assert_eq!((names("inner_step"), names("inner_ste")), (vec!["inner_step".to_string()], vec![]));
+    // Both kinds have a place where there are more than fit.
+    let new = names("new");
+    assert_eq!((new.len(), new.iter().filter(|name| *name == "new").count(), new[64].as_str()), (128, 64, "New1"));
+    let paths = |query: &str, limit: usize| ws.search_workspace_symbols(query, limit).iter().map(|symbol| symbol.path.to_string()).collect::<Vec<_>>();
+    assert_eq!((names("platform")[0].as_str(), paths("platform", 1).len(), paths("platform", 1)[0].ends_with("::platform")), ("platform", 1, true));
+    // A type that is called so is one of both kinds, and takes one place.
+    assert_eq!(paths("Same", 5), ["c::Same", "d::Same", "a::Same", "b::Same", "ASame"]);
+    assert_eq!(paths("Same", 3), ["c::Same", "d::Same", "ASame"]);
+    assert_eq!(paths("Same", 1), ["c::Same"]);
+    assert_eq!([paths("type", 9), paths("r#type", 9)], [["r#type"]; 2]);
+}
+
 /// prod-code, m=23269: in a crate depending on rapidfire, `rapidfire::mpsc::bounded` and `mpsc::bounded` came back
 /// empty while `bounded` found it, and `Receiver::recv_many` could not match `mpsc::Receiver::<T>::recv_many`.
 #[test]

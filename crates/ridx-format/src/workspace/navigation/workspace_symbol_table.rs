@@ -26,6 +26,9 @@ pub(super) struct SymEntry {
     pub def: u32,
     /// The kind it is listed under, for an import that of what it imports. `None` for one that no query came to.
     pub kind: Option<DefKind>,
+    /// Whether it is declared in the body of a method. rust-analyzer collects items declared in the bodies of module-level functions, not in method
+    /// bodies. It is found by its whole name.
+    pub is_in_method: bool,
 }
 
 pub(super) struct CachedWsDefs {
@@ -58,6 +61,13 @@ pub(super) fn is_ra_type(def: u32, kind: DefKind) -> bool {
 }
 
 impl CachedWsDefs {
+    /// The symbols that are called `name`, in lower or upper case.
+    pub fn named(&self, ws: &WorkspaceIndex, name: &str) -> &[SymEntry] {
+        let start = self.all_by_name.partition_point(|&entry| compare_names(entry_name(ws, entry), name).is_lt());
+        let count = self.all_by_name[start..].partition_point(|&entry| compare_names(entry_name(ws, entry), name).is_eq());
+        &self.all_by_name[start..start + count]
+    }
+
     /// The kind of `entry`, or `None` for an import that is no symbol.
     pub fn kind_of(&self, ws: &WorkspaceIndex, entry: SymEntry, sources: &mut Sources) -> Option<DefKind> {
         let key = (entry.reader, entry.def);
@@ -129,10 +139,10 @@ pub(super) fn get_or_build_ws_defs(ws: &WorkspaceIndex, has_local: bool) -> Arc<
         parts.into_iter().map(|part| part.join().unwrap_or_default()).collect::<Vec<_>>()
     });
     let mut by_name = sorted.concat();
-    by_name.extend(crate_entries(ws).into_iter().map(|(reader, def)| SymEntry { reader, def, kind: Some(DefKind::Mod) }));
+    by_name.extend(crate_entries(ws).into_iter().map(|(reader, def)| SymEntry { reader, def, kind: Some(DefKind::Mod), is_in_method: false }));
     // Stable sort: equal lowercased names keep index order. The parts are in order already.
     by_name.sort_by(|&a, &b| compare_names(entry_name(ws, a), entry_name(ws, b)));
-    let types_by_name = by_name.iter().copied().filter(|entry| entry.kind.is_none_or(|kind| is_ra_type(entry.def, kind))).collect();
+    let types_by_name = by_name.iter().copied().filter(|entry| !entry.is_in_method && entry.kind.is_none_or(|kind| is_ra_type(entry.def, kind))).collect();
     let built = Arc::new(CachedWsDefs { all_by_name: by_name, types_by_name, imports: Mutex::default() });
     if let Ok(mut guard) = mutex.lock() {
         if guard.len() >= 16 {
@@ -191,16 +201,14 @@ fn sorted_entries(ws: &WorkspaceIndex, readers: &[usize]) -> Vec<SymEntry> {
             if kind == DefKind::Const && (spans_attr || reader.has_multiple_definitions_at_path(path)) {
                 continue;
             }
-            // rust-analyzer collects items declared in the bodies of module-level functions, not in method bodies.
-            if path.rsplit_once("::").and_then(|(parent, _)| reader.find_definition_by_path(parent)).is_some_and(|p| DefKind::from(p.kind) == DefKind::AssocFn) {
-                continue;
-            }
+            let around = path.rsplit_once("::").and_then(|(parent, _)| reader.find_definition_by_path(parent));
+            let is_in_method = around.is_some_and(|around| DefKind::from(around.kind) == DefKind::AssocFn);
             let file = reader.get_file(span.file_id());
             // Of the units that compile it: two crates can have one path at one place of files with one name.
             if !seen.insert((ws.folder_of(i), path, file, span.start_line(), span.start_col())) {
                 continue;
             }
-            by_name.push(SymEntry { reader: i as u32, def: d_idx as u32, kind: (!is_named_import).then_some(kind) });
+            by_name.push(SymEntry { reader: i as u32, def: d_idx as u32, kind: (!is_named_import).then_some(kind), is_in_method });
         }
     }
     by_name.sort_by(|&a, &b| compare_names(entry_name(ws, a), entry_name(ws, b)));
