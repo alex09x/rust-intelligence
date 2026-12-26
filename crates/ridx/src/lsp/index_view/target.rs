@@ -52,7 +52,7 @@ impl<'a> Texts<'a> {
     /// else has the name.
     pub fn named_at(&self, file: &str, text: &str, at: usize) -> Option<Item<'a>> {
         let named = || self.declaration(file, at).or_else(|| self.target_at(file, text, at));
-        named().or_else(|| self.if_compiled((file, text, at), named))
+        named().or_else(|| self.if_compiled((file, text, at), named)).or_else(|| self.named_through(file, text, at))
     }
 
     /// The item of a trait that the one at `place`, which new text declares in an `impl`, is the implementation of.
@@ -87,7 +87,7 @@ impl<'a> Texts<'a> {
     /// The same for a rename: of an implementation it is about the item of the trait.
     pub fn renamed_at(&self, file: &str, text: &str, at: usize) -> Option<Item<'a>> {
         let renamed = || Some(self.or_of_trait(self.declaration(file, at).or_else(|| self.target_at(file, text, at))?));
-        renamed().or_else(|| self.if_compiled((file, text, at), renamed))
+        renamed().or_else(|| self.if_compiled((file, text, at), renamed)).or_else(|| Some(self.or_of_trait(self.named_through(file, text, at)?)))
     }
 
     /// The item of the trait that `item` is the implementation of, or `item`.

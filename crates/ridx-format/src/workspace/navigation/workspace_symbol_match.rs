@@ -11,6 +11,28 @@
 //! How workspace symbol search matches a query against a name: substring, subsequence, and rust-analyzer's
 //! smart-case subsequence.
 
+use super::path_text::path_matches;
+
+/// How a search for symbols finds an item: by its whole name, or by a part of that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SymbolMatch {
+    Exact,
+    Part,
+}
+
+/// Whether [`search_workspace_symbols`](crate::WorkspaceIndex::search_workspace_symbols) would find the item at `path` of the crate `krate`, for
+/// one that the index does not have.
+pub fn symbol_match(query: &str, krate: &str, path: &str) -> Option<SymbolMatch> {
+    let (query, path) = (&*crate::raw_names::shown(query), &*crate::raw_names::shown(path));
+    let [name, last] = [path, query].map(|path| path.rsplit("::").next().unwrap_or(path));
+    let is_found = if query.contains("::") {
+        path_matches(krate, path, query)
+    } else {
+        !query.is_empty() && (query.starts_with("__") || !name.starts_with("__")) && ra_fuzzy_match(name, query, query.chars().any(char::is_uppercase))
+    };
+    is_found.then_some(if name == last { SymbolMatch::Exact } else { SymbolMatch::Part })
+}
+
 pub(super) fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
     if needle_lower.is_empty() {
         return true;
@@ -59,4 +81,28 @@ pub(super) fn ra_fuzzy_match(name: &str, query: &str, case_sensitive: bool) -> b
     }
     let mut name_chars = name.chars();
     query.chars().all(|q| name_chars.any(|n| if case_sensitive && q.is_uppercase() { n == q } else { n.to_lowercase().eq(q.to_lowercase()) }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{symbol_match, SymbolMatch::*};
+
+    #[test]
+    fn an_item_is_found_by_its_name_a_part_of_it_or_its_path() {
+        for (query, path, expected) in [
+            ("work", "tasks::Task::work", Some(Exact)),
+            ("r#type", "shapes::r#type", Some(Exact)),
+            ("wk", "tasks::Task::work", Some(Part)),
+            ("Work", "tasks::Task::work", None),
+            ("tasks", "tasks::Task::work", None),
+            ("hidden", "__hidden", None),
+            ("", "tasks", None),
+            ("Task::work", "tasks::Task::work", Some(Exact)),
+            ("one::tasks::Task", "tasks::Task", Some(Exact)),
+            ("tasks::Ta", "tasks::Task", Some(Part)),
+            ("other::Task", "tasks::Task", None),
+        ] {
+            assert_eq!(symbol_match(query, "one", path), expected, "{query}");
+        }
+    }
 }

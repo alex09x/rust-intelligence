@@ -58,7 +58,7 @@ impl IndexView {
         let place = (at, &*text, word.start);
         let name = name_to_look_for(&asked, place, &Texts { ws, now: world.ov, files: &files }, &text[word]);
         let Some(name) = name.filter(|name| !is_keyword(name)) else { return Ok(answer) };
-        add_changed(&mut files, (ws, &self.sources.of(ws)), &name, &mut world);
+        add_changed(&mut files, &self.sources.changed(ws, world.conv), &name, &mut world);
         let texts = Texts { ws, now: world.ov, files: &files };
         let Some(item) = item_at(&asked, place, &texts, true).and_then(Result::ok).filter(|item| is_seen_elsewhere(item.kind)) else { return Ok(answer) };
         let open_or_saved = |file: &Path| world.ov.get(&file.to_string_lossy()).map(|open| open.text.clone()).or_else(|| std::fs::read_to_string(file).ok());
@@ -169,7 +169,7 @@ pub(super) fn is_seen_elsewhere(kind: DefKind) -> bool {
 }
 
 /// The name of the file `path`, a path without links, as the client or the index has it.
-fn name_of(ws: &WorkspaceIndex, world: &World<'_>, path: &Path) -> String {
+pub(super) fn name_of(ws: &WorkspaceIndex, world: &World<'_>, path: &Path) -> String {
     let open = world.ov.open_file_paths().into_iter().find(|open| canonicalize_best_effort(Path::new(open)) == path);
     open.unwrap_or_else(|| {
         let root = ws.workspace_root();

@@ -11,11 +11,12 @@
 //! How it is told what a name in new text is: its place in the syntax tree says whether it declares something, stands for something or belongs
 //! to something else.
 
+use super::places::{character_of, Place};
 use super::typed::{is_member, Same, Uses};
 use super::uses::is_external;
 use crate::lsp::navigation::declared::is_declared_at;
 use crate::lsp::position_converter::Moved;
-use crate::overlay::macro_args::is_label;
+use crate::overlay::macro_args::{is_label, MacroArgs};
 use crate::overlay::mapping::{strip_leading_whitespace_and_comments, strip_trailing_whitespace_and_comments};
 use ridx_format::{raw_names, DefKind};
 use ridx_syntax::{use_leaves, NodeId, SyntaxKind as K, SyntaxTree, TokenKind};
@@ -39,7 +40,30 @@ pub(super) enum Look {
     Declared(usize),
 }
 
+/// Where a text has a name, each place with the byte that it starts at, and what the text was read into.
+type Names<'m> = (Vec<((Place, Place), usize)>, SyntaxTree<'m>, MacroArgs);
+
 impl Uses<'_> {
+    /// The names of `moved` that are spelled so, with the byte that each starts at. Not in a comment, and in a string only where that can name
+    /// something.
+    pub fn names<'m>(&self, moved: &'m Moved, is_asked: impl Fn(u32, u32) -> bool) -> Option<Names<'m>> {
+        let (mut found, mut start) = (Vec::new(), 0);
+        for (number, line) in moved.now.split_inclusive('\n').enumerate() {
+            let place = |at: usize| (number as u32, character_of(line, at));
+            let names = raw_names::places(line, self.name).filter(|name| is_asked(number as u32, raw_names::columns(line, name).0));
+            found.extend(names.map(|name| ((place(name.start), place(name.end)), start + name.start)));
+            start += line.len();
+        }
+        if found.is_empty() {
+            return None;
+        }
+        let (tree, macros) = (ridx_syntax::parse(&moved.now), MacroArgs::of(&moved.now));
+        let is_name = |at: usize| ridx_syntax::token_at(&tree.tokens, at as u32).is_some_and(|token| tree.tokens[token].start as usize == at);
+        let in_string = |at: usize| raw_names::token_at(&moved.now, at).and_then(|name| macros.at(&name)).is_some_and(|argument| argument.literal.is_some());
+        found.retain(|&(_, at)| is_name(at) || in_string(at));
+        Some((found, tree, macros))
+    }
+
     /// How it is told what the name at the byte `at` of `moved`, which has the tree `tree`, stands for.
     pub(super) fn look(&self, moved: &Moved, tree: &SyntaxTree<'_>, at: usize) -> Look {
         let node = tree.covering(at);

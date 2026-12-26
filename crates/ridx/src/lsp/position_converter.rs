@@ -72,6 +72,9 @@ pub struct PositionConverter {
     pub(crate) cache: HashMap<String, (String, Vec<usize>)>,
     canon_to_key: HashMap<std::path::PathBuf, String>,
     on_disk: HashMap<String, (Stamp, OnDisk)>,
+    /// The hashes that a workspace has of the texts of files, by its number and with the generation of its index. To find that it has none of a file of
+    /// a library takes a millisecond.
+    recorded: HashMap<u64, (u64, HashMap<String, Option<u64>>)>,
     /// The files that were read.
     read: BTreeSet<String>,
 }
@@ -98,17 +101,38 @@ impl PositionConverter {
         all
     }
 
+    /// The hash that `ws` has of the text of `file`.
+    pub(crate) fn recorded(&mut self, ws: &WorkspaceIndex, file: &str) -> Option<u64> {
+        let (generation, known) = self.recorded.entry(ws.instance_id()).or_default();
+        if *generation != ws.generation() {
+            (*generation, *known) = (ws.generation(), HashMap::new());
+        }
+        known.get(file).copied().unwrap_or_else(|| {
+            let found = ws.source_hash_for_file(file);
+            known.insert(file.to_string(), found);
+            found
+        })
+    }
+
     /// What `file` has on disk now, next to the text that `ws` was made from.
     pub(crate) fn on_disk(&mut self, ws: &WorkspaceIndex, file: &str) -> OnDisk {
-        ws.source_hash_for_file(file).map_or(OnDisk::Indexed, |recorded| self.on_disk_beside(ws, file, recorded))
+        self.recorded(ws, file).map_or(OnDisk::Indexed, |recorded| self.on_disk_beside(ws, file, recorded))
     }
 
     /// The same, where the hash is known that the index has of `file`.
     pub(crate) fn on_disk_beside(&mut self, ws: &WorkspaceIndex, file: &str, recorded: u64) -> OnDisk {
-        let Ok(meta) = std::fs::metadata(file) else { return OnDisk::Indexed };
-        let stamp = (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len(), recorded);
+        let meta = std::fs::metadata(file).ok();
+        // One that is gone has no text.
+        let stamp = meta.as_ref().map_or((SystemTime::UNIX_EPOCH, u64::MAX, recorded), |meta| (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len(), recorded));
         if let Some((_, known)) = self.on_disk.get(file).filter(|(known, _)| *known == stamp) {
             return known.clone();
+        }
+        if meta.is_none() {
+            self.invalidate(file);
+            let indexed = ws.source_snapshot(Some(std::path::Path::new(file)), recorded);
+            let gone = indexed.map_or(OnDisk::Indexed, |indexed| OnDisk::Moved(Arc::new(Moved::new(indexed, String::new()))));
+            self.on_disk.insert(file.to_string(), (stamp, gone.clone()));
+            return gone;
         }
         let Ok(text) = std::fs::read(file) else { return OnDisk::Indexed };
         if self.cache.get(file).is_some_and(|(known, _)| known.as_bytes() != text) {
@@ -122,6 +146,26 @@ impl PositionConverter {
         };
         self.on_disk.insert(file.to_string(), (stamp, now.clone()));
         now
+    }
+
+    /// Those of `files`, each with the hash that the index has of it, that are not known to have the text which was indexed: by the time and the length
+    /// of now.
+    pub(crate) fn not_known_as_indexed<'f>(&self, files: &'f [(String, u64)]) -> Vec<&'f (String, u64)> {
+        const WORTH_A_THREAD: usize = 256;
+        let is_known = |(file, recorded): &(String, u64)| match self.on_disk.get(file) {
+            Some((stamp, OnDisk::Indexed)) => std::fs::metadata(file).is_ok_and(|meta| *stamp == (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len(), *recorded)),
+            _ => false,
+        };
+        let not_known = |part: &'f [(String, u64)]| part.iter().filter(|file| !is_known(file)).collect::<Vec<_>>();
+        let threads = std::thread::available_parallelism().map_or(1, usize::from).min(8);
+        let mut parts = files.chunks(files.len().div_ceil(threads).max(WORTH_A_THREAD));
+        let first = parts.next().unwrap_or_default();
+        std::thread::scope(|scope| {
+            let others: Vec<_> = parts.map(|part| scope.spawn(move || not_known(part))).collect();
+            let mut all = not_known(first);
+            others.into_iter().for_each(|part| all.extend(part.join().unwrap_or_default()));
+            all
+        })
     }
 
     /// The text of `file`, which is not open.
@@ -150,10 +194,11 @@ impl PositionConverter {
         }
     }
 
+    /// Drops the texts. That a file has the text which was indexed is known by its time, and stays: the next question would read all files again.
     pub fn clear(&mut self) {
         self.cache.clear();
         self.canon_to_key.clear();
-        self.on_disk.clear();
+        self.on_disk.retain(|_, (_, known)| matches!(known, OnDisk::Indexed));
     }
 
     pub fn get_line(&mut self, file: &str, line_1based: u32) -> Option<&str> {

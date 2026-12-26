@@ -71,9 +71,14 @@ pub(in crate::lsp) type Line = Option<(PathBuf, usize)>;
 
 /// The same, each with the line that declares it. The root has none, and neither has a file that is included.
 pub(in crate::lsp) fn declared_by(root: &Path, text_of: impl Fn(&Path) -> Option<String>) -> BTreeMap<PathBuf, Line> {
+    declared_in(root, true, text_of)
+}
+
+/// The same for `file`, which is the root of a crate or a module.
+pub(in crate::lsp) fn declared_in(file: &Path, is_root: bool, text_of: impl Fn(&Path) -> Option<String>) -> BTreeMap<PathBuf, Line> {
     let mut files = BTreeMap::new();
     // Each with whether its modules are beside it, as those of `mod.rs` are, or in the folder of its name.
-    let mut left = vec![(root.to_path_buf(), true, None)];
+    let mut left = vec![(file.to_path_buf(), is_root || file.ends_with("mod.rs"), None)];
     while let Some((file, are_beside, line)) = left.pop() {
         let Some((text, beside)) = text_of(&file).zip(file.parent()) else { continue };
         let known = canonicalize_best_effort(&file);

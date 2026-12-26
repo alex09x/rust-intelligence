@@ -167,7 +167,8 @@ pub(super) fn other_names(texts: Texts<'_>, target: &Target<'_>, is_about: impl 
         let text = text_of(&moved.now);
         for import in &Parsed::new(&text).imports {
             let Some((alias, item)) = import.leaf.alias.as_ref().zip(import.leaf.path.last()) else { continue };
-            if texts.target_at(file, &text.text, item.start).is_some_and(|item| uses.is_target(item, conv) == Same::Yes) {
+            let named = texts.target_at(file, &text.text, item.start).or_else(|| texts.named_through(file, &text.text, item.start));
+            if named.is_some_and(|item| uses.is_target(item, conv) == Same::Yes) {
                 found.insert(text.plain(alias).to_string());
             }
         }

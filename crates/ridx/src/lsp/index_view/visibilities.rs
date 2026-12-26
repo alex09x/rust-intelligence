@@ -67,7 +67,7 @@ fn in_paths(text: &str, name: &str) -> Vec<usize> {
 }
 
 /// The line of the byte `at` of `text`, from 0, and its column in characters, from 1.
-fn line_and_col(text: &str, at: usize) -> (u32, u32) {
+pub(super) fn line_and_col(text: &str, at: usize) -> (u32, u32) {
     let start = text[..at].rfind('\n').map_or(0, |end| end + 1);
     (text[..at].matches('\n').count() as u32, text[start..at].chars().count() as u32 + 1)
 }

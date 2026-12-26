@@ -240,7 +240,7 @@ impl LiveEngine {
     }
 
     /// Whether both units compile the same crate, as a library and its tests are.
-    fn is_same_crate(&mut self, ws: &WorkspaceIndex, one: usize, other: usize) -> bool {
+    pub(super) fn is_same_crate(&mut self, ws: &WorkspaceIndex, one: usize, other: usize) -> bool {
         if one == other || self.state.metas[one].source_root != self.state.metas[other].source_root {
             return one == other;
         }

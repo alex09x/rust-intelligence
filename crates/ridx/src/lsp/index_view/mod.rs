@@ -19,6 +19,7 @@ mod conditions;
 mod found;
 mod given;
 mod givers;
+mod implementations;
 mod in_macros;
 mod left_out;
 mod look;
@@ -26,10 +27,12 @@ mod macro_bodies;
 mod matched;
 mod moved_items;
 mod names_left_out;
+mod new_symbols;
 mod places;
 mod requests;
 mod setting;
 mod target;
+mod through_crates;
 mod twins;
 mod typed;
 mod uses;
@@ -94,7 +97,7 @@ fn about(msg: &Value, uri: &str, at: Place) -> Value {
 struct Items {
     value: LspResult<Value>,
     files: Files,
-    /// Whether the index does not have the item.
+    /// Whether the index does not have the item, or the file asked about.
     is_new: bool,
 }
 
@@ -213,21 +216,29 @@ impl IndexView {
     /// The same, with the files known to have another text now: the ones that are edited, and those the answer leads into.
     fn items_and_files(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>) -> Items {
         let (asked, files) = (Asked::of(msg), edited(world.mr, world.ov));
-        let question = match files.get(&asked.file) {
-            None => Some(msg.clone()),
-            Some(_) => in_index(msg, &asked, &files, &world),
+        let is_unindexed = files.get(&asked.file).is_some_and(|moved| moved.is_unindexed);
+        let question = match (files.get(&asked.file), asked.at) {
+            (None, _) => Some(msg.clone()),
+            // The index can have what the name there stands for.
+            (Some(_), Some(at)) if is_unindexed => named(&asked, at, &files, &world).map(|(file, at)| about(msg, &path_to_uri(&file), at)),
+            (Some(_), _) => in_index(msg, &asked, &files, &world),
         };
         let Some(question) = question else {
             // The index has nothing of an item that is new.
             let value = if msg["params"]["item"].is_object() { Ok(json!([])) } else { handler(msg, world.mr, world.ov, world.conv) };
             return Items { value, files, is_new: true };
         };
-        let Answer { value, files, .. } = self.ask(&question, files, &mut world, handler);
+        Items { is_new: is_unindexed, ..self.items_now(msg, &question, files, &mut world, handler) }
+    }
+
+    /// What `handler` answers to `question`, which is about the indexed texts, with the places of now.
+    fn items_now(&mut self, msg: &Value, question: &Value, files: Files, world: &mut World<'_>, handler: &Handler<'_>) -> Items {
+        let Answer { value, files, .. } = self.ask(question, files, world, handler);
         let value = match value {
             Ok(value) if !files.is_empty() => value,
             value => return Items { value, files, is_new: false },
         };
-        let uri = Asked::of(&question).uri;
+        let uri = Asked::of(question).uri;
         let moved = |uri: &str| files.get(&uri_to_path(uri)).map(|moved| &**moved);
         let declared = |uri: &str, at: Place| {
             let ws = world.mr.find_workspace_for_path(Path::new(&uri_to_path(uri)))?;

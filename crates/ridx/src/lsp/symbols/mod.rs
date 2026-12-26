@@ -77,7 +77,18 @@ pub fn handle_workspace_symbol<'a>(msg: &Value, workspaces: impl Iterator<Item =
     json!(results)
 }
 
-const WORKSPACE_SYMBOL_LIMIT: usize = 128;
+pub(in crate::lsp) const WORKSPACE_SYMBOL_LIMIT: usize = 128;
+
+/// An item of a text that is not indexed, as the search lists it. `path`: that in the crate `krate`, with or without its name.
+pub(in crate::lsp) fn symbol_item((name, kind): (&str, ridx_format::DefKind), (krate, path): (&str, &str), uri: &str, range: Value) -> Value {
+    json!({
+        "name": name,
+        "kind": workspace_symbol_kind(kind, false),
+        "location": { "uri": uri, "range": range },
+        "containerName": container_name(path, krate, false),
+        "containerPath": container_path(path, krate, false, |_| false)
+    })
+}
 
 /// The LSP kind rust-analyzer's symbol index gives an item: associated functions are functions, associated types
 /// are type aliases (`TypeParameter`), statics are constants, and a crate's root module is a package.

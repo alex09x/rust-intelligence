@@ -10,18 +10,20 @@
 
 //! Documents that are open, and questions about a file that is not. A place in a file that changed on disk since it was indexed is
 //! none in the text of the index: for the time of a question such a file is open with the text it has. So is one that is asked about the
-//! uses of a name, as only its text tells where a variable is declared.
+//! uses of a name, as only its text tells where a variable is declared, and each that changed and can have uses of an item.
 
 use super::is_new_file;
-use super::position_converter::OnDisk;
-use super::protocol::{uri_to_path, PositionConverter};
+use super::position_converter::{Moved, OnDisk};
+use super::protocol::{path_to_uri, uri_to_path, PositionConverter};
 use super::reindex::is_cached_source;
 use super::MultiRootWorkspace;
 use crate::live::closest_folder;
 use crate::overlay::{DocumentOverlay, OverlayManager};
 use ridx_format::{canonicalize_cached, WorkspaceIndex};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 /// The requests that ask about places in a file.
 const QUESTIONS: &[&str] = &[
@@ -90,13 +92,12 @@ pub(super) fn open_document(uri: &str, text: &str, version: i32, mr: &MultiRootW
     }
 }
 
-/// The files that were asked about while they were not open.
+/// The files that are open for a question while no client has them open.
 #[derive(Default)]
 pub(super) struct ClosedFiles {
-    /// The one that is open for the question being answered.
-    asked: Option<String>,
-    /// The last one that was: the next question is often about the same file.
-    last: Option<(String, DocumentOverlay)>,
+    open: Vec<String>,
+    /// Those of the last question: the next one is often about the same files.
+    last: HashMap<String, DocumentOverlay>,
 }
 
 impl ClosedFiles {
@@ -123,19 +124,34 @@ impl ClosedFiles {
             OnDisk::Indexed if is_new || is_about_uses || is_of_library(ws, &file) => None,
             OnDisk::Indexed => return,
         };
+        self.open_file((uri, file), moved, is_new, mr, ov);
+    }
+
+    /// Opens `files` too, until [`Self::close`].
+    pub(super) fn open_beside(&mut self, files: Vec<String>, mr: &MultiRootWorkspace, ov: &mut OverlayManager, conv: &mut PositionConverter) {
+        for file in files {
+            let Some(ws) = mr.find_workspace_for_path(Path::new(&file)) else { continue };
+            let moved = if let OnDisk::Moved(moved) = conv.on_disk(ws, &file) { Some(moved) } else { None };
+            let is_new = moved.is_none();
+            self.open_file((&path_to_uri(&file), file.clone()), moved, is_new, mr, ov);
+        }
+    }
+
+    /// `moved`: the text that it has now, beside the one that was indexed. `is_new`: the index does not have the file yet.
+    fn open_file(&mut self, (uri, file): (&str, String), moved: Option<Arc<Moved>>, is_new: bool, mr: &MultiRootWorkspace, ov: &mut OverlayManager) {
         let Some(text) = moved.as_ref().map(|moved| moved.now.clone()).or_else(|| std::fs::read_to_string(&file).ok()) else { return };
         // Where the indexed text is not known, that of the last question can be of an index before.
         let is_of_index = |document: &DocumentOverlay| moved.as_ref().map_or(is_new || !document.is_dirty(), |moved| document.compiled_text.as_ref() == Some(&moved.indexed));
-        match self.last.take_if(|(last, document)| *last == file && document.text == text && is_of_index(document)) {
-            Some((_, document)) => ov.insert_overlay(&file, document),
+        match self.last.remove(&file).filter(|document| document.text == text && is_of_index(document)) {
+            Some(document) => ov.insert_overlay(&file, document),
             None => open_document(uri, &text, DocumentOverlay::NOT_OPEN, mr, ov),
         }
-        self.asked = Some(file);
+        self.open.push(file);
     }
 
     pub(super) fn close(&mut self, ov: &mut OverlayManager) {
-        if let Some(file) = self.asked.take() {
-            self.last = ov.close(&file).map(|document| (file, document));
+        if !self.open.is_empty() {
+            self.last = self.open.drain(..).filter_map(|file| ov.close(&file).map(|document| (file, document))).collect();
         }
     }
 }

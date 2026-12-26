@@ -270,6 +270,12 @@ impl Parsed<'_> {
         !self.document.get_or_init(read).local_binding_references(line, col, &|_: &Argument| true).is_empty()
     }
 
+    /// Whether a block around `byte` or the module declares an item `name`.
+    pub fn is_declared_around(&self, name: &str, byte: usize) -> bool {
+        let scopes = self.scopes_around(byte);
+        self.declared.iter().any(|(of, item)| scopes.iter().any(|(scope, _)| scope == of) && self.text.plain(item) == name)
+    }
+
     /// The `use`s of `name` in the first block around `byte` that has one, or in the module. None where a block has an item of that name.
     pub fn closest_imports(&self, name: &str, byte: usize) -> Vec<&Import> {
         for (scope, _) in self.scopes_around(byte) {

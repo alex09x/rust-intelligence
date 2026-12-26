@@ -10,12 +10,14 @@
 
 //! What a name stands for in text that is new since the index was made, and where such text uses it.
 
-use super::givers::place_in;
+use super::givers::{place_in, text_of};
 use super::look::Look;
 use super::places::{byte_of, byte_of_col, character_of, Place};
 use super::target::{New, Target};
+use super::through_crates::Through;
 use super::Files;
 use crate::live::{LiveLocation, NameTarget};
+use crate::lsp::editing::alias_names::Parsed;
 use crate::lsp::is_new_file;
 use crate::lsp::navigation::{live_db_for, type_definition_parse};
 use crate::lsp::position_converter::{Moved, PositionConverter};
@@ -24,7 +26,7 @@ use crate::overlay::macro_args::MacroArgs;
 use crate::overlay::mapping::strip_trailing_whitespace_and_comments;
 use crate::overlay::OverlayManager;
 use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
-use ridx_syntax::SyntaxTree;
+use std::cell::OnceCell;
 use std::path::Path;
 
 /// What a name in new text is to the one asked about.
@@ -36,9 +38,6 @@ pub(super) enum Same {
     No,
     Unknown,
 }
-
-/// Where a text has a name, each place with the byte that it starts at, and what the text was read into.
-type Names<'m> = (Vec<((Place, Place), usize)>, SyntaxTree<'m>, MacroArgs);
 
 /// Places of a name, each with what it is there.
 pub(super) type Told = Vec<((Place, Place), Same)>;
@@ -129,7 +128,8 @@ impl<'a> Texts<'a> {
 
     /// What the index has where the name at `start` of the text of now was, and the line and column of that, from 1.
     fn before(&self, file: &str, moved: &Moved, start: Place) -> Option<(ResolvedDefinition<'a>, (u32, u32))> {
-        let (start, _) = moved.name_before(start)?;
+        // Of a file that it does not have the index would tell another item of the name.
+        let (start, _) = if moved.is_unindexed { None } else { moved.name_before(start) }?;
         let line = moved.indexed.lines().nth(start.0 as usize)?;
         let place = (start.0 + 1, line[..byte_of(line, start.1)].chars().count() as u32 + 1);
         Some((self.ws.find_definition_at(file, place.0, place.1)?, place))
@@ -226,26 +226,6 @@ impl Uses<'_> {
         told
     }
 
-    /// The names of `moved` that are spelled so, with the byte that each starts at. Not in a comment, and in a string only where that can name
-    /// something.
-    pub fn names<'m>(&self, moved: &'m Moved, is_asked: impl Fn(u32, u32) -> bool) -> Option<Names<'m>> {
-        let (mut found, mut start) = (Vec::new(), 0);
-        for (number, line) in moved.now.split_inclusive('\n').enumerate() {
-            let place = |at: usize| (number as u32, character_of(line, at));
-            let names = raw_names::places(line, self.name).filter(|name| is_asked(number as u32, raw_names::columns(line, name).0));
-            found.extend(names.map(|name| ((place(name.start), place(name.end)), start + name.start)));
-            start += line.len();
-        }
-        if found.is_empty() {
-            return None;
-        }
-        let (tree, macros) = (ridx_syntax::parse(&moved.now), MacroArgs::of(&moved.now));
-        let is_name = |at: usize| ridx_syntax::token_at(&tree.tokens, at as u32).is_some_and(|token| tree.tokens[token].start as usize == at);
-        let in_string = |at: usize| raw_names::token_at(&moved.now, at).and_then(|name| macros.at(&name)).is_some_and(|argument| argument.literal.is_some());
-        found.retain(|&(_, at)| is_name(at) || in_string(at));
-        Some((found, tree, macros))
-    }
-
     /// The places of `moved`, the file `file`, that have the name and `is_asked` holds for, given the line from 0 and the column in
     /// characters from 1: with what the name is there.
     pub fn told(&self, file: &str, moved: &Moved, is_asked: impl Fn(u32, u32) -> bool, conv: &mut PositionConverter) -> Told {
@@ -275,6 +255,12 @@ impl Uses<'_> {
         let names: Vec<usize> = looks.iter().filter_map(|(_, look)| captured(look)).collect();
         let text = if names.is_empty() { String::new() } else { macros.without_strings(&moved.now) };
         let mut in_strings = self.texts.targets(file, Some(&text), (&names, false)).into_iter();
+        let (beside, text, through) = (OnceCell::new(), OnceCell::new(), OnceCell::new());
+        let through = || {
+            let beside = Some(beside.get_or_init(|| self.texts.crates_beside(file))).filter(|beside| !beside.is_empty())?;
+            let text = text.get_or_init(|| text_of(&moved.now));
+            Some(through.get_or_init(|| Through::new(self.texts, file, Parsed::new(text), beside)))
+        };
         let mut told = |span: (Place, Place), look: Look| {
             let target = match look {
                 Look::Captured(_) => in_strings.next().flatten(),
@@ -285,7 +271,10 @@ impl Uses<'_> {
                 Look::Known(same) => same,
                 Look::Name(at) => match target {
                     Some(target) => self.is_target(target, conv),
-                    None => self.unknown(file, &moved.now, at, in_macro(at).is_some()),
+                    None => match through().and_then(|through| through.item(at)) {
+                        Some(target) => self.is_target(target, conv),
+                        None => self.unknown(file, &moved.now, at, in_macro(at).is_some()),
+                    },
                 },
                 Look::Captured(_) => target.map_or(Same::Unknown, |target| self.is_target(target, conv)),
                 Look::IfKnown(_) => target.map_or(Same::No, |target| self.is_target(target, conv)),
@@ -293,7 +282,10 @@ impl Uses<'_> {
                     Some(target) => self.is_target(target, conv),
                     None => self.declares(file, moved, (span, at), conv),
                 },
-                Look::Member(at) => self.texts.member(file, at).map_or(Same::Unknown, |target| self.is_target(target, conv)),
+                Look::Member(at) => {
+                    let member = self.texts.member(file, at).or_else(|| through()?.member(at));
+                    member.map_or(Same::Unknown, |target| self.is_target(target, conv))
+                }
                 Look::PartOf(_) => target.map_or(Same::Unknown, |owner| self.is_part_of(owner)),
                 Look::Declared(at) => self.declares(file, moved, (span, at), conv),
             }
@@ -352,10 +344,14 @@ impl Uses<'_> {
             Target::Indexed(_, places, _) => places.iter().any(|(of, start)| of == file && moved.line_now(start.0).is_none() && moved.name_now(*start) == Some(span)),
         };
         let declared = || self.texts.declared(file, &moved.now, at).or_else(|| self.texts.declaration(file, at));
-        if is_there || declared().is_some_and(|item| self.is_target(item, conv) == Same::Yes) {
-            Same::Declared
-        } else {
-            Same::No
+        let declared = declared();
+        // What an `impl` has for an item of a trait is a use of that.
+        let of_trait = declared.as_ref().filter(|_| self.is_of_trait()).and_then(|item| self.texts.ws.find_trait_item_declaration(item.as_ref().ok()?));
+        match declared {
+            _ if of_trait.is_some_and(|of| self.is_itself(&Ok(of), conv)) => Same::Yes,
+            _ if is_there => Same::Declared,
+            Some(item) if self.is_itself(&item, conv) => Same::Declared,
+            item => item.map_or(Same::No, |item| self.is_target(item, conv)),
         }
     }
 

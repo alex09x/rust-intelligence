@@ -10,8 +10,10 @@
 
 //! Uses of modules that the index does not have: in `pub(in crate::shapes)`, and in code that a `#[cfg(…)]` leaves out.
 
+use super::edited_questions_tests::Edited;
 use super::lock_indexer_test;
 use super::uses_left_out_tests::{assert_renamed, project};
+use crate::lsp::protocol::path_to_uri;
 use serde_json::{json, Value};
 
 const SHAPES: &str = "pub mod «shapes» {
@@ -86,6 +88,24 @@ fn a_module_is_renamed_from_code_that_is_left_out() {
     let answer = e.ask_at("textDocument/rename", &lib, at, json!({ "newName": "place" }));
     let expected = "Cannot rename `area`: a `cfg` leaves the code out here, and it is not known what the name stands for";
     assert_eq!(answer["error"]["message"], expected, "{answer}");
+}
+
+/// Asked again, the file is found that a `mod` line had named all along.
+#[test]
+fn a_module_that_is_written_after_the_line_that_names_it() {
+    let _lock = lock_indexer_test();
+    let lib = "pub fn limit() -> u8 {\n    1\n}\n#[cfg(elsewhere)]\nmod late;\n";
+    let Some((mut e, files)) = project("ridx_module_written_later", &[("src/lib.rs", lib), ("src/other.rs", "")]) else { return };
+    let file = files[0].0.clone();
+    let ask = |e: &mut Edited| {
+        let answer = e.ask("textDocument/references", &file, "fn |limit", json!({ "context": { "includeDeclaration": false } }));
+        answer["result"].as_array().unwrap_or_else(|| panic!("{answer}")).iter().map(|one| one["uri"].as_str().unwrap().rsplit('/').next().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    assert!(ask(&mut e).is_empty());
+    let late = file.with_file_name("late.rs");
+    std::fs::write(&late, "pub fn far() -> u8 {\n    crate::limit()\n}\n").unwrap();
+    e.server.notify(json!({ "method": "workspace/didChangeWatchedFiles", "params": { "changes": [{ "uri": path_to_uri(late.to_str().unwrap()), "type": 1 }] } }));
+    assert_eq!(ask(&mut e), ["late.rs"]);
 }
 
 /// A module whose file only includes another one keeps what the index has of it, while other text of the crate is edited.

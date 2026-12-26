@@ -91,7 +91,13 @@ pub(super) fn self_type_range(tree: &ridx_syntax::SyntaxTree<'_>, start: usize, 
     if start < header && header > line.end {
         return None;
     }
-    let ty = tree.children(imp).filter(|&c| !matches!(tree.kind(c), K::GenericParamList | K::WhereClause | K::ItemList | K::Attr | K::Visibility)).last()?;
+    self_type_of(tree, imp)
+}
+
+/// The byte range of the type that the `impl` `node` is for.
+pub(in crate::lsp) fn self_type_of(tree: &ridx_syntax::SyntaxTree<'_>, node: ridx_syntax::NodeId) -> Option<std::ops::Range<usize>> {
+    use ridx_syntax::SyntaxKind as K;
+    let ty = tree.children(node).filter(|&c| !matches!(tree.kind(c), K::GenericParamList | K::WhereClause | K::ItemList | K::Attr | K::Visibility)).last()?;
     let range = tree.range(ty);
     ((tree.kind(ty).is_type() || tree.kind(ty) == K::MacroCall) && !range.is_empty()).then_some(range)
 }

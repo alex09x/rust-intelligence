@@ -17,7 +17,7 @@ use super::macro_bodies::NamesInMacros;
 use super::places::{nowhere, position, Place, Walk};
 use super::target::{Item, Target};
 use super::typed::{can_be_hidden, Same, Texts, Uses};
-use super::uses::{is_keyword, uri_of};
+use super::uses::{has_self, is_keyword, uri_of};
 use super::{byte_at, Answer, Asked, World};
 use crate::lsp::editing::alias_again::range_of;
 use crate::lsp::error::LspResult;
@@ -81,6 +81,9 @@ pub(super) fn now(
     if !found.is_rename() && can_be_hidden(kind) {
         let others = other_names(texts, &target, |file| found.is_about(file, asked), &mut conv);
         names.extend(others.into_iter().filter(|other| !names.contains(other)).collect::<Vec<_>>());
+        if has_self(kind) {
+            names.push("Self".to_string());
+        }
     }
     let (mut givers, mut renamed) = (None, HashSet::new());
     starts(&found.value, &asked.uri, &mut renamed);

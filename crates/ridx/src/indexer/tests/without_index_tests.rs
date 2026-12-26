@@ -66,7 +66,7 @@ const FILES: [(&str, &str); 11] = [
     ("b/src/lib.rs", LIB),
     ("b/src/more.rs", "use crate::¹tested_in_a_file;\n#[test]\nfn more() {\n    ¹tested_in_a_file();\n    crate::¹tested_in_a_file();\n}\n"),
     ("b/tests/all.rs", "#[path = \"../shared/common.rs\"]\nmod common;\ninclude!(\"body.inc\");\n#[test]\nfn all() {\n    b::¹tested_outside();\n    a::broken();\n}\n"),
-    ("b/tests/body.inc", "fn body() {\n    b::²tested_outside();\n}\n"),
+    ("b/tests/body.inc", "fn body() {\n    b::¹tested_outside();\n}\n"),
     ("b/shared/common.rs", "pub fn common() {\n    b::¹tested_outside();\n}\n"),
     ("c/src/main.rs", "mod part;\nfn main() {\n    part::run();\n}\n"),
     ("c/src/part.rs", "use b::²used_by_c;\npub fn run() {\n    ²used_by_c();\n    a::broken();\n}\n"),
@@ -153,7 +153,6 @@ fn a_rename_finds_the_uses_in_code_without_an_index() {
         let told: Vec<String> = std::mem::take(&mut ws.server.shown);
         let left = match name {
             "used_by_c" => Some(("c/src/part.rs:1, c/src/part.rs:3", "`c` of c")),
-            "tested_outside" => Some(("b/tests/body.inc:2", "`all` of b")),
             "used_by_a_script" => Some(("d/parts/mod.rs:2", "`build-script-build` of d")),
             _ => None,
         };

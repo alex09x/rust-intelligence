@@ -170,12 +170,14 @@ impl Uses<'_> {
     /// Tells the names of `told`, those of the file `file` that has the text `moved`, that nothing told so far and that are in code which a
     /// `#[cfg(…)]` leaves out. What is not told there either stays, as in the text of the index.
     pub fn tell_left_out(&self, (file, moved): (&str, &Moved), told: &mut Told, conv: &mut PositionConverter) {
-        if !moved.now.contains("cfg") || told.iter().all(|(_, same)| *same != Same::Unknown) {
+        // The compiled code has nothing that is declared there either.
+        let is_told = |same: Same| matches!(same, Same::Yes | Same::Declared);
+        if !moved.now.contains("cfg") || told.iter().all(|(_, same)| is_told(*same)) {
             return;
         }
         let tree = ridx_syntax::parse(&moved.now);
         let mut left_out: BTreeMap<BTreeSet<Condition>, HashSet<Span>> = BTreeMap::new();
-        for (span, same) in told.iter_mut().filter(|(_, same)| *same == Same::Unknown) {
+        for (span, same) in told.iter_mut().filter(|(_, same)| !is_told(*same)) {
             let at = byte_at(&moved.now, span.0);
             if self.texts.is_left_out(file, at) {
                 *same = Same::No;

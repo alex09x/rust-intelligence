@@ -19,6 +19,7 @@ mod libraries;
 mod macros_by_place;
 pub mod meta;
 mod new_files;
+mod other_crate;
 mod parsed;
 mod path_members;
 mod places;

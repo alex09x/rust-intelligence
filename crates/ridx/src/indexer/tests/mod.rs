@@ -165,6 +165,7 @@ pub mod rename_tests;
 pub mod required_features_tests;
 pub mod root_names_tests;
 pub mod sample;
+mod saved_files_tests;
 pub mod seed_replace_tests;
 mod seen_macro_tests;
 pub mod session_cache_tests;
