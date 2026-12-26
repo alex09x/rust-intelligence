@@ -133,6 +133,47 @@ fn references_that_are_asked_for_in_a_dependency_have_the_code_for_another_platf
     assert_eq!(lines, [2, 6], "{found}");
 }
 
+/// A look into the source of a library leaves what the code of the workspace has of it: types, methods and the uses in code for another platform.
+#[test]
+fn a_question_in_a_library_hides_nothing_of_it_from_the_workspace() {
+    let _lock = lock_indexer_test();
+    let Some(mut project) = project() else { return };
+    let app = project.src.join("lib.rs");
+    let unsaved = std::fs::read_to_string(&app).unwrap() + "pub fn fresh(square: &shapes::Square, size: Option<u32>) -> bool {\n    let made = square.area();\n    let known = size.is_some_and(|size| size > made);\n    square.\n}\n";
+    let uri = project.server.open_with(&app, &unsaved);
+    let lib = project.src.join(SHAPES).join("src/lib.rs").canonicalize().unwrap();
+    let lib = Path::new(lib.to_str().unwrap().trim_start_matches(r"\\?\")).to_path_buf();
+    let option = sysroot_rust_src().map(|src| src.join("library/core/src/option.rs")).filter(|file| file.is_file());
+    let told = |project: &mut Project| {
+        let mut shown = ["let |made", "let |known", "square.|area();"]
+            .map(|mark| {
+                let (line, character) = place(&unsaved, mark);
+                let params = json!({ "textDocument": { "uri": uri }, "position": { "line": line, "character": character } });
+                let hover = project.server.send(json!({ "method": "textDocument/hover", "params": params }))["result"]["contents"]["value"].as_str().unwrap_or("none").to_string();
+                ["let made: u32", "let known: bool", "pub fn area(&self) -> u32"].into_iter().find(|expected| hover.contains(expected)).unwrap_or("none").to_string()
+            })
+            .to_vec();
+        let (line, character) = place(&unsaved, "    square.|\n");
+        let items = project.server.completion(&uri, line, character);
+        shown.extend(items.iter().filter_map(|item| item["label"].as_str()).filter(|label| label.starts_with("area")).map(str::to_string));
+        let uses = asked(project, "references", &lib, "pub fn |area");
+        let count = uses.as_array().into_iter().flatten().filter(|one| one["uri"].as_str().unwrap().ends_with("/app/src/lib.rs")).count();
+        shown.push(format!("{count} uses"));
+        shown
+    };
+    let expected = ["let made: u32", "let known: bool", "pub fn area(&self) -> u32", "area", "3 uses"];
+    assert_eq!(told(&mut project), expected);
+    for state in ["closed", "open"] {
+        for (file, mark) in [Some((&lib, "fn |half")), option.as_ref().map(|option| (option, "const fn |is_some_and"))].into_iter().flatten() {
+            if state == "open" {
+                project.server.open(file);
+            }
+            assert!(!hover_and_highlights(&mut project, file, mark).0.is_empty(), "{state} {mark}");
+            assert_eq!(told(&mut project), expected, "{state} {mark}");
+        }
+    }
+}
+
 /// The names in the lines that a rename changes: the file and the line of each, from 1.
 fn renamed(project: &mut Project, file: &Path, mark: &str) -> Vec<String> {
     let edit = asked(project, "rename", file, mark);

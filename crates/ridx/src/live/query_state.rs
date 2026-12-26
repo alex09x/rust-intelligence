@@ -295,6 +295,7 @@ impl LiveEngine {
             }
         }
         let strays = Strays { all: changed.iter().map(|text| text.file).filter(|file| self.new_files.contains(file)).collect(), asked: asked_files };
+        self.set_others_aside(r_idx);
         self.change_maps(r_idx, &changed);
         if changed.is_empty() {
             if self.dirty_crates.remove(&r_idx).is_some() {
