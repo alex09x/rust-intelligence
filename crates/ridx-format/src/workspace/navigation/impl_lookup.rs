@@ -280,6 +280,9 @@ impl WorkspaceIndex {
     }
 
     fn find_trait_item_implementations<'a>(&'a self, def: &ResolvedDefinition<'a>, seen_locs: &mut HashSet<SeenLoc>, out: &mut Vec<WorkspaceReference<'a>>) {
+        // An implementation leads to all of them, as the item of the trait does.
+        let declared = self.find_trait_item_declaration(def);
+        let def = declared.as_ref().unwrap_or(def);
         let Some((raw_parent, item_name)) = def.path.rsplit_once("::") else { return };
         let Some((_, _, global_trait)) = self.resolve_workspace_trait_container(raw_parent, def.reader_idx, false) else {
             return;

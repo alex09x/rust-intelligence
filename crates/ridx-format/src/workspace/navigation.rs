@@ -43,6 +43,7 @@ mod workspace_symbol_use;
 pub use blast_radius::{BlastRadiusIndex, DirectBlastRadius};
 pub use in_macros::Items;
 pub use path_text::{path_segments, path_without_generics, qualified_self_type};
+pub use workspace_symbol_match::{symbol_match, SymbolMatch};
 
 use super::manifest::{LocationReferences, WorkspaceHover, WorkspaceReference, WorkspaceSymbol};
 use super::std_map;

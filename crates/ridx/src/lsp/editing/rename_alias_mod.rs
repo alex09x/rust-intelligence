@@ -100,9 +100,21 @@ fn has_files(lines: &[&str], idx: usize, in_line: usize) -> bool {
     let text = lines.join("\n");
     let at = lines[..idx].iter().map(|l| l.len() + 1).sum::<usize>() + in_line;
     let tree = ridx_syntax::parse(&text);
-    let own = tree.ancestors(tree.covering(at)).find(|&n| tree.kind(n) == K::Module);
-    let kinds: Vec<T> = own.into_iter().flat_map(|own| tree.tokens_of(own)).filter(|token| !token.is_trivia()).map(|token| token.kind).collect();
-    kinds.windows(3).any(|of| of[0] == T::Mod && of[2] == T::Semi)
+    let Some(own) = tree.ancestors(tree.covering(at)).find(|&n| tree.kind(n) == K::Module) else { return false };
+    // `mod foo;`, or `mod $name;`.
+    let is_named = |node| {
+        let kinds: Vec<T> = tree.tokens_of(node).iter().filter(|token| !token.is_trivia() && token.kind != T::Dollar).map(|token| token.kind).collect();
+        kinds.windows(3).any(|of| of[0] == T::Mod && of[2] == T::Semi)
+    };
+    let name_of = |call| tree.child(call, K::Path).map(|path| tree.text(path).rsplit("::").next().unwrap_or_default().trim());
+    let is_of = |rules, name| tree.child(rules, K::Name).is_some_and(|own| Some(tree.text(own)) == name);
+    let mut parts = tree.descendants(own);
+    parts.any(|n| match tree.kind(n) {
+        K::Module => tree.child(n, K::ItemList).is_none(),
+        // `cfg_unix! { mod foo; }`, or `more!();` with a `mod foo;` in the macro.
+        K::MacroCall => is_named(n) || tree.descendants(tree.root()).any(|rules| tree.kind(rules) == K::MacroRules && is_of(rules, name_of(n)) && is_named(rules)),
+        _ => false,
+    })
 }
 
 /// The inline modules (`mod outer { … }`) around the declaration at byte `in_line` of line `idx` of `lines`, outermost

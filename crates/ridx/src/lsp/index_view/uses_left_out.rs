@@ -73,7 +73,9 @@ impl IndexView {
         let (asked, files) = (Asked::of(msg), edited(world.mr, world.ov));
         let Some((ws, at)) = world.mr.find_workspace_for_path(Path::new(&asked.file)).zip(asked.at) else { return known };
         let text = text_of(&asked, &mut world);
-        let Some(word) = raw_names::token_at(&text, byte_at(&text, at)).filter(|_| !is_of_library(ws, &asked.file)) else { return known };
+        // A rename is refused there, and highlights are in the file.
+        let is_asked = msg["method"] == "textDocument/references" || !is_of_library(ws, &asked.file);
+        let Some(word) = raw_names::token_at(&text, byte_at(&text, at)).filter(|_| is_asked) else { return known };
         let texts = Texts { ws, now: world.ov, files: &files };
         let place = (at, &*text, word.start);
         let Some(name) = name_to_look_for(&asked, place, &texts, &text[word.clone()]).filter(|name| !is_keyword(name)) else { return known };
@@ -125,7 +127,7 @@ impl IndexView {
         let mut conv = of_index(&files);
         let givers = is_given.then(|| Givers::of(texts, &target, &name, &mut conv));
         let mut found = Found::new(msg, known);
-        let mut told = HashSet::new();
+        let (mut told, mut told_left_out) = (HashSet::new(), HashSet::new());
         starts(&found.value, &asked.uri, &mut told);
         // The names in each package, by the conditions that they are behind.
         let text_now = |file: &str| texts.now.get(file).map(|open| open.text.clone()).or_else(|| std::fs::read_to_string(file).ok());
@@ -159,6 +161,7 @@ impl IndexView {
                     }
                     has_other |= names.iter().any(|(_, same)| *same == Same::No);
                     let (known, unknown): (Told, Told) = names.into_iter().filter(|(_, same)| *same != Same::No).partition(|(_, same)| *same != Same::Unknown);
+                    told_left_out.extend(known.iter().map(|((start, _), _)| (file.clone(), *start)));
                     told.extend(known.iter().map(|((start, _), _)| (file.clone(), *start)));
                     found.add((file, &uri_of(file, texts.now), moved), kind, &name, known)?;
                     left.places.extend(unknown.iter().map(|((start, _), _)| (file.clone(), *start)));
@@ -172,7 +175,8 @@ impl IndexView {
             let sources = self.sources.of(ws);
             let sources = sources.iter().map(|(file, _)| file).filter(|file| found.is_about(file, &asked));
             for (file, moved, names) in in_compiled_code(&uses, new, &self.left_out, sources.collect(), &mut conv) {
-                left.shared.extend(names.iter().map(|((start, _), _)| (file.clone(), *start)).filter(|_| is_rename));
+                // This configuration has nothing in place of what it leaves out.
+                left.shared.extend(names.iter().map(|((start, _), _)| (file.clone(), *start)).filter(|place| is_rename && !told_left_out.contains(place)));
                 found.add((&file, &uri_of(&file, texts.now), &moved), kind, &name, names)?;
             }
         }

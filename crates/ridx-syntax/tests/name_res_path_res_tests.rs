@@ -217,6 +217,10 @@ pub fn classify(opt: Option<Point>, shadow_fn: u32) -> u32 {
             use LocalMode::*;
             let m = Fast;
             let _ = m;
+            {
+                use {lost::UnitTag, LocalMode, LocalMode::Slow as Late};
+                let _: [LocalMode; 2] = [Late, UnitTag];
+            }
             y + LocalMode::bonus() + p.x
         }
         (Some(Point { x, y: other_y }), _) => x + other_y,
@@ -250,6 +254,10 @@ pub fn classify(opt: Option<Point>, shadow_fn: u32) -> u32 {
     // Block-local `use LocalMode::*; let m = Fast;` + `LocalMode::bonus()` resolve to `Variant` and `AssocFn`!
     assert!(matches!(target_at(&res, src, "Fast;", 0), ResTarget::Def { kind: ItemKind::Variant, .. }));
     assert!(matches!(target_at(&res, src, "bonus()", 1), ResTarget::Def { kind: ItemKind::AssocFn, .. }));
+    // A block inside imports what the one around it declares. What an import has from nowhere is not the item outside.
+    assert_eq!(target_at(&res, src, "LocalMode; 2]", 0).effective_def_id(), target_at(&res, src, "LocalMode::bonus", 0).effective_def_id());
+    assert!(matches!(target_at(&res, src, "Late, ", 0), ResTarget::Def { kind: ItemKind::Variant, .. }));
+    assert!(res.ref_at_offset(find_nth(src, "UnitTag];", 0)).is_none());
 }
 
 #[test]

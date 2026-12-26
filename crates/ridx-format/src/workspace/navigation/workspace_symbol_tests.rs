@@ -19,6 +19,11 @@ use std::path::{Path, PathBuf};
 
 /// A shard in `dir` of the crate `name` with `defs`: the name, the path, the kind and the signature of each, one in a line from column `col`.
 fn shard(dir: &Path, name: &str, col: u32, defs: &[(&str, &str, DefKind, Option<&str>)]) -> PathBuf {
+    shard_of(dir, name, (col, None), defs)
+}
+
+/// The same with names of `width` columns: what a macro makes is where the macro is called.
+fn shard_of(dir: &Path, name: &str, (col, width): (u32, Option<u32>), defs: &[(&str, &str, DefKind, Option<&str>)]) -> PathBuf {
     let mut writer = IndexWriter::new(name, "0.1.0");
     for (line, (name, path, kind, signature)) in (1..).zip(defs) {
         writer.add_definition(RawDefinition {
@@ -31,7 +36,7 @@ fn shard(dir: &Path, name: &str, col: u32, defs: &[(&str, &str, DefKind, Option<
             start_line: line,
             start_col: col,
             end_line: line,
-            end_col: col + name.len() as u32,
+            end_col: col + width.unwrap_or(name.len() as u32),
             path: path.to_string(),
             signature: signature.map(str::to_string),
         });
@@ -90,6 +95,17 @@ fn test_the_symbols_of_many_crates_are_in_the_order_of_their_names() {
     sorted.sort_by_key(|name| name.to_lowercase());
     assert_eq!(all.len(), names.len());
     assert!(all == sorted, "the first that differs: {:?}", all.iter().zip(&sorted).find(|(is, should)| is != should));
+}
+
+/// The compiler makes a `static` beside each test, at its attribute.
+#[test]
+fn test_a_test_is_listed_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let defs = [("checks", "tests::checks", DefKind::Fn, None), ("checks", "tests::checks", DefKind::Static, None), ("CHECKS", "CHECKS", DefKind::Static, None)];
+    let shard = shard_of(dir.path(), "app", (1, Some(16)), &defs);
+    let ws = build_mock_workspace(vec![(&shard, None, None, HashMap::new())], dir.path().to_path_buf());
+    let kinds = |query: &str| ws.search_workspace_symbols(query, 128).iter().map(|symbol| (symbol.name.to_string(), symbol.kind)).collect::<Vec<_>>();
+    assert_eq!(kinds("checks"), [("checks".to_string(), DefKind::Fn), ("CHECKS".to_string(), DefKind::Static)]);
 }
 
 /// prod-code, m=28921: `platform` found the crate `rustls_platform_verifier` and not the function `platform`, for types and crates come first.

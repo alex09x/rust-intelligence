@@ -134,7 +134,7 @@ impl RibStack {
             }
         }
         for u in &use_arena.uses {
-            let pns = resolve_block_flat_use(map, db, mod_tree, ext_cache, &rib, &use_arena, u);
+            let pns = resolve_block_flat_use(map, db, mod_tree, ext_cache, (&rib, &self.block_ribs), &use_arena, u);
             match u.kind {
                 FlatUseKind::Named if !pns.is_empty() => {
                     rib.entries.entry(IdentKey::new(use_arena.bind_name(u))).or_insert(PerNs::EMPTY).merge_explicit(pns);
@@ -175,12 +175,14 @@ impl CrateSnapshot {
         let module = mod_tree.module_around(db, st, file, at).unwrap_or(ModuleId::ROOT);
         let inner = st.covering(at as usize);
         let around = std::iter::once(inner).chain(st.ancestors(inner)).take_while(|&node| st.kind(node) != K::Module);
-        let blocks: Vec<NodeId> = around.filter(|&node| st.kind(node) == K::BlockExpr && st.range(node).start < at as usize).collect();
+        let mut blocks: Vec<NodeId> = around.filter(|&node| st.kind(node) == K::BlockExpr && st.range(node).start < at as usize).collect();
+        // An import sees the names of the blocks around its own.
+        blocks.reverse();
         for &block in &blocks {
             ribs.push_block_rib(map, db, mod_tree, &mut self.ext_cache.borrow_mut(), file, module, st, block);
         }
         let names = |rib: &BlockItemRib| rib.entries.iter().map(|(name, &found)| (name.as_str().to_string(), found)).collect();
-        blocks.into_iter().zip(ribs.block_ribs.iter().map(names)).collect()
+        blocks.into_iter().zip(ribs.block_ribs.iter().map(names)).rev().collect()
     }
 }
 
@@ -305,22 +307,40 @@ fn private_block_binding(def: GlobalDefId, vis_mod: ModuleId, kind: ItemKind) ->
     }
 }
 
-fn resolve_block_flat_use(map: &CrateDefMap, db: &dyn ItemDb, mod_tree: &ModuleTree, ext_cache: &mut ExtScopeCache, rib: &BlockItemRib, arena: &UseArena, u: &FlatUse) -> PerNs {
+/// `own` and `outer`: the block with the `use`, and those around it.
+fn resolve_block_flat_use(
+    map: &CrateDefMap,
+    db: &dyn ItemDb,
+    mod_tree: &ModuleTree,
+    ext_cache: &mut ExtScopeCache,
+    (own, outer): (&BlockItemRib, &[BlockItemRib]),
+    arena: &UseArena,
+    u: &FlatUse,
+) -> PerNs {
     let spans = arena.seg_spans(u);
-    if u.anchor == PathAnchor::Bare && spans.len() == 1 {
-        if let Some(&pns) = rib.entries.get(arena.str_span(spans[0])) {
-            if !pns.is_empty() {
-                return pns;
+    if u.anchor == PathAnchor::Bare && matches!(spans.len(), 1 | 2) {
+        let first = arena.str_span(spans[0]);
+        let mut ribs = std::iter::once(own).chain(outer.iter().rev());
+        // A function hides no type of its name. What an import has from nowhere can be anything.
+        let (mut found, mut is_lost) = (PerNs::EMPTY, false);
+        for rib in ribs.clone() {
+            found = found.or_else_ns(rib.entries.get(first).copied().unwrap_or(PerNs::EMPTY));
+            is_lost = found.types.is_none() && rib.lost.iter().any(|lost| lost.as_str() == first);
+            if is_lost || found.types.is_some() && (spans.len() == 2 || found.values.is_some()) {
+                break;
             }
         }
-    }
-    if u.anchor == PathAnchor::Bare && spans.len() == 2 {
-        let (first, second) = (arena.str_span(spans[0]), arena.str_span(spans[1]));
-        if let Some(eb) = rib.entries.get(first).and_then(|p| p.types).filter(|b| b.kind == ItemKind::Enum) {
-            for (edef, vname, vb, mask) in &rib.enum_variants {
-                if *edef == eb.def && vname.as_str() == second {
-                    return PerNs::from_binding(*vb, *mask);
-                }
+        if is_lost {
+            return if spans.len() == 1 { found } else { PerNs::EMPTY };
+        }
+        if spans.len() == 1 {
+            return found.or_else_ns(resolve_segments(map, db, mod_tree, ext_cache, u.module, u.anchor, &[first], true));
+        }
+        if let Some(of) = found.types.filter(|b| b.kind == ItemKind::Enum) {
+            // A block inside can have the enum from an import.
+            let is_it = |(edef, name, ..): &&(GlobalDefId, IdentKey, ResolvedBinding, NsMask)| *edef == of.def && name.as_str() == arena.str_span(spans[1]);
+            if let Some((_, _, vb, mask)) = ribs.find_map(|rib| rib.enum_variants.iter().find(is_it)) {
+                return PerNs::from_binding(*vb, *mask);
             }
         }
     }

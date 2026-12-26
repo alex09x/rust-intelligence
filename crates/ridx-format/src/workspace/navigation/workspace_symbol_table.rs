@@ -194,11 +194,10 @@ fn sorted_entries(ws: &WorkspaceIndex, readers: &[usize]) -> Vec<SymEntry> {
             }
             let path = reader.get_str(def.path_offset());
             let span = def.span();
-            // rustc's test descriptor: a `const` named like its `#[test]` function, spanning the attribute, or sharing
-            // the function's path (a `const` and a `fn` never share one otherwise) where a macro wrote both.
-            let width = span.end_col().saturating_sub(span.start_col()) as usize;
-            let spans_attr = span.start_line() == span.end_line() && width != name.chars().count() && width != name.chars().count() + 2;
-            if kind == DefKind::Const && (spans_attr || reader.has_multiple_definitions_at_path(path)) {
+            // rustc's test descriptor: a `const`, by now a `static`, at the path of its `#[test]` function. No two items that are written have one
+            // path and are both values.
+            let has_function = || reader.definitions_at_path(path).any(|(_, other)| DefKind::from(other.kind) == DefKind::Fn);
+            if matches!(kind, DefKind::Const | DefKind::Static) && has_function() {
                 continue;
             }
             let around = path.rsplit_once("::").and_then(|(parent, _)| reader.find_definition_by_path(parent));

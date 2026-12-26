@@ -110,6 +110,16 @@ fn names_are_offered_as_the_module_or_block_has_them() {
         ("variants", format!("use MakeE::*;\n{LIB}{}", typed.replace("make", "Make")), &["MakeA app:11", "MakeB app:12", "MakeE app:10"]),
         ("in a function", format!("{LIB}fn typed() {{\n    use a_first::make;\n    let _ = make¦;\n}}\n"), &["make a_first:1", "make_here app:2"]),
         ("in a block, by a glob", format!("{LIB}fn typed() {{\n    {{\n        use MakeE::*;\n        let _ = MakeA¦;\n    }}\n}}\n"), &["MakeA app:10"]),
+        (
+            "an import of what the block around has",
+            format!("{LIB}fn typed() {{\n    fn made(outer: u8) {{}}\n    use made as make_late;\n    {{\n        fn made(inner: u8) {{}}\n        let _ = make_l¦;\n    }}\n}}\n"),
+            &["make_late app:14"],
+        ),
+        (
+            "a type beside a function of its name",
+            format!("use maker::MakeBox;\n{LIB}fn typed() {{\n    fn MakeBox() {{}}\n    {{\n        use MakeBox as MakeLate;\n        let _: MakeL¦ = 1;\n    }}\n}}\n"),
+            &["MakeLate maker:3"],
+        ),
         ("outside of the block", format!("{LIB}fn typed() {{\n    {{\n        use a_first::make;\n    }}\n    let _ = make¦;\n}}\n"), &["make_here app:2"]),
         (
             "a module of tests",

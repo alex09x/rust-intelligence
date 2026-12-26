@@ -193,9 +193,10 @@ fn test_a_cargo_index_lists_the_files_no_unit_compiles() {
 fn test_an_edit_reaching_eleven_packages_takes_the_fast_path() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    // Indexes every unit as with errors: a compile that leaves an index.
+    // Indexes every unit as with errors: a compile that leaves an index. Its own alone, for others are compiled at the same time.
     let driver = root.join("errors-driver");
-    write_script(&driver, "#!/bin/sh\ntouch \"$RIDX_OUT_DIR\"/.deps/*.json\nexit 1\n");
+    let script = "#!/bin/sh\nfor arg; do case \"$arg\" in */lib.rs) name=$before;; esac; before=$arg; done\ntouch \"$RIDX_OUT_DIR/.deps/$name-1.json\"\nexit 1\n";
+    write_script(&driver, script);
 
     let variant = root.join("target/ridx").join(VARIANT);
     let unit = |name: &str, dir: &Path, args: Vec<String>| {

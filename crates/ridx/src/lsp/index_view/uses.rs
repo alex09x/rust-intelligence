@@ -12,7 +12,8 @@
 
 use super::closed::add_changed;
 use super::found::Found;
-use super::given::{given, rename_new, Given};
+use super::given::{given, item_before, rename_new, Given};
+use super::givers::other_names;
 use super::in_macros::{about_declared, place_to_ask, with_names_in_macros};
 use super::macro_bodies::{in_body, InBody};
 use super::places::{byte_of, nowhere, range, Place, Walk};
@@ -21,7 +22,6 @@ use super::typed::{is_item, Texts, Uses};
 use super::uses_now::now;
 use super::without_index::own_name;
 use super::{about, byte_at, edited, in_index, kept, of_index, Asked, Files, Handler, IndexView, World};
-use crate::live::LiveLocation;
 use crate::lsp::closed_files::is_of_library;
 use crate::lsp::editing::ident::is_valid_rust_ident;
 use crate::lsp::error::{LspError, LspResult};
@@ -33,6 +33,7 @@ use crate::overlay::OverlayManager;
 use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
 use ridx_syntax::SyntaxKind;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 impl IndexView {
@@ -69,8 +70,8 @@ impl IndexView {
             return in_library(msg, (&asked, at, &text), (ws, &files), world, handler);
         }
         if method != "textDocument/documentHighlight" {
-            let sources = self.sources.of(ws);
-            if let Some(unknown) = add_changed(&mut files, (ws, &sources), name, &mut world).filter(|_| method == "textDocument/rename") {
+            let changed = self.sources.changed(ws, world.conv);
+            if let Some(unknown) = add_changed(&mut files, &changed, name, &mut world).filter(|_| method == "textDocument/rename") {
                 return Err(LspError::request_failed(format!("Cannot rename `{name}`: {unknown} has another text than the one that was indexed, which is not known")));
             }
         }
@@ -149,6 +150,7 @@ impl IndexView {
         let texts = Texts { ws, now: world.ov, files: &files };
         let found = if method == "textDocument/rename" { texts.renamed_at(&asked.file, text, byte) } else { texts.named_at(&asked.file, text, byte) };
         let Some(Err(place)) = found else { return known };
+        let own_name = texts.name_of(&Err(place.clone()));
         let new = texts.new_at(place);
         // No code that is compiled uses what is declared in code that is left out.
         let is_seen = is_item(new.kind) && !texts.is_of_left_out(&new.place);
@@ -162,16 +164,35 @@ impl IndexView {
         }
         let (kind, target) = (new.kind, Target::New(new));
         let uses = Uses { texts, name, target: &target };
+        let mut others = BTreeSet::new();
+        if !found.is_rename() {
+            others = other_names(texts, &target, |file| found.is_about(file, asked), world.conv);
+            others.extend(own_name);
+            others.remove(name);
+            others.extend(has_self(kind).then(|| "Self".to_string()));
+        }
         for (file, moved) in files.iter().filter(|(file, _)| found.is_about(file, asked) && uses.can_be_in(file)).collect::<Vec<_>>() {
             let mut names = uses.in_new_text(file, moved, world.conv);
+            for name in &others {
+                let other = Uses { name, ..uses };
+                names.extend(other.in_new_text(file, moved, world.conv));
+                if is_seen && !moved.is_unindexed && name != "Self" {
+                    names.extend(other.in_indexed_lines(file, moved, world.conv));
+                }
+            }
+            // A name behind `as` is a place to rename, and no use.
+            names.retain(|((start, _), _)| found.is_rename() || item_before(&moved.now, *start).is_none());
             if is_seen && !moved.is_unindexed {
                 names.extend(uses.in_indexed_lines(file, moved, world.conv));
             }
             found.add((file, &uri_of(file, world.ov), moved), kind, name, names)?;
         }
         if is_seen && method != "textDocument/documentHighlight" {
-            for (file, moved, names) in uses.in_indexed_text(&self.sources.of(ws), world.ov, world.conv) {
-                found.add((&file, &uri_of(&file, world.ov), &moved), kind, name, names)?;
+            // `pub use item as name` can give another file the name.
+            for name in others.iter().map(String::as_str).filter(|name| *name != "Self").chain([name]) {
+                for (file, moved, names) in (Uses { name, ..uses }).in_indexed_text(&self.sources.of(ws), world.ov, world.conv) {
+                    found.add((&file, &uri_of(&file, world.ov), &moved), kind, name, names)?;
+                }
             }
         }
         if found.value["changes"].as_object().is_some_and(|changes| changes.is_empty()) {
@@ -303,6 +324,11 @@ fn is_known_at(ws: &WorkspaceIndex, file: &str, text: &str, byte: usize) -> bool
     ws.is_known_at(&ws.resolved_reader_file_ids(file), (line, col_of(text, byte)), name)
 }
 
+/// Whether `Self` can stand for an item of `kind`.
+pub(super) fn has_self(kind: DefKind) -> bool {
+    matches!(kind, DefKind::Struct | DefKind::Enum | DefKind::Union)
+}
+
 /// The column of `byte` of `text`, in characters from 1.
 fn col_of(text: &str, byte: usize) -> u32 {
     text[text[..byte].rfind('\n').map_or(0, |end| end + 1)..byte].chars().count() as u32 + 1
@@ -322,13 +348,6 @@ pub(super) fn is_item_at(text: &str, byte: usize) -> bool {
 
 fn is_declared_at(text: &str, byte: usize) -> bool {
     is_item_at(text, byte) || matches!(declared_kind(text, byte), Some(SyntaxKind::TypeParam | SyntaxKind::ConstParam))
-}
-
-pub(super) fn declared_at(file: &str, text: &str, byte: usize) -> LiveLocation {
-    let name = raw_names::token_at(text, byte).unwrap_or(byte..byte);
-    let line = text[..name.start].matches('\n').count() as u32 + 1;
-    let col = col_of(text, name.start);
-    LiveLocation { file: file.into(), line, col, end_line: line, end_col: col + text[name].chars().count() as u32, live: true }
 }
 
 /// The document that the client has `file` as.

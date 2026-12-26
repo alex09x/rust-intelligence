@@ -39,8 +39,8 @@ impl IndexView {
                 Ok(handle_code_lens_resolve_for_client(msg, ws, ov, conv, shows_references))
             }),
             "textDocument/documentHighlight" => self.all_uses(msg, world, &|msg, mr, ov, conv| Ok(handle_document_highlight(msg, mr.doc_ws(msg), ov, conv)), &mut Left::default()),
-            "textDocument/implementation" => self.items(msg, world, &|msg, mr, ov, conv| Ok(handle_implementation(msg, mr.doc_ws(msg), ov, conv))),
-            "textDocument/prepareCallHierarchy" => self.items(msg, world, &|msg, mr, ov, conv| handle_prepare_call_hierarchy(msg, mr.doc_ws(msg), ov, conv)),
+            "textDocument/implementation" => self.implementations(msg, world, &|msg, mr, ov, conv| Ok(handle_implementation(msg, mr.doc_ws(msg), ov, conv))),
+            "textDocument/prepareCallHierarchy" => self.item(msg, world, &|msg, mr, ov, conv| handle_prepare_call_hierarchy(msg, mr.doc_ws(msg), ov, conv)),
             "textDocument/prepareRename" => self.prepare_rename(msg, world, &|msg, mr, ov, conv| handle_prepare_rename(msg, mr.doc_ws(msg), ov, conv)),
             "textDocument/prepareTypeHierarchy" => self.items(msg, world, &|msg, mr, ov, conv| handle_prepare_type_hierarchy(msg, mr.doc_ws(msg), ov, conv)),
             "textDocument/references" => {
@@ -53,7 +53,7 @@ impl IndexView {
             "textDocument/typeDefinition" => self.now_or_indexed(msg, world, &|msg, mr, ov, conv| Ok(handle_type_definition(msg, mr.doc_ws(msg), ov, conv))),
             "typeHierarchy/subtypes" => self.items(msg, world, &|msg, mr, _, _| Ok(handle_type_hierarchy_subtypes(msg, mr.first_workspace()))),
             "typeHierarchy/supertypes" => self.items(msg, world, &|msg, mr, _, _| Ok(handle_type_hierarchy_supertypes(msg, mr.first_workspace()))),
-            "workspace/symbol" => self.items(msg, world, &|msg, mr, _, conv| Ok(handle_workspace_symbol(msg, mr.all_workspaces(), conv))),
+            "workspace/symbol" => self.symbols(msg, world, &|msg, mr, _, conv| Ok(handle_workspace_symbol(msg, mr.all_workspaces(), conv))),
             _ => return None,
         })
     }

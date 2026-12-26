@@ -11,7 +11,7 @@
 use super::*;
 use crate::lsp::{dispatch::workspace_root_of, presentation::flycheck::FlycheckState, protocol::uri_to_path, MultiRootWorkspace};
 use serde_json::Value;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::BTreeSet;
 
 /// Cargo may write the lock while building the very index that records its
 /// digest. Check that digest outside the reindex mutex, only for lock events.
@@ -38,11 +38,18 @@ impl RootState {
 
 // Include the handoff from the message loop to the hashing thread in server status.
 // A panic or an early return must also release the reservation.
-struct Batch(Arc<AtomicUsize>);
+struct Batch {
+    received: Arc<Mutex<Vec<PathBuf>>>,
+    /// Those of the files in it.
+    roots: Vec<PathBuf>,
+}
 
 impl Drop for Batch {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Release);
+        let mut received = self.received.lock().unwrap_or_else(|e| e.into_inner());
+        for root in &self.roots {
+            received.iter().position(|one| one == root).map(|at| received.swap_remove(at));
+        }
     }
 }
 
@@ -74,8 +81,9 @@ impl Reindexer {
         ended.iter().filter(|path| states.get_mut(*path).is_some_and(|s| s.running_since.is_none() && std::mem::take(&mut s.startup_check))).cloned().collect()
     }
 
-    pub(crate) fn receiving_changes(&self) -> bool {
-        self.batches.load(Ordering::Acquire) != 0
+    /// Whether files that were reported are still being read: those of `root`, or any.
+    pub(crate) fn receiving_changes(&self, root: Option<&Path>) -> bool {
+        self.received.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|one| root.is_none_or(|root| one == root))
     }
 
     pub(crate) fn saved(&self, root: &Path, file: &Path, flycheck: &FlycheckState) {
@@ -105,8 +113,9 @@ impl Reindexer {
             return;
         }
         let reindex = self.clone();
-        self.batches.fetch_add(1, Ordering::Release);
-        let batch = Batch(self.batches.clone());
+        let roots: BTreeSet<&PathBuf> = changes.iter().map(|(root, _)| root).collect();
+        let batch = Batch { received: Arc::clone(&self.received), roots: roots.into_iter().cloned().collect() };
+        self.received.lock().unwrap_or_else(|e| e.into_inner()).extend(batch.roots.iter().cloned());
         // Zed can report a whole tree on rescan. Keep its disk reads off the server loop.
         std::thread::spawn(move || {
             let _batch = batch;

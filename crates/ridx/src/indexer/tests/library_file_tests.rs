@@ -38,7 +38,7 @@ fn project() -> Option<Project> {
         (&round, ROUND),
         (&extra, EXTRA),
         ("../Cargo.toml", app),
-        ("lib.rs", "pub fn area() -> u32 {\n    shapes::Square::new(2).area()\n}\n"),
+        ("lib.rs", "pub fn area() -> u32 {\n    shapes::Square::new(2).area()\n}\n#[cfg(elsewhere)]\npub fn far(square: &shapes::Square) -> u32 {\n    square.area()\n}\n"),
     ])
 }
 
@@ -118,6 +118,19 @@ fn names_in_the_sources_of_a_dependency_are_known() {
             }
         }
     }
+}
+
+#[test]
+fn references_that_are_asked_for_in_a_dependency_have_the_code_for_another_platform() {
+    let _lock = lock_indexer_test();
+    let Some(mut project) = project() else { return };
+    let lib = project.src.join(SHAPES).join("src/lib.rs").canonicalize().unwrap();
+    let lib = Path::new(lib.to_str().unwrap().trim_start_matches(r"\\?\")).to_path_buf();
+    let found = asked(&mut project, "references", &lib, "pub fn |area");
+    let of_app = found.as_array().into_iter().flatten().filter(|one| !one["uri"].as_str().unwrap().contains("/registry/"));
+    let mut lines: Vec<u64> = of_app.map(|one| one["range"]["start"]["line"].as_u64().unwrap() + 1).collect();
+    lines.sort();
+    assert_eq!(lines, [2, 6], "{found}");
 }
 
 /// The names in the lines that a rename changes: the file and the line of each, from 1.

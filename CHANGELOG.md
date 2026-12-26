@@ -19,6 +19,14 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - While the first index of a workspace is being built, the requests that only an index can answer and `workspace/symbol` fail with `-32803` and `reason: "indexBuilding"` once they have waited 30 s. They got an empty list, which reads as "there is none" (#119). A request with `minVersion` waits for that version also when the first index is of an older text. It was answered from the older one.
 - The first `workspace/symbol` of a session in a large workspace: 0.7 s in place of 10 to 16 s in tonic. It read the files of all dependencies. The search also finds re-exports of dependencies that it left out, because it looked for them in the `src/lib.rs` of another crate (#119).
 - `workspace/symbol` lists the items whose name is the query first, whatever their kind. A type or a crate that has the letters of the query hid them: `platform` found the crate `rustls_platform_verifier` and no function `platform`.
+- Saved files count before the index has them, whether a client has them open or not, and so do files that are new. Find References, Find Implementations, callers and callees and `workspace/symbol` read them from disk. New implementations and new items were missing until the index run had ended, and so were the calls in a new file.
+- Names in new text that lead to new text of another crate are known: a call of `one::fresh::own()` beside the new function `own`, an import under another name, and a method that the other crate has just given a type.
+- Find Implementations on a method of an `impl` lists all implementations of that item of the trait. It found none.
+- Find References in new text has the uses of a type by `Self`.
+- `workspace/symbol` lists a `#[test]` function once. The compiler makes a `static` beside it, which was listed at the attribute, in front of the function.
+- `None` in a pattern of unsaved text leads to the variant. Go to Definition led to the pattern.
+- `ridx/status` has `pendingChanges: true` from the moment a changed file is reported. For some milliseconds, until the files were read, it said `false`.
+- The outline, the folding ranges and the selection ranges of a changed file that is not open do not wait for the index run.
 - A run of `ridx index` that a server started ends with the server, on Windows only when that is not killed. It went on for minutes after the editor was closed (#119).
 - `ridx index` fails when Cargo cannot read a manifest, and `ridx/status` has the error with its file and line. The run said that the workspace was indexed, and published the index of before as a new one.
 - With `CARGO_TERM_COLOR=always` in its environment the server shows how far an index run is and why one failed. It could not read either of them from a log with colors.

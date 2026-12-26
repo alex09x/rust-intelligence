@@ -245,6 +245,7 @@ pub fn dispatch_lsp_message<W: Write>(
             let file = uri_to_path(uri);
             ov.close_document(&file);
             conv.invalidate(&file);
+            lifecycle.index_view.look_again();
             mr.file_changed(&file);
             super::presentation::session_diag::on_close(uri, &file, lifecycle, ov, writer)?;
             return Ok(true);
@@ -255,6 +256,7 @@ pub fn dispatch_lsp_message<W: Write>(
             let file = uri_to_path(uri);
             ov.save_document(&file);
             conv.invalidate(&file);
+            lifecycle.index_view.look_again();
             mr.file_changed(&file);
             if let Some(ref root) = workspace_root_of(mr, &lifecycle.reindex, Path::new(&file)) {
                 lifecycle.reindex.saved(root, Path::new(&file), &lifecycle.flycheck);
@@ -286,6 +288,10 @@ pub fn dispatch_lsp_message<W: Write>(
             // The index itself is reloaded before every message (`reload_changed_index`), with the buffers' rebase
             // and the client's refresh; a reload here would take the change from it.
             conv.clear();
+            for change in msg["params"]["changes"].as_array().into_iter().flatten() {
+                conv.invalidate(&uri_to_path(change["uri"].as_str().unwrap_or_default()));
+            }
+            lifecycle.index_view.look_again();
             lifecycle.reindex.watched(&msg, mr, lifecycle.flycheck.clone());
             return Ok(true);
         }
@@ -294,6 +300,7 @@ pub fn dispatch_lsp_message<W: Write>(
 
         "workspace/didCreateFiles" | "workspace/didRenameFiles" | "workspace/didDeleteFiles" => {
             mr.handle_file_event(method, &msg, ov, conv);
+            lifecycle.index_view.look_again();
             return Ok(true);
         }
 
@@ -339,6 +346,8 @@ pub fn dispatch_lsp_message<W: Write>(
         }
 
         _ => {
+            let unread = lifecycle.index_view.unread(&msg, World { mr, ov, conv });
+            lifecycle.closed_files.open_beside(unread, mr, ov, conv);
             let answer = lifecycle.index_view.answer(&msg, World { mr, ov, conv }, ra_show_references);
             answer.unwrap_or_else(|| Err(super::error::LspError::method_not_found(format!("Method not found: {method}"))))
         }
