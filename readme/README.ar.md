@@ -1,7 +1,7 @@
-<!-- translation-source: 8f3bcd3f34461e4ad745b570df30229979181c59 -->
+<!-- translation-source: be9db0d4c8aa0cbf88cc757af22d3f336032919a -->
 
 > [!NOTE]
-> هذه ترجمة لملف README الإنجليزي عند الإيداع [8f3bcd3](https://github.com/alex09x/rust-intelligence/blob/8f3bcd3f34461e4ad745b570df30229979181c59/README.md). النسخة المرجعية والأحدث هي [ملف README باللغة الإنجليزية](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> هذه ترجمة لملف README الإنجليزي عند الإيداع [be9db0d](https://github.com/alex09x/rust-intelligence/blob/be9db0d4c8aa0cbf88cc757af22d3f336032919a/README.md). النسخة المرجعية والأحدث هي [ملف README باللغة الإنجليزية](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -257,7 +257,8 @@ ridx compare -c all . my_crate::run   # side by side with rust-analyzer
 
 - **التعديلات غير المحفوظة.** تظهر بعض التغييرات في الحزم الأخرى فورًا في التنقل والإكمال التلقائي. عند ضبط `RIDX_SESSION_INDEX=1` بعد توقف التحرير لمدة 250 مللي ثانية، يبدأ المشغّل بترجمة محتوى المخازن المؤقتة. قد تغيب بعض المراجع إلى أن تنتهي الترجمة، خصوصًا عند استخدام وحدات الماكرو الإجرائية وقيود السمات المعقدة.
 - **cfg واحد.** مثل `cargo check`، يرى الفهرس هدفًا واحدًا ومجموعة ميزات واحدة؛ الشيفرة خلف
-  `#[cfg]` أو ميزات أخرى لا تُفهرَس. اخترها عبر `ridx index --all-features` / `--target`.
+  `#[cfg]` أو ميزات أخرى لا تُفهرَس. اخترها عبر `ridx index --all-features` / `--target`. أما البحث عن المراجع
+  وإعادة التسمية فيقرآن هذه الشيفرة في مساحة العمل كنص.
 - **تتوفر ملفات تنفيذية جاهزة** لـ Linux ‏x86_64 وarm64، وmacOS على Apple Silicon وIntel، وWindows ‏x86_64؛
   على المنصات الأخرى ثبّته من crates.io.
 - **المكتبة القياسية**: يعمل التنقّل والمرور إلى `std` و`core` و`alloc`؛ ويُبحث عن المراجع إليها داخل مساحة

@@ -1,7 +1,7 @@
-<!-- translation-source: 8f3bcd3f34461e4ad745b570df30229979181c59 -->
+<!-- translation-source: be9db0d4c8aa0cbf88cc757af22d3f336032919a -->
 
 > [!NOTE]
-> Esta é uma tradução do README em inglês no commit [8f3bcd3](https://github.com/alex09x/rust-intelligence/blob/8f3bcd3f34461e4ad745b570df30229979181c59/README.md). A versão canônica e mais atual é o [README em inglês](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Esta é uma tradução do README em inglês no commit [be9db0d](https://github.com/alex09x/rust-intelligence/blob/be9db0d4c8aa0cbf88cc757af22d3f336032919a/README.md). A versão canônica e mais atual é o [README em inglês](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -217,7 +217,8 @@ O design completo, com o layout do shard e onde cada parte fica no código:
 
 - **Alterações não salvas.** A navegação e o preenchimento automático detectam de imediato algumas mudanças em outros crates. Com `RIDX_SESSION_INDEX=1` após 250 ms sem edições, o driver começa a compilar os buffers. Até o fim da compilação, podem faltar referências, sobretudo com macros procedurais e restrições complexas de traits.
 - **Um só cfg.** Como o `cargo check`, o índice vê um target e um conjunto de features; o código atrás de outros
-  `#[cfg]` ou features não é indexado. Escolha-os com `ridx index --all-features` / `--target`.
+  `#[cfg]` ou features não é indexado. Escolha-os com `ridx index --all-features` / `--target`. A busca de
+  referências e a renomeação leem esse código do workspace como texto.
 - **Há binários pré-compilados** para Linux x86_64 e arm64, macOS em Apple Silicon e Intel e Windows x86_64;
   nas demais plataformas, instale pelo crates.io.
 - **Biblioteca padrão**: navegação e hover para `std`, `core` e `alloc` funcionam; referências a elas são

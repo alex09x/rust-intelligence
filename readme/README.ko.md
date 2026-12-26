@@ -1,7 +1,7 @@
-<!-- translation-source: 8f3bcd3f34461e4ad745b570df30229979181c59 -->
+<!-- translation-source: be9db0d4c8aa0cbf88cc757af22d3f336032919a -->
 
 > [!NOTE]
-> 이 문서는 커밋 [8f3bcd3](https://github.com/alex09x/rust-intelligence/blob/8f3bcd3f34461e4ad745b570df30229979181c59/README.md) 시점의 영어 README 번역입니다. 공식적이고 가장 최신인 버전은 [영어 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)입니다.
+> 이 문서는 커밋 [be9db0d](https://github.com/alex09x/rust-intelligence/blob/be9db0d4c8aa0cbf88cc757af22d3f336032919a/README.md) 시점의 영어 README 번역입니다. 공식적이고 가장 최신인 버전은 [영어 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)입니다.
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -214,7 +214,8 @@ rustc는 이미 `cargo check`를 할 때마다 모든 이름을 해석하고, �
 
 - **저장하지 않은 변경 사항.** 다른 크레이트에서 수정한 내용도 일부는 탐색과 자동 완성에 즉시 반영됩니다. `RIDX_SESSION_INDEX=1`로 설정하면 마지막 편집 후 250밀리초가 지나면 버퍼 컴파일이 시작됩니다. 컴파일이 끝나기 전에는 특히 절차적 매크로나 복잡한 트레이트 제약이 있는 코드에서 일부 참조가 누락될 수 있습니다.
 - **cfg는 하나뿐입니다.** `cargo check`처럼 인덱스는 하나의 타깃과 하나의 피처 집합만 봅니다. 다른
-  `#[cfg]`나 피처 뒤의 코드는 인덱싱되지 않습니다. `ridx index --all-features` / `--target`으로 선택합니다.
+  `#[cfg]`나 피처 뒤의 코드는 인덱싱되지 않습니다. `ridx index --all-features` / `--target`으로 선택합니다. 참조 찾기와
+  이름 바꾸기는 워크스페이스의 그런 코드를 텍스트로 읽습니다.
 - **미리 빌드된 바이너리**는 Linux x86_64와 arm64, Apple Silicon과 Intel의 macOS, Windows x86_64용입니다.
   그 밖의 플랫폼에서는 crates.io에서 설치하세요.
 - **표준 라이브러리**: `std`, `core`, `alloc`으로의 이동과 호버는 동작합니다. 이에 대한 참조는 워크스페이스
