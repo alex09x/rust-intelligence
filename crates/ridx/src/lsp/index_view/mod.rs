@@ -21,6 +21,7 @@ mod found;
 mod given;
 mod givers;
 mod implementations;
+mod in_library;
 mod in_macros;
 mod left_out;
 mod look;
@@ -45,6 +46,7 @@ mod without_index;
 pub(super) use conditions::{conditions_around, Condition, Macros};
 pub(super) use setting::can_be_without;
 
+use super::closed_files::is_of_library;
 use super::error::LspResult;
 use super::position_converter::{Moved, OnDisk, PositionConverter};
 use super::protocol::{path_to_uri, uri_to_path};
@@ -229,7 +231,9 @@ impl IndexView {
             let value = if msg["params"]["item"].is_object() { Ok(json!([])) } else { handler(msg, world.mr, world.ov, world.conv) };
             return Items { value, files, is_new: true };
         };
-        Items { is_new: is_unindexed, ..self.items_now(msg, &question, files, &mut world, handler) }
+        let is_of_library = || world.mr.find_workspace_for_path(Path::new(&asked.file)).is_some_and(|ws| is_of_library(ws, &asked.file));
+        let is_new = is_unindexed && !is_of_library();
+        Items { is_new, ..self.items_now(msg, &question, files, &mut world, handler) }
     }
 
     /// What `handler` answers to `question`, which is about the indexed texts, with the places of now.

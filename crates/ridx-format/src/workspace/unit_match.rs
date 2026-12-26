@@ -41,9 +41,11 @@ pub struct UnitMatchIndex {
     pub(crate) unit_to_readers: HashMap<String, Vec<usize>>,
     pub(crate) crate_to_readers: HashMap<String, Vec<usize>>,
     pub(crate) file_to_readers: HashMap<String, Vec<(usize, u32)>>,
-    /// Stored spellings with `.`, `..` or `//` by their lexical reading (`crates/core/src/../../../src/a.rs` as `src/a.rs`).
+    /// Stored spellings with `.`, `..`, `//` or a `/` at the end by their lexical reading (`crates/core/src/../../../src/a.rs` as `src/a.rs`).
     pub(crate) dotted_files: HashMap<String, Vec<(usize, u32)>>,
     reader_has_special_files: Vec<bool>,
+    /// Which readers have a `\\` in a stored spelling. On Windows it separates directories too.
+    reader_has_backslashes: Vec<bool>,
     defs_by_pos: Vec<Vec<(u32, u32, u32)>>,
     pub(crate) assoc_ty_defs: Arc<Vec<OnceLock<Vec<u32>>>>,
     pub(crate) field_variant_decl_refs: Arc<Vec<OnceLock<FieldVariantDeclRefs>>>,
@@ -58,6 +60,13 @@ pub struct UnitMatchIndex {
 fn reader_fingerprint<B: AsRef<[u8]>>(r: &IndexReader<B>) -> (u32, u32, u64, u32) {
     let h = r.header();
     (h.files_count, h.defs_count, h.string_pool_len, h.crate_name_offset)
+}
+
+/// Whether another spelling of `path` has nothing less. A hidden folder is no `.`: `~/.rustup/toolchains`.
+#[inline]
+fn is_plain(path: &str) -> bool {
+    let has_dots = || path.starts_with("./") || path.contains("/./") || path.contains("/../") || path.ends_with("/.") || path.ends_with("/..");
+    !(path.contains("//") || path.contains('\\') || path.ends_with('/') || has_dots())
 }
 
 impl UnitMatchIndex {
@@ -84,6 +93,7 @@ impl UnitMatchIndex {
         let mut file_to_readers: HashMap<String, Vec<(usize, u32)>> = HashMap::with_capacity(readers.len() * 2);
         let mut dotted_files: HashMap<String, Vec<(usize, u32)>> = HashMap::new();
         let mut reader_has_special_files: Vec<bool> = Vec::with_capacity(readers.len());
+        let mut reader_has_backslashes: Vec<bool> = Vec::with_capacity(readers.len());
         let mut defs_by_pos: Vec<Vec<(u32, u32, u32)>> = Vec::with_capacity(readers.len());
         let assoc_ty_defs = Arc::new((0..readers.len()).map(|_| OnceLock::new()).collect());
         let field_variant_decl_refs = Arc::new((0..readers.len()).map(|_| OnceLock::new()).collect());
@@ -114,7 +124,9 @@ impl UnitMatchIndex {
                     has_special = true;
                 }
                 let clean = f.strip_prefix("./").unwrap_or(f);
-                if clean.contains("..") || clean.contains("/.") || clean.contains("//") {
+                // The search through all files takes a `.` at the start for a part of the path.
+                let is_other = f.contains("..") || !f.starts_with("./") && (f.contains("/.") || f.contains("//") || f.ends_with('/'));
+                if is_other {
                     dotted_files.entry(crate::paths::normalize_path(std::path::Path::new(clean)).to_string_lossy().into_owned()).or_default().push((j, fid));
                 }
                 let vec = file_to_readers.entry(clean.to_string()).or_default();
@@ -123,6 +135,7 @@ impl UnitMatchIndex {
                 }
             }
             reader_has_special_files.push(has_special);
+            reader_has_backslashes.push((0..r.files_count()).any(|fid| r.get_file(fid).contains('\\')));
             let defs = r.definitions();
             let mut pos_entries: Vec<(u32, u32, u32)> = Vec::with_capacity(defs.len());
             for (idx, d) in defs.iter().enumerate() {
@@ -161,6 +174,7 @@ impl UnitMatchIndex {
             file_to_readers,
             dotted_files,
             reader_has_special_files,
+            reader_has_backslashes,
             defs_by_pos,
             assoc_ty_defs,
             field_variant_decl_refs,
@@ -192,7 +206,7 @@ impl UnitMatchIndex {
     #[inline]
     pub fn readers_for_clean_file(&self, file_path: &str) -> Option<&[(usize, u32)]> {
         let clean = file_path.strip_prefix("./").unwrap_or(file_path);
-        if clean.contains("//") || clean.contains("/.") || clean.contains('\\') || clean.ends_with('/') {
+        if !is_plain(clean) {
             return None;
         }
         Some(self.file_to_readers.get(clean).map(Vec::as_slice).unwrap_or(&[]))
@@ -200,17 +214,22 @@ impl UnitMatchIndex {
 
     #[inline]
     pub fn find_file_id_fast<B: AsRef<[u8]>>(&self, reader_idx: usize, reader: &IndexReader<B>, file_path: &str) -> Option<Option<u32>> {
-        if self.reader_fingerprints.get(reader_idx).copied() != Some(reader_fingerprint(reader)) || *self.reader_has_special_files.get(reader_idx)? {
+        if self.reader_fingerprints.get(reader_idx).copied() != Some(reader_fingerprint(reader)) || *self.reader_has_backslashes.get(reader_idx)? {
             return None;
         }
         let clean = file_path.strip_prefix("./").unwrap_or(file_path);
-        if clean.contains("//") || clean.contains("/.") || clean.contains('\\') || clean.ends_with('/') {
+        if !is_plain(clean) {
             return None;
         }
-        let Some(list) = self.file_to_readers.get(clean) else {
-            return Some(None);
+        let first_in = |files: &HashMap<String, Vec<(usize, u32)>>, name: &str| {
+            let of_file = files.get(name)?;
+            of_file.get(of_file.partition_point(|&(r, _)| r < reader_idx)).filter(|&&(r, _)| r == reader_idx).map(|&(_, fid)| fid)
         };
-        Some(list.binary_search_by_key(&reader_idx, |&(r, _)| r).ok().map(|pos| list[pos].1))
+        let stored = first_in(&self.file_to_readers, clean);
+        // Another spelling of the file can come first. The lexical reading of it has the separator of the system.
+        let read = if cfg!(windows) { std::borrow::Cow::Owned(clean.replace('/', "\\")) } else { std::borrow::Cow::Borrowed(clean) };
+        let dotted = if self.reader_has_special(reader_idx) { first_in(&self.dotted_files, &read) } else { None };
+        Some(stored.into_iter().chain(dotted).min())
     }
 
     #[inline]

@@ -93,7 +93,7 @@ impl WorkspaceIndex {
     }
 
     /// Resolves `file` directly to its `file_id` in `reader_idx` without allocating intermediate strings on fast path.
-    pub(crate) fn target_file_id_for_reader(&self, reader_idx: usize, file: &str) -> Option<u32> {
+    pub fn target_file_id_for_reader(&self, reader_idx: usize, file: &str) -> Option<u32> {
         let _ = self.readers.get(reader_idx)?;
         let p = Path::new(file);
         let root_opt = self.reader_root(reader_idx);

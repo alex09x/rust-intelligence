@@ -4,6 +4,12 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Find References and incoming calls know what the standard library declares. Asked in its sources they gave the uses in that file alone. Incoming calls of one of its functions were missing also when the question came from a call in the workspace: 358 functions of a workspace of 2,727 files call `str::strip_prefix`, and the list had none of them.
+- In code that a `#[cfg]` leaves out, Find References for an item of the standard library gave the uses in such code only: 90 of 386 for `PhantomData` in a workspace of twelve libraries.
+- A call behind a string literal of several lines has its caller. The text in the literal was read as code, and a `}` in it ended the function.
+
 ## [0.6.0] - 2026-12-26
 
 ### Added

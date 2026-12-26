@@ -17,13 +17,12 @@ use crate::lsp::protocol::{lsp_symbol_kind, path_to_uri, uri_to_path, PositionCo
 use crate::overlay::OverlayManager;
 use ridx_format::{canonicalize_cached, raw_names, DefKind, WorkspaceIndex};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 #[cfg(test)]
 pub(crate) use super::scan::is_call_site;
-#[allow(unused_imports)]
-use super::scan::{find_definition_path_in_workspace, find_enclosing_function, find_function_body_end_line, is_call_site_in_lines, is_fn_declaration_name};
+use super::scan::{find_definition_path_in_workspace, find_function_body_end_line, is_call_site_in_lines, is_fn_declaration_name, FunctionsOf};
 use super::value_use::is_function_value_use_in_lines;
 
 fn make_call_item(name: &str, kind: DefKind, sig: Option<&str>, uri: &str, coords: (u32, u32, u32, u32)) -> Value {
@@ -107,76 +106,70 @@ pub fn handle_call_hierarchy_incoming_calls(msg: &Value, workspace: Option<&Work
 
     let item_name = item["name"].as_str().unwrap_or("");
     let mut incoming_map: BTreeMap<String, (Value, Vec<Value>)> = BTreeMap::new();
-    let mut file_cache: HashMap<String, String> = HashMap::new();
-
+    let mut by_file: BTreeMap<String, Vec<_>> = BTreeMap::new();
     for r in refs {
-        let r_path = r.resolved_path();
-        let r_str = r_path.to_str().unwrap_or(r.file);
-        let span = r.span;
+        by_file.entry(r.resolved_path().to_str().unwrap_or(r.file).to_string()).or_default().push(r);
+    }
 
-        let content = file_cache.entry(r_str.to_string()).or_insert_with(|| {
-            if let Some(overlay) = overlay_mgr.get(r_str) {
-                overlay.text.clone()
-            } else {
-                conv.text_of(r_str).unwrap_or_default()
-            }
-        });
-
+    for (r_str, refs) in &by_file {
+        let content = overlay_mgr.get(r_str).map(|overlay| overlay.text.clone()).or_else(|| conv.text_of(r_str)).unwrap_or_default();
         let file_lines: Vec<&str> = content.lines().collect();
+        let mut functions = FunctionsOf::new(ws, r_str, &content);
+        for r in refs {
+            let span = r.span;
 
-        // A trait method's references include its implementations' declarations (`fn get_aabb(&self)`): no call.
-        if is_fn_declaration_name(&file_lines, span.start_line(), span.start_col()) {
-            continue;
+            // A trait method's references include its implementations' declarations (`fn get_aabb(&self)`): no call.
+            if is_fn_declaration_name(&file_lines, span.start_line(), span.start_col()) {
+                continue;
+            }
+            let is_call = is_call_site_in_lines(&file_lines, span.end_line(), span.end_col());
+            if !is_call
+                && !(matches!(r.kind, DefKind::Fn | DefKind::AssocFn)
+                    && !r.is_macro_expansion
+                    && is_function_value_use_in_lines(&file_lines, item_name, span.start_line(), span.start_col(), span.end_line(), span.end_col()))
+            {
+                continue;
+            }
+
+            let sc = conv.char_col_to_utf16_col(r_str, span.start_line(), span.start_col());
+            let ec = conv.char_col_to_utf16_col(r_str, span.end_line(), span.end_col());
+            let call_range = json!({
+                "start": { "line": span.start_line().saturating_sub(1), "character": sc },
+                "end": { "line": span.end_line().saturating_sub(1), "character": ec }
+            });
+
+            let Some((caller, c_body_end)) = functions.around(span.start_line(), &file_lines) else {
+                continue;
+            };
+
+            let c_path = caller.resolved_path();
+            let c_str = c_path.to_str().unwrap_or(caller.file);
+            let c_uri = path_to_uri(c_str);
+            let c_sc = conv.char_col_to_utf16_col(c_str, caller.span.start_line(), caller.span.start_col());
+            let c_ec = conv.char_col_to_utf16_col(c_str, caller.span.end_line(), caller.span.end_col());
+            // The caller's whole item, as rust-analyzer gives it: from its attributes and the comments attached above.
+            // The caller was found in these very lines.
+            let (head_line0, head_col) = item_head_start(&file_lines, caller.span.start_line()).unwrap_or((caller.span.start_line().saturating_sub(1), c_sc));
+            let c_range = json!({
+                "start": { "line": head_line0, "character": head_col },
+                "end": { "line": c_body_end.saturating_sub(1), "character": 0 }
+            });
+            let c_sel_range = json!({
+                "start": { "line": caller.span.start_line().saturating_sub(1), "character": c_sc },
+                "end": { "line": caller.span.end_line().saturating_sub(1), "character": c_ec }
+            });
+            let caller_item = json!({
+                "name": caller.name,
+                "kind": lsp_symbol_kind(caller.kind),
+                "detail": caller.signature,
+                "uri": c_uri,
+                "range": c_range,
+                "selectionRange": c_sel_range
+            });
+
+            let key = format!("{}:{}:{}", caller.path, c_str, caller.span.start_line());
+            incoming_map.entry(key).or_insert_with(|| (caller_item, Vec::new())).1.push(call_range);
         }
-        let is_call = is_call_site_in_lines(&file_lines, span.end_line(), span.end_col());
-        if !is_call
-            && !(matches!(r.kind, DefKind::Fn | DefKind::AssocFn)
-                && !r.is_macro_expansion
-                && is_function_value_use_in_lines(&file_lines, item_name, span.start_line(), span.start_col(), span.end_line(), span.end_col()))
-        {
-            continue;
-        }
-
-        let sc = conv.char_col_to_utf16_col(r_str, span.start_line(), span.start_col());
-        let ec = conv.char_col_to_utf16_col(r_str, span.end_line(), span.end_col());
-        let call_range = json!({
-            "start": { "line": span.start_line().saturating_sub(1), "character": sc },
-            "end": { "line": span.end_line().saturating_sub(1), "character": ec }
-        });
-
-        let caller_def = find_enclosing_function(ws, r_str, span.start_line(), &file_lines);
-
-        let Some((caller, c_body_end)) = caller_def else {
-            continue;
-        };
-
-        let c_path = caller.resolved_path();
-        let c_str = c_path.to_str().unwrap_or(caller.file);
-        let c_uri = path_to_uri(c_str);
-        let c_sc = conv.char_col_to_utf16_col(c_str, caller.span.start_line(), caller.span.start_col());
-        let c_ec = conv.char_col_to_utf16_col(c_str, caller.span.end_line(), caller.span.end_col());
-        // The caller's whole item, as rust-analyzer gives it: from its attributes and the comments attached above.
-        // `find_enclosing_function` found the caller in these very lines.
-        let (head_line0, head_col) = item_head_start(&file_lines, caller.span.start_line()).unwrap_or((caller.span.start_line().saturating_sub(1), c_sc));
-        let c_range = json!({
-            "start": { "line": head_line0, "character": head_col },
-            "end": { "line": c_body_end.saturating_sub(1), "character": 0 }
-        });
-        let c_sel_range = json!({
-            "start": { "line": caller.span.start_line().saturating_sub(1), "character": c_sc },
-            "end": { "line": caller.span.end_line().saturating_sub(1), "character": c_ec }
-        });
-        let caller_item = json!({
-            "name": caller.name,
-            "kind": lsp_symbol_kind(caller.kind),
-            "detail": caller.signature,
-            "uri": c_uri,
-            "range": c_range,
-            "selectionRange": c_sel_range
-        });
-
-        let key = format!("{}:{}:{}", caller.path, c_str, caller.span.start_line());
-        incoming_map.entry(key).or_insert_with(|| (caller_item, Vec::new())).1.push(call_range);
     }
 
     let incoming: Vec<Value> = incoming_map

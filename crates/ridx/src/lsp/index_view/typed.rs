@@ -22,6 +22,7 @@ use crate::lsp::is_new_file;
 use crate::lsp::navigation::{live_db_for, type_definition_parse};
 use crate::lsp::position_converter::{Moved, PositionConverter};
 use crate::lsp::protocol::{path_to_uri, uri_to_path};
+use crate::lsp::reindex::is_cached_source;
 use crate::overlay::macro_args::MacroArgs;
 use crate::overlay::mapping::strip_trailing_whitespace_and_comments;
 use crate::overlay::OverlayManager;
@@ -157,14 +158,16 @@ impl<'a> Texts<'a> {
             return self.ws.find_definition_at(&file, place.line, place.col).map(Ok);
         }
         let before = match self.files.get(&file) {
-            Some(moved) => (|| {
+            Some(moved) if !moved.is_unindexed => (|| {
                 let line = moved.now.lines().nth(place.line as usize - 1)?;
                 let (def, before) = self.before(&file, moved, (place.line - 1, character_of(line, byte_of_col(line, place.col))))?;
                 // `Point { x }` in a pattern names a field where it declares a variable.
                 (def.kind != DefKind::Field || (def.start_line, def.start_col) == before).then_some(def)
             })(),
+            // Of a new file the index has nothing, and of the standard library the items without the texts.
+            Some(_) if !is_cached_source(Path::new(&file)) => None,
             // In another configuration a part of what is declared there can differ, on the same lines.
-            None => self.ws.find_definition_at(&file, place.line, place.col).filter(|def| (def.start_line, def.start_col) == (place.line, place.col) && file_of(def) == file),
+            _ => self.ws.find_definition_at(&file, place.line, place.col).filter(|def| (def.start_line, def.start_col) == (place.line, place.col) && file_of(def) == file),
         };
         let place = LiveLocation { file: file.into(), ..place };
         Some(before.ok_or(place))

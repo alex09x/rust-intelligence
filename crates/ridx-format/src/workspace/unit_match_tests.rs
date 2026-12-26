@@ -137,7 +137,7 @@ fn test_unit_match_fast_file_and_crate_lookups() {
     assert_eq!(idx.find_file_id_fast(0, &readers[0], "src/lib.rs"), Some(Some(0)));
     assert_eq!(idx.find_file_id_fast(0, &readers[0], "./src/lib.rs"), Some(Some(0)));
     assert_eq!(idx.find_file_id_fast(0, &readers[0], "src/other.rs"), Some(None));
-    assert_eq!(idx.find_file_id_fast(2, &readers[2], "src/helper.rs"), None);
+    assert_eq!(idx.find_file_id_fast(2, &readers[2], "src/helper.rs"), Some(Some(0)));
     assert_eq!(readers[2].find_file_id("src/helper.rs"), Some(0));
 
     // Replacing a middle shard invalidates is_valid_for_readers
@@ -148,6 +148,66 @@ fn test_unit_match_fast_file_and_crate_lookups() {
     readers[1] = IndexReader::open(&mid_path).unwrap();
     assert!(!idx.is_valid_for_readers(&readers));
     assert_eq!(idx.find_file_id_fast(1, &readers[1], "src/main.rs"), None);
+}
+
+/// A spelling with `..` or `.` names the file that it leads to, as the search through all files has it.
+#[test]
+fn a_file_is_found_by_its_table_as_by_all_its_spellings() {
+    let temp = TempDir::new().unwrap();
+    let stored = [
+        ["src/lib.rs", "src/../tests/common.rs", "tests/common.rs", "a/./b.rs"],
+        ["tests/common.rs", "src/../tests/common.rs", "./c.rs", "x//y.rs"],
+        ["../shared/mod.rs", "src/../../shared/mod.rs", "/abs/src/../lib.rs", "/abs/main.rs"],
+        ["win\\src\\lib.rs", "src/lib.rs", "a/b/../c.rs", "a/c.rs"],
+        ["/home/.cache/a.rs", "/home/./.cache/b.rs", ".hidden/c.rs", "/home/.cache/../d.rs"],
+        ["src/", "src/lib.rs/", "src", "a/../b/"],
+        ["././src/lib.rs", "./src/lib.rs", ".//a.rs", "./../b.rs"],
+        ["./src/./lib.rs", "src/lib.rs", "./src/../a.rs", "b//c.rs"],
+    ];
+    let mut readers = Vec::new();
+    for (i, files) in stored.iter().enumerate() {
+        let path = temp.path().join(format!("spelled_{i}.ridx"));
+        let mut writer = IndexWriter::new("spelled", "0.1.0");
+        for file in files {
+            writer.get_or_insert_file(file);
+        }
+        writer.write_to(&mut File::create(&path).unwrap()).unwrap();
+        readers.push(IndexReader::open(&path).unwrap());
+    }
+    let idx = UnitMatchIndex::build(&readers, &vec![None; readers.len()], &vec![HashMap::new(); readers.len()]);
+    let asked = [
+        "tests/common.rs",
+        "a/b.rs",
+        "c.rs",
+        "./c.rs",
+        "x/y.rs",
+        "../shared/mod.rs",
+        "/abs/lib.rs",
+        "/abs/main.rs",
+        "a/c.rs",
+        "src/lib.rs",
+        "win/src/lib.rs",
+        "none.rs",
+        "/home/.cache/b.rs",
+        "/home/d.rs",
+        "b",
+        "././src/lib.rs",
+        "././././src/lib.rs",
+        "a.rs",
+        "../b.rs",
+        "b/c.rs",
+    ];
+    for file in stored.iter().flatten().copied().chain(asked) {
+        for (i, reader) in readers.iter().enumerate() {
+            if let Some(found) = idx.find_file_id_fast(i, reader, file) {
+                assert_eq!(found, reader.find_file_id(file), "{file} in {i}");
+            }
+        }
+    }
+    assert_eq!(idx.find_file_id_fast(1, &readers[1], "tests/common.rs"), Some(Some(0)));
+    assert_eq!(idx.find_file_id_fast(0, &readers[0], "tests/common.rs"), Some(Some(1)));
+    assert_eq!(idx.find_file_id_fast(3, &readers[3], "src/lib.rs"), None, "a `\\` can separate directories");
+    assert_eq!(idx.find_file_id_fast(4, &readers[4], "/home/.cache/b.rs"), Some(Some(1)));
 }
 
 #[test]

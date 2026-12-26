@@ -14,6 +14,7 @@ use super::closed::add_changed;
 use super::found::Found;
 use super::given::{given, item_before, rename_new, Given};
 use super::givers::other_names;
+use super::in_library::highlights;
 use super::in_macros::{about_declared, place_to_ask, with_names_in_macros};
 use super::macro_bodies::{in_body, InBody};
 use super::places::{byte_of, nowhere, range, Place, Walk};
@@ -27,7 +28,6 @@ use crate::lsp::editing::ident::is_valid_rust_ident;
 use crate::lsp::error::{LspError, LspResult};
 use crate::lsp::navigation::handle_references;
 use crate::lsp::navigation::variable::places_in_text;
-use crate::lsp::position_converter::Moved;
 use crate::lsp::protocol::{path_to_uri, uri_to_path};
 use crate::overlay::OverlayManager;
 use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
@@ -66,8 +66,13 @@ impl IndexView {
         let text = text_of(&asked, &mut world);
         let Some(place) = raw_names::token_at(&text, byte_at(&text, at)) else { return handler(msg, world.mr, world.ov, world.conv) };
         let name = raw_names::of_token(&text[place.clone()]);
-        if is_of_library && method == "textDocument/documentHighlight" {
-            return in_library(msg, (&asked, at, &text), (ws, &files), world, handler);
+        if is_of_library {
+            if method == "textDocument/documentHighlight" {
+                return highlights(msg, (&asked, at, &text), (ws, &files), world, handler);
+            }
+            if let Some(found) = self.uses_of_library(msg, (&asked, at, &text), &files, &mut world, handler) {
+                return found;
+            }
         }
         if method != "textDocument/documentHighlight" {
             let changed = self.sources.changed(ws, world.conv);
@@ -263,19 +268,6 @@ pub(super) fn is_external(ws: &WorkspaceIndex, item: &Item<'_>) -> bool {
     item.as_ref().is_ok_and(|def| def.reader_idx.is_some_and(|reader| ws.is_reader_external(reader)))
 }
 
-/// The highlights in the source of a library: what its text names there.
-fn in_library(msg: &Value, (asked, at, text): (&Asked, Place, &str), (ws, files): (&WorkspaceIndex, &Files), world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
-    let known = handler(msg, world.mr, world.ov, world.conv)?;
-    let (texts, byte) = (Texts { ws, now: world.ov, files }, byte_at(text, at));
-    let Some(name) = raw_names::token_at(text, byte).map(|name| raw_names::of_token(&text[name])) else { return Ok(known) };
-    let Some(target) = texts.named_at(&asked.file, text, byte).map(|item| texts.target_of(item)) else { return Ok(known) };
-    let all = Moved::new(String::new(), text.to_string());
-    let names = Uses { texts, name, target: &target }.in_new_text(&asked.file, &all, world.conv);
-    let mut found = Found::new(msg, known);
-    found.add((&asked.file, &asked.uri, &all), DefKind::Local, name, names)?;
-    Ok(found.value)
-}
-
 /// The answer to `prepareRename` at the name of a variable, a parameter or a lifetime in the body of a macro.
 fn named_in_macro(msg: &Value, asked: &Asked, files: &Files, world: &mut World<'_>) -> Option<Value> {
     let ws = world.mr.find_workspace_for_path(Path::new(&asked.file))?;
@@ -294,7 +286,7 @@ fn named_there(msg: &Value, (asked, text, at): (&Asked, &str, usize), files: &Fi
 }
 
 /// The question `msg` about `def`.
-fn about_def(msg: &Value, def: &ResolvedDefinition<'_>, files: &Files, world: &World<'_>, ws: &WorkspaceIndex) -> Value {
+pub(super) fn about_def(msg: &Value, def: &ResolvedDefinition<'_>, files: &Files, world: &World<'_>, ws: &WorkspaceIndex) -> Value {
     let (file, place) = place_to_ask(ws, def, &mut of_index(files));
     about(msg, &uri_of(&file, world.ov), place)
 }

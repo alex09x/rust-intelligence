@@ -180,6 +180,23 @@ fn the_enclosing_function_is_looked_up_in_every_shard_of_the_file() {
     let _ = fs::remove_dir_all(dir);
 }
 
+/// A brace in a text of several lines ended the function, and a call behind it had no caller. In the call of a macro the tree has no functions.
+#[test]
+fn a_call_behind_a_text_of_several_lines_has_its_caller() {
+    let function = "pub fn after_text() -> u32 {\n    let _code = r#\"fn add() {\n    1\n}\"#;\n    helper()\n}\n";
+    // The tree ends a function with an error in its head there.
+    let broken = function.replace("after_text()", "after_text(x u8)");
+    for (before, function, after) in [("\n", function, ""), ("made! {\n", function, "}\n"), ("\n", &broken, "")] {
+        let code = format!("pub fn helper() -> u32 {{ 1 }}\n{before}{function}{after}");
+        let (dir, ws) = workspace(&code, |f| {
+            let defs = vec![def(1, "helper", "unit_crate::helper", 1, 8, f), def(2, "after_text", "unit_crate::after_text", 3, 8, f)];
+            vec![("a_lib.ridx", defs, vec![call_of_helper(7, 5, f)])]
+        });
+        assert_eq!(incoming_callers_of_helper(&dir, &ws), vec![("after_text".to_string(), vec![6])], "{code}");
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
 #[test]
 fn the_innermost_function_wins_across_shards_in_either_order() {
     for lib_first in [true, false] {

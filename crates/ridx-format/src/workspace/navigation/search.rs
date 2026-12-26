@@ -300,7 +300,10 @@ impl WorkspaceIndex {
         let used_cursor_fallback = exact.is_none();
         let def = match exact {
             Some(d) => d,
-            None => self.written_definition_at(file, line, col, fallback_wide_ref.as_ref()).or(fallback_wide_ref).or(fallback_mod)?,
+            None => {
+                let written = self.written_definition_at(file, line, col, fallback_wide_ref.as_ref()).or(fallback_wide_ref).or(fallback_mod);
+                written.or_else(|| self.declared_in_standard_library(file, line, col))?
+            }
         };
         let explicit = Some((def.file, def.start_line, def.kind, def.name));
         let mut refs = if self.is_crate_root(&def) { self.uses_of_crate(&def) } else { self.find_references_for_unit_with_target(def.path, def.unit_key, explicit) };
