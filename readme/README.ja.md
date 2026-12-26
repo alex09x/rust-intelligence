@@ -1,7 +1,7 @@
-<!-- translation-source: 8f3bcd3f34461e4ad745b570df30229979181c59 -->
+<!-- translation-source: be9db0d4c8aa0cbf88cc757af22d3f336032919a -->
 
 > [!NOTE]
-> これはコミット [8f3bcd3](https://github.com/alex09x/rust-intelligence/blob/8f3bcd3f34461e4ad745b570df30229979181c59/README.md) 時点の英語版 README の翻訳です。正式かつ最新の版は[英語版 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)です。
+> これはコミット [be9db0d](https://github.com/alex09x/rust-intelligence/blob/be9db0d4c8aa0cbf88cc757af22d3f336032919a/README.md) 時点の英語版 README の翻訳です。正式かつ最新の版は[英語版 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)です。
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -215,7 +215,8 @@ rustc は `cargo check` のたびに、すべての名前を解決し、すべ�
 
 - **未保存の変更。** ナビゲーションと補完には、別のクレートでの変更も一部すぐに反映されます。 `RIDX_SESSION_INDEX=1` の場合、最後の編集から 250 ミリ秒後に、ドライバーがバッファのコンパイルを開始します。完了までは、特に手続きマクロや複雑なトレイト境界を使うコードで、一部の参照が表示されないことがあります。
 - **cfg は 1 つだけ。** `cargo check` と同じく、インデックスは 1 つのターゲットと 1 つのフィーチャーセットだけを見ます。
-  ほかの `#[cfg]` やフィーチャーの下のコードはインデックスされません。`ridx index --all-features` / `--target` で選びます。
+  ほかの `#[cfg]` やフィーチャーの下のコードはインデックスされません。`ridx index --all-features` / `--target` で選びます。参照検索と
+  リネームは、ワークスペース内のそうしたコードをテキストとして読みます。
 - **ビルド済みバイナリ**は Linux x86_64 と arm64、Apple Silicon と Intel の macOS、Windows x86_64 向けです。
   それ以外のプラットフォームでは crates.io からインストールしてください。
 - **標準ライブラリ**：`std`、`core`、`alloc` へのジャンプとホバーは動作します。それらへの参照はワークスペース内だけを

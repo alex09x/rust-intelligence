@@ -1,7 +1,7 @@
-<!-- translation-source: 8f3bcd3f34461e4ad745b570df30229979181c59 -->
+<!-- translation-source: be9db0d4c8aa0cbf88cc757af22d3f336032919a -->
 
 > [!NOTE]
-> Dies ist eine Übersetzung der englischen README im Commit [8f3bcd3](https://github.com/alex09x/rust-intelligence/blob/8f3bcd3f34461e4ad745b570df30229979181c59/README.md). Maßgeblich und aktuell ist die [englische README](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Dies ist eine Übersetzung der englischen README im Commit [be9db0d](https://github.com/alex09x/rust-intelligence/blob/be9db0d4c8aa0cbf88cc757af22d3f336032919a/README.md). Maßgeblich und aktuell ist die [englische README](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -218,7 +218,8 @@ Das ganze Design, mit dem Aufbau eines Shards und wo jeder Teil im Code liegt:
 
 - **Ungespeicherte Änderungen.** Navigation und Vervollständigung berücksichtigen manche Änderungen in anderen Crates sofort. Mit `RIDX_SESSION_INDEX=1` beginnt der Treiber nach 250 ms ohne Eingabe mit der Kompilierung der Puffer. Bis dahin können Verweise fehlen, besonders bei prozeduralen Makros und komplexen Trait-Schranken.
 - **Ein cfg.** Wie `cargo check` sieht der Index ein Target und einen Feature-Satz; Code hinter anderen
-  `#[cfg]`s oder Features wird nicht indexiert. Auswahl mit `ridx index --all-features` / `--target`.
+  `#[cfg]`s oder Features wird nicht indexiert. Auswahl mit `ridx index --all-features` / `--target`. Referenzsuche
+  und Umbenennen lesen solchen Code des Workspace als Text.
 - **Vorgefertigte Binaries** gibt es für Linux x86_64 und arm64, macOS auf Apple Silicon und Intel sowie
   Windows x86_64; auf anderen Plattformen installieren Sie von crates.io.
 - **Standardbibliothek**: Navigation und Hover nach `std`, `core` und `alloc` funktionieren; Referenzen darauf

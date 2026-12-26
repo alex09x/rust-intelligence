@@ -1,7 +1,7 @@
-<!-- translation-source: 8f3bcd3f34461e4ad745b570df30229979181c59 -->
+<!-- translation-source: be9db0d4c8aa0cbf88cc757af22d3f336032919a -->
 
 > [!NOTE]
-> 本文是英文 README 在提交 [8f3bcd3](https://github.com/alex09x/rust-intelligence/blob/8f3bcd3f34461e4ad745b570df30229979181c59/README.md) 时的翻译。权威且最新的版本是[英文 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)。
+> 本文是英文 README 在提交 [be9db0d](https://github.com/alex09x/rust-intelligence/blob/be9db0d4c8aa0cbf88cc757af22d3f336032919a/README.md) 时的翻译。权威且最新的版本是[英文 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)。
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -206,7 +206,8 @@ rustc 在每次 `cargo check` 时本来就会解析所有名称、展开所有�
 
 - **尚未保存的修改。** 导航和补全可以立即识别其他 crate 中的部分修改。 设置 `RIDX_SESSION_INDEX=1` 时、停止编辑 250 毫秒后，驱动程序开始编译缓冲区中的代码。在编译完成之前，引用列表可能不完整，尤其是涉及过程宏和复杂 trait 约束时。
 - **只有一种 cfg。** 与 `cargo check` 一样，索引只看到一个目标和一组特性；其他
-  `#[cfg]` 或特性下的代码不会被索引。可用 `ridx index --all-features` / `--target` 选择。
+  `#[cfg]` 或特性下的代码不会被索引。可用 `ridx index --all-features` / `--target` 选择。查找引用和
+  重命名会把工作区中的这类代码当作文本读取。
 - **预编译二进制文件**覆盖 Linux x86_64 和 arm64、Apple Silicon 与 Intel 上的 macOS，以及 Windows x86_64；
   其他平台请从 crates.io 安装。
 - **标准库**：可以跳转到 `std`、`core` 和 `alloc` 并显示悬停；对它们的引用只在工作区内查找，

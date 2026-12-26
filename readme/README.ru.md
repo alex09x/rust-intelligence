@@ -1,7 +1,7 @@
-<!-- translation-source: 8f3bcd3f34461e4ad745b570df30229979181c59 -->
+<!-- translation-source: be9db0d4c8aa0cbf88cc757af22d3f336032919a -->
 
 > [!NOTE]
-> Это перевод англоязычного README на коммите [8f3bcd3](https://github.com/alex09x/rust-intelligence/blob/8f3bcd3f34461e4ad745b570df30229979181c59/README.md). Каноническая и самая актуальная версия — [README на английском](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Это перевод англоязычного README на коммите [be9db0d](https://github.com/alex09x/rust-intelligence/blob/be9db0d4c8aa0cbf88cc757af22d3f336032919a/README.md). Каноническая и самая актуальная версия — [README на английском](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -218,7 +218,8 @@ rustc и так на каждом `cargo check` разрешает все име
 
 - **Несохранённые правки.** Переход к определению и автодополнение сразу видят часть изменений даже в других крейтах. При `RIDX_SESSION_INDEX=1` драйвер начинает компиляцию через 250 мс после последней правки. До завершения компиляции список ссылок может быть неполным, особенно для процедурных макросов и сложных ограничений трейтов.
 - **Один cfg.** Как и `cargo check`, индекс видит одну цель и один набор фич; код под другими
-  `#[cfg]` или фичами не индексируется. Они выбираются через `ridx index --all-features` / `--target`.
+  `#[cfg]` или фичами не индексируется. Они выбираются через `ridx index --all-features` / `--target`. Поиск
+  ссылок и переименование читают такой код воркспейса как текст.
 - **Готовые бинарники** есть для Linux x86_64 и arm64, macOS на Apple Silicon и Intel и Windows x86_64;
   на остальных платформах ставьте с crates.io.
 - **Стандартная библиотека**: навигация и hover в `std`, `core` и `alloc` работают; ссылки на них ищутся

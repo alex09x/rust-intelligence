@@ -1,7 +1,7 @@
-<!-- translation-source: 8f3bcd3f34461e4ad745b570df30229979181c59 -->
+<!-- translation-source: be9db0d4c8aa0cbf88cc757af22d3f336032919a -->
 
 > [!NOTE]
-> Ceci est une traduction du README anglais au commit [8f3bcd3](https://github.com/alex09x/rust-intelligence/blob/8f3bcd3f34461e4ad745b570df30229979181c59/README.md). La version de référence, et la plus à jour, est le [README en anglais](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Ceci est une traduction du README anglais au commit [be9db0d](https://github.com/alex09x/rust-intelligence/blob/be9db0d4c8aa0cbf88cc757af22d3f336032919a/README.md). La version de référence, et la plus à jour, est le [README en anglais](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -221,7 +221,8 @@ La conception complète, avec la structure d'un shard et l'emplacement de chaque
 
 - **Modifications non enregistrées.** La navigation et la complétion tiennent immédiatement compte de certaines modifications dans les autres crates. Avec `RIDX_SESSION_INDEX=1` après 250 ms sans saisie, le pilote commence à compiler les tampons. Jusqu’à la fin de la compilation, certaines références peuvent manquer, surtout avec les macros procédurales et les contraintes de traits complexes.
 - **Un seul cfg.** Comme `cargo check`, l'index voit une cible et un jeu de features ; le code derrière d'autres
-  `#[cfg]` ou features n'est pas indexé. Choisissez-les avec `ridx index --all-features` / `--target`.
+  `#[cfg]` ou features n'est pas indexé. Choisissez-les avec `ridx index --all-features` / `--target`. La recherche de
+  références et le renommage lisent ce code du workspace comme du texte.
 - **Des binaires précompilés** existent pour Linux x86_64 et arm64, macOS sur Apple Silicon et Intel, et
   Windows x86_64 ; sur les autres plateformes, installez depuis crates.io.
 - **Bibliothèque standard** : la navigation et le survol vers `std`, `core` et `alloc` fonctionnent ; les
