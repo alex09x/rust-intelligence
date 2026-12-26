@@ -180,6 +180,16 @@ server keeps two things for each open buffer:
   A question about the source of a library is answered in the same way, since its shard has the items and not their
   uses. There the modules of that one crate are read from its files.
 
+Find References, Rename, implementations, the hierarchies and `workspace/symbol` are about an item in the whole
+workspace. They go through `crates/ridx/src/lsp/index_view`. The question is taken to the text that was indexed
+and the index answers it. The places in the answer are taken to the lines of now, and the uses on new lines are
+added with the live layer. A file that changed on disk and has the name is opened for the time of the question, so
+it counts before the next index has it.
+
+Code that a `#[cfg]` leaves out is in no index. For references and renames the live layer reads it in the
+configuration that its conditions ask for, `windows.rs` as on Windows. A rename that cannot tell what a name
+stands for there leaves it and names the place, or is refused.
+
 When the next index arrives, each buffer is matched to it through the recorded hash, and the overlay
 starts over from the new compiled text.
 
@@ -187,7 +197,8 @@ starts over from the new compiled text.
 
 - **The index is built by `cargo check`.** The first build of a large workspace takes minutes; after that
   only changed crates are rebuilt, and dependencies already in the store are not extracted again.
-- **One configuration at a time.** Like `cargo check`, the index sees one target and one feature set.
+- **One configuration at a time.** Like `cargo check`, the index sees one target and one feature set. References
+  and renames read the code behind the others as text.
 - **The driver is tied to one toolchain** because it links to rustc's private crates. `ridx` runs the index
   build with that toolchain whatever toolchain the project uses; the installer adds it.
 - **Live analysis is narrower than the compiler.** It covers what is typed between builds; once the code
@@ -205,4 +216,5 @@ starts over from the new compiled text.
 | Reader and workspace view | `crates/ridx-format/src/reader.rs`, `workspace/` |
 | Index orchestration, variants, fast path | `crates/ridx/src/indexer/` (`variant.rs`, `last_good.rs`, `direct/`) |
 | LSP server | `crates/ridx/src/lsp/` |
+| Questions about an item while its files are edited, and code that a `#[cfg]` leaves out | `crates/ridx/src/lsp/index_view/` |
 | Overlay and live analysis | `crates/ridx/src/overlay/`, `crates/ridx/src/live/`, `crates/ridx-syntax/` |
