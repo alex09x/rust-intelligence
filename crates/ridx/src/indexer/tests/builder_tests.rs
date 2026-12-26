@@ -97,8 +97,9 @@ fn test_build_check_command_cargo_and_mitts_parity() {
     assert_eq!(without_keep_going(&mitts_args), vec!["check", "--manifest-path", "/ws/Cargo.toml", "--all-targets", "--workspace",]);
     assert_eq!(lib_and_bin_fallback_args(&mitts_args), vec!["check", "--manifest-path", "/ws/Cargo.toml", "--lib", "--bins", "--workspace",]);
 
-    // Envs are identical
-    assert_eq!(cargo_envs, mitts_envs);
+    // Mitts has no build directory, and the variable is in the names of its units.
+    let is_build_dir = |(name, _): &&(String, String)| name == "CARGO_BUILD_BUILD_DIR";
+    assert_eq!(cargo_envs.iter().filter(|var| !is_build_dir(var)).collect::<Vec<_>>(), mitts_envs.iter().collect::<Vec<_>>());
     // `cargo check` runs on the driver's own toolchain unless the caller chose one.
     let toolchain = cargo_envs.iter().find(|(k, _)| k == "RUSTUP_TOOLCHAIN").map(|(_, v)| v.clone());
     if std::env::var_os("RUSTUP_TOOLCHAIN").is_none() {
@@ -114,9 +115,9 @@ fn test_build_check_command_cargo_and_mitts_parity() {
             ("RIDX_CACHE_DIR".to_string(), "/cache/ridx".to_string()),
             ("RIDX_WORKSPACE_ROOT".to_string(), "/ws".to_string()),
             ("CARGO_TARGET_DIR".to_string(), "/ws/target/ridx_cargo/dev".to_string()),
-            ("CARGO_BUILD_BUILD_DIR".to_string(), "/ws/target/ridx_cargo/dev".to_string()),
             ("RUSTC_BOOTSTRAP".to_string(), "1".to_string()),
             ("RIDX_TARGET_KINDS_FILE".to_string(), "/ws/target/ridx/variants/dev/target_kinds.json".to_string()),
+            ("CARGO_BUILD_BUILD_DIR".to_string(), "/ws/target/ridx_cargo/dev".to_string()),
             ("RUSTC_WRAPPER".to_string(), "/bin/ridx-driver".to_string()),
             ("RUSTC_WORKSPACE_WRAPPER".to_string(), "".to_string()),
             ("LD_LIBRARY_PATH".to_string(), "/sysroot/lib".to_string()),

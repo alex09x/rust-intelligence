@@ -185,13 +185,17 @@ fn is_unused(file: &Path, first: SystemTime) -> bool {
     of_file.is_file() && used.is_some_and(|used| days_since(used) >= IN_CACHE)
 }
 
-/// Deletes the unused files of the shared cache in `dir`: `objects/ab/ab…` of the dependencies, `sysroot/<key>/` with the
-/// index of a standard library, which is one in several files.
+/// Deletes the unused files of the shared cache in `dir`: `objects/ab/ab…` of the dependencies, with what their build scripts wrote in `ab….out/`, and
+/// `sysroot/<key>/` with the index of a standard library, which is one in several files.
 fn clean_cache(dir: &Path, first: SystemTime, deleted: &mut Deleted) {
     let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     for of_prefix in directories(&dir.join("objects")).filter(|dir| name(dir).len() == 2) {
         let of_dependency = |file: &PathBuf| name(file).starts_with(&name(&of_prefix)) && (name(file).ends_with(".ridx") || name(file).contains(".tmp."));
         files(&of_prefix).filter(|file| of_dependency(file) && is_unused(file, first)).for_each(|file| deleted.delete_cached(&file));
+        // The index of one can be about to be written: it has no file yet, or one that was just copied.
+        let are_unused = |files: Vec<PathBuf>| !files.is_empty() && files.iter().all(|file| is_unused(file, first));
+        let is_left = |dir: &PathBuf| name(dir).strip_suffix(".out").is_some_and(is_hash) && !dir.with_extension("ridx").exists() && are_unused(files_below(dir));
+        directories(&of_prefix).filter(is_left).for_each(|dir| clean_below(&dir, first, deleted));
     }
     for library in directories(&dir.join("sysroot")).filter(|dir| is_hash(&name(dir))) {
         let parts: Vec<PathBuf> = files(&library).collect();
@@ -200,6 +204,10 @@ fn clean_cache(dir: &Path, first: SystemTime, deleted: &mut Deleted) {
             clean_below(&library, first, deleted);
         }
     }
+}
+
+fn files_below(dir: &Path) -> Vec<PathBuf> {
+    files(dir).flat_map(|path| if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) { files_below(&path) } else { vec![path] }).collect()
 }
 
 /// Deletes the unused files in `dir` and below, and each directory left empty.

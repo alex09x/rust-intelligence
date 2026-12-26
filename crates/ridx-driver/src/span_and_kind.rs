@@ -58,7 +58,7 @@ pub(crate) fn resolve_span_coords(tcx: TyCtxt<'_>, span: Span, package_root: Opt
     }
     let source_map = tcx.sess.source_map();
     let (lo, hi) = (line_and_col(source_map, actual_span.lo()), line_and_col(source_map, actual_span.hi()));
-    let full_file = source_map.filename_for_diagnostics(&lo.0.name).to_string();
+    let full_file = crate::generated::stored_name(&lo.0, source_map.filename_for_diagnostics(&lo.0.name).to_string());
     let file = if let Some(root) = package_root {
         let p = Path::new(&full_file);
         if let Ok(rel) = p.strip_prefix(root) {

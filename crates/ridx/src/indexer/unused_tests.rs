@@ -105,6 +105,13 @@ fn test_a_cached_file_not_used_for_a_month_goes() {
     unused.iter().for_each(|name| file(&objects.join(name), 40, 31));
     file(&objects.join(of_others[0]), 40, 29);
     of_others[1..].iter().for_each(|name| file(&objects.join(name), 40, 40));
+    // What a build script wrote goes with the index that names it, or after one that was not finished.
+    let (written, of_used) = (["ab/ab00000000000001.out/sub/made.rs", "ab/ab00000000000004.out/made.rs"], ["ab/ab00000000000003.out/made.rs", "ab/ab00000000000005.out/made.rs"]);
+    written.iter().chain(&of_used[..1]).for_each(|name| file(&objects.join(name), 40, 40));
+    file(&objects.join(of_used[1]), 2, 2);
+    // One that is being written: an old file was there, or nothing yet.
+    file(&objects.join("ab/ab00000000000005.out/before.rs"), 40, 40);
+    fs::create_dir_all(objects.join("ab/ab00000000000006.out")).unwrap();
     // The index of a library is one in its parts.
     let (gone, kept) = (cache.join("sysroot/00000000000000aa"), cache.join("sysroot/00000000000000bb"));
     for (library, last) in [(&gone, 40), (&kept, 2)] {
@@ -128,8 +135,10 @@ fn test_a_cached_file_not_used_for_a_month_goes() {
     assert_eq!(clean(&base, &cache), Deleted::default());
     a_day_later(&cache, 30);
     let deleted = clean(&base, &cache);
-    assert_eq!(deleted, Deleted { cached: 2 + 3 + 2, bytes: 7 * 4, ..Deleted::default() });
-    assert_eq!(deleted.told().unwrap(), "deleted 7 files of the shared cache not used for 30 days (0.0 MB)");
+    assert_eq!(deleted, Deleted { cached: 2 + 2 + 3 + 2, bytes: 9 * 4, ..Deleted::default() });
+    assert_eq!(deleted.told().unwrap(), "deleted 9 files of the shared cache not used for 30 days (0.0 MB)");
+    assert!(["ab/ab00000000000001.out", "ab/ab00000000000004.out"].iter().all(|dir| !objects.join(dir).exists()) && of_used.iter().all(|name| objects.join(name).is_file()));
+    assert!(["ab/ab00000000000005.out/before.rs", "ab/ab00000000000006.out"].iter().all(|name| objects.join(name).exists()));
     assert!(unused.iter().all(|name| !objects.join(name).exists()) && of_others.iter().all(|name| objects.join(name).is_file()));
     assert!(!gone.exists() && names(&kept) == ["alloc.ridx", "core.ridx", "std.ridx"]);
     assert_eq!(names(&dir.0.join("ridx")), if cfg!(unix) { vec!["notes", "v", "v2", "v5", "v6"] } else { vec!["notes", "v", "v5", "v6"] });

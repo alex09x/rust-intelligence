@@ -18,11 +18,20 @@ use std::sync::OnceLock;
 /// These directories in anyone's home, where they are unless a variable names another place.
 const USUAL: [&str; 4] = ["/.cargo/registry/", "/.cargo/git/", "/.cache/mitts/sources/", "/.cache/mitts/git/"];
 
-/// Whether `path` is in a directory of unpacked packages.
+/// Whether `path` is in a directory of unpacked packages, or among the copies of what their build scripts wrote.
 pub fn in_source_cache(path: &Path) -> bool {
     // One separator: a Windows path can mix them (`<temp>\.cargo/registry\...`).
     let text = path.to_string_lossy().replace('\\', "/");
-    USUAL.iter().any(|dir| text.contains(dir)) || source_caches().iter().any(|dir| path.starts_with(dir))
+    USUAL.iter().any(|dir| text.contains(dir)) || is_generated_copy(&text) || source_caches().iter().any(|dir| path.starts_with(dir))
+}
+
+/// Whether `path` is in a [`cache_generated_dir`](crate::cache_generated_dir).
+fn is_generated_copy(path: &str) -> bool {
+    let is_key = |name: &str| name.len() == 16 && name.bytes().all(|b| b.is_ascii_hexdigit());
+    path.match_indices("/objects/").any(|(at, objects)| {
+        let mut below = path[at + objects.len()..].split('/');
+        below.next().is_some_and(|prefix| prefix.len() == 2) && below.next().and_then(|dir| dir.strip_suffix(".out")).is_some_and(is_key)
+    })
 }
 
 /// The directories on this machine, as the environment names them and with their links resolved.
@@ -75,10 +84,12 @@ mod tests {
             "/home/user/.cache/mitts/sources/foo-0.1.0/build.rs",
             "/home/user/.cache/mitts/git/checkouts/bar-12345/abc/src/lib.rs",
             r"C:\Users\user\.cargo\registry/src\foo-0.1.0",
+            "/home/user/.cache/ridx/v5/objects/ab/ab00000000000001.out/made.rs",
+            r"D:\objects\ridx\objects\ab\ab00000000000001.out\sub/made.rs",
         ] {
             assert!(in_source_cache(Path::new(cached)), "{cached}");
         }
-        for own in ["/home/user/project/my_crate", "/home/user/mitts/sources/foo/src/lib.rs", "/home/user/.cache/mitts-notes/src/lib.rs"] {
+        for own in ["/home/user/project/my_crate", "/home/user/mitts/sources/foo/src/lib.rs", "/home/user/.cache/mitts-notes/src/lib.rs", "/home/user/objects/ab/made.out/lib.rs"] {
             assert!(!in_source_cache(Path::new(own)), "{own}");
         }
         for dir in source_caches() {
