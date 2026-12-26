@@ -52,12 +52,12 @@ fn a_reported_file_is_pending_right_away() {
         answers(&out).into_iter().find(|answer| answer["id"] == 7).expect("answered")["result"]["roots"][0]["pendingChanges"].clone()
     };
     assert_eq!(pending(&mut session), json!(false));
-    fs::write(root.join("src/lib.rs"), "pub fn changed() {}\n").unwrap();
-    let changes = json!([{ "uri": crate::lsp::protocol::path_to_uri(root.join("src/lib.rs").to_str().unwrap()), "type": 2 }]);
-    session.lifecycle.reindex.watched(&json!({ "params": { "changes": changes } }), &session.mr, session.lifecycle.flycheck.clone());
+    let batch = session.lifecycle.reindex.receive([root].into());
+    assert_eq!(pending(&mut session), json!(true));
     // Another root of the session has nothing to wait for.
     assert!(!session.lifecycle.reindex.receiving_changes(Some(Path::new("/elsewhere"))));
-    assert_eq!(pending(&mut session), json!(true));
+    drop(batch);
+    assert_eq!(pending(&mut session), json!(false));
 }
 
 /// The list is that of the index which answers (issue #156).

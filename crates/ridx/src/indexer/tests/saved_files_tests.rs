@@ -93,6 +93,10 @@ pub fn both(task: &trio::Task<Task>) -> u32 {
     task.more()
 }
 
+pub fn wide(task: &trio::Task<u16>) -> u32 {
+    task.size()
+}
+
 pub fn done(rest: &one::tasks::Rest) -> u32 {
     rest.work()
 }
@@ -107,6 +111,18 @@ const THIRD_CRATE_SAVED: &str = "pub struct Task<T = ()>(pub T);
 impl<T> Task<T> {
     pub fn more(&self) -> u32 {
         3
+    }
+}
+
+impl Task<u8> {
+    pub fn size(&self) -> u32 {
+        8
+    }
+}
+
+impl Task<u16> {
+    pub fn size(&self) -> u32 {
+        16
     }
 }
 
@@ -148,7 +164,16 @@ impl Work for Other {
 
 impl Work for crate::tasks::Rest {
     fn work(&self) -> u32 {
-        8
+        fn within() -> u32 {
+            8
+        }
+        within()
+    }
+}
+
+impl Work for (u8, u8) {
+    fn work(&self) -> u32 {
+        9
     }
 }
 
@@ -248,7 +273,7 @@ fn answers(server: &mut Server, root: &Path, file: &str, mark: &str) -> Vec<(&'s
 }
 
 /// Searches for symbols: by a whole name, a part of it and a path.
-const SEARCHES: [&str; 19] = [
+const SEARCHES: [&str; 22] = [
     "own",
     "fresh",
     "more",
@@ -264,6 +289,9 @@ const SEARCHES: [&str; 19] = [
     "Ot",
     "fou",
     "sha",
+    "within",
+    "withi",
+    "work::within",
     "fresh::own",
     "fresh::Own",
     "Other::made",
@@ -329,6 +357,9 @@ fn what_is_asked_before_a_saved_file_is_indexed_is_as_after_it() {
     server.notify(json!({ "method": "workspace/didChangeWatchedFiles", "params": { "changes": changes } }));
     let before = PLACES.map(|(file, mark)| answers(&mut server, &root, file, mark));
     let found = SEARCHES.map(|query| symbols(&mut server, query));
+    // Which of the two `size` a call means is not known yet, and so none is told.
+    let of_size = answers(&mut server, &root, "three/src/lib.rs", "Task<u8> {\n    pub fn |size");
+    assert_eq!(of_size[0].1, ["three/src/lib.rs:10:11-15"]);
 
     index();
     let mut server = Server::start(&root);
@@ -338,7 +369,7 @@ fn what_is_asked_before_a_saved_file_is_indexed_is_as_after_it() {
     }
     for (query, before) in SEARCHES.into_iter().zip(found) {
         assert_eq!(before, symbols(&mut server, query), "{query}");
-        assert!(!before.is_empty() || ["far", "gone"].contains(&query), "{query}");
+        assert!(!before.is_empty() || ["far", "gone", "withi"].contains(&query), "{query}");
     }
 
     // One look at the files serves the questions of a second. What nobody reported is seen after that, and what was reported at once.

@@ -16,6 +16,7 @@ use crate::overlay::OverlayManager;
 use ridx_format::raw_names::of_token;
 use ridx_format::rename_cache::RenameWorkspaceCache;
 use ridx_format::rename_parse::ParsedUnindexedTarget;
+use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree, Token, TokenKind as T};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
@@ -96,32 +97,53 @@ pub fn detect_module_file_rename(decl_file: &str, decl_lines: &[&str], decl_line
 
 /// Whether the module that byte `in_line` of line `idx` of `lines` declares with braces has some with files in it: `mod outer { mod foo; }`.
 fn has_files(lines: &[&str], idx: usize, in_line: usize) -> bool {
-    use ridx_syntax::{SyntaxKind as K, TokenKind as T};
     let text = lines.join("\n");
     let at = lines[..idx].iter().map(|l| l.len() + 1).sum::<usize>() + in_line;
     let tree = ridx_syntax::parse(&text);
     let Some(own) = tree.ancestors(tree.covering(at)).find(|&n| tree.kind(n) == K::Module) else { return false };
-    // `mod foo;`, or `mod $name;`.
-    let is_named = |node| {
-        let kinds: Vec<T> = tree.tokens_of(node).iter().filter(|token| !token.is_trivia() && token.kind != T::Dollar).map(|token| token.kind).collect();
-        kinds.windows(3).any(|of| of[0] == T::Mod && of[2] == T::Semi)
-    };
-    let name_of = |call| tree.child(call, K::Path).map(|path| tree.text(path).rsplit("::").next().unwrap_or_default().trim());
-    let is_of = |rules, name| tree.child(rules, K::Name).is_some_and(|own| Some(tree.text(own)) == name);
     let mut parts = tree.descendants(own);
     parts.any(|n| match tree.kind(n) {
         K::Module => tree.child(n, K::ItemList).is_none(),
         // `cfg_unix! { mod foo; }`, or `more!();` with a `mod foo;` in the macro.
-        K::MacroCall => is_named(n) || tree.descendants(tree.root()).any(|rules| tree.kind(rules) == K::MacroRules && is_of(rules, name_of(n)) && is_named(rules)),
+        K::MacroCall => {
+            let path = tree.child(n, K::Path).map_or("", |path| tree.text(path));
+            let (around, name) = path.rsplit_once("::").unwrap_or(("", path));
+            names_file(&tree, n) || makes_file(&tree, name.trim(), around.is_empty().then_some(tree.range(n).start), &mut Vec::new())
+        }
         _ => false,
     })
+}
+
+/// The tokens of `node` without those between them, and without the `$` of `mod $name;`.
+fn tokens_of<'t>(tree: &'t SyntaxTree<'_>, node: NodeId) -> Vec<&'t Token> {
+    tree.tokens_of(node).iter().filter(|token| !token.is_trivia() && token.kind != T::Dollar).collect()
+}
+
+/// Whether there is a `mod foo;` in `node`, one of a macro.
+fn names_file(tree: &SyntaxTree<'_>, node: NodeId) -> bool {
+    tokens_of(tree, node).windows(3).any(|of| of[0].kind == T::Mod && of[2].kind == T::Semi)
+}
+
+/// Whether the macro that `name` stands for at the byte `at` makes a `mod foo;`, or calls one that does. `None`: it is named by a path, as an exported
+/// one can be everywhere. `seen`: the names that were looked at.
+fn makes_file<'t>(tree: &SyntaxTree<'t>, name: &'t str, at: Option<usize>, seen: &mut Vec<&'t str>) -> bool {
+    if seen.contains(&name) {
+        return false;
+    }
+    seen.push(name);
+    // The last one in front, in a module or a block around the call.
+    let is_seen = |rules| at.is_none_or(|at| tree.range(rules).start < at && tree.parent(rules).is_none_or(|scope| tree.range(scope).contains(&at)));
+    let is_it = |rules| tree.child(rules, K::Name).is_some_and(|own| tree.text(own) == name) && is_seen(rules);
+    let Some(rules) = tree.descendants(tree.root()).filter(|&rules| tree.kind(rules) == K::MacroRules && is_it(rules)).last() else { return false };
+    let tokens = tokens_of(tree, rules);
+    let mut calls = tokens.windows(2).filter(|two| two[0].kind == T::Ident && two[1].kind == T::Bang).map(|two| two[0].text(tree.src));
+    names_file(tree, rules) || calls.any(|name| makes_file(tree, name, at, seen))
 }
 
 /// The inline modules (`mod outer { … }`) around the declaration at byte `in_line` of line `idx` of `lines`, outermost
 /// first; `None` when one of them has a `#[path]`, which puts its submodules elsewhere. At the declaration itself:
 /// `mod outer { mod foo;` has the line start outside `outer` (ocr review of 32e0e526).
 fn enclosing_inline_modules(lines: &[&str], idx: usize, in_line: usize) -> Option<Vec<String>> {
-    use ridx_syntax::SyntaxKind as K;
     let text = lines.join("\n");
     let at = lines[..idx].iter().map(|l| l.len() + 1).sum::<usize>() + in_line;
     let tree = ridx_syntax::parse(&text);

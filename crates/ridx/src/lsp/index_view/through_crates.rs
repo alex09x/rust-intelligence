@@ -21,7 +21,7 @@ use crate::lsp::navigation::live_db_for;
 use ridx_format::{raw_names, DefKind};
 use ridx_syntax::{SyntaxKind as K, SyntaxTree};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 /// How many imports lead from one to the next.
@@ -165,11 +165,15 @@ impl<'t, 'a> Through<'t, 'a> {
         let mut types = ty.defs.into_iter().filter_map(|place| self.texts.known_target(NameTarget { indexed: None, place: Some(place) }));
         let own = types.find(|item| self.texts.name_of(item).is_some_and(|name| name == of))?;
         let is_it = |item: &Item<'a>| self.is_same(&own, item);
-        self.beside.values().flatten().filter_map(|file| Some((file, &self.texts.files.get(file)?.now))).find_map(|(file, text)| {
-            let mut members = members_of(&ridx_syntax::parse(text), of, name).into_iter();
-            let (_, declared) = members.find(|&(ty, _)| self.texts.named_at(file, text, ty).as_ref().is_some_and(is_it))?;
-            self.texts.declaration(file, declared)
-        })
+        let files: BTreeSet<&String> = self.beside.values().flatten().collect();
+        let texts = files.into_iter().filter_map(|file| Some((file, &self.texts.files.get(file)?.now)));
+        let mut found = texts.flat_map(|(file, text)| {
+            let members = members_of(&ridx_syntax::parse(text), of, name).into_iter();
+            members.filter(|&(ty, _)| self.texts.named_at(file, text, ty).as_ref().is_some_and(is_it)).map(move |(_, at)| (file, at)).collect::<Vec<_>>()
+        });
+        // `impl Task<u8>` and `impl Task<u16>` can both have it.
+        let (file, at) = found.next().filter(|_| found.next().is_none())?;
+        self.texts.declaration(file, at)
     }
 
     fn is_same(&self, one: &Item<'a>, other: &Item<'a>) -> bool {

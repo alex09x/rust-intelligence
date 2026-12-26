@@ -59,8 +59,8 @@ pub fn status(
                 "building": building,
                 // A change recorded that no loaded index covers yet: answers from the index may be of the text before
                 // it (prod-code, m=20734).
-                // So may those that were just reported and are still being read (prod-code, m=28935).
-                "pendingChanges": reindex.pending_of(&root) || reindex.receiving_changes(Some(&root)),
+                // So may those that were just reported and are still being read (prod-code, m=28935). They are recorded before that ends.
+                "pendingChanges": reindex.receiving_changes(Some(&root)) || reindex.pending_of(&root),
                 // Which files those are (at most 100) and how many, and how long the current run has been going: answers
                 // from the loaded index are of the text before them (prod-code #2101).
                 "changedFiles": named(&changed),
