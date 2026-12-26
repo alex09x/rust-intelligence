@@ -281,6 +281,10 @@ impl WorkspaceIndex {
 
     /// Returns the compiled source hash (from rustc compilation provenance) for a file if available.
     pub fn source_hash_for_file(&self, file_path: &str) -> Option<u64> {
+        // Which unit comes first matters only when they differ.
+        if let Some(hash) = self.path_index.agreed_hash(self, file_path) {
+            return Some(hash);
+        }
         // Fast path: query candidate readers prioritized for this file using in-memory indices
         if self.path_index.may_match_fast_path(self, file_path) {
             for idx in self.candidate_reader_indices_for_file(file_path) {

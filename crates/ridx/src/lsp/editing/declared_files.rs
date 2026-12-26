@@ -17,10 +17,11 @@ use ridx_syntax::sema_fn::norm_ident;
 use ridx_syntax::TokenKind as T;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// What a text names of other files.
 #[derive(Debug, Default, PartialEq)]
-struct Named {
+pub(in crate::lsp) struct Named {
     /// The modules: the folders that those are which are written around the line in the text, its name, and the paths that attributes
     /// give. Each platform can have a path of its own.
     modules: Vec<(Vec<Vec<String>>, String, Vec<String>)>,
@@ -31,7 +32,10 @@ struct Named {
 }
 
 /// Reads the tokens, so also what is in a call of a macro, as of `cfg_if!`.
-fn named_in(text: &str) -> Named {
+pub(in crate::lsp) fn named_in(text: &str) -> Named {
+    if !text.contains("include") && !has_word(text, "mod") {
+        return Named::default();
+    }
     let tokens: Vec<_> = ridx_syntax::lex(text).into_iter().filter(|token| !token.is_trivia()).collect();
     let at = |i: usize| tokens.get(i).map_or("", |token| token.text(text));
     let name_at = |i: usize| tokens.get(i).filter(|token| matches!(token.kind, T::Ident | T::RawIdent)).map(|token| norm_ident(token.text(text)).to_string());
@@ -61,6 +65,12 @@ fn named_in(text: &str) -> Named {
     named
 }
 
+/// Whether `text` has `word` with no letter beside it, in a comment or a string too.
+pub(in crate::lsp) fn has_word(text: &str, word: &str) -> bool {
+    let is_apart = |c: Option<char>| !c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    text.match_indices(word).any(|(at, _)| is_apart(text[..at].chars().next_back()) && is_apart(text[at + word.len()..].chars().next()))
+}
+
 /// The files of the crate with the root `root`, without links: each that `text_of` has a text of, and that one of them names.
 pub(in crate::lsp) fn declared_files(root: &Path, text_of: impl Fn(&Path) -> Option<String>) -> BTreeSet<PathBuf> {
     declared_by(root, text_of).into_keys().collect()
@@ -76,26 +86,32 @@ pub(in crate::lsp) fn declared_by(root: &Path, text_of: impl Fn(&Path) -> Option
 
 /// The same for `file`, which is the root of a crate or a module.
 pub(in crate::lsp) fn declared_in(file: &Path, is_root: bool, text_of: impl Fn(&Path) -> Option<String>) -> BTreeMap<PathBuf, Line> {
+    declared_with(file, is_root, |file| Some((canonicalize_best_effort(file), Arc::new(named_in(&text_of(file)?)))))
+}
+
+/// The same by what `named_of` tells of the text of a file, with the path of it without links.
+pub(in crate::lsp) fn declared_with(file: &Path, is_root: bool, named_of: impl Fn(&Path) -> Option<(PathBuf, Arc<Named>)>) -> BTreeMap<PathBuf, Line> {
     let mut files = BTreeMap::new();
-    // Each with whether its modules are beside it, as those of `mod.rs` are, or in the folder of its name.
-    let mut left = vec![(file.to_path_buf(), is_root || file.ends_with("mod.rs"), None)];
-    while let Some((file, are_beside, line)) = left.pop() {
-        let Some((text, beside)) = text_of(&file).zip(file.parent()) else { continue };
-        let known = canonicalize_best_effort(&file);
+    // Each with whether its modules are beside it, as those of `mod.rs` are, or in the folder of its name, and where it is when it is not there.
+    let mut left = vec![(file.to_path_buf(), is_root || file.ends_with("mod.rs"), None, None)];
+    while let Some((file, are_beside, line, other)) = left.pop() {
+        let Some(((known, named), beside)) = named_of(&file).zip(file.parent()) else {
+            left.extend(other.map(|other| (other, true, line, None)));
+            continue;
+        };
         if files.contains_key(&known) {
             continue;
         }
         files.insert(known.clone(), line);
         let own = if are_beside { beside.to_path_buf() } else { file.with_extension("") };
-        let named = named_in(&text);
-        left.extend(named.includes.iter().map(|path| (beside.join(path), true, None)));
-        for ((around, name, paths), at) in named.modules.into_iter().zip(named.places) {
+        left.extend(named.includes.iter().map(|path| (beside.join(path), true, None, None)));
+        for ((around, name, paths), &at) in named.modules.iter().zip(&named.places) {
             let inside = |folders: Vec<PathBuf>, names: &Vec<String>| folders.iter().flat_map(|folder| names.iter().map(|name| folder.join(name))).collect();
             let line = || Some((known.clone(), at));
             for folder in around.iter().fold(vec![own.clone()], inside) {
                 let from = if around.is_empty() { beside } else { &folder };
-                left.extend(paths.iter().map(|path| (from.join(path), true, line())));
-                left.extend([(folder.join(format!("{name}.rs")), false, line()), (folder.join(&name).join("mod.rs"), true, line())]);
+                left.extend(paths.iter().map(|path| (from.join(path), true, line(), None)));
+                left.push((folder.join(format!("{name}.rs")), false, line(), Some(folder.join(name).join("mod.rs"))));
             }
         }
     }
