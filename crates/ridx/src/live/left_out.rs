@@ -170,15 +170,35 @@ impl LiveEngine {
         if !is_needed || last.map_or(changed.is_empty(), is_it) {
             return;
         }
-        let aside = self.aside.remove(&r_idx);
+        let aside = self.set_aside(r_idx);
+        self.take(r_idx, aside.filter(|aside| is_it(&aside.krate)));
+    }
+
+    /// Sets the map of unit `r_idx` aside. Answers the one that was there.
+    fn set_aside(&mut self, r_idx: usize) -> Option<Aside> {
+        let last = self.aside.remove(&r_idx);
         if let Some(krate) = self.dirty_crates.remove(&r_idx) {
             let (texts, others) = std::mem::take(&mut self.state.changed_texts).into_iter().partition(|((unit, _), _)| unit.0 as usize == r_idx);
             self.state.changed_texts = others;
             self.aside.insert(r_idx, Aside { krate, texts });
         }
-        if let Some(Aside { krate, texts }) = aside.filter(|aside| is_it(&aside.krate)) {
+        last
+    }
+
+    fn take(&mut self, r_idx: usize, map: Option<Aside>) {
+        if let Some(Aside { krate, texts }) = map {
             self.dirty_crates.insert(r_idx, krate);
             self.state.changed_texts.extend(texts);
+        }
+    }
+
+    /// Sets the maps aside that other units than `r_idx` have for a question about a file that is left out. To the code of `r_idx` such a file is not
+    /// there, and of a library, whose files are read in this way, the map hides what the index has of the file.
+    pub(super) fn set_others_aside(&mut self, r_idx: usize) {
+        let others: Vec<usize> = self.dirty_crates.iter().filter(|(unit, krate)| **unit != r_idx && krate.left_out.is_some()).map(|(unit, _)| *unit).collect();
+        for unit in others {
+            let last = self.set_aside(unit);
+            self.take(unit, last.filter(|last| last.krate.left_out.is_none()));
         }
     }
 }
