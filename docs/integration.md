@@ -301,7 +301,9 @@ What these methods promise, beyond the signatures:
   written against rust-analyzer's tree read it unchanged.
 
 `workspace/symbol` searches the workspace, and when nothing of it matches, the dependencies and the standard
-library, as rust-analyzer does (since 0.3.12: `Extend` lists `core::iter::Extend`). A position request whose
+library, as rust-analyzer does (since 0.3.12: `Extend` lists `core::iter::Extend`). Items whose name is the query
+come first, whatever their kind (**next release**). The others are the types and crates whose names have its
+letters in this order, or every kind when there is no such type. A position request whose
 line is past the document's end fails with `-32602 InvalidParams` (a column past a line's end is the line's
 end, as the protocol says).
 
