@@ -16,7 +16,7 @@ use super::attr::eval_outer_attrs;
 use super::body_walk::FileResolver;
 use super::path_ctx_resolve::RawSeg;
 use super::path_res::PathCtx;
-use super::tok_slice_scan::{colon2_after, find_matching_delim, is_colon2, next_sig, next_sig_matching, rfind_sig, skip_vis};
+use super::tok_slice_scan::{colon2_after, comma_clauses, find_matching_delim, is_colon2, next_sig, next_sig_matching, rfind_sig, skip_vis};
 use crate::sema_fn::norm_ident;
 use crate::syntax_kind::SyntaxKind as K;
 use crate::token::{Token, TokenKind as T};
@@ -56,36 +56,38 @@ impl<'a, 's> FileResolver<'a, 's> {
             return;
         }
         let inner = &toks[open_idx + 1..close_idx];
-        self.for_each_comma_clause(inner, |this, clause| {
-            let Some(mut idx) = this.skip_attrs_and_check_cfg(clause) else {
-                return;
-            };
-            let Some((ni, ntok)) = next_sig(clause, idx) else {
-                return;
-            };
-            if !matches!(ntok.kind, T::Ident | T::RawIdent) {
-                return;
-            }
-            idx = ni + 1;
-            if let Some((pi, ptok)) = next_sig(clause, idx) {
-                if matches!(ptok.kind, T::LParen | T::LBrace) {
-                    if let Some(end_p) = find_matching_delim(clause, pi) {
-                        let body = &clause[pi + 1..end_p];
-                        if ptok.kind == T::LParen {
-                            this.walk_tuple_field_defs(body);
-                        } else {
-                            this.walk_record_field_defs(body);
-                        }
-                        idx = end_p + 1;
+        comma_clauses(inner, true).for_each(|clause| self.walk_variant(clause));
+    }
+
+    fn walk_variant(&mut self, clause: &[Token]) {
+        let Some(mut idx) = self.skip_attrs_and_check_cfg(clause) else {
+            return;
+        };
+        let Some((ni, ntok)) = next_sig(clause, idx) else {
+            return;
+        };
+        if !matches!(ntok.kind, T::Ident | T::RawIdent) {
+            return;
+        }
+        idx = ni + 1;
+        if let Some((pi, ptok)) = next_sig(clause, idx) {
+            if matches!(ptok.kind, T::LParen | T::LBrace) {
+                if let Some(end_p) = find_matching_delim(clause, pi) {
+                    let body = &clause[pi + 1..end_p];
+                    if ptok.kind == T::LParen {
+                        self.walk_tuple_field_defs(body);
+                    } else {
+                        self.walk_record_field_defs(body);
                     }
+                    idx = end_p + 1;
                 }
             }
-            if let Some((eq_i, eq_t)) = next_sig(clause, idx) {
-                if eq_t.kind == T::Eq {
-                    this.walk_tok_slice_paths(&clause[eq_i + 1..], PathCtx::Expr);
-                }
+        }
+        if let Some((eq_i, eq_t)) = next_sig(clause, idx) {
+            if eq_t.kind == T::Eq {
+                self.walk_tok_slice_paths(&clause[eq_i + 1..], PathCtx::Expr);
             }
-        });
+        }
     }
 
     /// Resolves parameter types inside a `K::FnPtrType` `( ... )` `TokenTree`.
@@ -231,11 +233,26 @@ impl<'a, 's> FileResolver<'a, 's> {
         }
     }
 
+    /// The path in the `pub(in crate::shapes)` of `item`.
+    pub(super) fn walk_visibility(&mut self, item: NodeId) {
+        if let Some(visibility) = self.st.child(item, K::Visibility) {
+            self.walk_path_of(self.st.tokens_of(visibility));
+        }
+    }
+
+    fn walk_path_of(&mut self, visibility: &[Token]) {
+        let start = visibility.iter().position(|token| token.kind == T::In);
+        if let Some(path) = start.and_then(|start| visibility[start + 1..].split(|token| token.kind == T::RParen).next()) {
+            self.walk_tok_slice_paths(path, PathCtx::Type);
+        }
+    }
+
     pub(super) fn walk_record_field_defs(&mut self, inner: &[Token]) {
         self.for_each_comma_clause(inner, |this, clause| {
             let Some(mut idx) = this.skip_attrs_and_check_cfg(clause) else {
                 return;
             };
+            this.walk_path_of(&clause[idx..skip_vis(clause, idx)]);
             idx = skip_vis(clause, idx);
             let mut depth = 0u32;
             for i in idx..clause.len() {
@@ -257,6 +274,7 @@ impl<'a, 's> FileResolver<'a, 's> {
             let Some(mut idx) = this.skip_attrs_and_check_cfg(clause) else {
                 return;
             };
+            this.walk_path_of(&clause[idx..skip_vis(clause, idx)]);
             idx = skip_vis(clause, idx);
             this.walk_tok_slice_paths(&clause[idx..], PathCtx::Type);
         });

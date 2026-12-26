@@ -12,9 +12,11 @@
 //! to something else.
 
 use super::typed::{is_member, Same, Uses};
+use super::uses::is_external;
 use crate::lsp::navigation::declared::is_declared_at;
 use crate::lsp::position_converter::Moved;
 use crate::overlay::macro_args::is_label;
+use crate::overlay::mapping::{strip_leading_whitespace_and_comments, strip_trailing_whitespace_and_comments};
 use ridx_format::{raw_names, DefKind};
 use ridx_syntax::{use_leaves, NodeId, SyntaxKind as K, SyntaxTree, TokenKind};
 
@@ -45,7 +47,7 @@ impl Uses<'_> {
         let is_in = |kind: K| above.contains(&kind);
         let start = |node: Option<NodeId>| node.map(|node| tree.range(node).start);
         let is_alone = || {
-            let of = tree.ancestors(node).find(|&n| tree.kind(n) == K::RecordExprField);
+            let of = tree.ancestors(node).find(|&n| matches!(tree.kind(n), K::RecordExprField | K::RecordPatField));
             of.is_some_and(|field| tree.own_tokens(field).all(|(_, token)| token.kind != TokenKind::Colon))
         };
         // The struct of the braces that a field stands in.
@@ -61,8 +63,10 @@ impl Uses<'_> {
         match above.as_slice() {
             // `Item` of `Iterator<Item = u8>`.
             [K::Name, K::AssocTypeArg, ..] => Look::PartOf(start(tree.ancestors(node).find(|&n| tree.kind(n) == K::PathSegment))),
-            [K::Name, K::IdentPat, ..] if !is_in(K::RecordPatField) => Look::Pattern(at),
-            [K::Name, K::IdentPat, ..] | [K::RecordExprField | K::RecordPatField, ..] => field(),
+            // Not the variable in `Foo { name: Some(name) }`.
+            [K::Name, K::IdentPat, K::RecordPatField, ..] if is_alone() => field(),
+            [K::Name, K::IdentPat, ..] => Look::Pattern(at),
+            [K::RecordExprField | K::RecordPatField, ..] => field(),
             // `Foo { name }` is the field and the variable.
             [K::PathSegment, K::Path, K::PathExpr, K::RecordExprField, ..] if self.is_kind(&[DefKind::Field]) && is_alone() => field(),
             _ if is_member(&moved.now, at) => {
@@ -84,6 +88,27 @@ impl Uses<'_> {
                 let given = leaves.iter().find(|leaf| leaf.alias.as_ref().is_some_and(|alias| alias.start == at)).and_then(|leaf| leaf.path.last());
                 Look::Name(given.map_or(at, |item| item.start))
             }
+        }
+    }
+}
+
+impl Uses<'_> {
+    /// What the name at the byte `at` of `text`, the file `file`, is when nothing tells what it stands for. Where the target cannot stand it is another one.
+    pub(super) fn unknown(&self, file: &str, text: &str, at: usize, is_in_macro: bool) -> Same {
+        use DefKind as D;
+        let end = raw_names::token_at(text, at).map_or(at, |name| name.end);
+        let behind = strip_leading_whitespace_and_comments(&text[end..]).strip_prefix("::");
+        let is_qualifier = behind.is_some_and(|rest| !strip_leading_whitespace_and_comments(rest).starts_with('<'));
+        let is_in_path = strip_trailing_whitespace_and_comments(&text[..at]).ends_with("::");
+        let has_no_names = [D::Fn, D::AssocFn, D::Const, D::Static, D::AssocConst, D::Field, D::Macro, D::Variant, D::VariantCtor];
+        let is_of_type = [D::AssocFn, D::AssocConst, D::AssocTy, D::Field];
+        // `std::os::windows::io` on another platform.
+        let is_of_library = || self.texts.target_at(file, text, raw_names::path_start(text, at)).is_some_and(|first| is_external(self.texts.ws, &first));
+        let is_other = is_qualifier && self.is_kind(&has_no_names) || !is_in_path && !is_in_macro && self.is_kind(&is_of_type) || is_in_path && is_of_library();
+        if is_other {
+            Same::No
+        } else {
+            Same::Unknown
         }
     }
 }

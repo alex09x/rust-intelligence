@@ -8,13 +8,11 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! The items of a trait in the code that a workspace's procedural macros write, and `#[cfg]` / `Type::assoc` prefix expansion for
-//! `textDocument/rename`.
+//! The items of a trait in the code that a workspace's procedural macros write, and the types in front of `::` that a rename has to change.
 
 use super::decl_lookup::{collect_enum_variant_idents_from_source, pm_declares_derive_for_trait};
 use super::*;
 use crate::raw_names::{columns, places};
-use crate::workspace::cursor_path::is_in_string_or_comment;
 use crate::workspace::TargetKind;
 use std::collections::HashSet;
 
@@ -89,11 +87,10 @@ impl WorkspaceIndex {
         }
     }
 
-    pub(super) fn expand_rename_type_prefixes_and_cfg<'a>(
+    pub(super) fn expand_rename_type_prefixes<'a>(
         &'a self,
         def: &ResolvedDefinition<'a>,
         fn_bounds: Option<(u32, u32)>,
-        is_fn_local_dup: bool,
         seen_locs: &mut HashSet<(String, u32, u32)>,
         out_refs: &mut Vec<WorkspaceReference<'a>>,
     ) {
@@ -176,67 +173,6 @@ impl WorkspaceIndex {
                                 let span = crate::format::Span::new(sp.file_id(), sp.start_line(), from, sp.start_line(), to);
                                 out_refs.push(make_ref(reader.crate_name(), file, span, def.kind, false, source_root, unit_key));
                             }
-                        }
-                    }
-                }
-            }
-        }
-
-        if !is_fn_local_dup && matches!(def.kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait) {
-            let ref_files: Vec<_> = out_refs.iter().map(|r| (r.file, r.span.file_id(), r.crate_name, r.source_root, r.unit_key)).collect();
-            let mut visited_cfg_files = HashSet::new();
-            for (file, fid, cname, sr, uk) in ref_files {
-                if !visited_cfg_files.insert(file) {
-                    continue;
-                }
-                let Some(content) = self.read_source_file(file) else { continue };
-                let has_local_type_alias = file != def.file && content.contains(&format!("type {} =", def.name));
-                let has_cfg = !has_local_type_alias && (content.contains("#[cfg(") || content.contains("cfg_")) && (content.contains("use ") || file == def.file);
-                let multi_def_same_file = file == def.file && content.matches(&format!("struct {}", def.name)).count() > 1;
-                let owner_colon_pat = format!("{}::", def.name);
-                let file_defines_other_enum = file != def.file
-                    && self.readers_for_crate_fast(cname).iter().any(|&ri| {
-                        let r = &self.readers[ri];
-                        r.definitions().iter().any(|d| {
-                            d.span().file_id() == fid
-                                && DefKind::from(d.kind) == DefKind::Enum
-                                && r.get_str(d.name_offset()) == def.name
-                                && r.complete(r.get_str(d.path_offset())) != global_path
-                        })
-                    });
-                let has_owner_colon = has_cfg
-                    && def.kind == DefKind::Enum
-                    && !file_defines_other_enum
-                    && content.matches(&format!("enum {}", def.name)).count() <= 2
-                    && content.contains(&owner_colon_pat);
-                if !has_cfg && !has_owner_colon {
-                    continue;
-                }
-                let lines: Vec<&str> = content.lines().collect();
-                let known_in = self.resolved_reader_file_ids(file);
-                for (l_idx, &ln) in lines.iter().enumerate() {
-                    let strict_near_cfg = has_cfg
-                        && ((l_idx.saturating_sub(6)..=l_idx).any(|k| lines[k].contains("#[cfg(") || lines[k].contains("cfg_"))
-                            || (multi_def_same_file && (ln.contains("impl ") || ln.contains("-> ") || ln.contains(&format!("{} {{", def.name)))));
-                    let near_cfg = strict_near_cfg || (has_owner_colon && ln.contains(&owner_colon_pat));
-                    let is_behind_super = has_owner_colon && ln.contains(&format!("super::{owner_colon_pat}"));
-                    if !near_cfg && !is_behind_super {
-                        continue;
-                    }
-                    for place in places(ln, def.name).filter(|place| !is_in_string_or_comment(&lines, l_idx, place.start)) {
-                        let (before, after) = (ln[..place.start].trim_end(), ln[place.end..].trim_start());
-                        if before.ends_with('.')
-                            || (before.ends_with("::") && !is_behind_super)
-                            || (!strict_near_cfg && !is_behind_super && !after.starts_with("::"))
-                            || after.starts_with('!')
-                            || (after.starts_with(':') && !after.starts_with("::"))
-                            || ["struct", "enum", "trait", "type", "fn", "let", "mod", "for"].iter().any(|kw| before.ends_with(kw))
-                        {
-                            continue;
-                        }
-                        let (ln_1, (from, to)) = ((l_idx + 1) as u32, columns(ln, &place));
-                        if !self.is_of_another(&known_in, (ln_1, from), def.name, &global_path) && seen_locs.insert((file.to_string(), ln_1, from)) {
-                            out_refs.push(make_ref(cname, file, crate::format::Span::new(fid, ln_1, from, ln_1, to), def.kind, false, sr, uk));
                         }
                     }
                 }

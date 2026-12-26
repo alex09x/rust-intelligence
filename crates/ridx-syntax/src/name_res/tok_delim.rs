@@ -123,3 +123,42 @@ pub(super) fn find_top_level_tok(toks: &[Token], want: T) -> Option<usize> {
     }
     None
 }
+
+/// Whether a `<` behind `before` is a bracket, `f::<u8>()` or `1 + <A as Of<u8>>::MOST`, and compares or shifts nothing. That it does behind a value.
+fn starts_arguments(before: &[Token]) -> bool {
+    use T as K;
+    let is_value =
+        |kind: T| kind.is_literal() || matches!(kind, K::Ident | K::RawIdent | K::RParen | K::RBracket | K::RBrace | K::True | K::False | K::SelfKw | K::SelfType | K::Lt | K::Gt);
+    before.iter().rfind(|token| !token.is_trivia()).is_some_and(|token| !is_value(token.kind))
+}
+
+/// The parts of `toks` between the commas that are in no brackets. `has_values`: one can end with a value, `Third = 1 << 2`, and there `<` is a bracket
+/// behind `::` only.
+pub(super) fn comma_clauses(toks: &[Token], has_values: bool) -> impl Iterator<Item = &[Token]> {
+    let mut rest = toks;
+    std::iter::from_fn(move || {
+        let toks = Some(rest).filter(|toks| !toks.is_empty())?;
+        // How many brackets are open, and how many of them are `<` in the value.
+        let (mut depth, mut angles, mut is_value, mut i) = (0i32, 0i32, false, 0usize);
+        while i < toks.len() {
+            match toks[i].kind {
+                T::Minus if toks[i].is_joint() && toks.get(i + 1).map(|t| t.kind) == Some(T::Gt) => i += 1,
+                T::Eq if has_values && depth == 0 => is_value = true,
+                T::Lt if is_value && angles == 0 && !starts_arguments(&toks[..i]) => {}
+                T::Gt if is_value && angles == 0 => {}
+                T::Lt if is_value => (depth, angles) = (depth + 1, angles + 1),
+                T::Gt if is_value => (depth, angles) = (depth - 1, angles - 1),
+                T::LParen | T::LBracket | T::LBrace | T::Lt => depth += 1,
+                T::RParen | T::RBracket | T::RBrace | T::Gt => depth = (depth - 1).max(0),
+                T::Comma if depth == 0 => {
+                    rest = &toks[i + 1..];
+                    return Some(&toks[..i]);
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        rest = &[];
+        Some(toks)
+    })
+}

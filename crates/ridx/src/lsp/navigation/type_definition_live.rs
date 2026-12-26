@@ -54,8 +54,6 @@ pub(crate) fn live_db_for(ws: &WorkspaceIndex) -> Arc<Mutex<LiveDb>> {
 /// half-updated state is what must not be served again.
 pub(crate) fn clear_live_db_cache() {
     super::type_definition_lookup::clear_ws_type_index();
-    super::references_gated::clear_gated_cache();
-    super::references_inactive::clear_inactive_cache();
     if let Some(dbs) = LIVE_DBS.get() {
         for (_, lock) in dbs.lock().unwrap_or_else(|e| e.into_inner()).iter() {
             lock.lock().unwrap_or_else(|e| e.into_inner()).invalidate();

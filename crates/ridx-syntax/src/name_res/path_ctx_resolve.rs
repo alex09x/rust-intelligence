@@ -345,6 +345,9 @@ impl<'a, 's> FileResolver<'a, 's> {
 
     pub(super) fn lookup_bare_all_ns(&self, seg: &str) -> PerNs {
         let mut pns = self.ribs.lookup_block_ribs(seg);
+        if self.ribs.is_lost_in_block(seg) {
+            return pns;
+        }
         pns = pns.or_else_ns(self.map.resolve_name_in_module(self.mod_tree, self.cur_mod, seg));
         if pns.types.is_none() {
             if let Some(&(cid, rdef)) = self.map.extern_prelude.get(seg) {

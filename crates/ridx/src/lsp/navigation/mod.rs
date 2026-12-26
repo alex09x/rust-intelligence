@@ -10,6 +10,7 @@
 
 //! LSP navigation handlers: definition, declaration, type definition, and implementation.
 
+mod conditional_lets;
 mod cursor_literal;
 pub mod declaration;
 pub(crate) mod declared;
@@ -23,8 +24,6 @@ mod overlay_definition;
 pub(crate) mod place;
 pub(crate) mod primitive;
 pub mod references;
-mod references_gated;
-mod references_inactive;
 mod symbol_place;
 pub(crate) mod syntactic;
 pub mod type_definition;

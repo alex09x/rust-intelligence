@@ -43,8 +43,8 @@ pub fn handle_references(msg: &Value, workspace: Option<&WorkspaceIndex>, overla
     if let Some(overlay) = overlay_opt {
         let found = places_in_text(workspace, overlay, line_1based, col_1based);
         if !found.all.is_empty() {
-            for (sl, sc, el, ec) in found.all {
-                if !include_decl && found.declared == Some((sl, sc)) {
+            for &(sl, sc, el, ec) in &found.all {
+                if !include_decl && found.is_declared_at((sl, sc)) {
                     continue;
                 }
                 let start_char = overlay.char_col_to_utf16_col(sl, sc);
@@ -124,13 +124,6 @@ pub fn handle_references(msg: &Value, workspace: Option<&WorkspaceIndex>, overla
                     }
                 }
 
-                let gated = super::references_gated::gated_file_refs(ws, &loc_refs);
-                for (path, line, sc, ec) in gated.into_iter().chain(super::references_inactive::inactive_item_refs(ws, &loc_refs)) {
-                    let r_uri = path_to_uri(path.to_str().unwrap_or_default());
-                    if seen_out.insert((r_uri.clone(), line, sc, line, ec)) {
-                        results.push(json!({ "uri": r_uri, "range": { "start": { "line": line, "character": sc }, "end": { "line": line, "character": ec } } }));
-                    }
-                }
                 for r in loc_refs.references {
                     let r_path = super::type_definition_parse::on_disk(r.resolved_path());
                     let r_str = r_path.to_str().unwrap_or(r.file);
@@ -189,10 +182,10 @@ pub fn handle_document_highlight(msg: &Value, workspace: Option<&WorkspaceIndex>
     if let Some(overlay) = overlay_opt {
         let found = places_in_text(workspace, overlay, line_1based, col_1based);
         if !found.all.is_empty() {
-            for (sl, sc, el, ec) in found.all {
+            for &(sl, sc, el, ec) in &found.all {
                 let start_char = overlay.char_col_to_utf16_col(sl, sc);
                 let end_char = overlay.char_col_to_utf16_col(el, ec);
-                let kind = if found.declared == Some((sl, sc)) { 3 } else { 1 };
+                let kind = if found.is_declared_at((sl, sc)) { 3 } else { 1 };
                 highlights.push(json!({
                     "range": {
                         "start": { "line": sl.saturating_sub(1), "character": start_char },

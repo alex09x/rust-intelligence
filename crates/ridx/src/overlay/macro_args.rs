@@ -172,6 +172,20 @@ impl Tokens<'_> {
         all
     }
 
+    /// The conditions of the `cfg(…)` or the `cfg_attr(…, …)` that is all there is in `attribute`. The names in them are no variables.
+    fn flags(&self, attribute: &Range<usize>) -> Vec<Range<usize>> {
+        let Some(name) = attribute.clone().next().filter(|&at| self.is(at + 1, T::LParen)) else { return Vec::new() };
+        match self.all[name].text(self.text) {
+            "cfg" => vec![attribute.clone()],
+            "cfg_attr" => {
+                let parts = self.arguments(name + 1);
+                let behind = parts[1..].iter().filter(|part| !part.is_empty()).flat_map(|part| self.flags(part));
+                std::iter::once(name..parts[0].end).chain(behind).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// What the macro called by its name at `i` takes, if it is one of the standard library.
     fn takes(&self, i: usize) -> Option<Takes> {
         let of = if i > 0 && self.is(i - 1, T::Colon) { (0..i).rev().find(|&at| !self.is(at, T::Colon)) } else { None };
@@ -233,7 +247,10 @@ impl MacroArgs {
             if tokens.is(i, T::Hash) {
                 let open = if tokens.is(i + 1, T::Bang) { i + 2 } else { i + 1 };
                 let names = if tokens.is(open, T::LBracket) { open + 1..tokens.closing(open) } else { 0..0 };
-                let names = names.filter(|&at| tokens.is_given(at) && (tokens.is(at - 1, T::Comma) || tokens.is_open(at - 1)));
+                let flags = tokens.flags(&names);
+                let names = names.filter(|&at| {
+                    flags.iter().any(|flags| flags.contains(&at)) && tokens.is_name(at) || tokens.is_given(at) && (tokens.is(at - 1, T::Comma) || tokens.is_open(at - 1))
+                });
                 found.all.extend(names.map(|at| Argument { name: tokens.all[at].range(), literal: None, call: None, is_use: false }));
             } else if tokens.is_name(i) && tokens.is(i + 1, T::Bang) && tokens.is_open(i + 2) {
                 let call = found.call_around(tokens.all[i].range().start).cloned().unwrap_or_else(|| {
@@ -322,6 +339,8 @@ mod tests {
             ("format!(\"{}\", format!(\"{a} {b}\", a = 1));", "-a +b -a="),
             ("quote! { format!(\"{a}\"); info!(\"{b}\", c = 1); }", "+a +b -c="),
             ("#[serde(rename = \"{a}\", default)] #![doc = \"x\"] struct S;", "-rename= -doc="),
+            ("#[cfg(any(a, b = \"c\"))] #[cfg_attr(not(d), e(f), g = 1)] #[h(i)] struct S;", "-cfg= -any= -a= -b= -cfg_attr= -not= -d= -g="),
+            ("#[cfg_attr(a, b(c), cfg(d), cfg_attr(e, cfg(f)),)] struct S;", "-cfg_attr= -a= -cfg= -d= -cfg_attr= -e= -cfg= -f="),
             ("let x = \"{a}\"; f(\"{a}\"); a = 1; macro_rules! m { ($a:tt) => {} }", ""),
             ("println!(\"{a}", ""),
             ("println!(\"{a}\"", "+a"),

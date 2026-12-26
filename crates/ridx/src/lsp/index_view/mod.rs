@@ -12,8 +12,10 @@
 //! disk. The question is taken to the indexed text, and the handler sees the documents and files as they were indexed. The places of
 //! its answer are taken to the text of now, and the uses in text that is new are added.
 
+mod alternatives;
 mod calls;
 mod closed;
+mod conditions;
 mod found;
 mod given;
 mod givers;
@@ -21,14 +23,23 @@ mod in_macros;
 mod left_out;
 mod look;
 mod macro_bodies;
+mod matched;
 mod moved_items;
+mod names_left_out;
 mod places;
 mod requests;
+mod setting;
 mod target;
+mod twins;
 mod typed;
 mod uses;
+mod uses_left_out;
 mod uses_now;
+mod visibilities;
 mod without_index;
+
+pub(super) use conditions::{conditions_around, Condition, Macros};
+pub(super) use setting::can_be_without;
 
 use super::error::LspResult;
 use super::position_converter::{Moved, OnDisk, PositionConverter};
@@ -120,6 +131,7 @@ pub struct IndexView {
     aside: Vec<(String, Option<DocumentOverlay>)>,
     sources: closed::Sources,
     in_macros: macro_bodies::NamesInMacros,
+    left_out: names_left_out::NamesLeftOut,
     /// What the client is to show the user, after the answer.
     messages: Vec<String>,
 }

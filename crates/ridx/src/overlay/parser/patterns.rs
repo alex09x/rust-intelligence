@@ -14,7 +14,7 @@
 //! editing of one no longer rewrites the other.
 
 use super::super::mapping::strip_trailing_whitespace_and_comments;
-use super::extent::{arm_end, block_end, body_brace, expr_end, find_code, header_body_brace, skip_trivia, word_at};
+use super::extent::{arm_end, behind_attributes, block_end, body_brace, expr_end, find_code, header_body_brace, skip_trivia, word_at};
 use super::{is_ident, is_rust_ident_continue, is_rust_ident_start, skip_string_or_char_literal, OverlayParser, OverlaySymbol, Scope};
 use ridx_format::raw_names::of_token;
 use ridx_format::DefKind;
@@ -29,7 +29,8 @@ pub(super) fn pattern_bindings(text: &str, start: usize, end: usize) -> Vec<(usi
     let mut pos = start;
     while pos < end {
         let before = pos;
-        skip_trivia(text, &mut pos);
+        // An arm, a field and a parameter can have some: `#[cfg(unix)] Kind::Pipe => 1`.
+        pos = behind_attributes(text, pos);
         if pos != before {
             continue;
         }

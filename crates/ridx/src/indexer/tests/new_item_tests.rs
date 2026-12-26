@@ -16,7 +16,7 @@ use serde_json::json;
 use std::path::PathBuf;
 
 /// `code` with `new` for each `«name»`, and with both for `«+name»`, a field and its value at once. The other names between `«»` are as they stand.
-fn with_name(code: &str, name: &str, new: &str) -> String {
+pub(super) fn with_name(code: &str, name: &str, new: &str) -> String {
     let mut text = String::new();
     let mut rest = code;
     while let Some((before, (marked, after))) = rest.split_once('«').and_then(|(before, rest)| Some((before, rest.split_once('»')?))) {
@@ -181,12 +181,12 @@ pub fn fresh(config: &Config, form: &Form) -> u8 {
     size + form.side + limit() + crate::limit()
 }
 
-#[cfg(any())]
+#[cfg(elsewhere)]
 pub fn other(config: Config) -> u8 {
     config.size + limit()
 }
 
-#[cfg(any())]
+#[cfg(elsewhere)]
 mod left {
     use super::*;
 
@@ -201,14 +201,14 @@ mod left {
     }
 }
 
-#[cfg(any())]
+#[cfg(elsewhere)]
 use crate::other::Shape;
-#[cfg(all())]
+#[cfg(not(elsewhere))]
 use crate::shapes::Shape;
 
-#[cfg(any())]
+#[cfg(elsewhere)]
 pub fn far(_: Shape) {}
-#[cfg(all())]
+#[cfg(not(elsewhere))]
 pub fn far(_: Shape) {}
 ";
     e.edit(&lib, &now_lib);
@@ -232,7 +232,7 @@ pub fn far(_: Shape) {}
     // Of two `use`s that give one name, the one with the condition of the code.
     let texts = e.renamed(&shapes, "pub struct Sha|pe", "Figure");
     let expected = text.replace("Shape as Form", "Figure as Form").replace("shapes::Shape;", "shapes::Figure;");
-    assert_eq!(texts[&fresh], expected.replace("#[cfg(all())]\npub fn far(_: Shape)", "#[cfg(all())]\npub fn far(_: Figure)"));
+    assert_eq!(texts[&fresh], expected.replace("#[cfg(not(elsewhere))]\npub fn far(_: Shape)", "#[cfg(not(elsewhere))]\npub fn far(_: Figure)"));
     // The name that the new `use` gives.
     for mark in ["as Fo|rm;", "form: &Fo|rm"] {
         let texts = e.renamed(&fresh, mark, "Figure");

@@ -46,6 +46,10 @@ const LOCALS: &str = r#"pub fn named(param: &str, alloc: usize) -> usize {
     let std = core.len();
     std + alloc
 }
+
+pub fn is_last(at: u64) -> bool {
+    at == u64::MAX
+}
 "#;
 
 const USES: &str = r#"use crate::config::Config;
@@ -64,7 +68,7 @@ pub fn configs() -> u32 {
 "#;
 
 /// The dependency, of the edition 2018.
-const CONFIG: &str = "pub struct Config {\n    pub size: u32,\n}\n\nimpl Config {\n    pub fn new(size: u32) -> Self {\n        Config { size }\n    }\n}\n\npub fn shared() {}\n";
+const CONFIG: &str = "pub struct Config {\n    pub size: u32,\n}\n\nimpl Config {\n    pub fn new(size: u32) -> Self {\n        Config { size }\n    }\n}\n\npub fn shared() {}\n\npub fn u64() -> u64 {\n    4\n}\n";
 
 const BARE: &str = "#![no_std]\n\nextern crate alloc;\n\npub fn nothing() {}\n";
 
@@ -126,6 +130,9 @@ fn hovers(app: &mut Asked) {
         let hover = app.hover(FILE, LOCALS, mark);
         assert!(hover.starts_with(&format!("```rust\n{shown}\n```")), "{mark}: {hover}");
     }
+    // Not the function of `config`.
+    let primitive = app.server.ask("definition", &app.root.join(FILE), LOCALS, "|u64::MAX");
+    assert!(primitive["uri"].as_str().is_some_and(|uri| uri.ends_with("/primitive_docs.rs")), "{primitive}");
     let docs = app.hover("app/src/lib.rs", LIB, "pub fn |alloc");
     assert!(docs.contains("[`size_of`](https://doc.rust-lang.org/") && docs.contains("/mem/fn.size_of.html)"), "{docs}");
     // A trait and its derive macro at one path: the trait is meant, and it has the method.

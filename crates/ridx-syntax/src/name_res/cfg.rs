@@ -69,7 +69,8 @@ fn eval_pred(cur: &mut SigCursor<'_>, flags: &Flags<'_>, depth: u32) -> bool {
         return true;
     };
     match first.kind {
-        T::True => true,
+        // `*` is written for a flag that holds in another configuration, when it is asked what code is there. `true` can be longer than the flag.
+        T::True | T::Star => true,
         T::False => false,
         T::Ident | T::RawIdent => {
             let name = norm_ident(first.text(cur.src));

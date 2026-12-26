@@ -47,6 +47,8 @@ pub(super) struct BlockAssocEntry {
 #[derive(Clone, Debug, Default)]
 pub(super) struct BlockItemRib {
     pub entries: HashMap<IdentKey, PerNs>,
+    /// The names of imports that lead nowhere, as from a crate for another platform. They hide what the code around has.
+    pub lost: Vec<IdentKey>,
     pub unnamed_traits: Vec<ResolvedBinding>,
     pub enum_variants: Vec<(GlobalDefId, IdentKey, ResolvedBinding, NsMask)>,
     pub alias_targets: Vec<(GlobalDefId, ImplTargetKey)>,
@@ -54,9 +56,14 @@ pub(super) struct BlockItemRib {
 }
 
 impl BlockItemRib {
+    fn has_lost(&self, norm_name: &str) -> bool {
+        self.lost.iter().any(|name| name.as_str() == norm_name)
+    }
+
     #[inline]
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.lost.clear();
         self.unnamed_traits.clear();
         self.enum_variants.clear();
         self.alias_targets.clear();
@@ -205,8 +212,16 @@ impl RibStack {
                     break;
                 }
             }
+            if rib.has_lost(norm_name) {
+                break;
+            }
         }
         out
+    }
+
+    /// Whether an import of `norm_name` in one of the blocks leads nowhere.
+    pub fn is_lost_in_block(&self, norm_name: &str) -> bool {
+        self.block_ribs.iter().any(|rib| rib.has_lost(norm_name))
     }
 
     pub fn lookup_block_enum_variant(&self, enum_def: GlobalDefId, norm_name: &str) -> PerNs {

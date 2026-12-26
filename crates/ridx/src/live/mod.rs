@@ -70,6 +70,7 @@ mod query_tests;
 pub(crate) use libraries::closest_folder;
 pub use meta::{load_reader_metas, CorpusFile, CorpusSourceDb, LineIndex, ReaderMeta};
 pub use query::{Cand, DotCompletion, LiveDb, LiveLocation, LiveTy};
+pub(crate) use query_cfg::inside_call;
 pub use query_expr::{ExprType, Method, Takes};
 pub use query_level::ModuleLevel;
 pub use query_name::NameTarget;

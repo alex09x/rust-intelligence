@@ -58,6 +58,8 @@ pub struct LiveState {
     pub active_owner_def: AtomicDefCell,
     /// The unit whose code can name its crate as another one can.
     pub names_itself: Option<usize>,
+    /// The unit of the library that each file is a source of, for the files that were asked about.
+    pub(super) library_of: HashMap<std::path::PathBuf, Option<usize>>,
     /// The crates that a question led to and that were not read yet (see [`super::asked`]).
     pub(super) asked: Mutex<BTreeSet<usize>>,
     /// The texts of files with new items that the map of their crate has the places of.

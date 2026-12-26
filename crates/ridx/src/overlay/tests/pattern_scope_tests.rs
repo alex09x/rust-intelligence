@@ -110,6 +110,16 @@ fn test_header_blocks_with_else_chains_and_operators() {
     assert_eq!(linked_word(code, "other", 0), occurrences(code, "other", &[0, 1, 2]));
 }
 
+#[test]
+fn test_an_attribute_in_a_pattern_binds_nothing() {
+    let code = "fn f(v: Kind, unix: u8) -> u8 {\n    match v {\n        #[cfg(unix)]\n        Kind::Pipe { #[cfg(unix)] v } => v,\n        #[cfg(not(unix))]\n        Kind::File(v) => v + unix,\n    }\n}\n";
+    // Occurrences of `v`: 0 param, 1 scrutinee, 2-3 the first arm, 4-5 the second one.
+    assert_eq!(linked_word(code, "v", 2), occurrences(code, "v", &[2, 3]));
+    assert_eq!(linked_word(code, "v", 4), occurrences(code, "v", &[4, 5]));
+    // `unix`: 0 param, 1-3 flags, 4 its use.
+    assert_eq!(linked_word(code, "unix", 0), occurrences(code, "unix", &[0, 4]));
+}
+
 /// A comment that ends with a dot, or a range, before `match` is no member of something.
 #[test]
 fn test_the_arms_of_a_match_behind_a_dot() {

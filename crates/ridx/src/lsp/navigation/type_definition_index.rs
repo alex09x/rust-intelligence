@@ -34,7 +34,7 @@ pub(super) fn clear_type_indexes() {
 }
 
 pub(super) fn get_ws_type_index(ws: &WorkspaceIndex) -> Arc<WsTypeIndex> {
-    let ws_key = super::references_gated::ws_cache_key(ws);
+    let ws_key = (ws.instance_id(), ws.generation(), ws.readers().len());
     let lock = WS_TYPE_INDEX.get_or_init(|| Mutex::new(Vec::new()));
     let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(pos) = guard.iter().position(|idx| idx.ws_key == ws_key) {

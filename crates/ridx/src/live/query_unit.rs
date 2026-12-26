@@ -10,7 +10,7 @@
 
 //! Picks the crate unit that owns a source file for [`super::query_state::LiveEngine`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use ridx_format::{item_path, join_resolving_overlap, DefKind, UseOwner, WorkspaceIndex};
@@ -282,6 +282,16 @@ pub(super) fn extend_method_index(
                 }
             }
         }
+    }
+}
+
+impl super::query::LiveDb {
+    /// The files that the crates of the workspace start with.
+    pub fn roots(&mut self, ws: &WorkspaceIndex) -> BTreeSet<PathBuf> {
+        let state = &mut self.sync_engine(ws).state;
+        let own: Vec<usize> = (0..state.metas.len()).filter(|&unit| !state.metas[unit].is_dependency).collect();
+        own.iter().for_each(|&unit| state.ensure_meta(ws, unit));
+        own.into_iter().filter_map(|unit| state.metas[unit].root_rs_abs.clone()).collect()
     }
 }
 

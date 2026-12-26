@@ -24,6 +24,7 @@ use crate::overlay::macro_args::MacroArgs;
 use crate::overlay::mapping::strip_trailing_whitespace_and_comments;
 use crate::overlay::OverlayManager;
 use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
+use ridx_syntax::SyntaxTree;
 use std::path::Path;
 
 /// What a name in new text is to the one asked about.
@@ -35,6 +36,9 @@ pub(super) enum Same {
     No,
     Unknown,
 }
+
+/// Where a text has a name, each place with the byte that it starts at, and what the text was read into.
+type Names<'m> = (Vec<((Place, Place), usize)>, SyntaxTree<'m>, MacroArgs);
 
 /// Places of a name, each with what it is there.
 pub(super) type Told = Vec<((Place, Place), Same)>;
@@ -152,12 +156,16 @@ impl<'a> Texts<'a> {
         if !place.live {
             return self.ws.find_definition_at(&file, place.line, place.col).map(Ok);
         }
-        let before = self.files.get(&file).and_then(|moved| {
-            let line = moved.now.lines().nth(place.line as usize - 1)?;
-            let (def, before) = self.before(&file, moved, (place.line - 1, character_of(line, byte_of_col(line, place.col))))?;
-            // `Point { x }` in a pattern names a field where it declares a variable.
-            (def.kind != DefKind::Field || (def.start_line, def.start_col) == before).then_some(def)
-        });
+        let before = match self.files.get(&file) {
+            Some(moved) => (|| {
+                let line = moved.now.lines().nth(place.line as usize - 1)?;
+                let (def, before) = self.before(&file, moved, (place.line - 1, character_of(line, byte_of_col(line, place.col))))?;
+                // `Point { x }` in a pattern names a field where it declares a variable.
+                (def.kind != DefKind::Field || (def.start_line, def.start_col) == before).then_some(def)
+            })(),
+            // In another configuration a part of what is declared there can differ, on the same lines.
+            None => self.ws.find_definition_at(&file, place.line, place.col).filter(|def| (def.start_line, def.start_col) == (place.line, place.col) && file_of(def) == file),
+        };
         let place = LiveLocation { file: file.into(), ..place };
         Some(before.ok_or(place))
     }
@@ -218,11 +226,10 @@ impl Uses<'_> {
         told
     }
 
-    /// The places of `moved`, the file `file`, that have the name and `is_asked` holds for, given the line from 0 and the column in
-    /// characters from 1: with what the name is there.
-    pub fn told(&self, file: &str, moved: &Moved, is_asked: impl Fn(u32, u32) -> bool, conv: &mut PositionConverter) -> Told {
-        let mut found = Vec::new();
-        let mut start = 0;
+    /// The names of `moved` that are spelled so, with the byte that each starts at. Not in a comment, and in a string only where that can name
+    /// something.
+    pub fn names<'m>(&self, moved: &'m Moved, is_asked: impl Fn(u32, u32) -> bool) -> Option<Names<'m>> {
+        let (mut found, mut start) = (Vec::new(), 0);
         for (number, line) in moved.now.split_inclusive('\n').enumerate() {
             let place = |at: usize| (number as u32, character_of(line, at));
             let names = raw_names::places(line, self.name).filter(|name| is_asked(number as u32, raw_names::columns(line, name).0));
@@ -230,12 +237,20 @@ impl Uses<'_> {
             start += line.len();
         }
         if found.is_empty() {
-            return Vec::new();
+            return None;
         }
         let (tree, macros) = (ridx_syntax::parse(&moved.now), MacroArgs::of(&moved.now));
         let is_name = |at: usize| ridx_syntax::token_at(&tree.tokens, at as u32).is_some_and(|token| tree.tokens[token].start as usize == at);
+        let in_string = |at: usize| raw_names::token_at(&moved.now, at).and_then(|name| macros.at(&name)).is_some_and(|argument| argument.literal.is_some());
+        found.retain(|&(_, at)| is_name(at) || in_string(at));
+        Some((found, tree, macros))
+    }
+
+    /// The places of `moved`, the file `file`, that have the name and `is_asked` holds for, given the line from 0 and the column in
+    /// characters from 1: with what the name is there.
+    pub fn told(&self, file: &str, moved: &Moved, is_asked: impl Fn(u32, u32) -> bool, conv: &mut PositionConverter) -> Told {
+        let Some((found, tree, macros)) = self.names(moved, is_asked) else { return Vec::new() };
         let in_macro = |at: usize| macros.at(&raw_names::token_at(&moved.now, at)?);
-        found.retain(|&(_, at)| is_name(at) || in_macro(at).is_some_and(|argument| argument.literal.is_some()));
         let field_of = |at: usize| moved.shorthands().struct_in_macro(at).filter(|_| self.is_kind(&[DefKind::Field]));
         let look = |at: usize| match in_macro(at) {
             _ if field_of(at).is_some() => Look::PartOf(field_of(at)),
@@ -268,7 +283,11 @@ impl Uses<'_> {
             };
             match look {
                 Look::Known(same) => same,
-                Look::Name(_) | Look::Captured(_) => target.map_or(Same::Unknown, |target| self.is_target(target, conv)),
+                Look::Name(at) => match target {
+                    Some(target) => self.is_target(target, conv),
+                    None => self.unknown(file, &moved.now, at, in_macro(at).is_some()),
+                },
+                Look::Captured(_) => target.map_or(Same::Unknown, |target| self.is_target(target, conv)),
                 Look::IfKnown(_) => target.map_or(Same::No, |target| self.is_target(target, conv)),
                 Look::Pattern(at) => match target {
                     Some(target) => self.is_target(target, conv),
@@ -292,7 +311,7 @@ impl Uses<'_> {
             Ok(def) if is_new => self.texts.of_trait(&self.texts.place_now(def)?),
             Ok(_) => None,
         };
-        Same::from(self.is_itself(&found, conv) || is_member && of_trait().is_some_and(|item| self.is_itself(&item, conv)))
+        Same::from(self.is_itself(&found, conv) || is_member && self.is_of_trait() && of_trait().is_some_and(|item| self.is_itself(&item, conv)))
     }
 
     fn is_itself(&self, found: &Result<ResolvedDefinition<'_>, LiveLocation>, conv: &mut PositionConverter) -> bool {

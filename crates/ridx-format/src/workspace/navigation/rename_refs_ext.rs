@@ -140,7 +140,7 @@ impl WorkspaceIndex {
         if !matches!(def.kind, DefKind::Enum | DefKind::Struct | DefKind::Union | DefKind::Trait | DefKind::Mod) || def.name.is_empty() {
             return;
         }
-        self.expand_rename_type_prefixes_and_cfg(def, fn_bounds, is_fn_local_dup, &mut seen_locs, out_refs);
+        self.expand_rename_type_prefixes(def, fn_bounds, &mut seen_locs, out_refs);
     }
 
     fn expand_assoc_fn_field_refs<'a>(

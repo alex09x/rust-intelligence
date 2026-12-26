@@ -106,6 +106,7 @@ impl<'a, 's> FileResolver<'a, 's> {
         if !self.node_cfg_enabled(item) {
             return;
         }
+        self.walk_visibility(item);
         let saved = in_body.then(|| self.ribs.enter_standalone_item_barrier());
         match self.st.kind(item) {
             K::Module => {
@@ -332,6 +333,7 @@ impl<'a, 's> FileResolver<'a, 's> {
             if (matches!(self.st.kind(ch), K::Fn | K::Const) && !self.overlaps_target(ch)) || !self.node_cfg_enabled(ch) {
                 continue;
             }
+            self.walk_visibility(ch);
             let lb = self.ribs.enter_assoc_item_barrier();
             match self.st.kind(ch) {
                 K::Fn => self.walk_fn_item(ch),

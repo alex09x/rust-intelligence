@@ -255,6 +255,8 @@ A later version can add reasons, so treat one you do not know as `unknown`.
 
 Two requests look into the code of these targets. `ridx/safeDelete` refuses an item whose name stands there, with the reason `notIndexed`. `textDocument/rename` changes the uses there that name resolution finds in the text, as in the unit tests of a library that is in the index itself. Places where it cannot tell keep the old name, and the server names them and the targets in a `window/showMessage` (a warning) after its answer.
 
+**Code that a `#[cfg]` leaves out** (in the next release). The index is that of one platform and one set of features. `textDocument/references`, `documentHighlight` and `rename` also know the uses in code of the workspace that it leaves out, in a part of a file or in a whole module such as `windows.rs`, and they can be asked there. A rename changes what other configurations have in place of the item too: `sys::open` in `unix.rs` and in `windows.rs`. So the edits can be in more files than the references of the item. The places where it cannot tell are named in a `window/showMessage`, as above.
+
 What these methods promise, beyond the signatures:
 
 - **Navigation during a move.** When `capabilities.experimental.ridx.requestOptions.liveDefinition` is

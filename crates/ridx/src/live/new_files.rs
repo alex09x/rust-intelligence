@@ -293,31 +293,35 @@ impl LiveEngine {
         texts
     }
 
-    /// Adds to `changed` the new files on disk that modules of unit `r_idx` were found in when its map was made.
-    pub(super) fn add_reached(&mut self, r_idx: usize, changed: &mut Vec<Arc<CachedParsed>>) {
+    /// Adds to `changed` the new files that modules of unit `r_idx` were found in when its map was made.
+    pub(super) fn add_reached(&mut self, r_idx: usize, changed: &mut Vec<Arc<CachedParsed>>, open: Open<'_>) {
         for file in self.dirty_crates.get(&r_idx).map_or_else(Vec::new, |krate| krate.reached.clone()) {
             if let Err(at) = changed.binary_search_by_key(&file, |known| known.file) {
-                changed.splice(at..at, self.new_text_on_disk(file));
+                changed.splice(at..at, self.new_text(file, open));
             }
         }
     }
 
     /// The new files that modules of `tree` are in and that `known` does not have.
-    pub(super) fn find_reached(&mut self, ws: &WorkspaceIndex, tree: &ModuleTree, known: &[Arc<CachedParsed>]) -> Vec<Arc<CachedParsed>> {
+    pub(super) fn find_reached(&mut self, ws: &WorkspaceIndex, tree: &ModuleTree, known: &[Arc<CachedParsed>], open: Open<'_>) -> Vec<Arc<CachedParsed>> {
         let mut files: Vec<FileId> = tree.modules.iter().map(|module| module.file).filter(|file| file.is_some()).collect();
         files.sort_unstable();
         files.dedup();
         files.retain(|&file| !known.iter().any(|text| text.file == file) && !self.is_in_index(ws, &canonicalize_cached(&self.src.path_of(file))));
-        files.into_iter().filter_map(|file| self.new_text_on_disk(file)).collect()
+        files.into_iter().filter_map(|file| self.new_text(file, open)).collect()
     }
 
-    /// The text of the new file `file` on disk, when it declares something.
-    pub(super) fn new_text_on_disk(&mut self, file: FileId) -> Option<Arc<CachedParsed>> {
-        if !self.src.path_of(file).is_file() {
-            return None;
-        }
-        self.src.refresh(file);
-        let text = self.src.files[file.0 as usize].on_disk().0.to_string();
+    /// The text of the new file `file`, open or on disk, when it declares something.
+    pub(super) fn new_text(&mut self, file: FileId, (manual, overlays): Open<'_>) -> Option<Arc<CachedParsed>> {
+        let path = self.src.path_of(file);
+        let text = match lookup_live_text(&path, &canonicalize_cached(&path), manual, overlays) {
+            Some(text) => text,
+            None if !path.is_file() => return None,
+            None => {
+                self.src.refresh(file);
+                self.src.files[file.0 as usize].on_disk().0.to_string()
+            }
+        };
         self.mark_new(file);
         Some(self.changed(file, &text)).filter(|text| !text.has_indexed_items)
     }

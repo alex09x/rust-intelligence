@@ -11,7 +11,7 @@
 //! Cursor-position path segment, `Self::Assoc`, and `T::Assoc` resolution for `find_definition_at`.
 
 use super::WorkspaceIndex;
-use crate::format::join_resolving_overlap;
+use crate::format::{join_resolving_overlap, DefKind};
 use crate::raw_names::{of_token, path_start, plain, token_at};
 use crate::reader::ResolvedDefinition;
 use std::path::Path;
@@ -196,6 +196,12 @@ pub(super) fn is_in_string_or_comment(lines: &[&str], target_line: usize, target
     !matches!(state, LexState::Normal)
 }
 
+/// Whether what is of `kind` can have another name behind it in a path.
+fn is_in_paths(kind: DefKind) -> bool {
+    use DefKind as K;
+    !matches!(kind, K::Fn | K::AssocFn | K::Const | K::AssocConst | K::Static | K::Field | K::Variant | K::VariantCtor | K::StructCtor | K::Local | K::ConstParam | K::Macro)
+}
+
 impl WorkspaceIndex {
     /// The text the index compiled `file` from, whose lines and columns its spans count: the file on disk while it
     /// hashes as the index records, else the snapshot the indexer kept of the recorded text (the file was edited, saved
@@ -316,7 +322,10 @@ impl WorkspaceIndex {
                 }
             }
         }
-        self.resolve_qualifier(file, &full_qual).or_else(|| self.find_definition_by_path(&full_qual)).or_else(|| {
+        // `u64::MAX` does not name the function `u64` of a crate. `make::<u8>()` can name one.
+        let is_qualifier = has_trailing_colons && !line_str[id_end + 2..].trim_start().starts_with('<');
+        let fits = |def: &ResolvedDefinition<'a>| !is_qualifier || is_in_paths(def.kind);
+        self.resolve_qualifier(file, &full_qual).filter(fits).or_else(|| self.find_definition_by_path(&full_qual).filter(fits)).or_else(|| {
             if !has_trailing_colons || !full_qual.contains("::") {
                 return None;
             }
@@ -334,7 +343,7 @@ impl WorkspaceIndex {
                         return Some(ResolvedDefinition {
                             name: name_slice,
                             path: path_slice,
-                            kind: crate::format::DefKind::Mod,
+                            kind: DefKind::Mod,
                             signature: None,
                             file: "external",
                             start_line: 0,

@@ -15,7 +15,7 @@ use super::safe_delete_scan::string_value;
 use ridx_format::canonicalize_best_effort;
 use ridx_syntax::sema_fn::norm_ident;
 use ridx_syntax::TokenKind as T;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// What a text names of other files.
@@ -24,6 +24,8 @@ struct Named {
     /// The modules: the folders that those are which are written around the line in the text, its name, and the paths that attributes
     /// give. Each platform can have a path of its own.
     modules: Vec<(Vec<Vec<String>>, String, Vec<String>)>,
+    /// The byte that the name of each starts at.
+    places: Vec<usize>,
     /// What it includes.
     includes: Vec<String>,
 }
@@ -39,7 +41,10 @@ fn named_in(text: &str) -> Named {
         match (at(i), at(i + 1), at(i + 2)) {
             ("path", "=", _) => paths.extend(string_at(i + 2)),
             ("include", "!", _) => named.includes.extend(string_at(i + 3)),
-            ("mod", _, ";") => named.modules.extend(name_at(i + 1).map(|name| (around.iter().flatten().cloned().collect(), name, std::mem::take(&mut paths)))),
+            ("mod", _, ";") => {
+                named.places.extend(name_at(i + 1).map(|_| tokens[i + 1].start as usize));
+                named.modules.extend(name_at(i + 1).map(|name| (around.iter().flatten().cloned().collect(), name, std::mem::take(&mut paths))));
+            }
             ("{", ..) => {
                 let name = i.checked_sub(2).filter(|&before| at(before) == "mod").and_then(|before| name_at(before + 1));
                 around.push(name.map(|name| std::mem::take(&mut paths).into_iter().chain([name]).collect()));
@@ -58,23 +63,34 @@ fn named_in(text: &str) -> Named {
 
 /// The files of the crate with the root `root`, without links: each that `text_of` has a text of, and that one of them names.
 pub(in crate::lsp) fn declared_files(root: &Path, text_of: impl Fn(&Path) -> Option<String>) -> BTreeSet<PathBuf> {
-    let mut files = BTreeSet::new();
+    declared_by(root, text_of).into_keys().collect()
+}
+
+/// Where a file is declared: the file that has the line, without links, and the byte where the name is there.
+pub(in crate::lsp) type Line = Option<(PathBuf, usize)>;
+
+/// The same, each with the line that declares it. The root has none, and neither has a file that is included.
+pub(in crate::lsp) fn declared_by(root: &Path, text_of: impl Fn(&Path) -> Option<String>) -> BTreeMap<PathBuf, Line> {
+    let mut files = BTreeMap::new();
     // Each with whether its modules are beside it, as those of `mod.rs` are, or in the folder of its name.
-    let mut left = vec![(root.to_path_buf(), true)];
-    while let Some((file, are_beside)) = left.pop() {
+    let mut left = vec![(root.to_path_buf(), true, None)];
+    while let Some((file, are_beside, line)) = left.pop() {
         let Some((text, beside)) = text_of(&file).zip(file.parent()) else { continue };
-        if !files.insert(canonicalize_best_effort(&file)) {
+        let known = canonicalize_best_effort(&file);
+        if files.contains_key(&known) {
             continue;
         }
+        files.insert(known.clone(), line);
         let own = if are_beside { beside.to_path_buf() } else { file.with_extension("") };
         let named = named_in(&text);
-        left.extend(named.includes.iter().map(|path| (beside.join(path), true)));
-        for (around, name, paths) in named.modules {
+        left.extend(named.includes.iter().map(|path| (beside.join(path), true, None)));
+        for ((around, name, paths), at) in named.modules.into_iter().zip(named.places) {
             let inside = |folders: Vec<PathBuf>, names: &Vec<String>| folders.iter().flat_map(|folder| names.iter().map(|name| folder.join(name))).collect();
+            let line = || Some((known.clone(), at));
             for folder in around.iter().fold(vec![own.clone()], inside) {
                 let from = if around.is_empty() { beside } else { &folder };
-                left.extend(paths.iter().map(|path| (from.join(path), true)));
-                left.extend([(folder.join(format!("{name}.rs")), false), (folder.join(&name).join("mod.rs"), true)]);
+                left.extend(paths.iter().map(|path| (from.join(path), true, line())));
+                left.extend([(folder.join(format!("{name}.rs")), false, line()), (folder.join(&name).join("mod.rs"), true, line())]);
             }
         }
     }
