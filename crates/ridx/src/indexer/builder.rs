@@ -200,11 +200,14 @@ pub fn build_check_command_with_no_deps(
         ("RIDX_CACHE_DIR".to_string(), cache_dir.display().to_string()),
         ("RIDX_WORKSPACE_ROOT".to_string(), work_dir.display().to_string()),
         ("CARGO_TARGET_DIR".to_string(), cargo_target_dir.display().to_string()),
-        // Over a `build.build-dir` of the user's, where a build of theirs would wait for this one.
-        ("CARGO_BUILD_BUILD_DIR".to_string(), cargo_target_dir.display().to_string()),
         ("RUSTC_BOOTSTRAP".to_string(), "1".to_string()),
         ("RIDX_TARGET_KINDS_FILE".to_string(), target_kinds_file.display().to_string()),
     ];
+    if builder == IndexBuilder::Cargo {
+        // Over a `build.build-dir` of the user's, where a build of theirs would wait for this one. Mitts has no such directory, and named every unit
+        // after this one: two worktrees had no index of a dependency in common.
+        envs.push(("CARGO_BUILD_BUILD_DIR".to_string(), cargo_target_dir.display().to_string()));
+    }
 
     if !no_deps {
         envs.push(("RUSTC_WRAPPER".to_string(), driver_bin.display().to_string()));
