@@ -221,7 +221,8 @@ The whole design, with the shard layout and where each part lives in the code:
   References can be incomplete until compilation, especially for procedural macros and complex trait
   bounds. Set `RIDX_SESSION_INDEX=1` to compile automatically after 250 ms without edits.
 - **One cfg.** Like `cargo check`, the index sees one target and one feature set; code behind other
-  `#[cfg]`s or features is not indexed. Choose them with `ridx index --all-features` / `--target`.
+  `#[cfg]`s or features is not indexed. Choose them with `ridx index --all-features` / `--target`. Find
+  References and Rename read such code of the workspace as text.
 - **Prebuilt binaries** cover Linux x86_64 and arm64, macOS on Apple Silicon and Intel, and Windows x86_64;
   elsewhere, install from crates.io.
 - **Standard library**: navigation and hover into `std`, `core` and `alloc` work; references to them are
