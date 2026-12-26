@@ -4,6 +4,8 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-26
+
 ### Added
 
 - What nothing uses any more is deleted, once a day after a run: the indexes and build directories of a workspace after 7 days without a run that used them, the files of the shared cache after 30 days. All of it stayed for good so far. A workspace has an index for each `Cargo.lock`, set of features and compiler it had, about 150 MB each in the one of ridx, and the shared cache kept every version of every dependency, 12.7 GB on one Mac. `RIDX_CLEAN=0` keeps everything (#110).
