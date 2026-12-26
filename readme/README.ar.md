@@ -288,7 +288,7 @@ mitts test --workspace
 ## الاستشهاد
 
 إذا استخدمت ridx في بحث أو توثيق، فيُرجى الاستشهاد بالإصدار المؤرشف على Zenodo:
-[10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) للمشروع (يشير إلى أحدث إصدار)، و[10.5281/zenodo.25568667](https://doi.org/10.5281/zenodo.25568667) للإصدار 0.5.2 تحديدًا.
+[10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) للمشروع (يشير إلى أحدث إصدار)، و[10.5281/zenodo.25658301](https://doi.org/10.5281/zenodo.25658301) للإصدار 0.6.0 تحديدًا.
 يحتوي [`CITATION.cff`](../CITATION.cff) على البيانات الوصفية التي يستخدمها زر "Cite this repository" في GitHub.
 
 </div>
@@ -296,15 +296,15 @@ mitts test --workspace
 <div dir="ltr">
 
 ```bibtex
-@software{panasenko_2026_25568667,
+@software{panasenko_2026_25658301,
   author    = {Panasenko, Alexander},
   title     = {Rust Intelligence (ridx) — a Rust language server answering from a compiler-built on-disk index},
   month     = dec,
   year      = 2026,
   publisher = {Zenodo},
-  version   = {0.5.2},
-  doi       = {10.5281/zenodo.25568667},
-  url       = {https://doi.org/10.5281/zenodo.25568667},
+  version   = {0.6.0},
+  doi       = {10.5281/zenodo.25658301},
+  url       = {https://doi.org/10.5281/zenodo.25658301},
 }
 ```
 
