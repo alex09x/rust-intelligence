@@ -155,7 +155,10 @@ fn definition_at(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &
     // A binding the index did not resolve to a constant is its own definition, not an item of its name elsewhere
     // (`T1 => …` went to `trait T1`).
     if let Some(v) = overlay_opt.and_then(|o| syntactic::binding(&file, &o.text, line_0based, utf16_col_0based)) {
-        return v;
+        // The index does not tell what `None` is in new text.
+        let is_constant = !clean && overlay_opt.and_then(|o| o.get_ident_at(line_1based, col_1based)).is_some_and(|name| name.starts_with(char::is_uppercase));
+        let ws = workspace.filter(|_| is_constant);
+        return ws.and_then(|ws| unsaved_name::UnsavedName::at(ws, overlay_mgr, conv, &file, line_1based, col_1based)?.location(ws, overlay_mgr, conv)).unwrap_or(v);
     }
     // `Self` the index has no answer for: the type its `impl` names.
     let text = overlay_opt.map(|o| o.text.clone()).or_else(|| std::fs::read_to_string(&file).ok());

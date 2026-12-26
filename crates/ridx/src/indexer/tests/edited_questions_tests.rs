@@ -335,6 +335,28 @@ fn a_rename_finds_the_uses_that_no_index_leads_to() {
     assert_eq!(callers(&mut e, "pub fn ar|ea"), ["made", "more", "second"]);
 }
 
+/// It is a variant or a constant, or declares a variable.
+#[test]
+fn a_name_in_a_pattern_of_new_text() {
+    let _lock = lock_indexer_test();
+    let Some(mut e) = Edited::new("ridx_edited_patterns") else { return };
+    let lib = e.lib.clone();
+    let new =
+        "\npub const MOST: u8 = 9;\npub fn seen(of: Option<u8>) -> u8 {\n    match of {\n        None => 0,\n        Some(MOST) => 1,\n        Some(Other) => Other,\n    }\n}\n";
+    let text = format!("{LIB}{new}");
+    e.edit(&lib, &text);
+    for (mark, file, line) in [("|None => 0", "option.rs", "None,"), ("Some(|MOST)", "lib.rs", "pub const MOST: u8 = 9;"), ("Some(|Other)", "lib.rs", "Some(Other) => Other,")] {
+        let answer = e.ask("textDocument/definition", &lib, mark, json!({}))["result"].clone();
+        let found = PathBuf::from(uri_to_path(answer["uri"].as_str().unwrap_or_else(|| panic!("{mark}: {answer}"))));
+        let there = if found == lib { text.clone() } else { std::fs::read_to_string(&found).unwrap() };
+        assert_eq!(
+            (found.file_name().unwrap().to_str(), there.lines().nth(answer["range"]["start"]["line"].as_u64().unwrap() as usize).unwrap().trim()),
+            (Some(file), line),
+            "{mark}"
+        );
+    }
+}
+
 #[test]
 fn a_type_parameter_is_renamed_in_a_file_that_no_crate_compiles() {
     let _lock = lock_indexer_test();
