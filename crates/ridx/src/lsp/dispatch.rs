@@ -304,7 +304,7 @@ pub fn dispatch_lsp_message<W: Write>(
             return Ok(true);
         }
 
-        "textDocument/definition" => Ok(handle_definition(&msg, mr.doc_ws(&msg), ov, conv)),
+        "textDocument/definition" => Ok(lifecycle.index_view.definition(&msg, World { mr, ov, conv })),
         "textDocument/declaration" => Ok(handle_declaration(&msg, mr.doc_ws(&msg), ov, conv)),
         "textDocument/documentSymbol" => Ok(handle_document_symbol(&msg, ov, conv)),
         "workspaceSymbol/resolve" | "workspace/symbol/resolve" => Ok(handle_workspace_symbol_resolve(&msg, mr.all_workspaces(), conv)),

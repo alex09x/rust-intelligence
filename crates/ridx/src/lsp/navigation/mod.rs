@@ -148,6 +148,12 @@ fn definition_at(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &
                 if let Some(v) = place::of_definition(ws, &def, overlay_mgr, conv) {
                     return v;
                 }
+                // A closed caller has no overlay lookup. Recover the name within the edited declaration line.
+                if overlay_opt.is_none() && overlay_mgr.get(&resolved_path.to_string_lossy()).is_some_and(|doc| doc.is_dirty()) {
+                    if let Some(v) = place::on_edited_line(ws, &def, overlay_mgr, conv) {
+                        return v;
+                    }
+                }
             }
         }
     }

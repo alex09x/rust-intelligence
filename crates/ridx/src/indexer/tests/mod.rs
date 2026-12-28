@@ -161,6 +161,7 @@ mod names_in_strings_tests;
 mod names_of_others_tests;
 mod new_file_tests;
 mod new_item_tests;
+mod new_program_navigation_tests;
 mod not_indexed_tests;
 pub mod open_files_tests;
 pub mod open_project;

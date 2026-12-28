@@ -43,6 +43,7 @@ mod new_programs;
 mod new_symbols;
 mod other_crates;
 mod places;
+mod program_links;
 mod requests;
 mod setting;
 mod taken;

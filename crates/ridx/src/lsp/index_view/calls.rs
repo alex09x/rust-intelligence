@@ -30,7 +30,7 @@ use std::ops::Range;
 use std::path::Path;
 
 /// Whether the name at byte `at` is what a call calls.
-fn is_called(tree: &SyntaxTree<'_>, at: usize) -> bool {
+pub(super) fn is_called(tree: &SyntaxTree<'_>, at: usize) -> bool {
     let node = tree.covering(at);
     let mut above = std::iter::once(node).chain(tree.ancestors(node));
     match above.find(|&n| !matches!(tree.kind(n), K::Name | K::PathSegment | K::Path | K::PathExpr)) {
@@ -60,14 +60,14 @@ fn names_called(tree: &SyntaxTree<'_>, node: NodeId) -> Vec<Range<usize>> {
 }
 
 /// Whether the name at byte `at` is that of a function taken as a value: `map(name)`.
-fn is_value(tree: &SyntaxTree<'_>, at: usize) -> bool {
+pub(super) fn is_value(tree: &SyntaxTree<'_>, at: usize) -> bool {
     let node = tree.covering(at);
     let above = std::iter::once(node).chain(tree.ancestors(node)).find(|&n| !matches!(tree.kind(n), K::Name | K::PathSegment | K::Path));
     above.is_some_and(|n| tree.kind(n) == K::PathExpr)
 }
 
 /// The function that byte `at` of `text` is in, as an item of a hierarchy.
-fn function_around(tree: &SyntaxTree<'_>, uri: &str, at: usize) -> Option<Value> {
+pub(super) fn function_around(tree: &SyntaxTree<'_>, uri: &str, at: usize) -> Option<Value> {
     let node = tree.ancestors(tree.covering(at)).find(|&n| tree.kind(n) == K::Fn)?;
     let name = tree.range(tree.child(node, K::Name)?);
     let is_member = tree.ancestors(node).nth(1).is_some_and(|n| matches!(tree.kind(n), K::Impl | K::Trait));
@@ -128,7 +128,8 @@ impl IndexView {
     fn add_callers(&mut self, (asked, at, is_new): (&Asked, Place, bool), world: &mut World<'_>, calls: &mut Vec<Value>) -> LspResult<()> {
         let params = json!({ "textDocument": { "uri": asked.uri }, "position": position(at), "context": { "includeDeclaration": false } });
         let (question, there) = (json!({ "method": "textDocument/references", "params": params }), World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv });
-        let uses = self.all_uses(&question, there, &|msg, mr, ov, conv| Ok(handle_references(msg, mr.doc_ws(msg), ov, conv)), &mut Left::default())?;
+        let mut uses = self.all_uses(&question, there, &|msg, mr, ov, conv| Ok(handle_references(msg, mr.doc_ws(msg), ov, conv)), &mut Left::default())?;
+        self.add_program_links(&question, world, &mut uses);
         let (mut by_file, files): (BTreeMap<String, Vec<Span>>, _) = (BTreeMap::new(), edited(world.mr, world.ov));
         for one in uses.as_array().into_iter().flatten() {
             let file = uri_to_path(one["uri"].as_str().unwrap_or_default());
@@ -146,7 +147,7 @@ impl IndexView {
                 let before = moved.map_or(Some(start.0), |moved| moved.line_before(start.0).filter(|_| !moved.is_unindexed));
                 let is_known = before.is_some_and(|line| ws.is_known_at(&known_in, (line + 1, col), raw_names::of_token(&text[bytes.clone()])));
                 // Of a line that it had the index knows the calls, but those of a new function and those that a library makes.
-                let is_told = !is_new && !is_of_library && (is_known || before.is_some() && !texts.is_off(&file, &text, bytes.start));
+                let is_told = !is_new && !is_of_library && !known_in.is_empty() && (is_known || before.is_some() && !texts.is_off(&file, &text, bytes.start));
                 if is_told {
                     continue;
                 }

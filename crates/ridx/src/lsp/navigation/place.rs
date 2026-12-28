@@ -59,7 +59,7 @@ pub(super) fn of_name(ws: &WorkspaceIndex, file: &str, name: &str, start: Positi
     if let Some(open) = overlays.get(file).filter(|o| o.is_dirty()) {
         let (start, end) = (open.map_compiled_to_live(start.0, start.1)?, open.map_compiled_to_live(end.0, end.1)?);
         let is_there = is_def_valid_in_overlay(open, name, start.0, end.0);
-        return is_there.then(|| location(file, (start.0, open.char_col_to_utf16_col(start.0, start.1)), (end.0, open.char_col_to_utf16_col(end.0, end.1))));
+        return is_there.then(|| location(&open.file_path, (start.0, open.char_col_to_utf16_col(start.0, start.1)), (end.0, open.char_col_to_utf16_col(end.0, end.1))));
     }
     // Changed on disk since it was indexed: the lines it has now; a definition on a line changed since is not where the
     // index saw it.
@@ -85,6 +85,7 @@ pub(super) fn on_edited_line(ws: &WorkspaceIndex, def: &ResolvedDefinition<'_>, 
     let (before, name) = text.split_at(text.char_indices().nth(def.start_col.checked_sub(1)? as usize)?.0);
     let is_it = raw_names::token_at(name, 0).is_some_and(|token| raw_names::is_token_of(&name[token], def.name.rsplit("::").next().unwrap_or(def.name)));
     let ((line, start), (end_line, end)) = moved.name_now((line, before.encode_utf16().count() as u32)).filter(|_| is_it)?;
+    let file = overlays.get(file).map_or(file, |open| open.file_path.as_str());
     Some(location(file, (line + 1, start), (end_line + 1, end)))
 }
 

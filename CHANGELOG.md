@@ -11,6 +11,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - A rename of a module in the path of an attribute macro that is called like a lint level: `tools` in `#[macros::warn(tools::Empty)]`.
 - Rename checks for conflicts with names brought in by glob imports. For example, a type renamed to `String` can hide the standard `String` in a file that imports the type with `use super::*`. A macro and a local variable can still share a name.
 - Rename also checks functions, constants and statics that a glob brings into another module. An explicit import can hide a type while leaving a function of the same name visible, or vice versa.
+- Go to Definition from a closed file finds a declaration whose line has unsaved edits. A new test or binary can navigate to a function in a shared file module before reindexing, and its calls appear in Find References and Incoming Calls.
 
 ## [0.6.1] - 2026-12-28
 

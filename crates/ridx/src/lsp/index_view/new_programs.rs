@@ -88,7 +88,7 @@ impl IndexView {
     }
 
     /// The roots of programs that the index does not have, on disk and open.
-    fn new_roots(&mut self, ws: &WorkspaceIndex, world: &mut World<'_>) -> BTreeSet<PathBuf> {
+    pub(super) fn new_roots(&mut self, ws: &WorkspaceIndex, world: &mut World<'_>) -> BTreeSet<PathBuf> {
         let mut roots = self.sources.changed(ws, world.conv).targets.clone();
         let live = live_db_for(ws);
         let mut live = live.lock().unwrap_or_else(|e| e.into_inner());
