@@ -279,7 +279,16 @@ fn compile_crate(mut args: Vec<String>, mut env: DriverEnv) -> Result<(), ()> {
         disambiguator = Some(format!("_{pkg}{}", disambiguator.unwrap_or_default()));
     }
     let mut callbacks = IndexCallbacks { env, disambiguator, compiler_args };
+    let trial = (!local_package && !build_script).then(|| build_index::restore::Trial::for_unit(&callbacks)).flatten();
+    if let Some(trial) = &trial {
+        if trial.restore(&callbacks).is_some() {
+            return Ok(());
+        }
+    }
     let res = run_with_callbacks(&args, &mut callbacks);
+    if let Some(trial) = trial.filter(|_| res.is_ok()) {
+        trial.save(&callbacks);
+    }
     if res.is_err() {
         // A dependency that does not compile must not keep cargo from building (and indexing) its dependents.
         if let Some(stand_in) = stand_in::compile(&args, manifest_dir.as_deref(), keep.as_ref()) {

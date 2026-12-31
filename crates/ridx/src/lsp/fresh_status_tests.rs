@@ -79,3 +79,36 @@ fn the_status_names_the_targets_the_loaded_index_does_not_have() {
         assert_eq!(told(&mut Loop::new(&root)), (json!(true), list), "{id} {generation}");
     }
 }
+
+/// The counts are those of the loaded index (restored units with a key, all dependency shards); with no restore metadata and
+/// no `RIDX_MITTS_RESTORE=1` the answer has no `dependencyReuse`.
+#[test]
+fn dependency_reuse_is_told_for_the_loaded_index_only_when_there_is_something_to_tell() {
+    use ridx_format::DependencyReuse;
+    assert_eq!(super::dependency_reuse(DependencyReuse { restored: 0, total: 3 }, false), None);
+    assert_eq!(super::dependency_reuse(DependencyReuse { restored: 0, total: 3 }, true), Some(json!({ "restored": 0, "total": 3 })));
+    assert_eq!(super::dependency_reuse(DependencyReuse { restored: 2, total: 3 }, false), Some(json!({ "restored": 2, "total": 3 })));
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = ridx_format::canonicalize_best_effort(dir.path());
+    package(&root);
+    publish_index(&root);
+    let mut session = Loop::new(&root);
+    let reuse = |session: &mut Loop| {
+        let mut out = Vec::new();
+        assert!(session.intercept(json!({ "jsonrpc": "2.0", "id": 7, "method": "ridx/status", "params": {} }), &mut out).is_none());
+        answers(&out).into_iter().find(|answer| answer["id"] == 7).expect("answered")["result"]["roots"][0]["dependencyReuse"].clone()
+    };
+    if std::env::var("RIDX_MITTS_RESTORE").is_err() {
+        assert_eq!(reuse(&mut session), Value::Null, "no restore metadata");
+    }
+    let path = root.join("target/ridx/ridx_manifest.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["dependency_shards"] = json!([
+        { "name": "a", "unit_key": "a-1", "object_path": "/none", "is_dependency": true, "restored": true, "restore_key": "k" },
+        { "name": "b", "unit_key": "b-1", "object_path": "/none", "is_dependency": true },
+    ]);
+    fs::write(&path, manifest.to_string()).unwrap();
+    assert_eq!(reuse(&mut session), json!({ "restored": 1, "total": 2 }));
+    assert_eq!(reuse(&mut Loop::new(&root)), json!({ "restored": 1, "total": 2 }), "a server that starts now");
+}

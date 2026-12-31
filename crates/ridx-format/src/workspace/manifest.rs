@@ -178,6 +178,11 @@ pub struct DependencyShardInfo {
     /// features use such builds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stands_for: Vec<String>,
+    /// Set by the build for a unit restored from a store; absent for freshly compiled and legacy units.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restored: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_key: Option<String>,
 }
 
 pub(crate) fn default_format_version() -> u32 {
@@ -186,15 +191,11 @@ pub(crate) fn default_format_version() -> u32 {
 
 /// Helper to identify if an I/O error was caused by a RIDX index format version mismatch.
 pub fn is_version_mismatch(err: &io::Error) -> bool {
-    if err.kind() == io::ErrorKind::InvalidData {
-        let msg = err.to_string();
-        msg.contains("Unsupported RIDX version")
-            || msg.contains("Format version mismatch")
-            || msg.contains("Extractor version mismatch")
-            || msg.contains("Extractor version missing")
-    } else {
-        false
+    if err.kind() != io::ErrorKind::InvalidData {
+        return false;
     }
+    let msg = err.to_string();
+    ["Unsupported RIDX version", "Format version mismatch", "Extractor version mismatch", "Extractor version missing"].iter().any(|m| msg.contains(m))
 }
 
 /// Active variant metadata stored in `target/ridx/ridx_manifest.json`.

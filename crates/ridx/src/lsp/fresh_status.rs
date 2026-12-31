@@ -15,12 +15,12 @@ use crate::lsp::folders::Folders;
 use crate::lsp::fresh::Coverage;
 use crate::lsp::presentation::session_diag::Readiness;
 use crate::lsp::session_index::SessionIndexer;
-use ridx_format::NotIndexed;
+use ridx_format::{DependencyReuse, NotIndexed};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
 /// A root, the generation of its index when one is loaded, and the targets that this one has no data for when it tells.
-type Root<'a> = (PathBuf, Option<String>, Option<&'a [NotIndexed]>);
+type Root<'a> = (PathBuf, Option<String>, Option<&'a [NotIndexed]>, DependencyReuse);
 
 /// `ridx/status`: every root of the session and its index, and the given document's coverage.
 pub fn status(
@@ -36,23 +36,25 @@ pub fn status(
     // indexed for the first time or whose first index failed (review of a6909dbe: they were missing, with the reason).
     let mut roots: Vec<Root> = mr
         .all_workspaces()
-        .filter_map(|ws| Some((ridx_format::canonicalize_best_effort(ws.workspace_root()?), Some(format!("{}.{}", ws.instance_id(), ws.generation())), ws.not_indexed())))
+        .filter_map(|ws| {
+            Some((ridx_format::canonicalize_best_effort(ws.workspace_root()?), Some(format!("{}.{}", ws.instance_id(), ws.generation())), ws.not_indexed(), ws.dependency_reuse()))
+        })
         .collect();
     for root in folders.roots().into_iter().chain(reindex.roots()) {
         if !roots.iter().any(|(known, ..)| *known == root) {
-            roots.push((root, None, None));
+            roots.push((root, None, None, DependencyReuse::default()));
         }
     }
     roots.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     let roots: Vec<Value> = roots
         .into_iter()
-        .map(|(root, generation, not_indexed)| {
+        .map(|(root, generation, not_indexed, reuse)| {
             let (building, error) = reindex.status_of(&root);
             let (session_building, session_answers) = session.state_of(&root);
             let (changed, building_ms) = reindex.staleness_of(&root);
             let outdated = reindex.outdated_of(&root);
             let named = |files: &[PathBuf]| files.iter().take(100).map(|p| p.display().to_string()).collect::<Vec<_>>();
-            json!({
+            let mut answer = json!({
                 "root": root.display().to_string(),
                 "indexed": generation.is_some(),
                 "generation": generation,
@@ -75,7 +77,12 @@ pub fn status(
                 // theirs (issue #156). An index of a version before 0.6.0 does not tell.
                 "notIndexed": not_indexed,
                 "sessionIndex": { "answers": session_answers, "building": session_building },
-            })
+            });
+            // Of the loaded index: what was restored from a store, and all of its dependency shards (those that cannot be cached too).
+            if let Some(reuse) = dependency_reuse(reuse, std::env::var("RIDX_MITTS_RESTORE").is_ok_and(|v| v == "1")) {
+                answer["dependencyReuse"] = reuse;
+            }
+            answer
         })
         .collect();
     let mut out = json!({ "roots": roots });
@@ -107,6 +114,11 @@ pub fn status(
         }
     }
     out
+}
+
+/// `{restored, total}` when the mode is on or the loaded index has restored units, so that the default answer has no new key.
+fn dependency_reuse(reuse: DependencyReuse, mode_on: bool) -> Option<Value> {
+    (mode_on || reuse.restored > 0).then(|| json!({ "restored": reuse.restored, "total": reuse.total }))
 }
 
 #[cfg(test)]

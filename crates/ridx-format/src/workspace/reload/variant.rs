@@ -51,6 +51,7 @@ impl WorkspaceIndex {
         let base_dir = mf.parent().unwrap_or_else(|| Path::new("."));
         if Some(&manifest.active_variant_id) == self.active_variant_id.as_ref() {
             if !self.lacks_one_of(&manifest.dependency_shards, &cache_dir) {
+                self.dependency_reuse = super::super::DependencyReuse::of(&manifest.dependency_shards);
                 self.not_indexed = manifest.not_indexed;
                 return Ok(false);
             }
