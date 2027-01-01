@@ -298,3 +298,36 @@ fn test_reload_new_file_discovery_and_is_reloaded() {
     assert_eq!(ws.readers.len(), 2);
     assert!(ws.is_file_reloaded("src/lib.rs"));
 }
+
+/// The reuse counts are those of the manifest the index is loaded from now: a switch of variants takes the new ones, and a manifest of
+/// the same variant that tells more takes them without a reload.
+#[test]
+fn test_dependency_reuse_follows_the_manifest_of_the_loaded_index() {
+    use crate::workspace::DependencyReuse;
+    let dir = new_test_dir("ridx_reload_reuse");
+    let cache = dir.0.join("cache");
+    for path in ["variants/v1/app.ridx", "variants/v2/app.ridx", "cache/one.ridx"] {
+        let path = dir.0.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        write_test_index(&path, path.file_stem().unwrap().to_str().unwrap());
+    }
+    let publish = |variant: &str, restored: bool| {
+        let shard = serde_json::json!({ "name": "one", "version": "0.1.0", "unit_key": "one-1", "object_path": cache.join("one.ridx"), "is_dependency": true,
+            "restored": restored, "restore_key": if restored { "k" } else { "" } });
+        let manifest = serde_json::json!({
+            "version": "2.0", "format_version": crate::format::CURRENT_FORMAT_VERSION, "extractor_version": crate::format::EXTRACTOR_VERSION,
+            "active_variant_id": variant, "variant_dir": format!("variants/{variant}"), "workspace_root": dir.0,
+            "dependency_shards": [shard, { "name": "other", "unit_key": "other-1", "object_path": "/nonexistent", "is_dependency": true }]
+        });
+        fs::write(dir.0.join("ridx_manifest.json"), manifest.to_string()).unwrap();
+    };
+    publish("v1", false);
+    let mut ws = WorkspaceIndex::open_with_cache_dir(&dir.0, &cache).unwrap();
+    assert_eq!(ws.dependency_reuse(), DependencyReuse { restored: 0, total: 2 });
+    publish("v1", true);
+    assert!(!ws.reload_if_modified_with_cache_dir(&cache).unwrap());
+    assert_eq!(ws.dependency_reuse(), DependencyReuse { restored: 1, total: 2 });
+    publish("v2", false);
+    assert!(ws.reload_if_modified_with_cache_dir(&cache).unwrap());
+    assert_eq!(ws.dependency_reuse(), DependencyReuse { restored: 0, total: 2 });
+}

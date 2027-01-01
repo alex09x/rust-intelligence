@@ -269,3 +269,24 @@ fn test_indexer_dependency_shards_and_cargo_config() {
         }
     }
 }
+
+/// A sidecar's `restored` and `restore_key` reach the manifest's shard list with the rest of its record; a legacy sidecar has neither
+/// and writes none.
+#[test]
+fn dependency_reuse_fields_of_a_sidecar_reach_the_published_shards() {
+    let temp = new_test_dir("ridx_dep_reuse_fields");
+    let deps = temp.0.join(".deps");
+    fs::create_dir_all(&deps).unwrap();
+    let sidecar = |name: &str, extra: serde_json::Value| {
+        let mut record = serde_json::json!({ "name": name, "version": "0.1.0", "unit_key": format!("{name}-1"), "object_path": "/none", "is_dependency": true });
+        record.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        fs::write(deps.join(format!("{name}.json")), record.to_string()).unwrap();
+    };
+    sidecar("a", serde_json::json!({ "restored": true, "restore_key": "key-a" }));
+    sidecar("b", serde_json::json!({}));
+    let (shards, _) = crate::indexer::shards::collect_shards_from_deps_dir(&deps);
+    let published = serde_json::to_value(&shards).unwrap();
+    assert_eq!((published[0]["restored"].clone(), published[0]["restore_key"].clone()), (serde_json::json!(true), serde_json::json!("key-a")));
+    assert!(published[1].get("restored").is_none() && published[1].get("restore_key").is_none());
+    assert_eq!(ridx_format::DependencyReuse::of(&shards), ridx_format::DependencyReuse { restored: 1, total: 2 });
+}

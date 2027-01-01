@@ -90,6 +90,7 @@ impl WorkspaceIndex {
                 manifest_ino: None,
                 active_variant_id: None,
                 not_indexed: None,
+                dependency_reuse: Default::default(),
                 sysroot_cas_key: None,
                 instance_id: next_workspace_instance_id(),
                 generation: 1,
@@ -282,6 +283,7 @@ impl WorkspaceIndex {
             return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Failed to open any valid .ridx index files in {:?}", p)));
         }
 
+        let dependency_reuse = manifest_info.as_ref().map(|info| super::DependencyReuse::of(&info.dependency_shards)).unwrap_or_default();
         let not_indexed = manifest_info.as_mut().and_then(|info| info.not_indexed.take());
         let same_as = manifest_info.as_ref().map(|info| super::unit_match::same_as(&info.dependency_shards)).unwrap_or_default();
         let (manifest_path, manifest_mtime, manifest_len, manifest_hash, manifest_generation, manifest_ino, active_variant_id, manifest_ws_root, sysroot_cas_key) =
@@ -331,6 +333,7 @@ impl WorkspaceIndex {
             manifest_ino,
             active_variant_id,
             not_indexed,
+            dependency_reuse,
             sysroot_cas_key: sysroot_cas_key.clone(),
             instance_id: next_workspace_instance_id(),
             generation: 1,

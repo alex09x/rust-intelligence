@@ -19,6 +19,7 @@ mod cursor_path;
 mod cursor_path_assoc;
 mod definition_at;
 pub use definition_at::FileDefinitions;
+mod dependency_reuse;
 mod discover;
 mod exports;
 pub mod file_module;
@@ -87,6 +88,7 @@ mod unit_match_tests;
 #[cfg(test)]
 mod variant_definition_tests;
 
+pub use dependency_reuse::DependencyReuse;
 pub(crate) use discover::collect_ridx_files;
 pub use exports::Exports;
 pub use linked::LinkedCrates;
@@ -144,6 +146,7 @@ pub struct WorkspaceIndex {
     pub(crate) manifest_ino: Option<u64>,
     pub(crate) active_variant_id: Option<String>,
     pub(crate) not_indexed: Option<Vec<NotIndexed>>,
+    pub(crate) dependency_reuse: DependencyReuse,
     pub(crate) sysroot_cas_key: Option<String>,
     pub(crate) instance_id: u64,
     pub(crate) generation: u64,

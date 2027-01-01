@@ -11,6 +11,7 @@
 use super::*;
 
 mod dependency;
+pub(crate) mod restore;
 mod unit_env;
 mod workspace;
 

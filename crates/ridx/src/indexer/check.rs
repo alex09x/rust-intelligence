@@ -89,6 +89,14 @@ impl Check<'_> {
         cmd.current_dir(self.work_dir).args(args);
         cmd.envs(self.envs.iter().map(|(name, value)| (name, value)));
         cmd.env_remove("MITTS_RUSTC_WRAPPER_CACHE");
+        cmd.env_remove("RIDX_MITTS_SYSROOT");
+        if self.builder == IndexBuilder::Mitts && std::env::var("RIDX_MITTS_RESTORE").as_deref() == Ok("1") {
+            if let Some(dir) = super::cargo::compute_sysroot_ld_path().and_then(|paths| std::env::split_paths(&paths).next()) {
+                if let Some(root) = dir.parent() {
+                    cmd.env("RIDX_MITTS_SYSROOT", root);
+                }
+            }
+        }
         cmd
     }
 
