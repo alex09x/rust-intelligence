@@ -61,6 +61,25 @@ impl Condition {
         }
     }
 
+    /// Whether it holds in a build with the tests of a crate, or in one without. `None` when that is up to other flags.
+    pub fn holds_in(&self, is_with_tests: bool) -> Option<bool> {
+        let all_of = |mut all: std::slice::Iter<'_, Self>, decides: bool| {
+            let told = all.try_fold(Some(!decides), |told, one| match one.holds_in(is_with_tests) {
+                Some(holds) if holds == decides => Err(()),
+                Some(_) => Ok(told),
+                None => Ok(None),
+            });
+            told.unwrap_or(Some(decides))
+        };
+        match self {
+            Self::Is((name, None)) if name == "test" => Some(is_with_tests),
+            Self::Is(_) => None,
+            Self::All(all) => all_of(all.iter(), false),
+            Self::Any(all) => all_of(all.iter(), true),
+            Self::Not(one) => one.holds_in(is_with_tests).map(|holds| !holds),
+        }
+    }
+
     pub fn has_flag(&self) -> bool {
         match self {
             Self::Is(_) => true,
@@ -199,7 +218,7 @@ pub(super) fn conditions_in(text: &str) -> BTreeSet<Condition> {
 }
 
 /// The conditions of the `cfg`s in `tokens`.
-pub(super) fn of_cfgs(src: &str, tokens: &[Token]) -> impl Iterator<Item = Condition> {
+pub(in crate::lsp) fn of_cfgs(src: &str, tokens: &[Token]) -> impl Iterator<Item = Condition> {
     conditions(src, tokens).into_iter().filter(|placed| placed.is_cfg).map(|placed| placed.condition)
 }
 

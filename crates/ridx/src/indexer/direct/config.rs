@@ -58,6 +58,12 @@ pub fn compute_workspace_config_hashes(work_dir: &Path) -> HashMap<String, u64> 
     hashes
 }
 
+/// Whether the files of `before` are still the same. The run itself can have written the `Cargo.lock`.
+pub fn is_same_but_for_lock(before: &HashMap<String, u64>, now: &HashMap<String, u64>) -> bool {
+    let all = |of: &HashMap<String, u64>| of.iter().filter(|(file, _)| *file != "Cargo.lock").map(|(file, hash)| (file.clone(), *hash)).collect::<HashMap<_, _>>();
+    all(before) == all(now)
+}
+
 /// Checks if any build configuration files or build options were modified since the last index.
 /// Returns Some(manifest_mtime) if configuration is unchanged, or None to fall back to Cargo.
 pub fn verify_build_config_unchanged(work_dir: &Path, base_out_dir: &Path, opts: &IndexOptions) -> Option<SystemTime> {

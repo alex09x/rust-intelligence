@@ -302,21 +302,30 @@ pub fn dispatch_lsp_message<W: Write>(
             return Ok(true);
         }
 
-        "textDocument/definition" | "textDocument/declaration" => {
-            let find = if method == "textDocument/definition" { handle_definition } else { handle_declaration };
-            let found = find(&msg, mr.doc_ws(&msg), ov, conv);
-            // It can be in a file that took the place of the one that was indexed.
-            let question = if found.is_null() { lifecycle.index_view.of_gone(&msg, World { mr, ov, conv }) } else { None };
-            question.map_or(Ok(found), |question| {
-                lifecycle.closed_files.open(&question, mr, ov, conv);
-                let unread = lifecycle.index_view.unread(&question, World { mr, ov, conv });
-                lifecycle.closed_files.open_beside(unread, mr, ov, conv);
-                Ok(lifecycle.index_view.declared_now(&question, World { mr, ov, conv }))
-            })
-        }
+        "textDocument/definition" | "textDocument/declaration" => match lifecycle.index_view.definition_by_text(&msg, World { mr, ov, conv }) {
+            Some(found) => Ok(found),
+            None => {
+                let find = if method == "textDocument/definition" { handle_definition } else { handle_declaration };
+                let found = find(&msg, mr.doc_ws(&msg), ov, conv);
+                // It can be in a file that took the place of the one that was indexed.
+                let question = if found.is_null() { lifecycle.index_view.of_gone(&msg, World { mr, ov, conv }) } else { None };
+                question.map_or(Ok(found), |question| {
+                    lifecycle.closed_files.open(&question, mr, ov, conv);
+                    let unread = lifecycle.index_view.unread(&question, World { mr, ov, conv });
+                    lifecycle.closed_files.open_beside(unread, mr, ov, conv);
+                    Ok(lifecycle.index_view.declared_now(&question, World { mr, ov, conv }))
+                })
+            }
+        },
         "textDocument/documentSymbol" => Ok(handle_document_symbol(&msg, ov, conv)),
         "workspaceSymbol/resolve" | "workspace/symbol/resolve" => Ok(handle_workspace_symbol_resolve(&msg, mr.all_workspaces(), conv)),
-        "textDocument/hover" => handle_hover(&msg, mr.doc_ws(&msg), ov, conv),
+        "textDocument/hover" => match lifecycle.index_view.hover_by_text(&msg, World { mr, ov, conv }) {
+            Some((question, range)) => handle_hover(&question, mr.doc_ws(&question), ov, conv).map(|mut shown| {
+                shown.as_object_mut().map(|shown| shown.insert("range".to_string(), range));
+                shown
+            }),
+            None => handle_hover(&msg, mr.doc_ws(&msg), ov, conv),
+        },
         "textDocument/completion" => completion_response::with_live_members(&msg, mr.doc_ws(&msg), ov, conv, Some(&mr.moves)),
         "completionItem/resolve" => handle_completion_resolve(&msg, ov),
         "textDocument/inlayHint" => handle_inlay_hint(&msg, mr.doc_ws(&msg), ov),
@@ -359,6 +368,7 @@ pub fn dispatch_lsp_message<W: Write>(
             let unread = lifecycle.index_view.unread(&msg, World { mr, ov, conv });
             lifecycle.closed_files.open_beside(unread, mr, ov, conv);
             let answer = lifecycle.index_view.answer_in_roots(&msg, mr, ov, conv, ra_show_references);
+            lifecycle.index_view.tell_possible(&msg, &World { mr, ov, conv });
             answer.unwrap_or_else(|| Err(super::error::LspError::method_not_found(format!("Method not found: {method}"))))
         }
     };

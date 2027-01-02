@@ -23,8 +23,8 @@ use crate::lsp::position_converter::Moved;
 use ridx_format::workspace::navigation::Items;
 use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
 use std::borrow::Cow;
-use std::cell::OnceCell;
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
 /// What a name stands for: a definition of the index, or the place where new text declares it.
 pub(super) type Item<'a> = Result<ResolvedDefinition<'a>, LiveLocation>;
@@ -51,7 +51,7 @@ pub(super) struct New<'a> {
     /// Why it cannot be renamed, if it cannot.
     pub refusal: Option<&'static str>,
     /// The units of the crates that can have it, once these were asked for.
-    pub crates: OnceCell<Vec<usize>>,
+    pub crates: OnceLock<Vec<usize>>,
 }
 
 impl New<'_> {
@@ -101,6 +101,9 @@ impl<'a> Texts<'a> {
     /// else has the name.
     pub fn named_at(&self, file: &str, text: &str, at: usize) -> Option<Item<'a>> {
         let named = || self.item_there((file, text, at), false);
+        if self.is_by_text_alone(file) {
+            return named();
+        }
         let by_text = || named().or_else(|| self.if_compiled((file, text, at), named)).or_else(|| self.named_through(file, text, at));
         self.declared_in_library(file, text, at).map(Ok).or_else(by_text)
     }
@@ -109,6 +112,9 @@ impl<'a> Texts<'a> {
     pub fn of_trait(&self, place: &LiveLocation) -> Option<Item<'a>> {
         let file = name_of(&place.file);
         let at = byte_of_place(&self.text_now(&file)?, place) as u32;
+        if self.is_by_text_alone(&file) {
+            return self.of_trait_by_name(&file, at as usize);
+        }
         let target = live_db_for(self.ws).lock().unwrap_or_else(|e| e.into_inner()).trait_item_at(self.ws, &file, at, Some(self.now));
         target.and_then(|target| self.known_target(target)).or_else(|| self.of_trait_by_name(&file, at as usize))
     }
@@ -137,6 +143,9 @@ impl<'a> Texts<'a> {
     /// The same for a rename: of an implementation it is about the item of the trait.
     pub fn renamed_at(&self, file: &str, text: &str, at: usize) -> Option<Item<'a>> {
         let renamed = || self.item_there((file, text, at), true);
+        if self.is_by_text_alone(file) {
+            return renamed();
+        }
         renamed().or_else(|| self.if_compiled((file, text, at), renamed)).or_else(|| Some(self.or_of_trait(self.named_through(file, text, at)?)))
     }
 
@@ -189,7 +198,7 @@ impl<'a> Texts<'a> {
         let (tree, at) = (ridx_syntax::parse(code), at - start);
         if let Some((kind, of)) = part_at(&tree, at) {
             let of = if kind == DefKind::Field { self.declaration(&file, start + of) } else { None };
-            return New { place, also: Vec::new(), kind, of, is_of_trait: false, refusal: None, crates: OnceCell::new() };
+            return New { place, also: Vec::new(), kind, of, is_of_trait: false, refusal: None, crates: OnceLock::new() };
         }
         // No name is at the start of a file: that is the module.
         let is_file = (place.line, place.col) == (1, 1);
@@ -198,7 +207,7 @@ impl<'a> Texts<'a> {
             Some(OfTrait::Implements(_)) => Some("the trait that it implements an item of is not known"),
             _ => None,
         };
-        New { place, also: Vec::new(), kind, of: None, is_of_trait: of_trait.is_some(), refusal, crates: OnceCell::new() }
+        New { place, also: Vec::new(), kind, of: None, is_of_trait: of_trait.is_some(), refusal, crates: OnceLock::new() }
     }
 
     /// The text that `file` has now.

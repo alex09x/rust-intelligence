@@ -79,6 +79,7 @@ pub(super) fn create_test_workspace(readers_info: Vec<(&Path, Option<PathBuf>, O
         manifest_ino: None,
         active_variant_id: None,
         not_indexed: None,
+        compiled_with: None,
         sysroot_cas_key: None,
         instance_id: 1,
         generation: 1,

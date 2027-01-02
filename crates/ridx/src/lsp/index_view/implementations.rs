@@ -11,12 +11,14 @@
 //! The implementations that are in new text: the `impl`s of a trait or a type, and what they have for an item of the trait. The index knows those in the
 //! indexed texts.
 
-use super::givers::other_names;
-use super::places::{place, place_at, range, Place};
+use super::givers::{names_in_index, other_names};
+use super::places::{place, place_at, places_at, range, Place};
+use super::possible::Gaps;
 use super::target::{Item, Target};
 use super::typed::{name_of, Same, Texts, Uses};
 use super::uses::{text_of, uri_of};
 use super::visibilities::line_and_col;
+use super::with_text_crates::{add_implementing, There};
 use super::without_index::{item_at, own_name};
 use super::{byte_at, byte_of_place, of_index, Asked, Handler, IndexView, Items, World};
 use crate::lsp::error::LspResult;
@@ -26,7 +28,7 @@ use crate::lsp::navigation::implementations_of;
 use crate::lsp::position_converter::Moved;
 use crate::lsp::protocol::uri_to_path;
 use ridx_format::{raw_names, DefKind};
-use ridx_syntax::{NodeId, SyntaxKind as K};
+use ridx_syntax::{NodeId, SyntaxKind as K, TokenKind as T};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::ops::Range;
@@ -55,11 +57,18 @@ struct Found {
 impl IndexView {
     /// The answer of `handler` to what implements the item that `msg` asks about, with the implementations in new text.
     pub(super) fn implementations(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
+        if let Some(There::Indexed(question)) = self.asked_by_text(msg, &mut world).filter(|there| !there.is_asked(msg)) {
+            return self.implementations(&question, world, handler);
+        }
         let Items { value, mut files, .. } = self.items_and_files(msg, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler);
         let (asked, mut known) = (Asked::of(msg), value?);
-        let ws = world.mr.find_workspace_for_path(Path::new(&asked.file)).filter(|_| !files.is_empty());
-        let Some((ws, at)) = ws.zip(asked.at) else { return Ok(known) };
+        let ws = world.mr.find_workspace_for_path(Path::new(&asked.file));
         let text = text_of(&asked, &mut world);
+        let crates = ws.and_then(|ws| self.text_crates(ws, &world));
+        if let Some((ws, of)) = ws.zip(crates.as_ref()) {
+            add_implementing(of, &asked, &text, ws, &mut files, &world);
+        }
+        let Some((ws, at)) = ws.filter(|_| !files.is_empty() || crates.is_some()).zip(asked.at) else { return Ok(known) };
         let named = |texts: &Texts<'_>| {
             let name = raw_names::token_at(&text, byte_at(&text, at))?;
             let item = item_at(&asked, (at, &text, name.start), texts, false)?;
@@ -77,7 +86,12 @@ impl IndexView {
         let Some(Implemented { of, name, is_trait, member }) = item.and_then(|item| texts.implemented(item)) else { return Ok(known) };
         let (target, mut conv) = (texts.target_of(of), of_index(&files));
         let mut names = other_names(texts, &target, |_| true, &mut conv);
+        if let (Some(_), Target::Indexed(def, ..)) = (&crates, &target) {
+            names.extend(names_in_index(ws, def, &mut conv));
+        }
+        self.possible.begin(&name);
         names.insert(name);
+        let gaps = crates.as_ref().map(|of| Gaps::new(&texts, of, &target));
 
         let mut all = known.as_array().cloned().unwrap_or_default();
         let is_derived = is_trait && member.is_none() && matches!(&target, Target::Indexed(def, ..) if ws.is_external_path(&def.resolved_path()));
@@ -101,15 +115,32 @@ impl IndexView {
             for name in &names {
                 let uses = Uses { texts, name, target: &target };
                 let named: Vec<&Found> = found.iter().filter(|one| raw_names::is_token_of(&text[one.name.clone()], name)).collect();
-                if named.is_empty() || !uses.can_be_in(file) {
+                let made = if is_trait && moved.by_text.is_some() { texts.in_made_impls(file, moved, name) } else { Vec::new() };
+                if named.is_empty() && made.is_empty() || !uses.can_be_in(file) {
                     continue;
                 }
-                let told = uses.told(file, moved, |line, col| named.iter().any(|one| line_and_col(text, one.name.start) == (line, col)), &mut conv);
+                let (named_at, made_at) = (places_at(text, named.iter().map(|one| one.name.start)), places_at(text, made.iter().copied()));
+                let lines: HashSet<u32> = named_at.iter().chain(&made_at).map(|&(line, _)| line).collect();
+                let mut told = uses.told(file, moved, |line, _| lines.contains(&line), &mut conv);
+                told.retain(|((start, _), _)| named_at.contains(start) || made_at.contains(start));
+                // For which type a macro has it, or whether at all, is not known.
+                told.iter_mut().filter(|((start, _), same)| *same == Same::Yes && made_at.contains(start)).for_each(|(_, same)| *same = Same::Unknown);
+                if let Some(gaps) = &gaps {
+                    self.possible.add(&texts, gaps, (file, moved, name), &told);
+                }
                 let is_it = |one: &&Found| told.contains(&((place_at(text, one.name.start), place_at(text, one.name.end)), Same::Yes));
                 for Found { shown, .. } in named.into_iter().filter(is_it) {
                     all.push(json!({ "uri": uri_of(file, world.ov), "range": range(place_at(text, shown.start), place_at(text, shown.end)) }));
                 }
             }
+        }
+        if let Some(gaps) = &gaps {
+            let told = &mut |file: &str, moved: &Moved, name: &str| {
+                let found = new_impls(moved, is_trait, member.as_ref());
+                let is_header = |line: u32, col: u32| found.iter().any(|one| line_and_col(&moved.now, one.name.start) == (line, col));
+                Uses { texts, name, target: &target }.told(file, moved, is_header, &mut conv)
+            };
+            self.possible.add_unnamed(&texts, gaps, &world, &names, told);
         }
         all.sort_by_key(|one| (one["uri"].as_str().unwrap_or_default().to_string(), place(&one["range"]["start"])));
         Ok(all.into())
@@ -117,6 +148,21 @@ impl IndexView {
 }
 
 impl<'a> Texts<'a> {
+    /// The bytes where `moved`, the file `file`, has the name `name` in code that can be the header of an `impl` once a macro is called: in what the macros get that
+    /// are not of the standard library, and in front of a `for` that a `macro_rules!` has.
+    fn in_made_impls(&self, file: &str, moved: &Moved, name: &str) -> Vec<usize> {
+        let parsed = moved.parsed(file);
+        let (tree, text) = (parsed.tree(), &moved.now);
+        let calls = self.in_unknown_calls(file, tree);
+        let is_in_rules = |at: usize| tree.ancestors(tree.covering(at)).any(|node| tree.kind(node) == K::MacroRules);
+        let is_in_header = |at: usize| {
+            let behind = tree.tokens.partition_point(|token| token.start as usize <= at);
+            tree.tokens[behind..].iter().map(|token| token.kind).take_while(|kind| !matches!(kind, T::LBrace | T::RBrace | T::Semi)).any(|kind| kind == T::For)
+        };
+        let can_be = |at: usize| calls.iter().any(|call| call.contains(&at)) || is_in_rules(at) && is_in_header(at);
+        raw_names::places(text, name).map(|place| place.start).filter(|&at| moved.is_read_anew(place_at(text, at).0) && can_be(at)).collect()
+    }
+
     /// What an `impl` names that implements `item`. `None` for what nothing implements.
     fn implemented(&self, item: Item<'a>) -> Option<Implemented<'a>> {
         use DefKind::{AssocConst, AssocFn, AssocTy, Enum, Struct, Trait, TyAlias, Union};
@@ -153,6 +199,11 @@ impl<'a> Texts<'a> {
             return None;
         }
         Some(Implemented { name: self.name_of(&of)?, of, is_trait, member: Some((kind, self.name_of(&item)?)) })
+    }
+
+    /// What an `impl` names that implements `item`, and the name of that.
+    pub fn implemented_name(&self, item: Item<'a>) -> Option<(Item<'a>, String)> {
+        self.implemented(item).map(|implemented| (implemented.of, implemented.name))
     }
 
     /// The file of a type, and the byte that its name starts at there now.
@@ -205,7 +256,7 @@ fn derived(text: &str, of: Option<usize>) -> Vec<Range<usize>> {
 fn new_impls(moved: &Moved, is_trait: bool, member: Option<&(DefKind, String)>) -> Vec<Found> {
     let tree = ridx_syntax::parse(&moved.now);
     let line = |byte: usize| place_at(&moved.now, byte).0;
-    let is_new = |bytes: &Range<usize>| (line(bytes.start)..=line(bytes.end)).any(|line| moved.is_new(line));
+    let is_new = |bytes: &Range<usize>| (line(bytes.start)..=line(bytes.end)).any(|line| moved.is_read_anew(line));
     let impls = tree.descendants(tree.root()).filter(|&node| tree.kind(node) == K::Impl);
     let found = impls.filter_map(|node| {
         // Not `impl Tr for &One`.

@@ -10,14 +10,16 @@
 
 //! The texts of files that are not open, for the places in them.
 
+use super::editing::alias_names::ParsedText;
 use super::editing::shorthand::Shorthands;
 use super::in_threads::in_threads;
+use super::index_view::TextCrates;
 use crate::overlay::imports::ChangedImports;
 use crate::overlay::{has_no_file, LineMap};
 use ridx_format::{is_source_of, WorkspaceIndex};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::SystemTime;
 
 /// A file that has another text now than the one that was indexed.
@@ -28,18 +30,58 @@ pub(crate) struct Moved {
     pub lines: LineMap,
     /// Whether the index does not have the file. Both texts are the one of now then.
     pub is_unindexed: bool,
+    /// The crates that are known by their texts alone, when this is a file of one.
+    pub by_text: Option<Arc<TextCrates>>,
+    /// Whether names on the lines that stayed can be something else than the index has.
+    is_unsure: bool,
+    parsed: Mutex<Weak<ParsedText>>,
     shorthands: OnceLock<Shorthands>,
     imports: OnceLock<Option<ChangedImports>>,
 }
 
 impl Moved {
     pub fn new(indexed: String, now: String) -> Self {
-        Self { lines: LineMap::new(&indexed, &now), indexed, now, is_unindexed: false, shorthands: OnceLock::new(), imports: OnceLock::new() }
+        Self {
+            lines: LineMap::new(&indexed, &now),
+            indexed,
+            now,
+            is_unindexed: false,
+            by_text: None,
+            is_unsure: false,
+            parsed: Mutex::default(),
+            shorthands: OnceLock::new(),
+            imports: OnceLock::new(),
+        }
     }
 
     /// A file that the index does not have, with the text `now`.
     pub fn unindexed(now: String) -> Self {
         Self { is_unindexed: true, ..Self::new(now.clone(), now) }
+    }
+
+    /// The same, as a file of one of the crates `of`.
+    pub fn with_texts(self, of: Arc<TextCrates>) -> Self {
+        Self { by_text: Some(of), ..self }
+    }
+
+    /// The same, where `is_unsure` tells whether names on the lines that stayed can be something else than the index has.
+    pub fn with_unsure(self, is_unsure: bool) -> Self {
+        Self { is_unsure, ..self }
+    }
+
+    /// Whether the text of now is to tell first what the names on `line` are, and the index where that does not.
+    pub fn is_read_anew(&self, line: u32) -> bool {
+        self.is_unsure || self.is_new(line)
+    }
+
+    /// `now`, the text of `file`, parsed. It is the same one while somebody has it, and not kept longer: a tree takes many times the memory of its text.
+    pub(in crate::lsp) fn parsed(&self, file: &str) -> Arc<ParsedText> {
+        let mut known = self.parsed.lock().unwrap_or_else(|e| e.into_inner());
+        known.upgrade().unwrap_or_else(|| {
+            let parsed = Arc::new(ParsedText::new(file, &self.now));
+            *known = Arc::downgrade(&parsed);
+            parsed
+        })
     }
 
     /// The names of `now` that are a field and its value at once.
@@ -81,7 +123,7 @@ type Stamp = (SystemTime, u64, u64);
 /// and drops all buffers when the request completes to maintain near-zero resident memory.
 #[derive(Default)]
 pub struct PositionConverter {
-    pub(crate) cache: HashMap<String, (String, Vec<usize>)>,
+    pub(crate) cache: HashMap<String, Arc<(String, Vec<usize>)>>,
     canon_to_key: HashMap<std::path::PathBuf, String>,
     on_disk: HashMap<String, (Stamp, OnDisk)>,
     /// The hashes that a workspace has of the texts of files, by its folder, with the number and the generation of the index. To find that it has none of
@@ -91,11 +133,11 @@ pub struct PositionConverter {
     read: BTreeSet<String>,
 }
 
-fn with_line_starts(text: String) -> (String, Vec<usize>) {
+fn with_line_starts(text: String) -> Arc<(String, Vec<usize>)> {
     let mut starts = Vec::with_capacity(text.len() / 32 + 16);
     starts.push(0);
     starts.extend(text.bytes().enumerate().filter(|&(_, byte)| byte == b'\n').map(|(at, _)| at + 1));
-    (text, starts)
+    Arc::new((text, starts))
 }
 
 impl PositionConverter {
@@ -111,6 +153,11 @@ impl PositionConverter {
             all.cache.insert(file, with_line_starts(text));
         }
         all
+    }
+
+    /// Another one with the same texts.
+    pub(crate) fn with_same_texts(&self) -> Self {
+        Self { cache: self.cache.clone(), canon_to_key: self.canon_to_key.clone(), ..Self::default() }
     }
 
     /// The hash that `ws` has of the text of `file`.
@@ -163,7 +210,7 @@ impl PositionConverter {
             return gone;
         }
         let Ok(text) = std::fs::read(file) else { return OnDisk::Indexed };
-        if self.cache.get(file).is_some_and(|(known, _)| known.as_bytes() != text) {
+        if self.cache.get(file).is_some_and(|known| known.0.as_bytes() != text) {
             self.invalidate(file);
         }
         let now = if is_source_of(recorded, &text) {
@@ -207,7 +254,7 @@ impl PositionConverter {
         self.read.insert(file.to_string());
         let canon = ridx_format::canonicalize_cached(std::path::Path::new(file));
         let known = self.cache.get(file).or_else(|| self.cache.get(self.canon_to_key.get(&canon)?));
-        known.map(|(text, _)| text.clone()).or_else(|| std::fs::read_to_string(file).ok())
+        known.map(|known| known.0.clone()).or_else(|| std::fs::read_to_string(file).ok())
     }
 
     /// What `answer` gives, with the files that it read here.
@@ -256,7 +303,7 @@ impl PositionConverter {
             }
         };
 
-        let (content, line_starts) = self.cache.get(resolved.as_ref())?;
+        let (content, line_starts) = &**self.cache.get(resolved.as_ref())?;
         let line_idx = line_1based.saturating_sub(1) as usize;
         if line_idx >= line_starts.len() || content.is_empty() {
             None
@@ -310,5 +357,22 @@ impl PositionConverter {
         } else {
             utf16_col_0based + 1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tree_is_shared_while_it_is_needed_and_not_kept() {
+        let moved = Moved::new("fn one() {}\n".to_string(), "fn two() {}\n".to_string());
+        let first = moved.parsed("lib.rs");
+        assert!(Arc::ptr_eq(&first, &moved.parsed("lib.rs")));
+        assert_eq!(first.tree().src, "fn two() {}\n");
+        let kept = Arc::downgrade(&first);
+        drop(first);
+        assert!(kept.upgrade().is_none());
+        assert_eq!(moved.parsed("lib.rs").tree().src, "fn two() {}\n");
     }
 }

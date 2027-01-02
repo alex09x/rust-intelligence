@@ -192,9 +192,12 @@ fn test_the_status_names_the_files_that_the_index_is_older_than() {
     let mut server = Server::start(&root, &cache);
     let status = server.status_when(|status| !status["outdatedFiles"].is_null());
     assert_eq!(told(&status), (String::new(), 0, None));
+    assert_eq!(status["outdatedTargets"], json!([]));
 
     let older = ("base/src/part.rs".to_string(), 1, None);
-    assert_eq!(told(&server.save(&part, "pub fn part( {}\n")), older);
+    let status = server.save(&part, "pub fn part( {}\n");
+    assert_eq!(told(&status), older);
+    assert_eq!(status["outdatedTargets"], json!([{ "package": "base", "target": "base", "kind": "lib" }]));
     // Mended, and indexed by hand.
     let good = "pub fn part() {}\npub fn more() {}\n";
     std::fs::write(&part, good).unwrap();
@@ -206,6 +209,7 @@ fn test_the_status_names_the_files_that_the_index_is_older_than() {
     assert_eq!(told(&server.save(&app, "pub fn app() -> bool {\n    base::base()\n}\n")), older);
     let status = server.save(&part, good);
     assert_eq!(told(&status), (String::new(), 0, None));
+    assert_eq!(status["outdatedTargets"], json!([]));
 
     let before = status["generation"].clone();
     server.write(&app_manifest, "[package\n");

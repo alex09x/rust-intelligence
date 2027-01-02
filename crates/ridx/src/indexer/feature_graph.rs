@@ -123,8 +123,8 @@ impl ResolvedFeatureGraph {
 
         let run_meta = |builder: super::builder::IndexBuilder| -> Option<std::process::Output> {
             let mut cmd = Command::new(builder.program());
-            cmd.args(["metadata", "--format-version", "1", "--manifest-path"]);
-            cmd.arg(manifest_path);
+            cmd.args(["metadata", "--format-version", "1"]);
+            super::cargo::of_manifest(&mut cmd, manifest_path);
             cmd.args(["--filter-platform", &effective_target]);
             let norm_feats = normalize_feature_list(features);
             if !norm_feats.is_empty() {

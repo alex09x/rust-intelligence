@@ -75,6 +75,11 @@ impl Server {
         others.into_iter().last().unwrap_or(Value::Null)
     }
 
+    /// The `possiblePlaces` of `ridx/status`.
+    pub(super) fn possible_places(&self) -> Value {
+        self.lc.possible_places().clone()
+    }
+
     /// Opens `file` with its text on disk, as an editor does; its URI.
     pub(super) fn open(&mut self, file: &Path) -> String {
         let text = fs::read_to_string(file).unwrap();

@@ -53,6 +53,11 @@ impl Default for LifecycleManager {
 }
 
 impl LifecycleManager {
+    /// The places that the last answer about uses, implementations or callers left out as no text tells what is there.
+    pub(crate) fn possible_places(&self) -> &serde_json::Value {
+        self.index_view.possible_places()
+    }
+
     pub fn new() -> Self {
         Self {
             state: ServerState::Uninitialized,

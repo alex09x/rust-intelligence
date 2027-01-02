@@ -340,8 +340,8 @@ fn in_compiled_code(
     let of_package = |file: &&String| package_of(ws, file) == Some(package) && holds(left_out.around(file));
     let files = files.into_iter().filter(of_package).filter_map(|file| {
         let moved = texts.files.get(file).cloned().or_else(|| Some(Arc::new(as_it_is(true, texts.text_now(file)?.into_owned()))))?;
-        let (names, tree, _) = uses.names(&moved, |_, _| true)?;
-        let spans: HashSet<Span> = names.into_iter().filter(|(_, at)| holds(conditions_around(&tree, *at, left_out.macros()))).map(|(span, _)| span).collect();
+        let (names, parsed) = uses.names((file, &moved), |_, _| true)?;
+        let spans: HashSet<Span> = names.into_iter().filter(|(_, at)| holds(conditions_around(parsed.tree(), *at, left_out.macros()))).map(|(span, _)| span).collect();
         Some((file, moved, spans)).filter(|(.., spans)| !spans.is_empty())
     });
     let files: Vec<_> = files.collect();

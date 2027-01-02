@@ -11,10 +11,11 @@
 //! What a name stands for in text that is new since the index was made, and where such text uses it.
 
 use super::givers::{place_in, text_of};
-use super::look::Look;
+use super::look::{Look, OF_TYPES};
 use super::places::{byte_of, byte_of_col, character_of, Place};
 use super::target::{Item, Target};
 use super::through_crates::Through;
+use super::uses::is_external;
 use super::Files;
 use crate::live::{LiveLocation, NameTarget};
 use crate::lsp::editing::alias_names::Parsed;
@@ -28,7 +29,7 @@ use crate::overlay::mapping::strip_trailing_whitespace_and_comments;
 use crate::overlay::OverlayManager;
 use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
 use std::cell::OnceCell;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 /// What a name in new text is to the one asked about.
@@ -79,8 +80,12 @@ impl<'a> Texts<'a> {
     /// What the name at byte `at` of `text`, the file `file`, stands for: a definition of the index, or the place where new text declares
     /// it.
     pub fn target_at(&self, file: &str, text: &str, at: usize) -> Option<Result<ResolvedDefinition<'a>, LiveLocation>> {
+        self.target_beside((file, text), at, &self.macro_args(file, text))
+    }
+
+    /// The same, where `macros` are the calls of macros in `text`.
+    fn target_beside(&self, (file, text): (&str, &str), at: usize, macros: &MacroArgs) -> Option<Result<ResolvedDefinition<'a>, LiveLocation>> {
         let name = raw_names::token_at(text, at)?;
-        let macros = MacroArgs::of(text);
         match macros.at(&name) {
             Some(argument) if argument.literal.is_some() && !argument.is_use => return None,
             Some(argument) if !argument.can_be_use(text) => {
@@ -100,7 +105,7 @@ impl<'a> Texts<'a> {
     /// What the names at the bytes `names` of `file` stand for, none of them behind a dot. For those in strings `text` is the one
     /// [without them](MacroArgs::without_strings). `of_fields`: see
     /// [`LiveDb::name_targets_in`](crate::live::LiveDb::name_targets_in).
-    pub fn targets(&self, file: &str, text: Option<&str>, (names, of_fields): (&[usize], bool)) -> Vec<Option<Result<ResolvedDefinition<'a>, LiveLocation>>> {
+    pub fn targets_by_unit(&self, file: &str, text: Option<&str>, (names, of_fields): (&[usize], bool)) -> Vec<Option<Result<ResolvedDefinition<'a>, LiveLocation>>> {
         if names.is_empty() {
             return Vec::new();
         }
@@ -130,12 +135,21 @@ impl<'a> Texts<'a> {
 
     /// What the field or method at the byte `name` of `file` is.
     fn member(&self, file: &str, name: usize) -> Option<Result<ResolvedDefinition<'a>, LiveLocation>> {
+        if self.is_by_text_alone(file) {
+            return None;
+        }
+        if let Some(def) = self.in_index(file, name) {
+            return Some(Ok(def));
+        }
         let target = live_db_for(self.ws).lock().unwrap_or_else(|e| e.into_inner()).member_target(self.ws, file, name, Some(self.now));
         self.with_derive(file, name, target.and_then(|t| self.known_target(t)))
     }
 
     /// What the name at byte `at` of `text`, the file `file`, declares: a definition of the index, or the place itself.
     pub fn declared(&self, file: &str, text: &str, at: usize) -> Option<Result<ResolvedDefinition<'a>, LiveLocation>> {
+        if let Some(of) = self.declared_by_text(file) {
+            return of.declared(file, at);
+        }
         let target = live_db_for(self.ws).lock().unwrap_or_else(|e| e.into_inner()).declared_target(self.ws, file, at as u32, Some(self.now));
         let by_line = || {
             let moved = self.files.get(file)?;
@@ -150,6 +164,9 @@ impl<'a> Texts<'a> {
 
     /// The same for each name that declares something, also a field, a variant or a parameter in new text.
     pub fn declaration(&self, file: &str, at: usize) -> Option<Result<ResolvedDefinition<'a>, LiveLocation>> {
+        if let Some(of) = self.declared_by_text(file) {
+            return of.declared(file, at);
+        }
         let target = live_db_for(self.ws).lock().unwrap_or_else(|e| e.into_inner()).declaration_at(self.ws, file, at as u32, Some(self.now));
         self.known_target(target?)
     }
@@ -208,6 +225,15 @@ pub(super) fn is_member(text: &str, at: usize) -> bool {
     strip_trailing_whitespace_and_comments(&text[..at]).strip_suffix('.').is_some_and(|before| !before.ends_with('.'))
 }
 
+/// The bytes that the paths to the names in `looks` start at, in order. Without those in macros and behind a dot, which take another question.
+fn path_starts(looks: &[((Place, Place), Look)], text: &str, is_in_macro: impl Fn(usize) -> bool) -> Vec<usize> {
+    let starts = looks.iter().filter_map(|(_, look)| match *look {
+        Look::Name(at) => Some(raw_names::path_start(text, at)).filter(|&start| start != at && !is_in_macro(start) && !is_member(text, start)),
+        _ => None,
+    });
+    starts.collect::<BTreeSet<_>>().into_iter().collect()
+}
+
 /// Whether what is of `kind` can be named outside of the item that declares it.
 pub(super) fn is_item(kind: DefKind) -> bool {
     !matches!(kind, DefKind::Local | DefKind::TyParam | DefKind::ConstParam | DefKind::LifetimeParam)
@@ -228,6 +254,10 @@ pub(super) struct Uses<'a> {
 impl Uses<'_> {
     /// Whether the code of `file` can name the target: it is in the crate of that, or in one that uses the crate, or has a module since that can be any file.
     pub fn can_be_in(&self, file: &str) -> bool {
+        // The index does not know what a crate uses that is known by its texts.
+        if self.texts.files.get(file).is_some_and(|moved| moved.by_text.is_some()) {
+            return true;
+        }
         // A new target has no earlier imports to compare. Its #[path] can name another package's source.
         let has_new_module = || {
             self.texts.files.get(file).is_some_and(|moved| {
@@ -308,7 +338,8 @@ impl Uses<'_> {
         conv: &mut PositionConverter,
         seen: &mut dyn FnMut((Place, Place), &Item<'_>),
     ) -> Told {
-        let Some((found, tree, macros)) = self.names(moved, is_asked) else { return Vec::new() };
+        let Some((found, parsed)) = self.names((file, moved), is_asked) else { return Vec::new() };
+        let (tree, macros) = (parsed.tree(), self.texts.macro_args_of(file, &parsed));
         let in_macro = |at: usize| macros.at(&raw_names::token_at(&moved.now, at)?);
         let field_of = |at: usize| moved.shorthands().struct_in_macro(at).filter(|_| self.is_kind(&[DefKind::Field]));
         let look = |at: usize| match in_macro(at) {
@@ -317,9 +348,9 @@ impl Uses<'_> {
             // `static NAME: u8` can be there for a macro, too.
             Some(argument) if !argument.can_be_use(&moved.now) => Look::Declared(at),
             Some(argument) if argument.literal.is_some() => Look::Captured(at),
-            _ => self.look(moved, &tree, at),
+            _ => self.look(moved, tree, at),
         };
-        let look = |at: usize| self.look_in_macro((file, moved), (&tree, &macros), at).unwrap_or_else(|| look(at));
+        let look = |at: usize| self.look_in_macro((file, moved), (tree, macros), at).unwrap_or_else(|| look(at));
         let looks: Vec<((Place, Place), Look)> = found.into_iter().map(|(span, at)| (span, look(at))).collect();
         let name = |look: &Look| match *look {
             Look::Name(at) | Look::IfKnown(at) | Look::Pattern(at) => Some(at),
@@ -340,6 +371,13 @@ impl Uses<'_> {
             let text = text.get_or_init(|| text_of(&moved.now));
             Some(through.get_or_init(|| Through::new(self.texts, file, Parsed::new(text), beside)))
         };
+        // The first names of the paths, which are asked for all at once: each question reads the whole file.
+        let (starts, in_library) = (path_starts(&looks, &moved.now, |at| in_macro(at).is_some()), OnceCell::<Vec<bool>>::new());
+        let is_external_there = |first: Option<Item<'_>>| first.is_some_and(|first| is_external(self.texts.ws, &first));
+        let is_of_library = |start: usize| match starts.binary_search(&start) {
+            Ok(number) => in_library.get_or_init(|| self.texts.targets(file, None, (&starts, false)).into_iter().map(is_external_there).collect())[number],
+            Err(_) => is_external_there(self.texts.target_beside((file, &moved.now), start, macros)),
+        };
         let mut told = |span: (Place, Place), look: Look| {
             // A macro can be called with the whole item.
             let is_own = matches!(self.target, Target::New(new) if new.is_at(file, moved, span.0));
@@ -359,9 +397,11 @@ impl Uses<'_> {
                     Some(target) => is_it(target, conv),
                     None => match through().and_then(|through| through.item(at)) {
                         Some(target) => is_it(target, conv),
-                        None => self.unknown(file, &moved.now, at, in_macro(at).is_some()),
+                        None => self.unknown(&moved.now, at, in_macro(at).is_some(), is_of_library),
                     },
                 },
+                // No `"{new}"` has an item of a type.
+                Look::Captured(_) if target.is_none() && self.is_kind(&OF_TYPES) => Same::No,
                 Look::Captured(_) => target.map_or(Same::Unknown, |target| is_it(target, conv)),
                 Look::IfKnown(_) => target.map_or(Same::No, |target| is_it(target, conv)),
                 Look::Pattern(at) => match target {
@@ -370,7 +410,7 @@ impl Uses<'_> {
                 },
                 Look::Member(at) => {
                     let member = self.texts.member(file, at).or_else(|| through()?.member(at));
-                    member.map_or(Same::Unknown, |target| is_it(target, conv))
+                    member.map_or_else(|| self.unknown_member(&moved.now, at, in_macro(at).is_some()), |target| is_it(target, conv))
                 }
                 Look::PartOf(_) => target.map_or(Same::Unknown, |owner| self.is_part_of(owner)),
                 Look::Declared(at) => self.declares(file, moved, (span, at), conv),
@@ -380,6 +420,16 @@ impl Uses<'_> {
         let (is_made, target) = (OnceCell::new(), self.target);
         let is_made = || *is_made.get_or_init(|| matches!(target, Target::Indexed(def, ..) if self.texts.ws.is_made_alone(def)) && !self.is_declared_anew());
         let told = looks.into_iter().map(|(span, look)| (span, told(span, look)));
-        told.map(|(span, same)| (span, if same == Same::Unknown && is_made() { Same::Yes } else { same })).collect()
+        let mut told: Told = told.map(|(span, same)| (span, if same == Same::Unknown && is_made() { Same::Yes } else { same })).collect();
+        // A unit has what a macro makes of its call, and a text has not.
+        if told.iter().any(|(_, same)| *same == Same::Yes) {
+            let calls = self.texts.in_unknown_calls(file, tree);
+            let is_in_call = |place: Place| {
+                let at = super::byte_at(&moved.now, place);
+                calls.iter().any(|call| call.contains(&at))
+            };
+            told.iter_mut().filter(|((start, _), same)| *same == Same::Yes && is_in_call(*start)).for_each(|(_, same)| *same = Same::Unknown);
+        }
+        told
     }
 }

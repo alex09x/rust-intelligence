@@ -16,6 +16,7 @@
 use super::mapping::strip_leading_whitespace_and_comments;
 use ridx_format::raw_names::is_token_of;
 use ridx_syntax::{Token, TokenKind as T};
+use std::collections::HashSet;
 use std::ops::Range;
 
 /// A name between the brackets of a macro call or of an attribute.
@@ -79,9 +80,56 @@ fn takes(name: &str) -> Option<Takes> {
 struct Tokens<'a> {
     text: &'a str,
     all: Vec<Token>,
+    /// The names of macros of the standard library that are those of others here.
+    others: HashSet<&'a str>,
+    /// Those that this text gives to others, each with the tokens that it has them in.
+    given: Vec<(&'a str, Range<usize>)>,
 }
 
-impl Tokens<'_> {
+impl<'a> Tokens<'a> {
+    /// Those of `text`. `is_other`: whether another macro than that of the standard library has a name.
+    fn of(text: &'a str, is_other: impl Fn(&str) -> bool) -> Self {
+        let all: Vec<Token> = ridx_syntax::lex(text).into_iter().filter(|token| !token.is_trivia()).collect();
+        let word = |at: usize| all[at].text(text);
+        let called: HashSet<&str> = (1..all.len()).filter(|&at| all[at].kind == T::Bang).map(|at| word(at - 1)).filter(|name| takes(name).is_some()).collect();
+        // `macro_rules! vec { … }` gives the name to what follows it in the braces around it, and `use std::stringify as vec;` to all in them.
+        let is_declared = |at: usize| at > 1 && all[at - 1].kind == T::Bang && word(at - 2) == "macro_rules";
+        let import = |at: usize| {
+            let is_renamed = at > 1 && all[at - 1].kind == T::As && word(at - 2) != word(at);
+            (0..at).rev().take_while(|&before| is_renamed && all[before].kind != T::Semi).find(|&before| all[before].kind == T::Use)
+        };
+        let places = (0..all.len()).filter(|&at| called.contains(word(at))).filter_map(|at| Some((at, if is_declared(at) { at } else { import(at)? })));
+        let places: Vec<(usize, usize)> = places.collect();
+        let others = called.into_iter().filter(|name| is_other(name)).collect();
+        let mut tokens = Self { text, all, others, given: Vec::new() };
+        for (at, from) in places {
+            let around = tokens.braces_around(from);
+            let start = if from == at { at } else { around.start };
+            tokens.given.push((tokens.all[at].text(text), start..around.end));
+        }
+        tokens
+    }
+
+    /// The tokens in the innermost braces around the one at `i`, all when there are none.
+    fn braces_around(&self, i: usize) -> Range<usize> {
+        let mut depth = 0;
+        let open = (0..i).rev().find(|&at| {
+            match self.all[at].kind {
+                T::RBrace => depth += 1,
+                T::LBrace => depth -= 1,
+                _ => {}
+            }
+            depth < 0
+        });
+        open.map_or(0..self.all.len(), |open| open + 1..self.closing(open))
+    }
+
+    /// Whether the macro called by its name alone at `i` is another one than that of the standard library.
+    fn is_other(&self, i: usize) -> bool {
+        let name = self.all[i].text(self.text);
+        self.others.contains(name) || self.given.iter().any(|(given, there)| *given == name && there.contains(&i))
+    }
+
     fn is(&self, i: usize, kind: T) -> bool {
         self.all.get(i).is_some_and(|token| token.kind == kind)
     }
@@ -191,7 +239,7 @@ impl Tokens<'_> {
     fn takes(&self, i: usize) -> Option<Takes> {
         let of = if i > 0 && self.is(i - 1, T::Colon) { (0..i).rev().find(|&at| !self.is(at, T::Colon)) } else { None };
         let is_std = of.is_none_or(|of| matches!(self.all[of].text(self.text), "std" | "core" | "alloc"));
-        takes(self.all[i].text(self.text)).filter(|_| is_std)
+        takes(self.all[i].text(self.text)).filter(|_| if of.is_some() { is_std } else { !self.is_other(i) })
     }
 
     /// The names that the call of the macro at `i` has in its strings and before `=`, and all in one that takes words. `call` is the outermost
@@ -237,7 +285,12 @@ impl Tokens<'_> {
 
 impl MacroArgs {
     pub fn of(text: &str) -> Self {
-        let tokens = Tokens { text, all: ridx_syntax::lex(text).into_iter().filter(|token| !token.is_trivia()).collect() };
+        Self::with(text, |_| false)
+    }
+
+    /// The same. `is_other`: whether `text` has a name, one of a macro of the standard library, for another one.
+    pub fn with(text: &str, is_other: impl Fn(&str) -> bool) -> Self {
+        let tokens = Tokens::of(text, is_other);
         let mut found = Self::default();
         // Where the last macro call ends that takes words: one in it is never made.
         let mut words = 0;
@@ -346,6 +399,10 @@ mod tests {
             ("#[cfg(any(a, b = \"c\"))] #[cfg_attr(not(d), e(f), g = 1)] #[h(i)] struct S;", "-cfg= -any= -a= -b= -cfg_attr= -not= -d= -g="),
             ("#[cfg_attr(a, b(c), cfg(d), cfg_attr(e, cfg(f)),)] struct S;", "-cfg_attr= -a= -cfg= -d= -cfg_attr= -e= -cfg= -f="),
             ("let x = \"{a}\"; f(\"{a}\"); a = 1; macro_rules! m { ($a:tt) => {} }", ""),
+            ("macro_rules! stringify { ($e:expr) => { $e } } stringify!(b); std::stringify!(c); concat!(d);", "-c= -d="),
+            ("use std::stringify as concat; concat!(b); use std::vec as vec; stringify!(c);", "-c="),
+            ("stringify!(b); mod m { macro_rules! stringify { ($e:expr) => { $e } } stringify!(c); } stringify!(d);", "-b= -d="),
+            ("mod m { concat!(b); use std::{vec, stringify as vec}; vec!(c = 1); { vec!(d = 1); } } fn f() { g(1 as u8 as vec); vec!(e = 1); }", "-b= -c= -d= +e="),
             ("println!(\"{a}", ""),
             ("println!(\"{a}\"", "+a"),
             ("println!(", ""),

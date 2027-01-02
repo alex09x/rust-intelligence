@@ -62,40 +62,145 @@ pub(crate) fn find_manifest_path(ws: &WorkspaceIndex) -> Option<PathBuf> {
     None
 }
 
-type MetadataCacheMap = HashMap<PathBuf, (Option<std::time::SystemTime>, Option<Value>)>;
-static CARGO_METADATA_CACHE: std::sync::OnceLock<std::sync::Mutex<MetadataCacheMap>> = std::sync::OnceLock::new();
+/// When each of these files was written, those that are not there with none.
+type Written = Vec<(PathBuf, Option<std::time::SystemTime>)>;
 
+/// What Cargo told of a workspace, when its manifest was written then, and the same of the manifests that the members have.
+struct Metadata {
+    root: Option<std::time::SystemTime>,
+    members: Written,
+    value: Option<Value>,
+}
+
+/// What Cargo told of each workspace. The one that asks holds it, so that the others get the same answer and do not ask beside.
+type Known = std::sync::Arc<std::sync::Mutex<Option<Metadata>>>;
+static CARGO_METADATA_CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, Known>>> = std::sync::OnceLock::new();
+
+fn written(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|meta| meta.modified()).ok()
+}
+
+/// What Cargo tells of the workspace, asked again when the manifest of the workspace itself was written since.
 pub(crate) fn cached_cargo_metadata(manifest: &Path) -> Option<Value> {
+    cargo_metadata(manifest, |_| true)
+}
+
+/// The same, asked again also when a member has another manifest since, or when there is a new package beside the members.
+pub(crate) fn cargo_metadata_now(manifest: &Path) -> Option<Value> {
+    cargo_metadata(manifest, |known| known.members == manifests(known.value.as_ref()))
+}
+
+fn cargo_metadata(manifest: &Path, is_current: impl Fn(&Metadata) -> bool) -> Option<Value> {
+    metadata_by(manifest, is_current, run_cargo_metadata)
+}
+
+fn metadata_by(manifest: &Path, is_current: impl Fn(&Metadata) -> bool, ask: impl FnOnce(&Path) -> Option<Value>) -> Option<Value> {
     let key = canonical_or_normalized(manifest);
-    let mtime = std::fs::metadata(&key).and_then(|m| m.modified()).ok();
-    let mutex = CARGO_METADATA_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
-    if let Some((cached_mtime, ref cached_val)) = mutex.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-        if *cached_mtime == mtime {
-            return cached_val.clone();
-        }
+    let known = std::sync::Arc::clone(CARGO_METADATA_CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_default());
+    let mut known = known.lock().unwrap_or_else(|e| e.into_inner());
+    let root = written(&key);
+    if let Some(known) = known.as_ref().filter(|known| known.root == root && is_current(known)) {
+        return known.value.clone();
     }
-    let val = run_cargo_metadata(&key);
-    mutex.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (mtime, val.clone()));
-    val
+    let lock = key.with_file_name("Cargo.lock");
+    let at = written(&lock);
+    let told = ask(&key);
+    // Of a lock that was written meanwhile Cargo can have told the older text. Without the manifests it is asked again.
+    let is_torn = written(&lock) != at;
+    // A manifest that is being written tells nothing: what was known before still holds for the most part.
+    let value = told.or_else(|| known.take().and_then(|known| known.value));
+    let members = if is_torn { Vec::new() } else { manifests(value.as_ref()) };
+    *known = Some(Metadata { root, members, value: value.clone() });
+    value
+}
+
+/// The manifests of the members, and those in the folders beside them: `members = ["crates/*"]` takes in a package that is new there. And the `Cargo.lock`, which
+/// tells what a dependency is.
+fn manifests(meta: Option<&Value>) -> Written {
+    let Some(meta) = meta else { return Vec::new() };
+    let root = Path::new(meta["workspace_root"].as_str().unwrap_or_default());
+    let members = meta["packages"].as_array().into_iter().flatten().filter_map(|package| Some(PathBuf::from(package["manifest_path"].as_str()?)));
+    let mut all: std::collections::BTreeSet<PathBuf> = members.collect();
+    let around: std::collections::BTreeSet<PathBuf> =
+        all.iter().filter_map(|manifest| manifest.parent()?.parent()).filter(|folder| folder.starts_with(root)).map(Path::to_path_buf).collect();
+    let beside = around.iter().flat_map(|folder| std::fs::read_dir(folder).into_iter().flatten().flatten());
+    all.extend(beside.map(|entry| entry.path().join("Cargo.toml")).filter(|manifest| manifest.is_file()));
+    all.insert(root.join("Cargo.lock"));
+    all.into_iter()
+        .map(|manifest| {
+            let at = written(&manifest);
+            (manifest, at)
+        })
+        .collect()
 }
 
 fn run_cargo_metadata(manifest: &Path) -> Option<Value> {
-    for offline in [true, false] {
-        let mut cmd = Command::new("cargo");
-        cmd.arg("metadata").arg("--no-deps").arg("--format-version").arg("1");
-        if offline {
-            cmd.arg("--offline");
-        }
-        cmd.arg("--manifest-path").arg(manifest);
-        if let Ok(out) = cmd.output() {
-            if out.status.success() {
-                if let Ok(val) = serde_json::from_slice::<Value>(&out.stdout) {
-                    return Some(val);
-                }
+    let mut told = [&["--no-deps", "--offline"][..], &["--no-deps"]].into_iter().find_map(|how| ask_cargo(manifest, how, None))?;
+    if dependencies_like_members(&mut told).next().is_some() {
+        // No question downloads something, or writes a `Cargo.lock`. What only another system needs is often not there.
+        // A `.cargo/config.toml` can put another source in place of a registry, and is looked for from the current folder.
+        let folder = manifest.parent();
+        let of_host = || ask_cargo(manifest, &["--locked", "--offline", "--filter-platform", &host()?], folder);
+        let resolved = ask_cargo(manifest, &["--locked", "--offline"], folder).or_else(of_host);
+        resolve_like_members(&mut told, resolved.as_ref());
+    }
+    Some(told)
+}
+
+fn ask_cargo(manifest: &Path, how: &[impl AsRef<std::ffi::OsStr>], folder: Option<&Path>) -> Option<Value> {
+    let mut cmd = Command::new("cargo");
+    cmd.args(["metadata", "--format-version", "1"]).args(how).arg("--manifest-path").arg(manifest);
+    if let Some(folder) = folder {
+        cmd.current_dir(folder);
+    }
+    let out = cmd.output().ok().filter(|out| out.status.success())?;
+    serde_json::from_slice(&out.stdout).ok()
+}
+
+/// The system that the compiler runs on.
+fn host() -> Option<String> {
+    let out = Command::new("rustc").arg("-vV").output().ok().filter(|out| out.status.success())?;
+    String::from_utf8_lossy(&out.stdout).lines().find_map(|line| line.strip_prefix("host:")).map(|host| host.trim().to_string())
+}
+
+/// The dependencies that Cargo takes from a registry by the name of a member, each with the id of the package that has it: `[patch]` can put the member in place
+/// of the published package.
+fn dependencies_like_members(meta: &mut Value) -> impl Iterator<Item = (String, &mut Value)> {
+    let packages = meta["packages"].as_array_mut().map(Vec::as_mut_slice).unwrap_or_default();
+    let names: HashSet<String> = packages.iter().filter_map(|package| Some(package["name"].as_str()?.to_string())).collect();
+    let of_package = packages.iter_mut().flat_map(|package| {
+        let id = package["id"].as_str().unwrap_or_default().to_string();
+        package["dependencies"].as_array_mut().into_iter().flatten().map(move |dependency| (id.clone(), dependency))
+    });
+    of_package.filter(move |(_, dependency)| dependency["path"].is_null() && dependency["name"].as_str().is_some_and(|name| names.contains(name)))
+}
+
+/// Gives these the `path` of the package that Cargo has for them in `resolved`, if that is in a folder. Those that it does not tell get `"is_unsure": true`.
+fn resolve_like_members(meta: &mut Value, resolved: Option<&Value>) {
+    let empty = Vec::new();
+    let all = |key: &str| resolved.and_then(|resolved| if key == "nodes" { &resolved["resolve"][key] } else { &resolved[key] }.as_array()).unwrap_or(&empty);
+    let packages: HashMap<&str, &Value> = all("packages").iter().filter_map(|package| Some((package["id"].as_str()?, package))).collect();
+    let nodes: HashMap<&str, &Value> = all("nodes").iter().filter_map(|node| Some((node["id"].as_str()?, &node["deps"]))).collect();
+    let given = |dependency: &Value| Some(dependency["rename"].as_str()?.replace('-', "_"));
+    let mut renamed: HashSet<(String, String)> = HashSet::new();
+    renamed.extend(dependencies_like_members(meta).filter_map(|(of, dependency)| Some((of, given(dependency)?))));
+    for (of, dependency) in dependencies_like_members(meta) {
+        let (name, given) = (dependency["name"].clone(), given(dependency));
+        let is_it = |edge: &&Value| {
+            let own = edge["name"].as_str().unwrap_or_default();
+            let is_named = given.as_ref().map_or_else(|| !renamed.contains(&(of.clone(), own.to_string())), |given| own == given);
+            is_named && edge["pkg"].as_str().and_then(|id| packages.get(id)).is_some_and(|package| package["name"] == name)
+        };
+        let edges: Vec<&Value> = nodes.get(of.as_str()).and_then(|edges| edges.as_array()).into_iter().flatten().filter(is_it).collect();
+        match edges[..] {
+            [edge] => {
+                let package = edge["pkg"].as_str().and_then(|id| packages.get(id)).filter(|package| package["source"].is_null());
+                let dir = package.and_then(|package| Path::new(package["manifest_path"].as_str()?).parent());
+                dependency["path"] = dir.map_or(Value::Null, |dir| dir.to_string_lossy().into());
             }
+            _ => dependency["is_unsure"] = true.into(),
         }
     }
-    None
 }
 
 impl CargoWorkspaceTargets {
@@ -338,5 +443,59 @@ impl CargoWorkspaceTargets {
     pub fn main_entrypoint_for(&self, file_path: &Path) -> Option<&(String, String)> {
         let canon = canonical_or_normalized(file_path);
         self.main_entrypoints.get(&canon)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Questions that come at once, as from the warm-up and the first hover, wait for one answer.
+    #[test]
+    fn cargo_is_asked_once_for_all_that_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("Cargo.toml");
+        std::fs::write(&manifest, "[workspace]\n").unwrap();
+        let (asked, start) = (std::sync::atomic::AtomicUsize::new(0), std::sync::Barrier::new(4));
+        let ask = |_: &Path| {
+            asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            Some(json!({ "packages": [] }))
+        };
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    start.wait();
+                    assert_eq!(metadata_by(&manifest, |_| true, ask), Some(json!({ "packages": [] })));
+                });
+            }
+        });
+        assert_eq!(asked.into_inner(), 1);
+    }
+
+    /// Two dependencies can have one package name, and an edge has the name that the code has.
+    #[test]
+    fn a_dependency_with_the_name_of_a_member_is_what_cargo_resolves() {
+        let uses = json!([
+            { "name": "low", "rename": "base-of", "source": "registry" }, { "name": "low", "source": "registry" }, { "name": "low", "rename": "lost", "source": "registry" },
+            { "name": "low", "path": "/ws/low" }, { "name": "serde", "source": "registry" },
+        ]);
+        let meta = json!({ "packages": [{ "id": "top", "name": "top", "dependencies": uses }, { "id": "low 0.1", "name": "low", "dependencies": [] }] });
+        let edges = json!([{ "name": "base_of", "pkg": "low 0.1" }, { "name": "low", "pkg": "low 1.0" }, { "name": "serde", "pkg": "serde 1.0" }]);
+        let packages = json!([
+            { "id": "low 0.1", "name": "low", "source": null, "manifest_path": "/ws/low/Cargo.toml" },
+            { "id": "low 1.0", "name": "low", "source": "registry", "manifest_path": "/home/low-1.0/Cargo.toml" },
+            { "id": "serde 1.0", "name": "serde", "source": "registry", "manifest_path": "/home/serde/Cargo.toml" },
+        ]);
+        let resolved = json!({ "packages": packages, "resolve": { "nodes": [{ "id": "top", "deps": edges }] } });
+        let told = |resolved: Option<&Value>| {
+            let mut meta = meta.clone();
+            resolve_like_members(&mut meta, resolved);
+            let of = |dependency: &Value| if dependency["is_unsure"] == true { "?" } else { dependency["path"].as_str().unwrap_or("-") }.to_string();
+            meta["packages"][0]["dependencies"].as_array().unwrap().iter().map(of).collect::<Vec<_>>()
+        };
+        assert_eq!(told(Some(&resolved)), ["/ws/low", "-", "?", "/ws/low", "-"]);
+        assert_eq!(told(None), ["?", "?", "?", "/ws/low", "-"]);
     }
 }

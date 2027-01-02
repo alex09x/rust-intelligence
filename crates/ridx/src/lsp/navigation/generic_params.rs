@@ -186,9 +186,13 @@ pub(in crate::lsp) fn lifetime_at(text: &str, at: usize) -> Option<Range<usize>>
 
 /// The places of the parameter, the lifetime or the label that byte `at` of `text` names.
 pub(in crate::lsp) fn places(text: &str, at: usize) -> Option<Places> {
-    let tree = ridx_syntax::parse(text);
-    let of = Text { tree: &tree };
-    let token = token_index(&tree, at)?;
+    places_in_tree(&ridx_syntax::parse(text), at)
+}
+
+/// The same for a text that is parsed already.
+pub(super) fn places_in_tree(tree: &SyntaxTree<'_>, at: usize) -> Option<Places> {
+    let (text, of) = (tree.src, Text { tree });
+    let token = token_index(tree, at)?;
     // A const parameter can stand in a format string.
     let macros = std::cell::OnceCell::new();
     let in_strings = || macros.get_or_init(|| MacroArgs::of(text)).in_strings().filter(|argument| argument.is_use).map(|argument| argument.name.clone());
@@ -203,7 +207,7 @@ pub(in crate::lsp) fn places(text: &str, at: usize) -> Option<Places> {
     };
     let node = tree.node(scope.node);
     let fields = std::cell::OnceCell::new();
-    let is_field = |name: &Range<usize>| is_label(&text[name.end..]) && fields.get_or_init(|| Shorthands::of_tree(&tree)).struct_in_macro(name.start).is_some();
+    let is_field = |name: &Range<usize>| is_label(&text[name.end..]) && fields.get_or_init(|| Shorthands::of_tree(tree)).struct_in_macro(name.start).is_some();
     let is_other = |token: usize| {
         let name = tree.tokens[token].range();
         macros.get_or_init(|| MacroArgs::of(text)).at(&name).is_some_and(|argument| !argument.is_use) || is_field(&name)

@@ -14,12 +14,14 @@
 
 mod alternatives;
 mod asked_there;
+mod behind;
 mod bound_names;
 mod by_macros;
+mod by_text;
 mod calls;
 mod closed;
 mod conditional_texts;
-mod conditions;
+pub(super) mod conditions;
 mod derived;
 mod features;
 mod file_facts;
@@ -45,13 +47,18 @@ mod moved_modules;
 mod names_left_out;
 mod new_programs;
 mod new_symbols;
+mod older_names;
 mod other_crates;
 mod places;
+mod possible;
 mod requests;
 mod setting;
 mod shared_roots;
 mod taken;
 mod target;
+mod text_crates;
+mod text_or_unit;
+mod text_read;
 mod through_crates;
 mod twins;
 mod typed;
@@ -60,10 +67,12 @@ mod uses_left_behind;
 mod uses_left_out;
 mod uses_now;
 mod visibilities;
+mod with_text_crates;
 mod without_index;
 
 pub(super) use conditions::{conditions_around, Condition, Macros};
 pub(super) use setting::can_be_without;
+pub(crate) use text_crates::TextCrates;
 
 use super::closed_files::is_of_library;
 use super::error::LspResult;
@@ -158,9 +167,11 @@ pub struct IndexView {
     sources: closed::Sources,
     in_macros: macro_bodies::NamesInMacros,
     left_out: names_left_out::NamesLeftOut,
+    text_crates: text_crates::AllTextCrates,
     /// Where new text declares the item that is asked about, and whether the file is gone that did.
     declared: Vec<Value>,
     is_gone: bool,
+    possible: possible::Possible,
     /// What the client is to show the user, after the answer.
     messages: Vec<String>,
 }

@@ -40,7 +40,8 @@ pub(super) fn names_in(list: &Value) -> BTreeSet<String> {
 /// The plan of `cargo check --workspace --all-targets` with `selection`; `None` when Cargo does not give one.
 pub(crate) fn plan(manifest_path: &Path, selection: Selection, metadata: &Value) -> Option<HashMap<Key, Planned>> {
     let mut cmd = Command::new(cargo::program());
-    cmd.args(["check", "--workspace", "--all-targets", "--unit-graph", "-Z", "unstable-options", "--manifest-path"]).arg(manifest_path).env("RUSTC_BOOTSTRAP", "1");
+    cmd.args(["check", "--workspace", "--all-targets", "--unit-graph", "-Z", "unstable-options"]).env("RUSTC_BOOTSTRAP", "1");
+    cargo::of_manifest(&mut cmd, manifest_path);
     // As the check: without a lock file it would choose the versions of all dependencies otherwise.
     if manifest_path.with_file_name("Cargo.lock").is_file() {
         cmd.arg(cargo::ANY_RUST_VERSION);

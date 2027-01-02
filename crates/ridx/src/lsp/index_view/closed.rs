@@ -209,6 +209,7 @@ impl IndexView {
     /// The client reported that files changed.
     pub(in crate::lsp) fn look_again(&mut self) {
         self.sources.look_again();
+        self.text_crates.look_again();
     }
 
     /// The question about the uses of what `msg` asks for the definition of, where a file that was indexed is gone: another can declare it now.

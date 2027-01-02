@@ -306,7 +306,7 @@ pub fn try_direct_crate_indexing(
     if let Some(key) = &sysroot_cas_key {
         super::shared_cache::make_library(key, driver_bin, target.as_deref(), cache_dir);
     }
-    let (prev_crate_features, not_indexed) = previous.map(|m| (m.crate_features, m.not_indexed)).unwrap_or_default();
+    let (prev_crate_features, not_indexed, compiled_with) = previous.map(|m| (m.crate_features, m.not_indexed, m.all_compiled.then_some(m.config_hashes))).unwrap_or_default();
 
     let params = ManifestParams {
         variant_id,
@@ -333,6 +333,8 @@ pub fn try_direct_crate_indexing(
         complete: true,
         // Nor did a target get its first index here.
         not_indexed: not_indexed.as_deref(),
+        // What is compiled here has the names of that run.
+        compiled_with: compiled_with.as_ref(),
     };
 
     if publish_manifest(params).is_err() {

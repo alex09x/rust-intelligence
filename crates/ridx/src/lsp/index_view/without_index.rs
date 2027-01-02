@@ -12,24 +12,29 @@
 //! (issue #162). The text tells what a name is there. Where it does not, the name stays, and the client shows where.
 
 use super::by_macros::{check_not_written, item_of};
+use super::by_text::ByText;
 use super::closed::add_changed;
 use super::found::{starts, Found};
 use super::given::only_by;
 use super::givers::{place_in, Givers};
 use super::moved_modules::{modules_in, Lines};
+use super::older_names::without_given;
 use super::places::span;
 use super::target::{Item, Target};
+use super::text_crates::Beside;
 use super::typed::{self, Same, Texts, Told, Uses};
 use super::uses::{is_keyword, text_of, uri_of};
 use super::uses_left_out::Left;
+use super::with_text_crates::There;
 use super::{about, byte_at, edited, kept, of_index, uri_to_path, Asked, Handler, IndexView, Place, World};
 use crate::lsp::editing::declared_files::declared_files;
 use crate::lsp::editing::test_code::is_for_tests;
 use crate::lsp::error::{LspError, LspResult};
+use crate::lsp::navigation::handle_references;
 use crate::lsp::position_converter::Moved;
 use ridx_format::{canonicalize_best_effort, raw_names, DefKind, NotIndexed, ResolvedDefinition, WhyNotIndexed, WorkspaceIndex};
 use serde_json::Value;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -42,13 +47,55 @@ impl IndexView {
         if let Some(answer) = super::metavariables::rename(msg, &mut world) {
             return answer;
         }
+        // A name that the index has for something else is asked about where its item is declared. One that a `use … as` gives is renamed where it is.
+        if let Some(There::Indexed(question)) = self.asked_by_text(msg, &mut world).filter(|there| !there.is_asked(msg)) {
+            if name_at(&question, &mut world) == name_at(msg, &mut world) {
+                let told = self.messages.len();
+                let answer = self.rename(&question, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler)?;
+                return check_changed(&answer, &Asked::of(msg), &mut world).map(|()| answer).inspect_err(|_| self.messages.truncate(told));
+            }
+        }
         let answer = self.rename_in_texts(msg, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler, false)?;
         let mut found = Found::new(msg, answer);
         self.follow_paths(&mut found, &Lines::default(), &mut world)?;
         self.check_manifests(&found.value, &world)?;
         self.check_new_programs(msg, &found.value, &mut world)?;
         super::taken::check(self, msg, &found.value, &mut world)?;
+        self.tell_left_in_new_packages(msg, &found.value, &mut world)?;
         Ok(found.value)
+    }
+
+    /// Tells where a package that no run has come to yet has the name, when `answer`, that to the rename `msg`, leaves it there. Such a package is not in the
+    /// list of what the index lacks.
+    fn tell_left_in_new_packages(&mut self, msg: &Value, answer: &Value, world: &mut World<'_>) -> LspResult<()> {
+        let asked = Asked::of(msg);
+        let Some(ws) = world.mr.find_workspace_for_path(Path::new(&asked.file)) else { return Ok(()) };
+        let Some(of) = self.text_crates(ws, world).filter(|of| of.crates.iter().any(|krate| !krate.is_listed && krate.beside == Beside::Nothing)) else { return Ok(()) };
+        let is_new = |file: &str| of.beside(file) == Beside::Nothing && of.crates_of(file).iter().any(|&krate| !of.crates[krate].is_listed);
+        let (mut question, mut renamed, mut uses) = (msg.clone(), HashSet::new(), HashSet::new());
+        question["method"] = "textDocument/references".into();
+        question["params"]["context"] = serde_json::json!({ "includeDeclaration": true });
+        let there = World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv };
+        let found = self.all_uses_and_by_text(&question, there, &|msg, mr, ov, conv| Ok(handle_references(msg, mr.doc_ws(msg), ov, conv)))?;
+        starts(&found, &asked.uri, &mut uses);
+        uses.extend(self.possible.starts());
+        starts(answer, &asked.uri, &mut renamed);
+        let (name, mut left) = (self.possible.name(), BTreeSet::new());
+        let mut by_file: BTreeMap<String, Vec<Place>> = BTreeMap::new();
+        uses.difference(&renamed).filter(|(file, _)| is_new(file)).for_each(|(file, place)| by_file.entry(file.clone()).or_default().push(*place));
+        for (file, places) in by_file {
+            let Some(text) = of.text(&file) else { continue };
+            // What has another name keeps it.
+            let has_name = |at: &Place| raw_names::token_at(text, byte_at(text, *at)).is_some_and(|word| raw_names::is_token_of(&text[word], &name));
+            let mut named: Told = places.into_iter().filter(has_name).map(|at| ((at, at), Same::Yes)).collect();
+            without_given(text, &name, &mut named);
+            left.extend(named.into_iter().map(|((start, _), _)| (file.clone(), start.0 + 1)));
+        }
+        if !left.is_empty() {
+            let places = list_places(ws, &Vec::from_iter(left));
+            self.messages.push(format!("Some places were not renamed. No run has indexed the code yet, and `{name}` may be the same there: {places}."));
+        }
+        Ok(())
     }
 
     /// `is_made`: the item is one that a macro makes, and gets another name by a rename of what it is made of.
@@ -83,15 +130,11 @@ impl IndexView {
             answer = self.with_made(msg, answer, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv })?;
         }
         let asked = Asked::of(msg);
-        if let Some(name) = unchanged(&answer, &asked, &mut world) {
-            return Err(LspError::request_failed(format!(
-                "Cannot rename `{name}`: it is not known what the one in line {} of {} is",
-                asked.at.unwrap_or_default().0 + 1,
-                asked.file
-            )));
-        }
+        let by_text = world.mr.find_workspace_for_path(Path::new(&asked.file)).and_then(|ws| self.text_crates(ws, &world));
+        check_changed(&answer, &asked, &mut world)?;
         let ws = world.mr.find_workspace_for_path(Path::new(&asked.file));
         self.messages.extend(ws.and_then(|ws| left.message(ws, &answer)));
+        let answer = self.with_older(msg, answer, &mut world)?;
         let Some((ws, at)) = ws.filter(|ws| ws.not_indexed().is_some_and(|missing| !missing.is_empty())).zip(asked.at) else { return Ok(answer) };
         let (text, mut files) = (text_of(&asked, &mut world), edited(world.mr, world.ov));
         let Some(word) = raw_names::token_at(&text, byte_at(&text, at)) else { return Ok(answer) };
@@ -138,6 +181,12 @@ impl IndexView {
             if let Some(givers) = &givers {
                 only_by(givers, (&file, &moved.now), &mut names, |giver| renamed.contains(&(giver.file.clone(), giver.now)));
             }
+            // The texts can tell that it is something of a crate outside the workspace.
+            if let Some(of) = by_text.as_deref().filter(|of| of.text(&file) == Some(&*moved.now)) {
+                let at: Vec<usize> = names.iter().map(|((start, _), _)| byte_at(&moved.now, *start)).collect();
+                let mut outside = ByText { texts, of }.are_outside(&file, &at).into_iter();
+                names.retain(|(_, same)| !outside.next().unwrap_or_default() || *same != Same::Unknown);
+            }
             let (known, unknown): (Told, Told) = names.into_iter().filter(|(_, same)| matches!(same, Same::Yes | Same::Unknown)).partition(|(_, same)| *same == Same::Yes);
             found.add((&file, &uri_of(&file, world.ov), &moved), kind, &name, known)?;
             if !unknown.is_empty() {
@@ -155,11 +204,25 @@ impl IndexView {
     }
 }
 
+/// The name that `msg` asks about.
+fn name_at(msg: &Value, world: &mut World<'_>) -> Option<String> {
+    let asked = Asked::of(msg);
+    let text = text_of(&asked, world);
+    raw_names::token_at(&text, byte_at(&text, asked.at?)).map(|word| raw_names::of_token(&text[word]).to_string())
+}
+
 /// The item of the index that `msg` asks to rename.
 fn item_asked<'a>(asked: &Asked, texts: &Texts<'a>, text: &str) -> Option<ResolvedDefinition<'a>> {
     let at = asked.at?;
     let word = raw_names::token_at(text, byte_at(text, at))?;
     item_at(asked, (at, text, word.start), texts, true)?.ok().filter(|item| is_seen_elsewhere(item.kind))
+}
+
+/// An error when the edits of a rename leave the name that was asked about as it is.
+fn check_changed(answer: &Value, asked: &Asked, world: &mut World<'_>) -> LspResult<()> {
+    let Some(name) = unchanged(answer, asked, world) else { return Ok(()) };
+    let (line, file) = (asked.at.unwrap_or_default().0 + 1, &asked.file);
+    Err(LspError::request_failed(format!("Cannot rename `{name}`: it is not known what the one in line {line} of {file} is")))
 }
 
 /// The name that was asked about, when the edits of a rename leave it as it is: these are other places of the item than the one that is wanted.
@@ -206,7 +269,11 @@ pub(super) fn item_at<'a>(asked: &Asked, (at, text, byte): (Place, &str, usize),
     let known = before
         .filter(|before| texts.ws.is_known_at(&known_in, (before.0 + 1, col), name) || (text.contains("macro") && texts.ws.is_known_in_macro(&asked.file, before.0 + 1, col)));
     let known = known.and_then(|before| texts.ws.find_definition_at(&asked.file, before.0 + 1, col));
-    known.map(Ok).or_else(|| if is_rename { texts.renamed_at(&asked.file, text, byte) } else { texts.named_at(&asked.file, text, byte) })
+    let by_text = || if is_rename { texts.renamed_at(&asked.file, text, byte) } else { texts.named_at(&asked.file, text, byte) };
+    if texts.files.get(&asked.file).is_some_and(|moved| moved.by_text.is_some() && moved.is_read_anew(at.0)) {
+        return by_text().or(known.map(Ok));
+    }
+    known.map(Ok).or_else(by_text)
 }
 
 pub(super) fn own_name<'a>(item: &ResolvedDefinition<'a>) -> &'a str {
@@ -227,22 +294,34 @@ pub(super) fn name_of(ws: &WorkspaceIndex, world: &World<'_>, path: &Path) -> St
     })
 }
 
-/// What is shown when `name` stayed at the places `left`, in code of the targets `missing`, or in code that is left out when there are none.
-pub(super) fn message(name: &str, ws: &WorkspaceIndex, left: &[(String, u32)], missing: &[&NotIndexed]) -> String {
-    let list = |all: Vec<String>| {
-        let more = all.len().saturating_sub(NAMED);
-        let named = all.into_iter().take(NAMED).collect::<Vec<_>>().join(", ");
-        named + &if more > 0 { format!(" and {more} more") } else { String::new() }
-    };
+/// The first of `all`, and how many more there are.
+fn list(all: Vec<String>) -> String {
+    let more = all.len().saturating_sub(NAMED);
+    let named = all.into_iter().take(NAMED).collect::<Vec<_>>().join(", ");
+    named + &if more > 0 { format!(" and {more} more") } else { String::new() }
+}
+
+/// The places `all`, each a file and a line, as a message has them.
+pub(super) fn list_places(ws: &WorkspaceIndex, all: &[(String, u32)]) -> String {
     let below = |file: &str| {
         ws.workspace_root().and_then(|root| Path::new(file).strip_prefix(root).ok()).map_or_else(|| file.to_string(), |file| file.display().to_string().replace('\\', "/"))
     };
-    let places = list(left.iter().map(|(file, line)| format!("{}:{line}", below(file))).collect());
-    if missing.is_empty() {
-        return format!("Some places were not renamed. A `cfg` leaves that code out here, and `{name}` may be the same there: {places}.");
-    }
+    list(all.iter().map(|(file, line)| format!("{}:{line}", below(file))).collect())
+}
+
+/// The targets `missing` as a message has them, and why they have no index.
+pub(super) fn list_targets(missing: &[&NotIndexed]) -> String {
     let targets = missing.iter().map(|of| format!("{}`{}` of {}", if of.tests { "the unit tests of " } else { "" }, of.target, of.package)).collect();
     let needs: BTreeSet<String> = missing.iter().filter(|of| of.reason == WhyNotIndexed::Dependency).flat_map(|of| &of.needs).map(|name| format!("`{name}`")).collect();
     let why = if needs.is_empty() { String::new() } else { format!(" They need {}, which was not compiled.", list(needs.into_iter().collect())) };
-    format!("Some places were not renamed. There is no index of the code, and `{name}` may be the same there: {places}. Targets without an index: {}.{why}", list(targets))
+    format!("Targets without an index: {}.{why}", list(targets))
+}
+
+/// What is shown when `name` stayed at the places `left`, in code of the targets `missing`, or in code that is left out when there are none.
+pub(super) fn message(name: &str, ws: &WorkspaceIndex, left: &[(String, u32)], missing: &[&NotIndexed]) -> String {
+    let places = list_places(ws, left);
+    if missing.is_empty() {
+        return format!("Some places were not renamed. A `cfg` leaves that code out here, and `{name}` may be the same there: {places}.");
+    }
+    format!("Some places were not renamed. There is no index of the code, and `{name}` may be the same there: {places}. {}", list_targets(missing))
 }

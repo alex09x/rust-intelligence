@@ -146,11 +146,11 @@ impl Uses<'_> {
     pub fn left_out(&self, file: &str, (moved, known_in): (&Moved, &[(usize, u32)]), left_out: &NamesLeftOut) -> Vec<(Span, BTreeSet<Condition>)> {
         let ws = self.texts.ws;
         let is_unread = |line: u32, col: u32| moved.line_before(line).is_some_and(|line| !ws.is_known_at(known_in, (line + 1, col), self.name));
-        let Some((names, tree, _)) = self.names(moved, |line, col| moved.is_unindexed || is_unread(line, col)) else { return Vec::new() };
+        let Some((names, parsed)) = self.names((file, moved), |line, col| moved.is_unindexed || is_unread(line, col)) else { return Vec::new() };
         let known = left_out.parts(file).filter(|_| moved.is_same()).map(<[_]>::to_vec);
         let parts = || known.unwrap_or_else(|| live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).left_out_code(ws, file, Some(self.texts.now)));
         let (parts, (_, is_set)) = ((!moved.is_unindexed).then(parts), left_out.flags(ws, file));
-        let names = names.into_iter().map(|(span, at)| (span, at, conditions_around(&tree, at, left_out.macros())));
+        let names = names.into_iter().map(|(span, at)| (span, at, conditions_around(parsed.tree(), at, left_out.macros())));
         // A macro can put a condition around what it is called with.
         let is_off = |conditions: &BTreeSet<Condition>| !conditions.iter().all(|one| Setting::default().holds(one, &is_set));
         let is_there = |at: usize, conditions: &BTreeSet<Condition>| parts.as_ref().is_none_or(|parts| parts.iter().any(|part| part.contains(&at)) || is_off(conditions));

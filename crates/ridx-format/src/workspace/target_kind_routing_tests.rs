@@ -79,6 +79,7 @@ fn build_mock_workspace_with_kinds(readers_info: Vec<(&std::path::Path, Option<P
         manifest_ino: None,
         active_variant_id: None,
         not_indexed: None,
+        compiled_with: None,
         sysroot_cas_key: None,
         instance_id: 1,
         generation: 1,

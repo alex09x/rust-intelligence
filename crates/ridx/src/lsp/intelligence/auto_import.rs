@@ -62,6 +62,11 @@ pub fn is_prelude_symbol(symbol_path: &str) -> bool {
     RUST_PRELUDE_PATHS.contains(&symbol_path)
 }
 
+/// Whether `name` stands for an item of the prelude or a primitive type where nothing else is declared under it.
+pub fn is_prelude_name(name: &str) -> bool {
+    PRIMITIVE_TYPES.contains(&name) || RUST_PRELUDE_PATHS.iter().any(|path| path.rsplit("::").next() == Some(name))
+}
+
 pub fn compute_auto_import_edit(doc_text: &str, symbol_path: &str) -> Option<Value> {
     if !symbol_path.contains("::") {
         return None;

@@ -83,7 +83,7 @@ pub(crate) fn byte_offset_from_conv_or_overlay(file: &str, line: u32, col: u32, 
         return None;
     }
     let in_line = line_text.char_indices().nth(col.saturating_sub(1) as usize).map_or(line_text.len(), |(i, _)| i);
-    let (_, starts) = conv.cache.get(file)?;
+    let (_, starts) = &**conv.cache.get(file)?;
     let start = *starts.get(line.saturating_sub(1) as usize)?;
     u32::try_from(start + in_line).ok()
 }
@@ -104,7 +104,7 @@ fn resolve_type_slow(
         let units = live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).units_for_file(ws, p);
         return (None, units);
     };
-    let clean_hint = conv.cache.get(file).map(|(s, _)| s.as_str());
+    let clean_hint = conv.cache.get(file).map(|known| known.0.as_str());
     let db = live_db_for(ws);
     let mut db = db.lock().unwrap_or_else(|e| e.into_inner());
     (db.type_at_with_hint(ws, p, offset, Some(overlay_mgr), clean_hint), db.units_for_file(ws, p))

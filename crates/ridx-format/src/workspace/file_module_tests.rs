@@ -103,6 +103,7 @@ fn test_relative_path_anchored_to_workspace_root_beats_dependency_suffix_match()
         manifest_ino: None,
         active_variant_id: None,
         not_indexed: None,
+        compiled_with: None,
         sysroot_cas_key: None,
         instance_id: 1,
         generation: 1,

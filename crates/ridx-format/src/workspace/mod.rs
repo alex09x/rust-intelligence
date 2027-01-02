@@ -12,6 +12,7 @@
 //!
 //! Provides unified zero-copy queries across all crates in a cargo workspace.
 
+mod behind;
 pub mod cache_resolver;
 pub mod cargo_targets;
 mod code_before;
@@ -99,7 +100,7 @@ pub use rename_refusal::RenameRefusal;
 pub use std_names::StdNames;
 pub use target_kind::{classify_target, classify_target_with_manifest, TargetKind};
 pub use unit_match::UnitMatchIndex;
-pub use without_index::WithoutIndex;
+pub use without_index::{CrateByText, Lacks, WithoutIndex};
 
 use crate::reader::IndexReader;
 use memmap2::Mmap;
@@ -144,6 +145,8 @@ pub struct WorkspaceIndex {
     pub(crate) manifest_ino: Option<u64>,
     pub(crate) active_variant_id: Option<String>,
     pub(crate) not_indexed: Option<Vec<NotIndexed>>,
+    /// The hashes of the manifests that all crates were compiled with. `None` when that is not known of all.
+    pub(crate) compiled_with: Option<HashMap<String, u64>>,
     pub(crate) sysroot_cas_key: Option<String>,
     pub(crate) instance_id: u64,
     pub(crate) generation: u64,

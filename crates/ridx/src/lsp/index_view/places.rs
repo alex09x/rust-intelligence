@@ -13,6 +13,7 @@
 use crate::lsp::position_converter::Moved;
 use ridx_format::raw_names;
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 
 pub(super) type Place = (u32, u32);
 /// Where something starts and ends.
@@ -216,6 +217,16 @@ impl Walk<'_> {
 pub(super) fn place_at(text: &str, at: usize) -> Place {
     let start = text[..at].rfind('\n').map_or(0, |end| end + 1);
     (text[..start].matches('\n').count() as u32, character_of(&text[start..], at - start))
+}
+
+/// The places of the bytes `all` in `text`, which is gone through once.
+pub(super) fn places_at(text: &str, all: impl Iterator<Item = usize>) -> HashSet<Place> {
+    let starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1)).collect();
+    let place = |at: usize| {
+        let line = starts.partition_point(|&start| start <= at) - 1;
+        (line as u32, character_of(&text[starts[line]..], at - starts[line]))
+    };
+    all.map(place).collect()
 }
 
 /// Gives the documents that `value` names other names, where `new` has one.

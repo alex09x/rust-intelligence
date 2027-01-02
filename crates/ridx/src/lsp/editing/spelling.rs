@@ -127,6 +127,11 @@ const TAKE_CODE: [&str; 24] = [
     "todo", "unimplemented", "unreachable", "vec", "write", "writeln",
 ];
 
+/// Whether `name` is a macro of the standard library that is given code, which it hands on.
+pub(crate) fn takes_code(name: &str) -> bool {
+    TAKE_CODE.contains(&name)
+}
+
 /// `code` as a file of an edition has to hold it: with `r#` before each name that is a keyword there. A word that the
 /// code uses as the keyword stays (`async move {`, `Box<dyn Any>`), and so does what an attribute or a macro that is not
 /// the standard library's is given (`#[builder(async)]`), but for a path. The edition is asked for only when there is

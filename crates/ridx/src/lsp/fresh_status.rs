@@ -68,8 +68,10 @@ pub fn status(
                 "buildingForMs": building_ms,
                 // The files that the last run read and the index is still older than, since a crate of theirs does not
                 // compile (issue #119): answers about them are of the last text that did. `null` before a run compared them.
-                "outdatedFiles": outdated.as_deref().map(named),
-                "outdatedFileCount": outdated.as_ref().map(Vec::len),
+                "outdatedFiles": outdated.as_ref().map(|outdated| named(&outdated.files)),
+                "outdatedFileCount": outdated.as_ref().map(|outdated| outdated.files.len()),
+                // The targets that keep the index of an older text: what is new there is read as text, like the code without an index.
+                "outdatedTargets": outdated.as_ref().map(|outdated| &outdated.targets),
                 "error": error,
                 // The targets that the loaded index has no data for, so that a list of references is known to be short of
                 // theirs (issue #156). An index of a version before 0.6.0 does not tell.

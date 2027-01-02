@@ -43,7 +43,11 @@ pub(super) struct Through<'t, 'a> {
 impl<'a> Texts<'a> {
     /// The crates with new text that the one with `file` uses.
     pub fn crates_beside(&self, file: &str) -> Beside {
-        let files: Vec<&String> = self.files.keys().filter(|known| *known != file).collect();
+        if self.is_by_text_alone(file) {
+            return Beside::new();
+        }
+        // No unit has one that is known by its text alone.
+        let files: Vec<&String> = self.files.keys().filter(|known| *known != file && !self.is_by_text_alone(known)).collect();
         if files.is_empty() {
             return Beside::new();
         }
@@ -74,7 +78,7 @@ impl<'t, 'a> Through<'t, 'a> {
 
     /// What the name at the byte `at` stands for in another crate.
     pub fn item(&self, at: usize) -> Option<Item<'a>> {
-        let (mut paths, (names, start)) = (Vec::new(), self.names_to(at));
+        let (mut paths, (names, start)) = (Vec::new(), self.parsed.names_to(at));
         self.add_paths(&names, start, MAX_HOPS, &mut paths);
         let ask = |(name, path): &(String, String)| {
             let target = live_db_for(self.texts.ws).lock().unwrap_or_else(|e| e.into_inner()).target_of_path(self.texts.ws, &self.beside[name][0], path, Some(self.texts.now));
@@ -88,20 +92,6 @@ impl<'t, 'a> Through<'t, 'a> {
                 item
             })
         })
-    }
-
-    /// The name at the byte `at` with those in front of it, in the braces of a `use` too, and the byte that the first starts at.
-    fn names_to(&self, at: usize) -> (Vec<&'t str>, usize) {
-        let text = self.parsed.text;
-        let of_import = |import: &'_ Import| {
-            let last = import.leaf.path.iter().position(|name| name.start == at)?;
-            Some((import.leaf.path[..=last].iter().map(|name| text.plain(name)).collect(), import.leaf.path[0].start))
-        };
-        let of_code = || {
-            let starts: Vec<usize> = self.parsed.path_before(at).into_iter().chain([at]).collect();
-            (starts.iter().filter_map(|&start| raw_names::token_at(&text.text, start)).map(|name| text.plain(&name)).collect(), starts[0])
-        };
-        self.parsed.imports.iter().find_map(of_import).unwrap_or_else(of_code)
     }
 
     /// Adds to `found` the crates and the paths in them that `names`, a path that starts at the byte `at`, is short for.
@@ -123,7 +113,7 @@ impl<'t, 'a> Through<'t, 'a> {
         if longer.is_empty() {
             for (scope, _) in self.parsed.scopes_around(at) {
                 let globs = self.parsed.imports.iter().filter(|import| import.scope == scope && import.leaf.is_glob && !import.leaf.path.is_empty());
-                longer.extend(globs.map(|import| ([self.path_of(import).as_slice(), names].concat(), import.leaf.path[0].start)));
+                longer.extend(globs.map(|import| ([self.parsed.path_of(import).as_slice(), names].concat(), import.leaf.path[0].start)));
             }
         }
         for (names, at) in longer {
@@ -135,21 +125,12 @@ impl<'t, 'a> Through<'t, 'a> {
     fn imports_of(&self, name: &str, at: usize) -> Vec<(Vec<&'t str>, usize)> {
         let found = self.parsed.closest_imports(name, at);
         if !found.is_empty() {
-            return found.into_iter().map(|import| (self.path_of(import), import.leaf.path[0].start)).collect();
+            return found.into_iter().map(|import| (self.parsed.path_of(import), import.leaf.path[0].start)).collect();
         }
         // `use one::fresh::{self};` gives `fresh`.
         let is_self = |import: &&Import| import.leaf.alias.is_none() && matches!(&import.leaf.path[..], [.., last] if self.parsed.text.plain(last) == "self");
         let modules = self.parsed.scopes_around(at).into_iter().flat_map(|(scope, _)| self.parsed.imports.iter().filter(move |import| import.scope == scope).filter(is_self));
-        modules.map(|import| (self.path_of(import), import.leaf.path[0].start)).filter(|(path, _)| path.last() == Some(&name)).take(1).collect()
-    }
-
-    /// The path of the item that `import` brings in: `one::fresh` of `one::fresh::{self}`.
-    fn path_of(&self, import: &Import) -> Vec<&'t str> {
-        let mut path: Vec<&str> = import.leaf.path.iter().map(|name| self.parsed.text.plain(name)).collect();
-        if path.len() > 1 && path.last() == Some(&"self") {
-            path.pop();
-        }
-        path
+        modules.map(|import| (self.parsed.path_of(import), import.leaf.path[0].start)).filter(|(path, _)| path.last() == Some(&name)).take(1).collect()
     }
 
     /// The field or the function that the name at the byte `at`, behind a dot, stands for: one that new text gives the type in front.

@@ -169,6 +169,7 @@ fn run(opts: IndexOptions, cache_dir: &Path) -> Result<PublishedVariant, String>
     // untracked when the check ends, may be a target the check did not see. Taken only here, so a save the fast path
     // indexes does not walk the workspace (review of PR #31).
     let sources_before = super::direct::untracked::snapshot(&work_dir);
+    let configs_before = super::direct::config::compute_workspace_config_hashes(&work_dir);
 
     // Mitts may serve a unit from its cache without the driver: a macro built with its code run.
     let builder = if super::no_build::enabled() { IndexBuilder::Cargo } else { IndexBuilder::resolve(opts.builder) };
@@ -322,6 +323,8 @@ fn run(opts: IndexOptions, cache_dir: &Path) -> Result<PublishedVariant, String>
     };
     let not_indexed = feature_graph.as_ref().map(|graph| of(graph).not_indexed(&deps_dir, &notes));
 
+    let compiled_with = (ok && package.is_none()).then_some(configs_before);
+
     publish_manifest(ManifestParams {
         variant_id: &variant_id,
         variant_rel_dir: &variant_rel_dir,
@@ -344,6 +347,7 @@ fn run(opts: IndexOptions, cache_dir: &Path) -> Result<PublishedVariant, String>
         crate_features,
         complete,
         not_indexed: not_indexed.as_deref(),
+        compiled_with: compiled_with.as_ref(),
     })?;
     // The sources no unit compiled: an edit of one later is no change for the fast path.
     if complete {

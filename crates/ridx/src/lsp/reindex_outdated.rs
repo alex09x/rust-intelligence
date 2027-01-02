@@ -10,16 +10,26 @@
 
 //! The files that an index is older than. A crate that does not compile keeps the index of the last text that did, and so
 //! do the crates that need it: the run that read their files ends well, and the answers about them are of the text before.
-//! `ridx/status` names these files (issue #119).
+//! `ridx/status` names these files (issue #119) and the targets that keep such an index.
 
 use super::*;
 use ridx_format::{is_source_of, join_resolving_overlap, WorkspaceIndex};
-use std::collections::BTreeMap;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What an index is older than.
+#[derive(Clone)]
+pub struct Outdated {
+    /// The files with another text on disk, sorted.
+    pub files: Vec<PathBuf>,
+    /// The targets that were compiled from an older text of one of them, as `ridx/status` has them.
+    pub targets: Vec<Value>,
+}
 
 impl Reindexer {
-    /// For `ridx/status`: the files of `root` with another text on disk than its loaded index was made from, sorted, as the
+    /// For `ridx/status`: the files of `root` with another text on disk than its loaded index was made from, as the
     /// last run that ended found them. `None` while no run has compared them.
-    pub fn outdated_of(&self, root: &Path) -> Option<Vec<PathBuf>> {
+    pub fn outdated_of(&self, root: &Path) -> Option<Outdated> {
         self.roots.lock().unwrap_or_else(|e| e.into_inner()).get(root)?.outdated.clone()
     }
 
@@ -53,9 +63,10 @@ impl Reindexer {
     }
 }
 
-/// The files under `root` that a unit of `ws` was compiled from with another text than they have now, sorted.
-pub(super) fn outdated_files(ws: &WorkspaceIndex, root: &Path) -> Vec<PathBuf> {
-    let mut recorded: BTreeMap<PathBuf, Vec<u64>> = BTreeMap::new();
+/// The files under `root` that a unit of `ws` was compiled from with another text than they have now, and the targets of these units.
+pub(super) fn outdated_files(ws: &WorkspaceIndex, root: &Path) -> Outdated {
+    // The units by the hash that they have of a file.
+    let mut recorded: BTreeMap<PathBuf, BTreeMap<u64, Vec<usize>>> = BTreeMap::new();
     for (unit, reader) in ws.readers().iter().enumerate().filter(|(unit, _)| !ws.is_reader_external(*unit)) {
         let base = ws.source_root_at(unit).unwrap_or(root);
         for file in 0..reader.files_count() {
@@ -64,14 +75,19 @@ pub(super) fn outdated_files(ws: &WorkspaceIndex, root: &Path) -> Vec<PathBuf> {
                 continue;
             }
             let Some(path) = source_of(root, join_resolving_overlap(base, Path::new(name))) else { continue };
-            let hashes = recorded.entry(path).or_default();
-            if !hashes.contains(&hash) {
-                hashes.push(hash);
-            }
+            recorded.entry(path).or_default().entry(hash).or_default().push(unit);
         }
     }
-    recorded.retain(|path, hashes| std::fs::read(path).map_or(true, |text| hashes.iter().any(|&hash| !is_source_of(hash, &text))));
-    recorded.into_keys().collect()
+    let (mut files, mut units) = (Vec::new(), BTreeSet::new());
+    for (path, hashes) in recorded {
+        let text = std::fs::read(&path).ok();
+        let older: Vec<usize> = hashes.into_iter().filter(|&(hash, _)| !text.as_ref().is_some_and(|text| is_source_of(hash, text))).flat_map(|(_, units)| units).collect();
+        if !older.is_empty() {
+            files.push(path);
+            units.extend(older);
+        }
+    }
+    Outdated { files, targets: ws.targets_with(|unit| units.contains(&unit)) }
 }
 
 /// `path` without links when it is a source under `root`, and not what a build script wrote.

@@ -90,6 +90,7 @@ impl WorkspaceIndex {
                 manifest_ino: None,
                 active_variant_id: None,
                 not_indexed: None,
+                compiled_with: None,
                 sysroot_cas_key: None,
                 instance_id: next_workspace_instance_id(),
                 generation: 1,
@@ -283,6 +284,7 @@ impl WorkspaceIndex {
         }
 
         let not_indexed = manifest_info.as_mut().and_then(|info| info.not_indexed.take());
+        let compiled_with = manifest_info.as_mut().and_then(|info| info.compiled_with.take());
         let same_as = manifest_info.as_ref().map(|info| super::unit_match::same_as(&info.dependency_shards)).unwrap_or_default();
         let (manifest_path, manifest_mtime, manifest_len, manifest_hash, manifest_generation, manifest_ino, active_variant_id, manifest_ws_root, sysroot_cas_key) =
             match manifest_info {
@@ -331,6 +333,7 @@ impl WorkspaceIndex {
             manifest_ino,
             active_variant_id,
             not_indexed,
+            compiled_with,
             sysroot_cas_key: sysroot_cas_key.clone(),
             instance_id: next_workspace_instance_id(),
             generation: 1,

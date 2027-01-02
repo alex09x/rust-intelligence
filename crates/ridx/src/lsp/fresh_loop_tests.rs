@@ -393,7 +393,9 @@ fn test_the_documents_building_is_of_the_workspace_its_diagnostics_wait_for() {
     let mut out = Vec::new();
     assert!(l.intercept(status, &mut out).is_none());
     let a = answers(&out);
-    let doc = &a.iter().find(|a| a["id"] == 3).expect("status answered")["result"]["document"];
+    let result = &a.iter().find(|a| a["id"] == 3).expect("status answered")["result"];
+    assert!(result.get("possiblePlaces").is_some_and(Value::is_null), "no answer left one out: {result}");
+    let doc = &result["document"];
     assert_eq!(doc["diagnostics"]["state"], "pending");
     assert_eq!(doc["building"], true, "{doc}");
 }

@@ -62,7 +62,7 @@ struct RootState {
     /// 0.85 s, and on the server loop the requests typed meanwhile waited for it.
     opened: Option<WorkspaceIndex>,
     /// The files with another text than the index has of them, as the last run found them; `None` while none compared them.
-    outdated: Option<Vec<PathBuf>>,
+    outdated: Option<outdated::Outdated>,
 }
 
 static REGISTRATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -297,7 +297,7 @@ impl Reindexer {
         root: &Path,
         registration: u64,
         error: Option<String>,
-        index: Option<(WorkspaceIndex, Vec<PathBuf>)>,
+        index: Option<(WorkspaceIndex, outdated::Outdated)>,
         unchanged: bool,
     ) -> bool {
         let lock = root.join("Cargo.lock");

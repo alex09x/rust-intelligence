@@ -18,7 +18,7 @@ use crate::overlay::macro_args::Argument;
 use crate::overlay::query::Known;
 use crate::overlay::{DocumentOverlay, OverlaySymbol};
 use ridx_format::{raw_names, ResolvedDefinition, WorkspaceIndex};
-use ridx_syntax::SyntaxKind;
+use ridx_syntax::{SyntaxKind, SyntaxTree};
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -45,6 +45,16 @@ impl InText {
 
 /// The places of the variable, the type parameter, the lifetime or the label at `line` and `col` of `document`.
 pub(in crate::lsp) fn places_in_text(ws: Option<&WorkspaceIndex>, document: &DocumentOverlay, line: u32, col: u32) -> InText {
+    places_with(ws, document, (line, col), |at| generic_params::places(&document.text, at))
+}
+
+/// The same for a document that has the tree `tree`, without an index.
+pub(in crate::lsp) fn places_in_tree(document: &DocumentOverlay, tree: &SyntaxTree<'_>, line: u32, col: u32) -> InText {
+    places_with(None, document, (line, col), |at| generic_params::places_in_tree(tree, at))
+}
+
+/// The same. `of_parameter`: the places of the type parameter, the lifetime or the label at a byte.
+fn places_with(ws: Option<&WorkspaceIndex>, document: &DocumentOverlay, (line, col): (u32, u32), of_parameter: impl FnOnce(usize) -> Option<generic_params::Places>) -> InText {
     let all = variable_places(ws, document, line, col);
     if !all.is_empty() {
         // Each of them leads to the declaration, but one that only the macro knows for a use.
@@ -53,7 +63,7 @@ pub(in crate::lsp) fn places_in_text(ws: Option<&WorkspaceIndex>, document: &Doc
         return InText { all, declared, also_declared };
     }
     let at = document.line_char_col_to_byte(line, col);
-    let Some(found) = generic_params::places(&document.text, at).or_else(|| in_strings::known_at(ws, document, at)) else { return InText::default() };
+    let Some(found) = of_parameter(at).or_else(|| in_strings::known_at(ws, document, at)) else { return InText::default() };
     let found = in_strings::with_known(ws, document, found);
     let start = |place: &Range<usize>| document.byte_to_char_line_col(place.start);
     let span = |place: &Range<usize>| {

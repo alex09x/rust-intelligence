@@ -15,14 +15,15 @@
 use super::alias_scopes::Scopes;
 use super::alias_uses::{is_about_crate, uses_of};
 use crate::lsp::protocol::PositionConverter;
+use crate::overlay::macro_args::MacroArgs;
 use crate::overlay::{DocumentOverlay, OverlayManager};
 use ridx_format::{canonicalize_cached, raw_names, RenameRefusal, WorkspaceIndex, Written};
-use ridx_syntax::{leaf_of_extern_crate, use_leaves, use_leaves_in_tokens, NodeId, SyntaxKind, SyntaxTree, UseLeaf};
+use ridx_syntax::{leaf_of_extern_crate, use_leaves, use_leaves_in_tokens, NodeId, OwnedTree, SyntaxKind, SyntaxTree, UseLeaf};
 use serde_json::{json, Value};
-use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
 /// A file with the text that the index has.
 pub(in crate::lsp) struct Text {
@@ -72,33 +73,89 @@ impl Import {
     }
 }
 
+/// Something of its own, or what another one keeps.
+pub(in crate::lsp) enum Kept<'t, T> {
+    Own(T),
+    Of(&'t T),
+}
+
+impl<T> std::ops::Deref for Kept<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        match self {
+            Self::Own(own) => own,
+            Self::Of(kept) => kept,
+        }
+    }
+}
+
+/// The names of the items that modules and blocks declare, each with the start of the module or the block.
+type Declared = Vec<(usize, Range<usize>)>;
+
 pub(in crate::lsp) struct Parsed<'t> {
     pub text: &'t Text,
-    pub tree: SyntaxTree<'t>,
-    pub imports: Vec<Import>,
-    /// The names of the items that modules and blocks declare, each with the start of the module or the block.
-    pub declared: Vec<(usize, Range<usize>)>,
+    pub tree: Kept<'t, SyntaxTree<'t>>,
+    pub imports: Kept<'t, Vec<Import>>,
+    pub declared: Kept<'t, Declared>,
     /// The text as a document, for its variables.
-    pub document: OnceCell<DocumentOverlay>,
+    pub document: Kept<'t, OnceLock<DocumentOverlay>>,
+}
+
+/// A text that is asked about more than once, with what was read of it.
+pub(in crate::lsp) struct ParsedText {
+    text: Text,
+    tree: OwnedTree,
+    names: OnceLock<(Vec<Import>, Declared)>,
+    macro_args: OnceLock<MacroArgs>,
+    document: OnceLock<DocumentOverlay>,
+}
+
+impl ParsedText {
+    pub fn new(file: &str, text: &str) -> Self {
+        let tree = OwnedTree::new(Arc::new(text.to_string()), ridx_syntax::parse);
+        let text = Text { file: file.to_string(), text: text.to_string() };
+        Self { text, tree, names: OnceLock::new(), macro_args: OnceLock::new(), document: OnceLock::new() }
+    }
+
+    pub fn tree(&self) -> &SyntaxTree<'_> {
+        self.tree.tree()
+    }
+
+    /// What the macro calls have between their brackets, as `read` finds it in the text.
+    pub fn macro_args(&self, read: impl FnOnce(&str) -> MacroArgs) -> &MacroArgs {
+        self.macro_args.get_or_init(|| read(&self.text.text))
+    }
+
+    pub fn parsed(&self) -> Parsed<'_> {
+        let (imports, declared) = self.names.get_or_init(|| names_of(&self.text, self.tree()));
+        Parsed { text: &self.text, tree: Kept::Of(self.tree()), imports: Kept::Of(imports), declared: Kept::Of(declared), document: Kept::Of(&self.document) }
+    }
+}
+
+/// What `text` with the tree `tree` brings in and declares.
+fn names_of(text: &Text, tree: &SyntaxTree<'_>) -> (Vec<Import>, Declared) {
+    use SyntaxKind as K;
+    let parsed = Parsed { text, tree: Kept::Of(tree), imports: Kept::Own(Vec::new()), declared: Kept::Own(Vec::new()), document: Kept::Own(OnceLock::new()) };
+    let mut imports = Vec::new();
+    for item in tree.descendants(tree.root()).filter(|&node| matches!(tree.kind(node), K::Use | K::MacroCall | K::ExternCrate)) {
+        let (scope, kind) = (parsed.scopes_around(tree.range(item).start)[0].0, tree.kind(item));
+        let leaves = match kind {
+            K::Use => use_leaves(tree, item),
+            K::ExternCrate => leaf_of_extern_crate(tree, item).into_iter().collect(),
+            _ => use_leaves_in_tokens(tree, item),
+        };
+        imports.extend(leaves.into_iter().map(|leaf| Import { leaf, scope, is_crate: kind == K::ExternCrate }));
+    }
+    let declared = tree.descendants(tree.root()).filter_map(|node| parsed.declares(node)).collect();
+    (imports, declared)
 }
 
 impl<'t> Parsed<'t> {
     pub fn new(text: &'t Text) -> Self {
         let tree = ridx_syntax::parse(&text.text);
-        let mut parsed = Self { text, tree, imports: Vec::new(), declared: Vec::new(), document: OnceCell::new() };
-        parsed.declared = parsed.tree.descendants(parsed.tree.root()).filter_map(|node| parsed.declares(node)).collect();
-        use SyntaxKind as K;
-        let items: Vec<_> = parsed.tree.descendants(parsed.tree.root()).filter(|&node| matches!(parsed.tree.kind(node), K::Use | K::MacroCall | K::ExternCrate)).collect();
-        for item in items {
-            let (scope, kind) = (parsed.scopes_around(parsed.tree.range(item).start)[0].0, parsed.tree.kind(item));
-            let leaves = match kind {
-                K::Use => use_leaves(&parsed.tree, item),
-                K::ExternCrate => leaf_of_extern_crate(&parsed.tree, item).into_iter().collect(),
-                _ => use_leaves_in_tokens(&parsed.tree, item),
-            };
-            parsed.imports.extend(leaves.into_iter().map(|leaf| Import { leaf, scope, is_crate: kind == K::ExternCrate }));
-        }
-        parsed
+        let (imports, declared) = names_of(text, &tree);
+        Self { text, tree: Kept::Own(tree), imports: Kept::Own(imports), declared: Kept::Own(declared), document: Kept::Own(OnceLock::new()) }
     }
 
     /// The name that `node` declares in the module or the block around it, with the start of that.
@@ -115,13 +172,44 @@ impl<'t> Parsed<'t> {
 
     /// The starts of the names with `::` in front of the one at `byte`.
     pub fn path_before(&self, byte: usize) -> Vec<usize> {
-        let (mut names, mut before) = (Vec::new(), &self.text.text[..byte]);
-        while let Some(path) = before.trim_end().strip_suffix("::").map(str::trim_end) {
+        let (mut names, mut before) = (Vec::new(), self.code_before(byte));
+        while let Some(path) = before.strip_suffix("::").map(|path| self.code_before(path.len())) {
+            let path = without_arguments(path);
             let Some(name) = raw_names::token_at(path, path.len()) else { break };
             names.insert(0, name.start);
-            before = &path[..name.start];
+            before = self.code_before(name.start);
         }
         names
+    }
+
+    /// The text in front of `byte`, without the spaces and the comments that it ends with. One that `byte` is in can have a path too.
+    fn code_before(&self, byte: usize) -> &'t str {
+        let before = self.tree.tokens.partition_point(|token| token.range().start < byte);
+        let last = self.tree.tokens[..before].iter().rfind(|token| !token.is_trivia() || token.range().end > byte);
+        self.text.text[..last.map_or(0, |token| token.range().end.min(byte))].trim_end()
+    }
+
+    /// The name at the byte `at` with those in front of it, in the braces of a `use` too, and the byte that the first starts at.
+    pub fn names_to(&self, at: usize) -> (Vec<&'t str>, usize) {
+        let text = self.text;
+        let of_import = |import: &'_ Import| {
+            let last = import.leaf.path.iter().position(|name| name.start == at)?;
+            Some((import.leaf.path[..=last].iter().map(|name| text.plain(name)).collect(), import.leaf.path[0].start))
+        };
+        let of_code = || {
+            let starts: Vec<usize> = self.path_before(at).into_iter().chain([at]).collect();
+            (starts.iter().filter_map(|&start| raw_names::token_at(&text.text, start)).map(|name| text.plain(&name)).collect(), starts[0])
+        };
+        self.imports.iter().find_map(of_import).unwrap_or_else(of_code)
+    }
+
+    /// The path of the item that `import` brings in: `one::fresh` of `one::fresh::{self}`.
+    pub fn path_of(&self, import: &Import) -> Vec<&'t str> {
+        let mut path: Vec<&str> = import.leaf.path.iter().map(|name| self.text.plain(name)).collect();
+        if path.len() > 1 && path.last() == Some(&"self") {
+            path.pop();
+        }
+        path
     }
 
     /// The blocks around `byte` up to the module, each by its start and with whether it is that module.
@@ -350,5 +438,63 @@ impl Texts<'_> {
         self.numbers.insert(canon, None);
         let text = Text::of(path.to_str()?, ov, conv).filter(|text| raw_names::places(&text.text, self.name).next().is_some())?;
         Some(self.add(text))
+    }
+}
+
+/// `path` without the types in angle brackets that it ends with: `Thing` of `Thing::<Vec<u8>>`. Without a name in front of them it stays.
+fn without_arguments(path: &str) -> &str {
+    let (mut depth, mut before) = (0usize, None);
+    for (at, c) in path.char_indices().rev() {
+        match c {
+            // The arrow of `fn() -> u8`.
+            '>' if path[..at].ends_with('-') => {}
+            '>' => depth += 1,
+            '<' => depth = depth.saturating_sub(1),
+            '{' | '}' | ';' => return path,
+            _ => {}
+        }
+        if depth == 0 {
+            before = (c == '<').then(|| path[..at].trim_end());
+            break;
+        }
+    }
+    let name = before.map(|before| before.strip_suffix("::").map_or(before, str::trim_end));
+    name.filter(|name| raw_names::token_at(name, name.len()).is_some()).unwrap_or(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn types_in_angle_brackets_are_no_part_of_a_path() {
+        let cases = [
+            ("one::Thing::<Vec<u8>>", "one::Thing"),
+            ("Thing<u8>", "Thing"),
+            ("Thing::<fn(u8) -> u8>", "Thing"),
+            ("Thing", "Thing"),
+            ("<Thing as Port>", "<Thing as Port>"),
+            ("a > b", "a > b"),
+            ("Thing::<{ 1 > 0 }>", "Thing::<{ 1 > 0 }>"),
+        ];
+        cases.into_iter().for_each(|(path, expected)| assert_eq!(without_arguments(path), expected));
+    }
+
+    #[test]
+    fn the_names_in_front_of_one() {
+        let cases = [
+            ("fn f() { a::b::last(); }", "a b"),
+            ("fn f() { a /* x:: */ :: // y::\n /* z */ b::/**/last(); }", "a b"),
+            ("fn f() { a::/* b::last */ }", "b"),
+            ("/// [`a::b::last`]\nfn f() {}", "a b"),
+            ("fn f() { a::<u8> /* x */ ::last(); }", "a"),
+            ("fn f() { a; /* b:: */ last(); }", ""),
+        ];
+        for (code, expected) in cases {
+            let text = Text { file: String::new(), text: code.to_string() };
+            let before = Parsed::new(&text).path_before(code.find("last").unwrap());
+            let names: Vec<&str> = before.into_iter().filter_map(|start| raw_names::token_at(code, start)).map(|name| &code[name]).collect();
+            assert_eq!(names.join(" "), expected, "{code}");
+        }
     }
 }

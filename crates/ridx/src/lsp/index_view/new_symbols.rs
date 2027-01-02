@@ -50,6 +50,13 @@ impl IndexView {
             for (number, (file, moved)) in files.iter().enumerate() {
                 new.extend(symbols_in(ws, (file, moved), query, number < FILES, &mut world));
             }
+            // The others have no index, and nothing else tells of them.
+            let Some(of) = self.text_crates(ws, &world) else { continue };
+            let last = raw_names::shown(query).rsplit("::").next().unwrap_or_default().to_lowercase();
+            for file in of.files().filter(|file| of.read(file).is_some_and(|read| read.can_have(&last))) {
+                let Some(moved) = of.moved(file, files.get(file).map(|moved| &**moved)) else { continue };
+                new.extend(symbols_in(ws, (file, &moved), query, true, &mut world));
+            }
         }
         Ok(with_new(known, new, query, &world))
     }
@@ -76,7 +83,8 @@ fn with_new(known: Value, mut new: Vec<Symbol>, query: &str, world: &World<'_>) 
         there.extend(start(item));
         *item = start(item).and_then(|start| now.remove(&start)).filter(|now| now["name"] == item["name"]).unwrap_or_else(|| item.take());
     }
-    new.retain(|symbol| symbol.is_new && !start(&symbol.item).is_some_and(|start| there.contains(&start)));
+    // A file can be one with new text and one that is known by its text.
+    new.retain(|symbol| symbol.is_new && start(&symbol.item).is_none_or(|start| there.insert(start)));
     if new.is_empty() {
         return known.into();
     }
@@ -131,11 +139,13 @@ fn add_new_files(ws: &WorkspaceIndex, (targets, modules): (&BTreeSet<PathBuf>, V
 fn symbols_in(ws: &WorkspaceIndex, (file, moved): (&str, &Moved), query: &str, with_parts: bool, world: &mut World<'_>) -> Vec<Symbol> {
     let (text, asked) = (&moved.now, raw_names::shown(query));
     let last = asked.rsplit("::").next().unwrap_or_default();
-    if !with_parts && raw_names::places(text, last).next().is_none() || moved.is_unindexed && !is_new_file(ws, file, world.ov) {
+    if !with_parts && raw_names::places(text, last).next().is_none() || moved.is_unindexed && moved.by_text.is_none() && !is_new_file(ws, file, world.ov) {
         return Vec::new();
     }
     let tree = ridx_syntax::parse(text);
-    let mut module = None;
+    // No unit has one that is known by its text alone.
+    let by_text = moved.by_text.as_ref().filter(|_| moved.is_unindexed);
+    let mut module = by_text.and_then(|of| of.path_of_file(file));
     let mut found = Vec::new();
     let item = |node: NodeId| {
         let name = tree.range(node);
@@ -155,7 +165,7 @@ fn symbols_in(ws: &WorkspaceIndex, (file, moved): (&str, &Moved), query: &str, w
         let module: &String = module.get_or_insert_with(|| live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).module_of(ws, file, Some(world.ov)).unwrap_or_default());
         let path = [&[module.as_str()], &*around(&tree, node, kind), &[own]].concat().join("::");
         let krate = module.split("::").next().unwrap_or_default();
-        if let Some(how) = symbol_match(&asked, krate, &path).filter(|_| !is_left_out()) {
+        if let Some(how) = symbol_match(&asked, krate, &path).filter(|_| by_text.is_some() || !is_left_out()) {
             let is_type = matches!(kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::TyAlias | DefKind::AssocTy);
             let (start, end) = (place_at(text, name.start), place_at(text, name.end));
             let item = symbol_item((own, kind), (krate, &path), &uri_of(file, world.ov), range(start, end));

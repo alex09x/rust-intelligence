@@ -38,6 +38,8 @@ pub struct ManifestParams<'a> {
     pub complete: bool,
     /// The targets that the index has no data for. `None` when that is not known.
     pub not_indexed: Option<&'a [ridx_format::NotIndexed]>,
+    /// The hashes of the manifests that were there when the run started, when it compiled every target of the workspace.
+    pub compiled_with: Option<&'a std::collections::HashMap<String, u64>>,
 }
 
 /// The `--target` the next build of a published index is given, from its manifest's `requested_target` and `target`: the
@@ -51,6 +53,9 @@ pub fn requested_target(requested: Option<&str>, built_for: Option<&str>, work_d
 
 pub fn publish_manifest(params: ManifestParams<'_>) -> Result<(), String> {
     let config_hashes = crate::indexer::direct::config::compute_workspace_config_hashes(params.work_dir);
+
+    // A manifest that was written meanwhile can give the code other names than it was compiled with.
+    let all_compiled = params.compiled_with.is_some_and(|before| crate::indexer::direct::config::is_same_but_for_lock(before, &config_hashes));
 
     let prev_gen = if params.manifest_file.exists() {
         fs::read(params.manifest_file).ok().and_then(|bytes| serde_json::from_slice::<ridx_format::VariantManifest>(&bytes).ok()).map(|m| m.generation).unwrap_or(0)
@@ -81,6 +86,7 @@ pub fn publish_manifest(params: ManifestParams<'_>) -> Result<(), String> {
         "config_hashes": config_hashes,
         "complete": params.complete,
         "not_indexed": params.not_indexed,
+        "all_compiled": all_compiled,
         "timestamp_epoch_secs": std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())

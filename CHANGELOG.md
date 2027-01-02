@@ -4,6 +4,14 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- References, highlights, implementations, incoming calls and workspace symbols now include crates that have no index because a dependency does not compile. ridx resolves names there from the source and the current `Cargo.toml` files. If it cannot tell whether a place belongs to the answer, as with the field in `t.size`, an argument of a macro that is not from the standard library, or an import that depends on a `#[cfg]`, references, implementations and incoming calls leave it out and a warning names it. `ridx/status` lists these places in `possiblePlaces`. Go to Definition and hover work in those crates too. In a workspace with a package at its root, Go to Definition on `crate::name` in such a program used to open the root package's item.
+- A crate that keeps its last index because a dependency stopped compiling no longer hides new code. If it got a new dependency since then, uses of that dependency were missing from references, implementations and incoming calls, and `notIndexed` was empty. If an import in the file changed, unchanged lines can now name an item of the new dependency. Go to Definition, references, outgoing calls and rename at such a name used to take the old item. A new crate is now in the answers before the next index run. `ridx/status` lists targets with an outdated index in `outdatedTargets`.
+- ridx notices a changed `Cargo.toml` of a workspace member and a new package beside the members without a change to the root manifest. A rename does not change the code of a new crate before the next index run, and a warning now names the places that it leaves there.
+- If a library uses one item in its normal build and another one of the same name under `#[cfg(test)]`, and its tests have no index, a warning names the shared code, and a rename of either item is refused. Before, the rename broke one of the two builds. This works for names reached by a path, not for methods, type aliases and `extern crate … as`.
+- `ridx index` started outside the project folder now reads the project's `.cargo/config.toml` when it asks Cargo for the packages. With a vendored registry, `notIndexed` was missing from `ridx/status`.
+
 ## [0.7.4] - 2027-01-01
 
 ### Fixed

@@ -260,6 +260,12 @@ pub struct VariantManifest {
     /// The targets that the index has no data for. A manifest from before 0.6.0 does not tell.
     #[serde(default)]
     pub not_indexed: Option<Vec<super::NotIndexed>>,
+    /// The hashes of the manifests and the configuration of Cargo, by their paths below the workspace.
+    #[serde(default)]
+    pub config_hashes: std::collections::HashMap<String, u64>,
+    /// Whether the run compiled every target with these. One from before 0.7.5 does not tell.
+    #[serde(default)]
+    pub all_compiled: bool,
 }
 
 pub(crate) fn default_manifest_version() -> String {

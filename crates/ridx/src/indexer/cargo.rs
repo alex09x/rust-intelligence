@@ -12,11 +12,29 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// What every command of Cargo runs: the program that `RIDX_CARGO` names, or the `cargo` of `PATH`. `CARGO` is not read. Cargo sets it for all
 /// that it starts, to the program of one toolchain, and the index needs the toolchain of its driver.
 pub fn program() -> std::ffi::OsString {
     std::env::var_os("RIDX_CARGO").filter(|path| !path.is_empty()).unwrap_or_else(|| "cargo".into())
+}
+
+/// Has `cargo` read the workspace of `manifest`, with the `.cargo/config.toml` of that: Cargo looks for it from the current folder, which can be another one. It
+/// can put other sources in place of the registries, and without these there is no answer. The toolchain is that of the driver, whatever the folder asks for.
+pub(crate) fn of_manifest(cargo: &mut Command, manifest: &Path) {
+    let manifest = std::path::absolute(manifest).unwrap_or_else(|_| manifest.to_path_buf());
+    cargo.arg("--manifest-path").arg(&manifest);
+    if let Some(folder) = manifest.parent().filter(|folder| folder.is_dir()) {
+        cargo.current_dir(folder);
+    }
+    with_driver_toolchain(cargo);
+}
+
+fn with_driver_toolchain(cargo: &mut Command) {
+    if let Some(toolchain) = driver_toolchain().filter(|_| std::env::var_os("RUSTUP_TOOLCHAIN").is_none()) {
+        cargo.env("RUSTUP_TOOLCHAIN", toolchain);
+    }
 }
 
 /// Has the packages compiled that ask for a newer rustc than the one in use.
@@ -137,11 +155,9 @@ pub fn config_env_names(work_dir: &Path) -> Vec<String> {
     if find_cargo_configs(work_dir).is_empty() {
         return Vec::new();
     }
-    let mut cargo = std::process::Command::new(program());
+    let mut cargo = Command::new(program());
     cargo.args(["config", "get", "env", "--format", "json-value", "-Zunstable-options"]).current_dir(work_dir).env("RUSTC_BOOTSTRAP", "1");
-    if let Some(toolchain) = driver_toolchain().filter(|_| std::env::var_os("RUSTUP_TOOLCHAIN").is_none()) {
-        cargo.env("RUSTUP_TOOLCHAIN", toolchain);
-    }
+    with_driver_toolchain(&mut cargo);
     let table = cargo.output().ok().and_then(|out| serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&out.stdout).ok());
     table.into_iter().flatten().map(|(name, _)| name).collect()
 }

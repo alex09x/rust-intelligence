@@ -11,21 +11,126 @@
 //! Where the code is that an index does not have although a target of the workspace compiles it ([`NotIndexed`]). A request that changes
 //! an item has to look there: the index knows no use in it.
 
-use super::cargo_targets::{cached_cargo_metadata, find_manifest_path};
-use super::{NotIndexed, WorkspaceIndex};
-use crate::paths::canonicalize_best_effort;
+use super::cargo_targets::{cargo_metadata_now, find_manifest_path};
+use super::{NotIndexed, TargetKind, WorkspaceIndex};
+use crate::paths::{canonicalize_best_effort, canonicalize_cached};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// A package of the workspace as `cargo metadata` has it.
-struct Member {
-    name: String,
-    dir: PathBuf,
+pub(super) struct Member {
+    pub name: String,
+    pub dir: PathBuf,
     /// Its targets: the name, the kinds and the root file.
-    targets: Vec<(String, Vec<String>, PathBuf)>,
-    /// The names of the packages that it uses.
-    uses: Vec<String>,
+    pub targets: Vec<(String, Vec<String>, PathBuf)>,
+    uses: Vec<Dependency>,
+}
+
+/// A package that another one uses.
+struct Dependency {
+    package: String,
+    /// The name that the code has for it, when its `Cargo.toml` gives it another one.
+    rename: Option<String>,
+    /// For which code it is: `None`, `dev` or `build`.
+    kind: Option<String>,
+    /// Its directory. `None` for one that is not in a folder of this machine: it can have the name of a member.
+    dir: Option<PathBuf>,
+    /// Whether it can also be a published package: Cargo did not tell, and `dir` is that of the member with its name.
+    is_unsure: bool,
+}
+
+impl Dependency {
+    /// The one of `members` that it is.
+    fn member<'m>(&self, members: &'m [Member]) -> Option<&'m Member> {
+        members.iter().find(|member| member.name == self.package && Some(&member.dir) == self.dir.as_ref())
+    }
+
+    /// Whether code of a target of the kind `kind` can name it.
+    fn is_for(&self, kind: &str, is_tested: bool) -> bool {
+        match self.kind.as_deref() {
+            Some("build") => kind == "custom-build",
+            Some("dev") => is_tested || matches!(kind, "test" | "example" | "bench"),
+            _ => kind != "custom-build",
+        }
+    }
+
+    /// The name that code has for it, which is that of the library but for another name in the `Cargo.toml`.
+    fn name(&self) -> String {
+        self.rename.as_ref().unwrap_or(&self.package).replace('-', "_")
+    }
+
+    /// The same, where it can be one of `members`: the library of that can have another name than its package.
+    fn name_in(&self, members: &[Member]) -> String {
+        let own = self.member(members).filter(|_| self.rename.is_none()).and_then(Member::library);
+        own.map_or_else(|| self.name(), |(name, _)| name)
+    }
+}
+
+impl Member {
+    /// The root of its library, and the name that code has for that.
+    fn library(&self) -> Option<(String, &Path)> {
+        let is_library = |kinds: &[String]| kinds.iter().any(|kind| kind.contains("lib") || kind == "proc-macro");
+        self.targets.iter().find(|(_, kinds, _)| is_library(kinds)).map(|(name, _, root)| (name.replace('-', "_"), root.as_path()))
+    }
+
+    /// The root of its target `name` of the kind `kind`, as [`NotIndexed`] has them.
+    pub fn root_of(&self, name: &str, kind: &str) -> Option<&Path> {
+        let is_it = |kinds: &[String]| kinds.iter().any(|own| own == kind || kind == "lib" && (own.contains("lib") || own == "proc-macro"));
+        self.targets.iter().find(|(own, kinds, _)| own == name && is_it(kinds)).map(|(.., root)| root.as_path())
+    }
+
+    /// The crates of the workspace that the code of one of its targets can name, each with the root of the library.
+    pub fn named_by(&self, members: &[Member], kind: &str, is_tested: bool) -> BTreeMap<String, PathBuf> {
+        let used = self.uses.iter().filter(|used| used.is_for(kind, is_tested)).filter_map(|used| {
+            let (_, root) = used.member(members)?.library()?;
+            Some((used.name_in(members), root.to_path_buf()))
+        });
+        let own = self.library().filter(|_| !matches!(kind, "lib" | "custom-build")).map(|(name, root)| (name, root.to_path_buf()));
+        used.chain(own).collect()
+    }
+
+    /// The crates that its code can name beside `names`, those that are known by their roots. Of these it has the ones that can also be a published package.
+    pub fn named_outside(&self, members: &[Member], names: &BTreeMap<String, PathBuf>) -> BTreeSet<String> {
+        let is_outside = |used: &&Dependency| used.is_unsure || used.member(members).is_none() && !names.contains_key(&used.name());
+        self.uses.iter().filter(is_outside).map(|used| used.name_in(members)).collect()
+    }
+}
+
+/// What the index does not have of a crate.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Lacks {
+    All,
+    /// Its unit tests alone.
+    Tests,
+    /// What changed since it was indexed.
+    Changes,
+}
+
+/// A crate of the workspace that is known by its texts, for want of an index.
+#[derive(Clone)]
+pub struct CrateByText {
+    /// The name that code has for it.
+    pub name: String,
+    /// The directory of its package.
+    pub package: PathBuf,
+    pub root: PathBuf,
+    pub lacks: Lacks,
+    /// The crates that its code can name and that are known, each with the root of the library: those of the workspace, and of packages in other folders.
+    pub names: BTreeMap<String, PathBuf>,
+    /// Those outside the workspace, by these names. What both have can be either.
+    pub outside: BTreeSet<String>,
+    /// Whether it is compiled with `cfg(test)`. `None` for one that is also compiled without.
+    pub in_tests: Option<bool>,
+}
+
+/// The same for a target of the kind `kind`.
+pub(super) fn in_tests(kind: &str) -> Option<bool> {
+    match kind {
+        "test" | "bench" => Some(true),
+        "custom-build" => Some(false),
+        _ => None,
+    }
 }
 
 /// How many files and folders are looked at below the roots of targets, for what no text names.
@@ -60,30 +165,36 @@ impl Target<'_> {
     }
 }
 
-fn members(meta: &Value) -> Vec<Member> {
+pub(super) fn members(meta: &Value) -> Vec<Member> {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
     let all = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    let packages = all(&meta["packages"]);
+    let dir_of = |package: &Value| Some(canonicalize_best_effort(Path::new(package["manifest_path"].as_str()?).parent()?));
+    let dependency = |dependency: &Value| {
+        let (package, word) = (text(&dependency["name"]), |key: &str| dependency[key].as_str().map(str::to_string));
+        let is_unsure = dependency["is_unsure"] == true;
+        let like_it = || packages.iter().find(|member| member["name"] == *package).filter(|_| is_unsure).and_then(dir_of);
+        let dir = dependency["path"].as_str().map(|path| canonicalize_best_effort(Path::new(path))).or_else(like_it);
+        Dependency { package, rename: word("rename"), kind: word("kind"), dir, is_unsure }
+    };
     let member = |package: &Value| {
-        let dir = canonicalize_best_effort(Path::new(package["manifest_path"].as_str()?).parent()?);
         let target = |target: &Value| (text(&target["name"]), all(&target["kind"]).iter().map(text).collect(), canonicalize_best_effort(Path::new(&text(&target["src_path"]))));
         Some(Member {
             name: text(&package["name"]),
-            dir,
+            dir: dir_of(package)?,
             targets: all(&package["targets"]).iter().map(target).collect(),
-            uses: all(&package["dependencies"]).iter().map(|dependency| text(&dependency["name"])).collect(),
+            uses: all(&package["dependencies"]).iter().map(dependency).collect(),
         })
     };
     // Without the dependencies outside, these are the members.
-    all(&meta["packages"]).iter().filter_map(member).collect()
+    packages.iter().filter_map(member).collect()
 }
 
 /// The names of the packages that `package` can use, and its own.
 fn used_by<'m>(members: &'m [Member], package: &'m Member) -> BTreeSet<&'m str> {
     let (mut used, mut left) = (BTreeSet::from([package.name.as_str()]), vec![package]);
     while let Some(package) = left.pop() {
-        for name in &package.uses {
-            left.extend(members.iter().find(|member| member.name == *name).filter(|member| used.insert(&member.name)));
-        }
+        left.extend(package.uses.iter().filter_map(|dependency| dependency.member(members)).filter(|member| used.insert(&member.name)));
     }
     used
 }
@@ -112,16 +223,59 @@ impl WorkspaceIndex {
         }
     }
 
+    /// The crates that the code of a target of `member` can name and that are known by their roots: those of the workspace, and the ones in other folders that
+    /// this index has.
+    pub(super) fn named_in(&self, member: &Member, members: &[Member], (kind, is_tested): (&str, bool)) -> BTreeMap<String, PathBuf> {
+        let mut names = member.named_by(members, kind, is_tested);
+        for used in member.uses.iter().filter(|used| used.is_for(kind, is_tested) && used.member(members).is_none()) {
+            let Some(dir) = &used.dir else { continue };
+            let is_it =
+                |unit: &usize| self.source_root_at(*unit).is_some_and(|root| canonicalize_cached(root) == *dir) && self.target_kind_at(*unit) != Some(TargetKind::CustomBuild);
+            let root = (0..self.readers.len()).find(is_it).and_then(|unit| self.crate_root(unit));
+            names.extend(root.map(|root| (used.name(), canonicalize_cached(&root.resolved_path()))));
+        }
+        names
+    }
+
+    /// The crates that this index has no data for, each once. One that lacks its unit tests alone is among them.
+    pub fn crates_by_text(&self) -> Vec<CrateByText> {
+        let missing = self.not_indexed().filter(|missing| !missing.is_empty()).unwrap_or_default();
+        let meta = (!missing.is_empty()).then(|| cargo_metadata_now(&find_manifest_path(self)?)).flatten();
+        let members = meta.as_ref().map(members).unwrap_or_default();
+        let mut found: Vec<CrateByText> = Vec::new();
+        for member in &members {
+            let own: Vec<&NotIndexed> = missing.iter().filter(|of| of.package == member.name).collect();
+            for of in &own {
+                let Some(root) = member.root_of(&of.target, &of.kind) else { continue };
+                if found.iter().any(|known| known.root == root) {
+                    continue;
+                }
+                let has = |tests: bool| own.iter().any(|other| (&other.target, &other.kind, other.tests) == (&of.target, &of.kind, tests));
+                let names = self.named_in(member, &members, (&of.kind, has(true)));
+                let outside = member.named_outside(&members, &names);
+                found.push(CrateByText {
+                    name: of.target.replace('-', "_"),
+                    package: member.dir.clone(),
+                    root: root.to_path_buf(),
+                    lacks: if has(false) { Lacks::All } else { Lacks::Tests },
+                    in_tests: in_tests(&of.kind),
+                    names,
+                    outside,
+                });
+            }
+        }
+        found
+    }
+
     /// Those of the packages that `is_asked` holds for, which gets all members and one of them.
     fn without_index_of(&self, is_asked: impl Fn(&[Member], &Member) -> bool, declared: impl Fn(&Path) -> BTreeSet<PathBuf>) -> WithoutIndex<'_> {
         let missing = self.not_indexed().unwrap_or_default();
-        let meta = (!missing.is_empty()).then(|| cached_cargo_metadata(&find_manifest_path(self)?)).flatten();
+        let meta = (!missing.is_empty()).then(|| cargo_metadata_now(&find_manifest_path(self)?)).flatten();
         let members = meta.as_ref().map(members).unwrap_or_default();
         let mut targets = Vec::new();
         for member in members.iter().filter(|member| missing.iter().any(|of| of.package == member.name) && is_asked(&members, member)) {
             for of in missing.iter().filter(|of| of.package == member.name) {
-                let is_it = |kinds: &[String]| kinds.contains(&of.kind) || (of.kind == "lib" && kinds.iter().any(|kind| kind.contains("lib") || kind == "proc-macro"));
-                let root = member.targets.iter().find(|(name, kinds, _)| *name == of.target && is_it(kinds)).map(|(.., root)| root.clone());
+                let root = member.root_of(&of.target, &of.kind).map(Path::to_path_buf);
                 targets.extend(root.map(|root| Target { of, package: member.dir.clone(), declared: declared(&root), root }));
             }
         }
@@ -218,7 +372,7 @@ mod tests {
     #[test]
     fn a_package_uses_what_its_dependencies_use() {
         let package = |name: &str, uses: &[&str]| {
-            let dependencies: Vec<Value> = uses.iter().map(|name| serde_json::json!({ "name": name })).collect();
+            let dependencies: Vec<Value> = uses.iter().map(|name| serde_json::json!({ "name": name, "path": format!("/no/ws/{name}") })).collect();
             serde_json::json!({ "name": name, "manifest_path": format!("/no/ws/{name}/Cargo.toml"), "dependencies": dependencies,
                 "targets": [{ "name": name, "kind": ["lib"], "src_path": format!("/no/ws/{name}/src/lib.rs") }] })
         };
@@ -226,5 +380,34 @@ mod tests {
         let members = members(&meta);
         let used = |name: &str| Vec::from_iter(used_by(&members, members.iter().find(|member| member.name == name).unwrap()));
         assert_eq!((used("top"), used("side"), used("low")), (vec!["low", "mid", "top"], vec!["low", "side"], vec!["low"]));
+    }
+
+    /// The name of a package does not tell which one it is.
+    #[test]
+    fn a_dependency_is_a_member_by_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = canonicalize_best_effort(dir.path());
+        let package = |name: &str, dependencies: Value| {
+            serde_json::json!({ "name": name, "manifest_path": root.join(name).join("Cargo.toml"), "dependencies": dependencies,
+                "targets": [{ "name": name, "kind": ["lib"], "src_path": root.join(name).join("src/lib.rs") }] })
+        };
+        let uses = serde_json::json!([
+            { "name": "low-level", "path": root.join("low-level") },
+            { "name": "low-level", "path": root.join("other"), "rename": "other-one" },
+            { "name": "low-level", "source": "registry+https://github.com/rust-lang/crates.io-index", "rename": "published" },
+            { "name": "serde" },
+        ]);
+        let mut meta = serde_json::json!({ "workspace_root": root, "packages": [package("low-level", serde_json::json!([])), package("top", uses)] });
+        let named = |meta: &Value| {
+            let members = members(meta);
+            let inside = members[1].named_by(&members, "lib", false);
+            let outside = members[1].named_outside(&members, &inside);
+            (inside.into_keys().collect::<Vec<_>>().join(" "), Vec::from_iter(outside).join(" "))
+        };
+        let of = |inside: &str, outside: &str| (inside.to_string(), outside.to_string());
+        assert_eq!(named(&meta), of("low_level", "other_one published serde"));
+        // Cargo did not tell which one it is.
+        meta["packages"][1]["dependencies"][2]["is_unsure"] = true.into();
+        assert_eq!(named(&meta), of("low_level published", "other_one published serde"));
     }
 }

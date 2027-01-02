@@ -113,7 +113,7 @@ pub(super) fn given_now<'a>(texts: &Texts<'a>, name: &str, places: &HashSet<(Str
     let mut found = Vec::new();
     for (file, moved) in texts.files {
         let text = text_of(&moved.now);
-        for import in &Parsed::new(&text).imports {
+        for import in Parsed::new(&text).imports.iter() {
             let Some((alias, item)) = import.leaf.alias.as_ref().filter(|alias| text.plain(alias) == name).zip(import.leaf.path.last()) else { continue };
             let name = (place_in(&text.text, alias.start), place_in(&text.text, alias.end));
             let is_new = moved.line_before(name.0 .0).is_none();

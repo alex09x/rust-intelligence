@@ -149,7 +149,7 @@ impl IndexView {
             if (mr.has_unloaded() || mr.len() > 1) && local_name(msg, mr, ov) {
                 return Ok(first);
             }
-            let result = if mr.len() < 2 { first } else { Self::other_owners(msg, first, mr, ov, conv)? };
+            let result = if mr.len() < 2 { first } else { self.other_owners(msg, first, mr, ov, conv)? };
             if mr.has_unloaded() || msg["method"] == "textDocument/rename" && mr.len() == 1 {
                 self.check_owners(msg, &result, mr, ov, conv)?;
             }
@@ -192,7 +192,7 @@ impl IndexView {
         Ok(())
     }
 
-    fn other_owners(msg: &Value, first: Value, mr: &mut MultiRootWorkspace, ov: &mut OverlayManager, conv: &mut PositionConverter) -> LspResult<Value> {
+    fn other_owners(&mut self, msg: &Value, first: Value, mr: &mut MultiRootWorkspace, ov: &mut OverlayManager, conv: &mut PositionConverter) -> LspResult<Value> {
         let Some(ws) = mr.doc_ws(msg) else { return Ok(first) };
         let rename = msg["method"] == "textDocument/rename";
         let index = mr.all_workspaces().position(|w| std::ptr::eq(w, ws)).unwrap();
@@ -209,7 +209,9 @@ impl IndexView {
             if !others.is_empty() {
                 let question = anchor.question(msg, ov, conv).ok_or_else(incomplete)?;
                 for owner in others {
-                    let result = mr.in_owner(&anchor.file, owner, |mr| IndexView::default().answer(&question, World { mr, ov, conv }, false).ok_or_else(incomplete)?)?;
+                    let mut view = IndexView::default();
+                    let result = mr.in_owner(&anchor.file, owner, |mr| view.answer(&question, World { mr, ov, conv }, false).ok_or_else(incomplete)?)?;
+                    self.possible.join(view.possible);
                     answers.push((owner, result));
                 }
             }

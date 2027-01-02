@@ -119,6 +119,29 @@ impl<'a> Found<'a> {
         Ok(())
     }
 
+    /// Takes out the places of `file` that are something else by `told`. On a line that is new since the index was made it can know them by an import that
+    /// one from a new dependency hides.
+    pub fn take_out(&mut self, file: &str, told: &Told) {
+        let places: Vec<Place> = told.iter().filter(|(_, same)| *same == Same::No).map(|((start, _), _)| *start).collect();
+        if places.is_empty() {
+            return;
+        }
+        let is_there = |one: &Value| span(&one["range"]).is_some_and(|(from, to)| places.iter().any(|place| from <= *place && *place <= to));
+        let is_file = |uri: &str| uri_to_path(uri) == file;
+        let take_out = |edits: &mut Value| edits.as_array_mut().into_iter().for_each(|edits| edits.retain(|edit| !is_there(edit)));
+        if let Some(all) = self.value.as_array_mut() {
+            all.retain(|one| !is_there(one) || one["uri"].as_str().is_some_and(|uri| !is_file(uri)));
+        }
+        if let Some(changes) = self.value.get_mut("changes").and_then(Value::as_object_mut) {
+            changes.iter_mut().filter(|(uri, _)| is_file(uri)).for_each(|(_, edits)| take_out(edits));
+            changes.retain(|_, edits| edits.as_array().is_none_or(|edits| !edits.is_empty()));
+        }
+        if let Some(documents) = self.value.get_mut("documentChanges").and_then(Value::as_array_mut) {
+            documents.iter_mut().filter(|document| document["textDocument"]["uri"].as_str().is_some_and(is_file)).for_each(|document| take_out(&mut document["edits"]));
+            documents.retain(|document| document["edits"].as_array().is_none_or(|edits| !edits.is_empty()));
+        }
+    }
+
     /// Adds an edit to those of a rename, which are under their documents.
     pub fn add_edit(&mut self, file: &str, uri: &str, range: Value, new_text: &str) {
         let edit = json!({ "range": range, "newText": new_text });
