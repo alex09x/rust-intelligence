@@ -4,6 +4,10 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- `ridx scip` now writes the fields of tuple structs and tuple variants, such as `Pair#0.` and `Data#Msg#1.`. Uses like `p.0`, `Pair { 0: x }` and `get!(p, 0)`, where a macro makes the field access, were missing from the file.
+
 ## [0.7.4] - 2027-01-01
 
 ### Fixed

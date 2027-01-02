@@ -68,6 +68,12 @@ impl Source {
         (a.0, a.1, b.0, b.1)
     }
 
+    /// Whether a macro call (`shapes::make!`) or an attribute starts at a position of the index.
+    pub fn is_macro_at(&self, line: u32, col: u32) -> bool {
+        let rest = self.offset(line, col).map_or("", |at| &self.text[at..]);
+        rest.starts_with('#') || rest.trim_start_matches(|c| c == ':' || ridx_syntax::is_ident_continue_char(c)).starts_with('!')
+    }
+
     /// Adds what the imports of the file rename: `use a::b as c;` gives `c` for `b`, `use a::{self as c};` for `a`.
     pub fn renames(&self, out: &mut HashMap<String, HashSet<String>>) {
         if !self.text.contains("as") {
@@ -142,6 +148,13 @@ mod tests {
         let marked = Source::new("fn e\u{301}x() {}".into());
         assert_eq!(marked.name_at(1, 4), Some(3..7), "a combining mark is part of the name");
         assert!(s.range(9, 1, 9, 2).is_none() && s.range(1, 90, 1, 91).is_none() && s.range(1, 1, 2, 1).is_none());
+    }
+
+    #[test]
+    fn test_macros_at_a_place() {
+        let s = Source::new("#[pair]\nshapes::make!(Side);\nstruct Pair(pub u8, Side);\n".into());
+        assert!(s.is_macro_at(1, 1) && s.is_macro_at(2, 1) && s.is_macro_at(2, 9));
+        assert!(!s.is_macro_at(3, 13) && !s.is_macro_at(3, 21) && !s.is_macro_at(9, 1));
     }
 
     #[test]

@@ -532,6 +532,10 @@ ridx scip . --output index.scip --no-index         # write the index there is
   symbols. `target/` is left out.
 - **Symbols** have the scheme `rust-intelligence` and the package's Cargo name and version. Ranges are in UTF-8
   bytes. A definition has the range of its whole item; for an item made by a macro call that is the call.
+- **Tuple fields** have the number as their name: `Pair#0.`, `Data#Msg#1.`. Each has its information, and an
+  occurrence where the number is written: `p.0`, `Pair { 0: x }`, and `get!(p, 0)` if the macro makes a field of it.
+  They have no occurrence as a definition, since no name stands there. `Data::Msg(_, x)` names no field and is no
+  reference to one. Available since 0.7.5
 - **Signatures**: an item has its declaration as the hover shows it in `signature_documentation`
   (`pub fn total(side: Side) -> u32`), and a local variable or parameter the file names its type (`let sum: u32`,
   `side: Side`). None where the hover would show another declaration: an item after another one on the same line, the

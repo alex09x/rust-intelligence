@@ -154,7 +154,7 @@ fn document(file: &File, collected: &Collected) -> Document {
     let shape = Shape::new(source);
     // Sorted by place, a definition before a use there; each once, as several units of the index read one file.
     let mut found: BTreeMap<(Place, bool, String), (i32, Option<Place>)> = BTreeMap::new();
-    let mut named = BTreeSet::new();
+    let mut named = file.tuple_fields.clone();
     for &(line, col, id) in &file.definitions {
         let Some(at) = source.name_at(line, col) else { continue };
         let whole = collected.infos.get(&id).filter(|i| symbols::is_item(i.kind)).and_then(|_| shape.item(at.start)).map(|r| source.place(&r));
